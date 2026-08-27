@@ -1,6 +1,10 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const APP_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100";
+const API_ORIGIN = new URL(
+  process.env.PLAYWRIGHT_API_ORIGIN ?? "http://localhost:8000",
+).origin;
+process.env.PLAYWRIGHT_API_ORIGIN = API_ORIGIN;
 const APP_URL = new URL(APP_ORIGIN);
 const APP_PORT = APP_URL.port || (APP_URL.protocol === "https:" ? "443" : "80");
 const ARTIFACT_SUFFIX = process.env.PLAYWRIGHT_ARTIFACT_SUFFIX
@@ -92,7 +96,7 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command: `NEXT_PUBLIC_E2E=1 pnpm exec next dev --webpack --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
+    command: `NEXT_PUBLIC_E2E=1 NEXT_PUBLIC_API_URL=${API_ORIGIN} MATH_READER_INTERNAL_API_URL=${API_ORIGIN} pnpm exec next dev --webpack --hostname ${APP_URL.hostname} --port ${APP_PORT}`,
     url: APP_ORIGIN,
     reuseExistingServer: process.env.PLAYWRIGHT_REUSE_SERVER === "1",
     timeout: 120 * 1000,

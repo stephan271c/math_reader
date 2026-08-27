@@ -236,6 +236,12 @@
         "additionalProperties": false,
         "description": "Consumer-shaped assistant history row with ordered UI parts only.",
         "properties": {
+          "activity_duration_ms": {
+            "maximum": 604800000.0,
+            "minimum": 0.0,
+            "title": "Activity Duration Ms",
+            "type": "integer"
+          },
           "citation_context": {
             "$ref": "#/components/schemas/PublicCitationContext",
             "title": "Citation Context"
@@ -1846,6 +1852,12 @@
             "title": "Content",
             "type": "string"
           },
+          "previewMarkdown": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Previewmarkdown",
+            "type": "string"
+          },
           "section": {
             "title": "Section",
             "type": "string"
@@ -1858,6 +1870,11 @@
               "arxiv"
             ],
             "title": "Source",
+            "type": "string"
+          },
+          "sourceRef": {
+            "minLength": 1,
+            "title": "Sourceref",
             "type": "string"
           },
           "source_key": {
@@ -1875,7 +1892,8 @@
           "source_key",
           "title",
           "canonical_url",
-          "content"
+          "content",
+          "previewMarkdown"
         ],
         "title": "PublicExternalSourceArtifactEntry",
         "type": "object"
@@ -2278,9 +2296,14 @@
       "PublicReasoningPart": {
         "additionalProperties": false,
         "properties": {
+          "duration_ms": {
+            "maximum": 604800000.0,
+            "minimum": 0.0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
           "state": {
             "const": "done",
-            "default": "done",
             "title": "State",
             "type": "string"
           },

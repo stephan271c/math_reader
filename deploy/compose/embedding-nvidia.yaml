@@ -1,16 +1,8 @@
 # Applied automatically when scripts/prod.sh detects an NVIDIA GPU runtime.
-# The API embeds search queries; document and corpus workers embed index chunks.
+# The API embeds search queries; the corpus worker embeds index chunks. The
+# document worker runs on the host and receives its device selection from prod.sh.
 services:
   backend:
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
-
-  worker:
     deploy:
       resources:
         reservations:

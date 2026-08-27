@@ -1,8 +1,8 @@
 # Math Reader backend — production API image.
 #
-# Used by the `backend` service in compose.prod.yaml. The build selects exactly
-# one CPU, CUDA, or ROCm PyTorch profile. It serves the FastAPI app and (in
-# glmocr mode) connects to the separate `ocr` container over HTTP. In MinerU
+# Used by the `backend` service in deploy/compose/prod.yaml. The build selects
+# exactly one CPU, CUDA, or ROCm PyTorch profile. It serves the FastAPI app and
+# (in glmocr mode) connects to the separate `ocr` container over HTTP. In MinerU
 # mode the worker runs on the host so it can use the host-installed MinerU
 # executable and matching embedding environment.
 
@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
         --extra "$PYTORCH_VARIANT"
 
 # ---------- runtime ----------
-FROM python:3.13-slim-bookworm AS runtime-base
+FROM python:3.13-slim-bookworm@sha256:c45a22ea000adfd9cda29364bbe7edd23001ce5cc2ad15857cfbf7766943b9ca AS runtime-base
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -60,7 +60,9 @@ ENV PYTHONUNBUFFERED=1 \
 RUN groupadd --system --gid 1001 mathreader \
     && useradd --system --uid 1001 --gid mathreader --create-home --home-dir /app mathreader \
     && install -d -o mathreader -g mathreader -m 0700 /var/lib/math-reader \
-    && install -d -o mathreader -g mathreader -m 0700 /app/.runtime/external_sources
+    # The public corpus volume is written by UID 1001 but read by the API's
+    # host-mapped UID. Its checkout contents contain no credentials.
+    && install -d -o mathreader -g mathreader -m 0755 /app/.runtime/external_sources
 
 WORKDIR /app
 
@@ -75,11 +77,22 @@ USER mathreader
 
 # The Compose healthcheck probes the shallow /health liveness route.
 # The container only listens on the Compose network; the host port is published
-# (or not) by the service definition in compose.prod.yaml.
+# (or not) by the service definition in deploy/compose/prod.yaml.
 EXPOSE 8000
 
-# Dedicated corpus worker: same application code, worker-only dependency set.
+# Dedicated corpus worker: same application code and worker-only dependency set,
+# plus Git for the authoritative nLab and Stacks mirrors.
 FROM runtime-base AS external-source-worker
+
+USER root
+
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends \
+        git \
+    && rm -rf /var/lib/apt/lists/* \
+    && command -v git >/dev/null
+
+USER mathreader
 
 COPY --from=external-source-worker-builder --chown=mathreader:mathreader /app/.venv /app/.venv
 

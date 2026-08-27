@@ -46,7 +46,9 @@ Document processing runs as a background pipeline:
 ### Prerequisites
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine with Compose on Linux), installed and running
-- One supported OCR runtime: an NVIDIA GPU configured for Docker (GLM-OCR, the default), or `mineru` and `uv` installed on the host (MinerU)
+- `uv` for the host document worker, plus one supported OCR runtime: an NVIDIA
+  GPU configured for Docker (GLM-OCR, the default), or `mineru` installed on the
+  host (MinerU)
 - On Windows, WSL2 with Docker Desktop integration enabled; native Windows is not supported
 
 Linux or macOS:
@@ -61,7 +63,10 @@ Windows PowerShell (installs and runs Math Reader inside WSL2):
 irm https://raw.githubusercontent.com/stephan271c/math_reader/main/scripts/install.ps1 | iex
 ```
 
-The installer downloads Math Reader to `~/.local/share/math-reader`, verifies that Docker and Compose are available, and starts the application.
+The installer downloads Math Reader to `~/.local/share/math-reader`, verifies
+that Docker and Compose are available, and starts the application. Startup is
+best effort: services may still be initializing after the `Started` message,
+and the GLM-OCR model can continue warming in the background.
 
 During the backend build, Math Reader detects the host accelerator and installs
 exactly one PyTorch runtime: CUDA 12.8 for an available NVIDIA GPU, ROCm 7.2 for
@@ -90,7 +95,10 @@ From Windows PowerShell, run the same command inside WSL2:
 wsl bash -lc '~/.local/share/math-reader/scripts/prod.sh up'
 ```
 
-Then open <http://localhost:3000>.
+After the `Started` message, open <http://localhost:3000> when convenient. If it
+is still initializing, retry shortly. Use
+`~/.local/share/math-reader/scripts/prod.sh status` and
+`~/.local/share/math-reader/scripts/prod.sh logs` to inspect startup problems.
 
 To stop the installed application:
 
@@ -105,6 +113,19 @@ From the repository root, build and start Math Reader:
 ```bash
 scripts/prod.sh up
 ```
+
+The command returns after Compose accepts the detached startup request; services
+may continue initializing in the background. Open <http://localhost:3000> when
+convenient, and retry shortly if the UI is still starting. GLM-OCR model warm-up
+does not block the command. Use `scripts/prod.sh status` and
+`scripts/prod.sh logs` to inspect startup problems.
+
+The production stack uses one FastAPI backend. Its browser-visible address is
+baked into the frontend image through `NEXT_PUBLIC_API_URL` and defaults to
+`http://localhost:${BACKEND_PORT:-8000}`. Set `NEXT_PUBLIC_API_URL` before
+running `scripts/prod.sh up` when the browser reaches that same backend through
+a different public HTTP(S) address. Server rendering uses the Compose-internal
+backend address separately; it is never exposed as browser configuration.
 
 To stop the application:
 

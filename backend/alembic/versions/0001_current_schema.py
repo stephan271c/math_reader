@@ -555,6 +555,7 @@ def upgrade() -> None:
         sa.Column("kind", sa.String(length=64), nullable=False),
         sa.Column("heading_path", string_list_type, nullable=False),
         sa.Column("model_text", sa.Text(), nullable=False),
+        sa.Column("display_markdown", sa.Text(), nullable=False),
         sa.Column("search_text", sa.Text(), nullable=False),
         sa.Column("start_offset", sa.Integer(), nullable=False),
         sa.Column("end_offset", sa.Integer(), nullable=False),

@@ -68,6 +68,49 @@ uv run uvicorn app.main:app --port 8000
 uv run celery -A app.celery_app worker --queues=math_reader.ocr --concurrency=1
 ```
 
+The unshipped external-source preview schema was removed while display Markdown was
+folded into `0001_current_schema`. Any local development database created before that
+schema-collapse series—including an older `0001_current_schema` database or one at
+the deleted `0002_external_source_identities` revision—must be recreated, or repaired
+manually before the next launch:
+
+```sql
+BEGIN;
+ALTER TABLE external_source_search_chunks
+  ADD COLUMN IF NOT EXISTS display_markdown text;
+UPDATE external_source_search_chunks
+SET display_markdown = model_text
+WHERE display_markdown IS NULL;
+ALTER TABLE external_source_search_chunks
+  ALTER COLUMN display_markdown SET NOT NULL;
+DROP TABLE IF EXISTS external_source_chunk_focus_identities;
+DROP TABLE IF EXISTS external_source_document_render_identities;
+UPDATE alembic_version
+SET version_num = '0001_current_schema'
+WHERE version_num = '0002_external_source_identities';
+COMMIT;
+```
+
+The `model_text` backfill is only a schema-safe bridge. After the repair, run
+`uv run python -m scripts.sync_external_source_corpora --rebuild` to regenerate
+the display projection from the authoritative raw mirrors.
+
+In production, document orchestration and the `math_reader.ocr` Celery queue belong
+to one host worker for both OCR providers. GLM-OCR remains a GPU-backed Docker HTTP
+service exposed only on host loopback; MinerU runs from its configured host
+executable. If `pdflatex`, `lualatex`, and `synctex` are installed on the host, the
+worker can use them for optional AUX and SyncTeX enrichment of trusted local arXiv
+imports. Missing tools or compilation failures preserve the static TeX graph and
+OCR/LLM processing. The bounded `-no-shell-escape` compiler session is not a sandbox
+for hostile TeX.
+
+Old preview artifacts are no longer read. The optional local directories
+`.runtime/external_source_document_cache`,
+`.runtime/external_sources/nlab_html_presentations`, and
+`.runtime/external_sources/stacks_presentations` can be deleted manually. Do not
+delete `.runtime/external_sources/nlab` or `.runtime/external_sources/stacks`; those
+are the authoritative raw Git mirrors used for synchronization.
+
 Runtime settings are environment-backed through `app.core.config.Settings` and the
 repository-root `.env`. For tests, prefer a bounded lane such as
 `bash scripts/run-tests-bounded.sh fast`; see the tests README for wider lanes and

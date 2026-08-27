@@ -14,6 +14,7 @@ import pytest
 
 BACKEND_ROOT = Path(__file__).parents[1]
 REPOSITORY_ROOT = BACKEND_ROOT.parent
+LAUNCH_UP_SUFFIX = " up --no-build -d"
 
 
 @pytest.fixture
@@ -26,8 +27,11 @@ def launcher(tmp_path: Path):
     backend.mkdir()
     fake_bin.mkdir()
     shutil.copy2(REPOSITORY_ROOT / "scripts" / "prod.sh", scripts / "prod.sh")
-    (root / "compose.prod.yaml").write_text("services: {}\n", encoding="utf-8")
+    compose = root / "deploy" / "compose"
+    compose.mkdir(parents=True)
+    (compose / "prod.yaml").write_text("services: {}\n", encoding="utf-8")
     (backend / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    (backend / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
 
     config = root / "home" / ".config" / "math_reader" / "config.json"
     config.parent.mkdir(parents=True)
@@ -59,15 +63,45 @@ if [[ "$1" == "run" ]]; then
   done
 fi
 
+if [[ "$1" == "container" ]]; then
+  if [[ "$2" == "ls" ]]; then
+    [[ "$*" == *"label=com.docker.compose.project=math-reader-prod"* ]]
+    [[ "$*" == *"label=com.docker.compose.service=worker"* ]]
+    if [[ "${FAKE_CONTAINER_LS_STATUS:-0}" -ne 0 ]]; then
+      printf 'container discovery failed\n' >&2
+      exit "$FAKE_CONTAINER_LS_STATUS"
+    fi
+    if [[ -n "${FAKE_CONTAINER_LS_OUTPUT:-}" ]]; then
+      printf '%s\n' "$FAKE_CONTAINER_LS_OUTPUT"
+    elif [[ -n "${FAKE_OBSOLETE_WORKER_ID:-}" ]]; then
+      printf '%s\n' "$FAKE_OBSOLETE_WORKER_ID"
+    fi
+    exit 0
+  fi
+  if [[ "$2" == "rm" ]]; then
+    [[ "$*" == *"--force -- ${FAKE_OBSOLETE_WORKER_ID}"* ]]
+    exit "${FAKE_CONTAINER_RM_STATUS:-0}"
+  fi
+fi
+
 if [[ "$1" == "compose" ]]; then
+  [[ "$*" == *"--project-name math-reader-prod"* ]]
   [[ "$MATH_READER_CONFIG_DIR/$MATH_READER_CONFIG_BASENAME" == "$FAKE_CONFIG_FILE" ]]
   [[ "$MATH_READER_HF_CACHE_DIR" == "$FAKE_HF_CACHE_DIR" ]]
   [[ "$MATH_READER_HOST_UID" == "$(id -u)" ]]
   [[ "$MATH_READER_HOST_GID" == "$(id -g)" ]]
   [[ "$MATH_READER_HOST_USERNAME" == "$(id -un)" ]]
-  if [[ "$*" == *" stop worker ocr" && "${FAKE_COMPOSE_STOP_STATUS:-0}" -ne 0 ]]; then
+  if [[ "$*" == *" stop ocr" && "${FAKE_COMPOSE_STOP_STATUS:-0}" -ne 0 ]]; then
     printf 'compose stop failed\n' >&2
     exit "$FAKE_COMPOSE_STOP_STATUS"
+  fi
+  if [[ "$*" == *" up --no-build -d" ]]; then
+    printf 'compose-launched\n'
+    if [[ "${FAKE_COMPOSE_LAUNCH_STATUS:-0}" -ne 0 ]]; then
+      printf 'compose launch failed\n' >&2
+      exit "$FAKE_COMPOSE_LAUNCH_STATUS"
+    fi
+    exit 0
   fi
   exit 0
 fi
@@ -98,6 +132,7 @@ record = {
         for name in (
             "DATABASE_URL", "SYNC_DATABASE_URL", "REDIS_URL",
             "CELERY_BROKER_URL", "OCR_ENABLED", "OCR_MANAGE_CONTAINER",
+            "OCR_API_HOST", "OCR_API_PORT",
             "EMBEDDING_DEVICE", "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE",
         )
     },
@@ -171,9 +206,10 @@ def _run(
     root: Path,
     environment: dict[str, str],
     command: str,
+    *arguments: str,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["bash", str(root / "scripts" / "prod.sh"), command],
+        ["bash", str(root / "scripts" / "prod.sh"), command, *arguments],
         cwd=root,
         env=environment,
         capture_output=True,
@@ -227,19 +263,185 @@ def _wait_for_path(path: Path) -> None:
 
 def test_fresh_up_needs_no_env_file_and_defaults_to_glmocr(launcher) -> None:
     root, _config, events, worker_records, environment = launcher
+    environment["COMPOSE_PROJECT_NAME"] = "ambient-project"
 
     result = _run(root, environment, "up")
 
     assert result.returncode == 0, result.stderr
     assert not (root / ".env").exists()
     assert (root / "home" / ".cache" / "huggingface").is_dir()
-    assert not worker_records.exists()
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert json.loads(record["preference"]) == {"provider": "glmocr"}
+    assert record["environment"]["OCR_API_HOST"] == "127.0.0.1"
+    assert record["environment"]["OCR_API_PORT"] == "8080"
     assert "OCR mode: glmocr" in result.stdout
     assert "Vector embedding runtime: cpu (mode: gpu, device: cpu)." in result.stdout
-    assert any(
-        event.startswith("docker profiles=glmocr compose --env-file /dev/null ")
-        and event.endswith(" up --no-build -d")
-        for event in _events(events)
+    launches = [
+        event for event in _events(events) if " compose " in event and " up " in event
+    ]
+    assert len(launches) == 1
+    compose_events = [event for event in _events(events) if " compose " in event]
+    assert compose_events
+    assert all("--project-name math-reader-prod" in event for event in compose_events)
+    assert all("ambient-project" not in event for event in compose_events)
+    assert launches[0].startswith(
+        "docker profiles=glmocr compose --env-file /dev/null "
+    )
+    assert f"--project-directory {root}" in launches[0]
+    assert f"-f {root / 'deploy' / 'compose' / 'prod.yaml'}" in launches[0]
+    assert result.stdout.index("compose-launched") < result.stdout.index("Started:")
+    recorded = _events(events)
+    up_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(LAUNCH_UP_SUFFIX)
+    )
+    assert up_index < recorded.index("worker-start")
+    assert "Started: http://localhost:3000" in result.stdout
+    assert "Services may still be initializing" in result.stdout
+    assert "GLM-OCR can continue warming in the background" in result.stdout
+
+
+def test_glmocr_host_worker_uses_configured_loopback_transport(launcher) -> None:
+    root, _config, _events_path, worker_records, environment = launcher
+    environment["OCR_API_PORT"] = "8181"
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    [record] = [
+        json.loads(line)
+        for line in worker_records.read_text(encoding="utf-8").splitlines()
+    ]
+    assert record["environment"]["OCR_API_HOST"] == "127.0.0.1"
+    assert record["environment"]["OCR_API_PORT"] == "8181"
+
+
+def test_up_removes_obsolete_project_worker_before_starting_host_worker(
+    launcher,
+) -> None:
+    root, _config, events, worker_records, environment = launcher
+    obsolete_worker_id = "abcdef123456"
+    environment["FAKE_OBSOLETE_WORKER_ID"] = obsolete_worker_id
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    recorded = _events(events)
+    remove_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(f" container rm --force -- {obsolete_worker_id}")
+    )
+    up_index = next(
+        index
+        for index, event in enumerate(recorded)
+        if event.endswith(LAUNCH_UP_SUFFIX)
+    )
+    assert remove_index < up_index < recorded.index("worker-start")
+
+
+def test_obsolete_worker_discovery_failure_aborts_before_removal_or_startup(
+    launcher,
+) -> None:
+    root, _config, events, worker_records, environment = launcher
+    environment["FAKE_CONTAINER_LS_STATUS"] = "29"
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode != 0
+    assert "Could not discover obsolete Compose worker containers" in result.stderr
+    recorded = _events(events)
+    assert any(" container ls " in event for event in recorded)
+    assert not any(" container rm " in event for event in recorded)
+    assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in recorded)
+    assert not worker_records.exists()
+
+
+def test_obsolete_worker_cleanup_ignores_malformed_and_current_service_ids(
+    launcher,
+) -> None:
+    root, _config, events, worker_records, environment = launcher
+    obsolete_worker_id = "abcdef123456"
+    external_source_worker_id = "111111111111"
+    document_worker_id = "222222222222"
+    environment.update(
+        {
+            "FAKE_OBSOLETE_WORKER_ID": obsolete_worker_id,
+            "FAKE_CONTAINER_LS_OUTPUT": "\n".join(
+                (
+                    "not-a-container-id",
+                    "abc123",
+                    "ABCDEF123456",
+                    "abcdef1234567",
+                    f"external-source-worker:{external_source_worker_id}",
+                    f"document-worker:{document_worker_id}",
+                    obsolete_worker_id,
+                )
+            ),
+        }
+    )
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    _wait_for_path(worker_records)
+    remove_events = [event for event in _events(events) if " container rm " in event]
+    assert len(remove_events) == 1
+    assert remove_events[0].endswith(f" container rm --force -- {obsolete_worker_id}")
+    assert external_source_worker_id not in remove_events[0]
+    assert document_worker_id not in remove_events[0]
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments"),
+    [
+        ("down", ()),
+        ("logs", ("--tail", "5")),
+        ("ps", ("--all",)),
+        ("config", ("--services",)),
+    ],
+)
+def test_ambient_compose_project_cannot_change_forwarded_launcher_commands(
+    launcher,
+    command: str,
+    arguments: tuple[str, ...],
+) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    environment["COMPOSE_PROJECT_NAME"] = "ambient-project"
+
+    result = _run(root, environment, command, *arguments)
+
+    assert result.returncode == 0, result.stderr
+    compose_events = [event for event in _events(events) if " compose " in event]
+    assert compose_events
+    assert all("--project-name math-reader-prod" in event for event in compose_events)
+    assert all("ambient-project" not in event for event in compose_events)
+
+
+def test_compose_launch_failure_preserves_status_without_claiming_started(
+    launcher,
+) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    environment["FAKE_COMPOSE_LAUNCH_STATUS"] = "23"
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 23
+    assert "compose launch failed" in result.stderr
+    assert "Started:" not in result.stdout
+    launches = [
+        event for event in _events(events) if " compose " in event and " up " in event
+    ]
+    assert len(launches) == 1
+    assert launches[0].startswith(
+        "docker profiles=glmocr compose --env-file /dev/null "
     )
 
 
@@ -288,19 +490,19 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
         "CELERY_BROKER_URL": "redis://localhost:6380/0",
         "OCR_ENABLED": "true",
         "OCR_MANAGE_CONTAINER": "false",
+        "OCR_API_HOST": "127.0.0.1",
+        "OCR_API_PORT": "8080",
         "EMBEDDING_DEVICE": "cpu",
         "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE": '{"device":"gpu"}',
     }
     recorded = _events(events)
     stop_index = next(
-        index
-        for index, event in enumerate(recorded)
-        if event.endswith(" stop worker ocr")
+        index for index, event in enumerate(recorded) if event.endswith(" stop ocr")
     )
     up_index = next(
         index
         for index, event in enumerate(recorded)
-        if event.endswith(" up --no-build -d")
+        if event.endswith(LAUNCH_UP_SUFFIX)
     )
     assert stop_index < up_index
     assert (
@@ -319,7 +521,7 @@ def test_mineru_up_starts_plain_host_worker_with_saved_preference(launcher) -> N
     )
     assert any(
         event.startswith("docker profiles= compose ")
-        and event.endswith(" up --no-build -d")
+        and event.endswith(LAUNCH_UP_SUFFIX)
         for event in recorded
     )
     pid_file = root / ".runtime" / "prod-worker.pid"
@@ -348,7 +550,8 @@ def test_detected_cuda_profile_reaches_container_and_host_worker(launcher) -> No
     assert record["argv"][:4] == ["run", "--extra", "cu128", "celery"]
     assert "Vector embedding runtime: cu128 (mode: gpu, device: cuda)." in result.stdout
     assert any(
-        "compose.embedding-gpu.yaml" in event and event.endswith(" up --no-build -d")
+        "deploy/compose/embedding-nvidia.yaml" in event
+        and event.endswith(LAUNCH_UP_SUFFIX)
         for event in _events(events)
     )
 
@@ -383,7 +586,8 @@ def test_cpu_preference_keeps_detected_cuda_build_off_the_gpu(launcher) -> None:
     assert record["argv"][:4] == ["run", "--extra", "cu128", "celery"]
     assert "Vector embedding runtime: cu128 (mode: cpu, device: cpu)." in result.stdout
     assert not any(
-        "compose.embedding-gpu.yaml" in event and event.endswith(" up --no-build -d")
+        "deploy/compose/embedding-nvidia.yaml" in event
+        and event.endswith(LAUNCH_UP_SUFFIX)
         for event in _events(events)
     )
 
@@ -391,21 +595,21 @@ def test_cpu_preference_keeps_detected_cuda_build_off_the_gpu(launcher) -> None:
 @pytest.mark.parametrize(
     ("requested", "kfd_gid", "dri_gid", "dri_node", "overlay"),
     [
-        (None, "44", "109", "card0", "compose.embedding-rocm.yaml"),
-        ("rocm72", "44", "109", "renderD128", "compose.embedding-rocm.yaml"),
+        (None, "44", "109", "card0", "embedding-rocm.yaml"),
+        ("rocm72", "44", "109", "renderD128", "embedding-rocm.yaml"),
         (
             None,
             "109",
             "109",
             "renderD128",
-            "compose.embedding-rocm-single-group.yaml",
+            "embedding-rocm-single-group.yaml",
         ),
         (
             "rocm72",
             "109",
             "109",
             "card0",
-            "compose.embedding-rocm-single-group.yaml",
+            "embedding-rocm-single-group.yaml",
         ),
     ],
 )
@@ -452,16 +656,16 @@ def test_rocm_uses_actual_distinct_or_shared_device_groups(
         "Vector embedding runtime: rocm72 (mode: gpu, device: cuda)." in result.stdout
     )
     assert any(
-        overlay in event and event.endswith(" up --no-build -d")
+        overlay in event and event.endswith(LAUNCH_UP_SUFFIX)
         for event in _events(events)
     )
     other_overlay = (
-        "compose.embedding-rocm-single-group.yaml"
-        if overlay == "compose.embedding-rocm.yaml"
-        else "compose.embedding-rocm.yaml"
+        "embedding-rocm-single-group.yaml"
+        if overlay == "embedding-rocm.yaml"
+        else "embedding-rocm.yaml"
     )
     assert not any(
-        other_overlay in event and event.endswith(" up --no-build -d")
+        other_overlay in event and event.endswith(LAUNCH_UP_SUFFIX)
         for event in _events(events)
     )
     assert _rocm_records(root) == {
@@ -497,7 +701,7 @@ def test_missing_rocm_top_level_nodes_fall_back_to_cpu(
     ]
     assert record["environment"]["EMBEDDING_DEVICE"] == "cpu"
     assert record["argv"][:4] == ["run", "--extra", "cpu", "celery"]
-    assert not any("compose.embedding-rocm" in event for event in _events(events))
+    assert not any("embedding-rocm" in event for event in _events(events))
     assert not _rocm_records(root)
 
 
@@ -516,7 +720,7 @@ def test_rocm_without_a_dri_device_fails_before_compose_up(launcher) -> None:
 
     assert result.returncode != 0
     assert "AMD ROCm device nodes could not be resolved." in result.stderr
-    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
+    assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
 
 
 @pytest.mark.parametrize("failed_device", ["kfd", "dri"])
@@ -550,12 +754,19 @@ def test_rocm_group_resolution_failure_is_direct(
 
     assert result.returncode != 0
     assert "AMD ROCm device groups could not be resolved." in result.stderr
-    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
+    assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
 
 
-def test_mineru_uv_preflight_does_not_stop_running_worker(launcher) -> None:
+@pytest.mark.parametrize("provider", ["glmocr", "mineru"])
+def test_host_worker_uv_preflight_does_not_stop_running_worker(
+    launcher,
+    provider: str,
+) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    preference: dict[str, object] = {"provider": provider}
+    if provider == "mineru":
+        preference["mineru_executable"] = None
+    _write_preference(config, preference)
     started = _run(root, environment, "up")
     assert started.returncode == 0, started.stderr
     _wait_for_path(worker_records)
@@ -579,7 +790,7 @@ def test_mineru_uv_preflight_does_not_stop_running_worker(launcher) -> None:
     os.kill(worker_pid, 0)
     later_events = _events(events)[event_count:]
     assert "worker-term" not in later_events
-    assert not any(event.endswith(" stop worker ocr") for event in later_events)
+    assert not any(event.endswith(" stop ocr") for event in later_events)
 
 
 def test_immediate_host_worker_failure_is_reported(launcher) -> None:
@@ -620,7 +831,7 @@ def test_non_starting_commands_do_not_create_bind_mount_directories(
     assert not cache.exists()
 
 
-def test_mineru_up_aborts_when_incompatible_compose_workers_cannot_stop(
+def test_mineru_up_aborts_when_obsolete_glm_service_cannot_stop(
     launcher,
 ) -> None:
     root, config, events, worker_records, environment = launcher
@@ -631,17 +842,15 @@ def test_mineru_up_aborts_when_incompatible_compose_workers_cannot_stop(
 
     assert result.returncode != 0
     assert "compose stop failed" in result.stderr
-    assert "Ready:" not in result.stdout
+    assert "Started:" not in result.stdout
     assert not worker_records.exists()
     recorded = _events(events)
-    assert sum(event.endswith(" stop worker ocr") for event in recorded) == 1
+    assert sum(event.endswith(" stop ocr") for event in recorded) == 1
     stop_index = next(
-        index
-        for index, event in enumerate(recorded)
-        if event.endswith(" stop worker ocr")
+        index for index, event in enumerate(recorded) if event.endswith(" stop ocr")
     )
     assert not any(" build " in event for event in recorded[stop_index + 1 :])
-    assert not any(event.endswith(" up --no-build -d") for event in recorded)
+    assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in recorded)
 
 
 def test_glmocr_to_mineru_up_stops_incompatible_services_before_host_worker(
@@ -659,16 +868,18 @@ def test_glmocr_to_mineru_up_stops_incompatible_services_before_host_worker(
     _wait_for_path(worker_records)
     recorded = _events(events)
     stop_index = next(
-        index
-        for index, event in enumerate(recorded)
-        if event.endswith(" stop worker ocr")
+        index for index, event in enumerate(recorded) if event.endswith(" stop ocr")
     )
     up_index = next(
         index
         for index, event in enumerate(recorded[stop_index + 1 :], stop_index + 1)
-        if event.endswith(" up --no-build -d")
+        if event.endswith(LAUNCH_UP_SUFFIX)
     )
-    worker_index = recorded.index("worker-start")
+    worker_index = next(
+        index
+        for index, event in enumerate(recorded[up_index + 1 :], up_index + 1)
+        if event == "worker-start"
+    )
     assert stop_index < up_index < worker_index
 
 
@@ -688,14 +899,12 @@ def test_restart_stops_the_complete_stack_before_selecting_saved_mineru_mode(
         if event.startswith("docker profiles=glmocr ") and event.endswith(" down")
     )
     stop_index = next(
-        index
-        for index, event in enumerate(recorded)
-        if event.endswith(" stop worker ocr")
+        index for index, event in enumerate(recorded) if event.endswith(" stop ocr")
     )
     up_index = next(
         index
         for index, event in enumerate(recorded)
-        if event.endswith(" up --no-build -d")
+        if event.endswith(LAUNCH_UP_SUFFIX)
     )
     assert down_index < stop_index < up_index
 
@@ -756,7 +965,7 @@ def test_up_builds_backend_images_once_and_builds_no_backend_consumers(
     assert not any(
         event.endswith((" build migrate", " build worker")) for event in recorded
     )
-    assert any(event.endswith(" up --no-build -d") for event in recorded)
+    assert any(event.endswith(LAUNCH_UP_SUFFIX) for event in recorded)
 
 
 def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
@@ -767,4 +976,4 @@ def test_invalid_saved_config_stops_before_compose_up(launcher) -> None:
 
     assert result.returncode != 0
     assert "saved application settings are invalid" in result.stderr
-    assert not any(event.endswith(" up --no-build -d") for event in _events(events))
+    assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))

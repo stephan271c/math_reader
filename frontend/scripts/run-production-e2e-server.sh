@@ -11,7 +11,7 @@ port="$2"
 api_origin="$3"
 
 export NEXT_PUBLIC_API_URL="$api_origin"
-export INITIAL_WORKSPACE_API_URL_ALLOWLIST="$api_origin"
+export MATH_READER_INTERNAL_API_URL="$api_origin"
 
 pnpm build --webpack
 exec pnpm exec next start --hostname "$host" --port "$port"

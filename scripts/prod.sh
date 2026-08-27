@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Start the local production stack.
 #
-# GLM-OCR runs entirely in Docker. MinerU is expected to be installed on the
-# host; in that mode this script starts the Celery worker on the host and the
-# worker invokes the configured `mineru` executable once per PDF.
+# Document orchestration runs in one host Celery worker for both OCR providers.
+# GLM-OCR remains a Docker HTTP service; MinerU is expected on the host and is
+# invoked by the worker once per PDF.
 #
 # Usage: scripts/prod.sh {up|down|restart|logs|ps}
 #
@@ -15,10 +15,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-COMPOSE_FILE="$ROOT/compose.prod.yaml"
-EMBEDDING_GPU_COMPOSE_FILE="$ROOT/compose.embedding-gpu.yaml"
-EMBEDDING_ROCM_COMPOSE_FILE="$ROOT/compose.embedding-rocm.yaml"
-EMBEDDING_ROCM_SINGLE_GROUP_COMPOSE_FILE="$ROOT/compose.embedding-rocm-single-group.yaml"
+COMPOSE_DIR="$ROOT/deploy/compose"
+COMPOSE_FILE="$COMPOSE_DIR/prod.yaml"
+readonly PRODUCTION_COMPOSE_PROJECT_NAME="math-reader-prod"
+EMBEDDING_GPU_COMPOSE_FILE="$COMPOSE_DIR/embedding-nvidia.yaml"
+EMBEDDING_ROCM_COMPOSE_FILE="$COMPOSE_DIR/embedding-rocm.yaml"
+EMBEDDING_ROCM_SINGLE_GROUP_COMPOSE_FILE="$COMPOSE_DIR/embedding-rocm-single-group.yaml"
 BACKEND_IMAGE="math-reader-backend:local"
 RUNTIME_DIR="$ROOT/.runtime"
 WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
@@ -31,6 +33,7 @@ export DB_USER="${DB_USER:-postgres}"
 export DB_PASSWORD="${DB_PASSWORD:-postgres}"
 export BACKEND_PORT="${BACKEND_PORT:-8000}"
 export FRONTEND_PORT="${FRONTEND_PORT:-3000}"
+export OCR_API_PORT="${OCR_API_PORT:-8080}"
 export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
 export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE='{"device":"gpu"}'
 export EMBEDDING_DEVICE="cpu"
@@ -317,18 +320,46 @@ compose() {
   fi
   if [[ "${provider:-}" == "glmocr" ]]; then
     COMPOSE_PROFILES=glmocr docker compose --env-file /dev/null \
+      --project-name "$PRODUCTION_COMPOSE_PROJECT_NAME" \
+      --project-directory "$ROOT" \
       "${compose_files[@]}" "$@"
   else
     # Explicitly clear the profile: a user-exported COMPOSE_PROFILES=glmocr
     # would otherwise pull the GPU OCR service into MinerU mode.
     COMPOSE_PROFILES='' docker compose --env-file /dev/null \
+      --project-name "$PRODUCTION_COMPOSE_PROJECT_NAME" \
+      --project-directory "$ROOT" \
       "${compose_files[@]}" "$@"
   fi
 }
 
 compose_all() {
   COMPOSE_PROFILES=glmocr docker compose --env-file /dev/null \
+    --project-name "$PRODUCTION_COMPOSE_PROJECT_NAME" \
+    --project-directory "$ROOT" \
     -f "$COMPOSE_FILE" "$@"
+}
+
+remove_obsolete_worker_container() {
+  # Compose cannot address a service after it has been removed from the model.
+  # Select only the old document worker owned by this fixed production project.
+  local container_id discovered_containers
+  local -a worker_containers=()
+  if ! discovered_containers="$(
+    docker container ls --all --quiet \
+      --filter "label=com.docker.compose.project=$PRODUCTION_COMPOSE_PROJECT_NAME" \
+      --filter label=com.docker.compose.service=worker
+  )"; then
+    printf '%s Could not discover obsolete Compose worker containers.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  fi
+  while IFS= read -r container_id; do
+    [[ "$container_id" =~ ^[0-9a-f]{12}$ ]] \
+      && worker_containers+=("$container_id")
+  done <<<"$discovered_containers"
+  [[ "${#worker_containers[@]}" -eq 0 ]] \
+    || docker container rm --force -- "${worker_containers[@]}" >/dev/null
 }
 
 build_backend_image() {
@@ -375,6 +406,8 @@ start_host_worker() {
       "EMBEDDING_DEVICE=${embedding_device}" \
       "OCR_ENABLED=true" \
       "OCR_MANAGE_CONTAINER=false" \
+      "OCR_API_HOST=127.0.0.1" \
+      "OCR_API_PORT=${OCR_API_PORT}" \
       "STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000" \
       "STATEMENT_TASK_TIME_LIMIT_SECONDS=18300" \
       "APP_EXTRACTION_CONCURRENCY=2" \
@@ -399,12 +432,16 @@ start_host_worker() {
   printf '%s Worker log: %s\n' "$PROD_PREFIX" "$WORKER_LOG_FILE"
 }
 
-preflight_mineru() {
+preflight_host_worker() {
   # uv launches the host worker, so check it before disturbing a running stack.
   # MinerU executable readiness belongs to the worker: a bad saved path must not
   # prevent the application from starting so the user can correct the setting.
   command -v uv >/dev/null 2>&1 || {
-    printf '%s MinerU mode requires uv on the host.\n' "$PROD_PREFIX" >&2
+    printf '%s Document processing requires uv on the host.\n' "$PROD_PREFIX" >&2
+    return 1
+  }
+  [[ -f "$ROOT/backend/pyproject.toml" ]] || {
+    printf '%s The backend Python environment is unavailable.\n' "$PROD_PREFIX" >&2
     return 1
   }
 }
@@ -415,33 +452,29 @@ up() {
   load_preferences
   apply_embedding_preference
 
-  if [[ "$provider" == "mineru" ]]; then
-    preflight_mineru
-  fi
+  preflight_host_worker
 
   ensure_host_config_dir
   ensure_host_huggingface_cache
   stop_host_worker
 
+  remove_obsolete_worker_container
   if [[ "$provider" == "mineru" ]]; then
-    compose_all stop worker ocr >/dev/null
+    compose_all stop ocr >/dev/null
   fi
 
   build_supporting_images
   compose up --no-build -d
 
-  if [[ "$provider" == "mineru" ]]; then
-    start_host_worker
-  fi
+  start_host_worker
 
-  # Detached startup only proves the containers launched, not that the app is
-  # serving. If you add a readiness check later, switch this back to "Ready".
-  printf '%s Started: http://localhost:%s (API: http://localhost:%s/docs)\n' \
+  printf '%s Started: http://localhost:%s (API: http://localhost:%s/docs). Services may still be initializing; GLM-OCR can continue warming in the background. Use scripts/prod.sh status or scripts/prod.sh logs if needed.\n' \
     "$PROD_PREFIX" "$FRONTEND_PORT" "$BACKEND_PORT"
 }
 
 down() {
   stop_host_worker
+  remove_obsolete_worker_container
   compose_all down
 }
 

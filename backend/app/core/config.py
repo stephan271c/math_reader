@@ -111,6 +111,14 @@ class Settings(BaseSettings):
     external_source_task_time_limit_seconds: int = Field(default=21_900, gt=0)
     external_source_chunk_soft_min_chars: int = Field(default=600, ge=0)
     external_source_chunk_soft_max_chars: int = Field(default=10_000, ge=1)
+    external_source_embedding_group_max_documents: int = Field(default=32, ge=1)
+    external_source_embedding_group_max_input_chars: int = Field(
+        default=1_000_000, ge=1
+    )
+    external_source_embedding_group_max_missing_chunks: int = Field(default=256, ge=1)
+    external_source_embedding_group_max_vector_bytes: int = Field(
+        default=128 * 1024 * 1024, ge=1
+    )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
     ocr_task_soft_time_limit_seconds: int = Field(default=1800, gt=0)

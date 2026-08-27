@@ -22,7 +22,8 @@ _DOCKER_EXECUTION_ENVIRONMENT = (
     "XDG_RUNTIME_DIR",
 )
 _DOCKER_BUILD_TIMEOUT_SECONDS = 480
-_EMBEDDING_CONSUMERS = ("backend", "worker", "external-source-worker")
+_EMBEDDING_CONSUMERS = ("backend", "external-source-worker")
+_PRODUCTION_COMPOSE_ROOT = REPOSITORY_ROOT / "deploy" / "compose"
 
 
 def _external_network_docker_environment() -> dict[str, str]:
@@ -41,8 +42,8 @@ def _render_compose(
     *overlays: str | Path,
     **environment: str,
 ) -> dict[str, object]:
-    compose_files = [REPOSITORY_ROOT / "compose.prod.yaml"]
-    compose_files.extend(REPOSITORY_ROOT / overlay for overlay in overlays)
+    compose_files = [_PRODUCTION_COMPOSE_ROOT / "prod.yaml"]
+    compose_files.extend(_PRODUCTION_COMPOSE_ROOT / overlay for overlay in overlays)
     compose_file_arguments = [
         argument
         for compose_file in compose_files
@@ -54,6 +55,8 @@ def _render_compose(
             "compose",
             "--env-file",
             "/dev/null",
+            "--project-directory",
+            str(REPOSITORY_ROOT),
             "--profile",
             "glmocr",
             *compose_file_arguments,
@@ -161,7 +164,7 @@ def test_base_compose_keeps_all_embedding_consumers_on_cpu() -> None:
 @pytest.mark.toolchain
 def test_cuda_overlay_reserves_one_gpu_for_every_embedding_consumer() -> None:
     services = _render_compose(
-        "compose.embedding-gpu.yaml",
+        "embedding-nvidia.yaml",
         EMBEDDING_DEVICE="cuda",
         PYTORCH_VARIANT="cu128",
     )["services"]
@@ -185,8 +188,8 @@ def test_cuda_overlay_reserves_one_gpu_for_every_embedding_consumer() -> None:
 @pytest.mark.parametrize(
     ("overlay", "kfd_gid", "dri_gid", "expected_groups"),
     [
-        ("compose.embedding-rocm.yaml", "44", "109", ["44", "109"]),
-        ("compose.embedding-rocm-single-group.yaml", "109", "109", ["109"]),
+        ("embedding-rocm.yaml", "44", "109", ["44", "109"]),
+        ("embedding-rocm-single-group.yaml", "109", "109", ["109"]),
     ],
 )
 def test_rocm_overlays_map_devices_and_only_actual_groups_for_every_consumer(
@@ -248,6 +251,15 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert custom_services["frontend"]["build"]["args"]["NEXT_PUBLIC_API_URL"] == (
         "http://localhost:8123"
     )
+    assert (
+        custom_services["frontend"]["environment"]["MATH_READER_INTERNAL_API_URL"]
+        == "http://backend:8000"
+    )
+    assert "NEXT_PUBLIC_API_URL" not in custom_services["frontend"]["environment"]
+    assert (
+        "MATH_READER_INTERNAL_API_URL"
+        not in custom_services["frontend"]["build"]["args"]
+    )
 
     backend_context = str(REPOSITORY_ROOT / "backend")
     frontend_context = str(REPOSITORY_ROOT / "frontend")
@@ -284,18 +296,38 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert source_worker_environment["EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH"] == (
         "/app/.runtime/external_sources/wikipedia-mathematics.zim"
     )
-    for service_name in ("migrate", "worker"):
-        assert default_services[service_name]["image"] == ("math-reader-backend:local")
-        assert "build" not in default_services[service_name]
+    assert default_services["migrate"]["image"] == "math-reader-backend:local"
+    assert "build" not in default_services["migrate"]
+    assert "worker" not in default_services
     assert default_services["frontend"]["build"]["context"] == frontend_context
     assert default_services["frontend"]["build"]["dockerfile"] == "Dockerfile"
+
+
+def test_frontend_deployment_requires_explicit_urls_without_prefetch_allowlist() -> (
+    None
+):
+    dockerfile = (REPOSITORY_ROOT / "frontend" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    production_e2e_launcher = (
+        REPOSITORY_ROOT / "frontend" / "scripts" / "run-production-e2e-server.sh"
+    ).read_text(encoding="utf-8")
+
+    assert "ARG NEXT_PUBLIC_API_URL\n" in dockerfile
+    assert "ARG NEXT_PUBLIC_API_URL=" not in dockerfile
+    assert "NEXT_PUBLIC_API_URL build argument is required" in dockerfile
+    assert 'export NEXT_PUBLIC_API_URL="$api_origin"' in production_e2e_launcher
+    assert (
+        'export MATH_READER_INTERNAL_API_URL="$api_origin"' in production_e2e_launcher
+    )
+    assert "INITIAL_WORKSPACE_API_URL_ALLOWLIST" not in production_e2e_launcher
 
 
 @pytest.mark.toolchain
 def test_production_backend_has_no_deployment_llm_credentials() -> None:
     services = _render_compose()["services"]
 
-    for service_name in ("backend", "worker"):
+    for service_name in ("backend", "external-source-worker"):
         environment = services[service_name]["environment"]
         assert "LLM_API_KEY" not in environment
         assert "LLM_MODEL" not in environment
@@ -325,21 +357,75 @@ def test_production_backend_uses_the_host_ocr_config_file() -> None:
     assert backend["environment"]["TORCHINDUCTOR_CACHE_DIR"] == (
         "/tmp/math-reader/torchinductor-cache"
     )
-    worker_environment = rendered["services"]["worker"]["environment"]
-    for name in ("USER", "LOGNAME", "TORCHINDUCTOR_CACHE_DIR"):
-        assert worker_environment[name] == backend["environment"][name]
     assert backend["volumes"] == [
         {
             "type": "bind",
             "source": "/tmp/math-reader-shared-config",
             "target": "/var/lib/math-reader",
-        }
+        },
     ]
     assert "volumes" not in rendered["services"]["migrate"]
     assert "config_data" not in rendered["volumes"]
 
 
 @pytest.mark.toolchain
+def test_external_source_worker_keeps_git_without_preview_toolchain() -> None:
+    rendered = _render_compose(
+        MATH_READER_CONFIG_DIR="/tmp/math-reader-shared-config",
+    )
+    backend_environment = rendered["services"]["backend"]["environment"]
+    source_worker_environment = rendered["services"]["external-source-worker"][
+        "environment"
+    ]
+    assert "EXTERNAL_SOURCE_CORPORA_DIR" not in backend_environment
+    assert all(
+        volume.get("source") != "external_source_corpora"
+        for volume in rendered["services"]["backend"]["volumes"]
+    )
+    assert source_worker_environment["EXTERNAL_SOURCE_CORPORA_DIR"] == (
+        "/app/.runtime/external_sources"
+    )
+    assert rendered["services"]["external-source-worker"]["volumes"] == [
+        {
+            "type": "volume",
+            "source": "external_source_corpora",
+            "target": "/app/.runtime/external_sources",
+            "volume": {},
+        }
+    ]
+    obsolete_environment = {
+        "EXTERNAL_SOURCE_PREVIEW_ENABLED",
+        "EXTERNAL_SOURCE_DOCUMENT_ISOLATED_LAUNCHER",
+        "EXTERNAL_SOURCE_PREVIEW_WORKSPACE_ROOT",
+        "EXTERNAL_SOURCE_DOCUMENT_TIMEOUT_SECONDS",
+        "EXTERNAL_SOURCE_RENDERER_MAX_TASKS",
+        "EXTERNAL_SOURCE_RENDERER_TASK_SCOPE_POLICY",
+        "EXTERNAL_SOURCE_NLAB_HTML_PRESENTATION_ROOT",
+        "EXTERNAL_SOURCE_STACKS_PRESENTATION_ROOT",
+        "EXTERNAL_SOURCE_DOCUMENT_CACHE_ROOT",
+    }
+    assert obsolete_environment.isdisjoint(backend_environment)
+    assert obsolete_environment.isdisjoint(source_worker_environment)
+
+    dockerfile = (REPOSITORY_ROOT / "backend" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "FROM runtime-base AS external-source-worker" in dockerfile
+    assert "FROM runtime-base AS runtime" in dockerfile
+    assert "command -v git >/dev/null" in dockerfile
+    for obsolete in (
+        "external-source-toolchain",
+        "preview-runtime",
+        "preview_runtime",
+        "bubblewrap",
+        "poppler-utils",
+        "texlive-",
+        "pdflatex",
+        "synctex",
+    ):
+        assert obsolete not in dockerfile
+
+
 def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> None:
     ocr_healthcheck = _render_compose()["services"]["ocr"]["healthcheck"]
 
@@ -351,6 +437,15 @@ def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> 
         "--show-error",
         "http://localhost:8080/health",
     ]
+
+
+@pytest.mark.toolchain
+def test_glm_ocr_is_published_only_on_configured_host_loopback_port() -> None:
+    default_ocr = _render_compose()["services"]["ocr"]
+    custom_ocr = _render_compose(OCR_API_PORT="8181")["services"]["ocr"]
+
+    assert _published_port(default_ocr) == ("127.0.0.1", "8080")
+    assert _published_port(custom_ocr) == ("127.0.0.1", "8181")
 
 
 @pytest.mark.toolchain
@@ -370,12 +465,61 @@ def test_ocr_reuses_the_host_huggingface_cache() -> None:
 
 
 @pytest.mark.toolchain
-def test_ocr_warmup_does_not_block_the_application_or_worker_startup() -> None:
+def test_ocr_warmup_does_not_block_the_application_startup() -> None:
     services = _render_compose()["services"]
 
     assert "ocr" not in services["backend"]["depends_on"]
     assert "ocr" not in services["frontend"]["depends_on"]
-    assert services["worker"]["depends_on"]["ocr"]["condition"] == ("service_started")
+
+
+def test_prod_launcher_owns_one_host_document_worker_for_both_providers() -> None:
+    source = (REPOSITORY_ROOT / "scripts" / "prod.sh").read_text(encoding="utf-8")
+
+    assert '"OCR_API_HOST=127.0.0.1"' in source
+    assert '"OCR_API_PORT=${OCR_API_PORT}"' in source
+    assert '"MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}"' in source
+    assert (
+        '"MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE=${embedding_boot_preference}"'
+        in source
+    )
+    assert '"EMBEDDING_DEVICE=${embedding_device}"' in source
+    assert '"STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000"' in source
+    assert '"STATEMENT_TASK_TIME_LIMIT_SECONDS=18300"' in source
+    assert "--queues=math_reader.ocr --concurrency=1" in source
+    assert "preflight_host_worker\n" in source
+    assert 'if [[ "$provider" == "mineru" ]]; then\n    compose_all stop ocr' in source
+    assert source.index("compose up --no-build -d") < source.index(
+        "  start_host_worker\n"
+    )
+    assert 'if [[ "$provider" == "mineru" ]]; then\n    start_host_worker' not in source
+
+
+def test_prod_launcher_removes_only_the_obsolete_project_worker() -> None:
+    source = (REPOSITORY_ROOT / "scripts" / "prod.sh").read_text(encoding="utf-8")
+
+    project_constant = 'PRODUCTION_COMPOSE_PROJECT_NAME="math-reader-prod"'
+    project_argument = '--project-name "$PRODUCTION_COMPOSE_PROJECT_NAME"'
+    project_filter = "label=com.docker.compose.project=$PRODUCTION_COMPOSE_PROJECT_NAME"
+    assert source.count(project_constant) == 1
+    assert source.count(project_argument) == 3
+    assert source.count(project_filter) == 1
+    assert "label=com.docker.compose.service=worker" in source
+    assert "label=com.docker.compose.service=external-source-worker" not in source
+    assert "label=com.docker.compose.service=document-worker" not in source
+    assert "docker container rm --force --" in source
+    assert source.count("remove_obsolete_worker_container\n") == 2
+
+
+@pytest.mark.toolchain
+def test_production_volumes_keep_fixed_names_despite_ambient_project() -> None:
+    volumes = _render_compose(COMPOSE_PROJECT_NAME="ambient-project")["volumes"]
+
+    assert {volume_name: volume["name"] for volume_name, volume in volumes.items()} == {
+        "external_source_corpora": "math-reader-prod-external-source-corpora",
+        "glmocr_vllm_cache": "math-reader-prod-glmocr-vllm-cache",
+        "postgres_data": "math-reader-prod-postgres",
+        "redis_data": "math-reader-prod-redis",
+    }
 
 
 def _export_context(context: Path, destination: Path) -> None:
@@ -452,6 +596,7 @@ def test_effective_docker_contexts_exclude_local_state_and_keep_runtime_inputs(
 @pytest.mark.timeout(600)
 def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() -> None:
     sentinel_url = "https://api.contract.invalid:9443/frontend-image-boundary"
+    internal_url = "http://backend:8000"
     image = f"math-reader-frontend-contract:{os.getpid()}"
     container = f"math-reader-frontend-contract-{os.getpid()}"
     try:
@@ -489,7 +634,16 @@ def test_frontend_runtime_image_uses_standalone_artifact_and_embeds_api_url() ->
             text=True,
         )
         subprocess.run(
-            ["docker", "run", "--detach", "--name", container, image],
+            [
+                "docker",
+                "run",
+                "--detach",
+                "--name",
+                container,
+                "--env",
+                f"MATH_READER_INTERNAL_API_URL={internal_url}",
+                image,
+            ],
             capture_output=True,
             check=True,
             text=True,
@@ -510,6 +664,7 @@ function firstFile(directory) {
   return null;
 }
 const staticRoot = "/app/.next/static";
+const internalUrl = "http://backend:8000";
 const staticFile = firstFile(staticRoot);
 if (!staticFile) process.exit(2);
 const staticUrl = "/_next/static/" + path.relative(staticRoot, staticFile).split(path.sep).join("/");
@@ -520,7 +675,7 @@ Promise.all([
 ]).then(async ([root, ...assets]) => {
   const html = await root.text();
   const served = root.ok && assets.every((response) => response.ok);
-  process.exit(served && html.includes("Math Reader") ? 0 : 3);
+  process.exit(served && html.includes("Math Reader") && !html.includes(internalUrl) ? 0 : 3);
 })
   .catch(() => process.exit(4));
 """
@@ -561,6 +716,7 @@ Promise.all([
                         "test ! -e /app/node_modules/@playwright",
                         "test ! -e /app/node_modules/eslint",
                         "test ! -e /root/.cache/ms-playwright",
+                        f"! grep -R -F '{internal_url}' /app/.next/static",
                     )
                 ),
             ],

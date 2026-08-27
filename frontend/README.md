@@ -140,9 +140,16 @@ regressions. Fix lint errors before treating the local quality gate as green.
 ## Usage
 
 The web app expects the FastAPI backend to be running separately from `backend/`.
-Configure `NEXT_PUBLIC_API_URL` if needed, or use the default of
-`http://localhost:8000`. `NEXT_PUBLIC_ASSISTANT_ID` sets the initial assistant
-route value and defaults to `pdf_chat`.
+`NEXT_PUBLIC_API_URL` is the browser-visible API origin embedded in the client
+bundle. Production builds require an absolute HTTP(S) URL and reject invalid
+values; the host-native development default is `http://localhost:8000`.
+Next.js server components and route handlers use the server-only runtime variable
+`MATH_READER_INTERNAL_API_URL` for transport. Production requires an absolute
+HTTP(S) URL reachable from the frontend server, while host-native development
+defaults it to the public origin. Production Compose sets it to
+`http://backend:8000`; browser code must not consume the internal variable.
+`NEXT_PUBLIC_ASSISTANT_ID` sets the initial assistant route value and defaults to
+`pdf_chat`.
 
 The **Settings → OCR service** panel is a projection of backend-owned state. It
 shows the active boot provider separately from the saved provider. Saving
@@ -162,6 +169,25 @@ cd /path/to/math_reader
 
 This launcher supports Linux, macOS, and WSL2. Run it inside WSL2 on Windows;
 native Windows and Cygwin are unsupported.
+
+After starting the dedicated corpus worker, the launcher also dispatches one
+immediate due-source check; completed corpora remain on their weekly schedule,
+while a new or due corpus begins synchronizing without waiting for the first
+30-minute Celery Beat interval.
+
+Each launch prints and creates one log directory under
+`.runtime/logs/<run_id>/`. Launcher, backend, frontend, Celery, and
+external-source worker output remains visible in the terminal and is also
+retained in separate component files. Local retention keeps at most ten launch
+directories for seven days. Each component file is capped at 2 MiB with two
+rotated backup segments, so one active process cannot grow a file without
+bound.
+
+These operational files are not product data, but they can still contain
+exception messages, filesystem paths, identifiers, and details from the local
+user environment. Review and redact them before uploading, exporting, or
+sharing them. The launcher does not capture prompts, documents, or provider
+payloads intentionally, and local logs must not be used to add such output.
 
 The **Settings → Vector embeddings** panel similarly stores CPU or GPU mode,
 with GPU as the default. The saved mode takes effect on the next full restart;

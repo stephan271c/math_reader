@@ -30,7 +30,9 @@ COPY . ./
 
 # NEXT_PUBLIC_API_URL is baked into the client bundle at build time
 # (frontend/src/lib/chat/config.ts reads it). Point it at the public backend URL.
-ARG NEXT_PUBLIC_API_URL=http://localhost:8000
+ARG NEXT_PUBLIC_API_URL
+RUN test -n "$NEXT_PUBLIC_API_URL" || \
+    (echo "NEXT_PUBLIC_API_URL build argument is required" >&2 && exit 1)
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 
 # The generated OpenAPI client (.openapi/backend.json, src/lib/api-client) is

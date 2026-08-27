@@ -98,6 +98,7 @@ start_math_reader() {
 
   log "Building and starting Math Reader. The first run can take several minutes."
   "$INSTALL_DIR/scripts/prod.sh" up
+  log "Services may still be initializing; GLM-OCR can continue warming in the background."
   log "Open http://localhost:3000"
   log "Stop with: $INSTALL_DIR/scripts/prod.sh down"
 }

@@ -19,6 +19,17 @@ new revision. Historical local databases are not a supported compatibility surfa
 preserve needed data with an explicit export and recreate or validate-and-restamp the
 database against the current exact schema.
 
+The external-source display-Markdown projection is part of that current baseline.
+Development databases created before its `external_source_search_chunks.display_markdown`
+column must be recreated. A manual alternative must add and backfill the column by
+running the normal external-source corpus reindex before enforcing `NOT NULL`; copied
+canonical or model text is not a valid permanent backfill for nLab or Stacks.
+
+Assistant chat messages written before external-source `previewMarkdown` became a
+required message-owned field are likewise unsupported development data. Clear the
+affected chat history or recreate the local database; do not migrate the removed
+render/focus identities or substitute canonical/model text for the missing preview.
+
 Add a new Alembic revision only after identifying a supported deployed revision and
 stating which durable data must survive the upgrade. Unshipped JSON shapes and
 migration-only adapters should be removed rather than retained speculatively. This
