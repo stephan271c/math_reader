@@ -43,8 +43,10 @@ live in the surrounding `agent`, `chat.streaming`, `rag`, `documents`, and
 
 `retrieve_project_context` is the general evidence path. Retrieved statement
 names can lead to `statement_search` for exact statement and proof content;
-`read_file` provides bounded OCR markdown windows when line-level context is
-needed. `list_project_documents` supplies document IDs for explicit targeting.
+`read_file` provides bounded document-text windows when line-level context is
+needed. It prefers OCR Markdown and transparently falls back to embedded PDF
+text for the remainder of the assistant run. `list_project_documents` supplies
+document IDs for explicit targeting.
 
 ## Usage
 
@@ -65,7 +67,7 @@ with the registered tool set.
   document UUID is never sufficient authorization.
 - Retrieval defaults to project scope. Statement search and file reads default
   to the current PDF, but require an explicit document ID when none is open.
-- Model-facing OCR line numbers and `read_file` offsets are one-indexed.
+- Model-facing document-text line numbers and `read_file` offsets are one-indexed.
   Pagination advances by source line even when a long line is split for display,
   and both line-count and total-character limits bound each response.
 - Model results stay compact. Viewer geometry, page indices, and snippets

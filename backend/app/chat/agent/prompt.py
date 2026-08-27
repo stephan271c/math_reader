@@ -1,7 +1,7 @@
 """System prompt contract for PDF chat tool use and citation formatting.
 
 The prompt defines model-facing conventions for project-scoped evidence,
-source_ref citations, OCR markdown line windows, and current-PDF defaults.
+source_ref citations, document-text line windows, and current-PDF defaults.
 """
 
 from __future__ import annotations
@@ -36,15 +36,24 @@ PDF_CHAT_SYSTEM_PROMPT = (
     "do not group refs inside one marker. Refer to known statements by their "
     "displayed names. Do not print document UUIDs, citation_id values, or "
     "statement indexes in final prose.\n"
-    "Use `read_file` when you need a specific 1-indexed OCR markdown line window. "
+    "Use `read_file` when you need a specific 1-indexed document-text line window. "
     "It defaults to the current open PDF when one is available.\n"
     "When `<mentioned_statements>` is present, treat it as lightweight metadata "
     "about statements explicitly named by the user. Use `statement_search` or "
-    "`read_file` if you need the statement body, proof body, or surrounding OCR markdown.\n"
+    "`read_file` if you need the statement body, proof body, or surrounding document text.\n"
     "Use `list_project_documents` when you need to understand which documents are available.\n"
+    "For local external sources, pass only the exact source, article, and offset "
+    "returned by `external_source_search` to `external_source_fetch`; never guess an "
+    "article key or substitute a page title or URL. If a search source reports an "
+    "error, retry only when retryable is true. Without a valid reference, use an "
+    "explicit source-unavailable caveat instead of calling fetch.\n"
+    "Cite nLab and Stacks evidence with the exact source_ref shown beside that "
+    "result, using one [source:<source_ref>] marker for each cited evidence item. "
+    "Never alter, combine, reconstruct, or invent external source references, and "
+    "do not print internal source offsets as citation prose.\n"
     "When the user asks about the current visible page, use the reading context "
     "line window as the first read_file target. Page number is UI context only; "
-    "OCR markdown is the answer source."
+    "The returned document-text lines are the answer source."
 )
 
 

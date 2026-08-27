@@ -52,12 +52,22 @@ from app.chat.agent.tool.document_target import (
     resolve_statement_search_document_id,
 )
 from app.chat.agent.tool.project_documents import list_project_documents_impl
-from app.chat.agent.tool.read_file import read_file_with_sources_impl
+from app.chat.agent.tool.read_file import (
+    DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
+    DocumentTextUnavailableError,
+    read_file_with_sources_impl,
+)
 from app.chat.agent.tool.external_sources import (
     external_source_fetch_impl,
     external_source_search_impl,
 )
 from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
+from app.external_sources.errors import (
+    ExternalSourceHandleError,
+    ExternalSourceNotFoundError,
+    ExternalSourceUnavailableError,
+)
+from app.external_sources.service import ExternalSourceDiagnosticContext
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
@@ -71,6 +81,21 @@ from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
 from app.statement_index.types import StatementSearchSourceArtifact
+
+
+EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE = (
+    "The external-source reference or line offset is invalid or stale. Rerun "
+    "external_source_search, then pass its returned source, article, and offset "
+    "unchanged."
+)
+EXTERNAL_SOURCE_SEARCH_VALIDATION_ERROR_MESSAGE = (
+    "The external-source search arguments are invalid. Use a non-empty query and "
+    "only enabled sources, then retry external_source_search."
+)
+EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE = (
+    "This external source is temporarily unavailable. Retry external_source_search "
+    "later, or answer with a source-unavailable caveat; never guess an article key."
+)
 
 
 class _ListProjectDocumentsRuntimeInput(AssistantNoToolInput):
@@ -237,7 +262,7 @@ def build_pdf_chat_tools(
         offset: PositiveStrictInt = 1,
         limit: PositiveStrictInt = DEFAULT_READ_FILE_LIMIT,
     ) -> tuple[ReadFileResult, RetrievalSourceArtifact]:
-        """Read OCR markdown lines for a project PDF using 1-indexed pagination."""
+        """Read document text lines for a project PDF using 1-indexed pagination."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -246,13 +271,17 @@ def build_pdf_chat_tools(
             tool_runtime.context,
             document_id,
         )
-        return await read_file_with_sources_impl(
-            session_factory=tool_runtime.session_factory,
-            project_id=tool_runtime.project_id,
-            document_id=resolved_document_id,
-            offset=offset,
-            limit=limit,
-        )
+        try:
+            return await read_file_with_sources_impl(
+                session_factory=tool_runtime.session_factory,
+                project_id=tool_runtime.project_id,
+                document_id=resolved_document_id,
+                offset=offset,
+                limit=limit,
+                source_registry=tool_runtime.read_file_sources,
+            )
+        except DocumentTextUnavailableError as exc:
+            raise ToolException(DOCUMENT_TEXT_UNAVAILABLE_MESSAGE) from exc
 
     @tool(
         args_schema=_ExternalSourceSearchRuntimeInput,
@@ -270,7 +299,10 @@ def build_pdf_chat_tools(
 
         Omit sources to search every enabled source, or choose an enabled subset.
         Results are grouped by source and include a reference accepted directly
-        by external_source_fetch.
+        by external_source_fetch. An error group says whether a retry is appropriate;
+        never invent an article key when a source returns no valid reference.
+        Cite nLab and Stacks chunks with their exact source_ref. Never combine,
+        alter, infer, or invent source refs, and never cite internal offsets.
         """
         sources = await authorize_local_search_sources(session_factory, sources)
         tool_runtime = PdfChatToolRuntime.from_langchain(
@@ -284,6 +316,8 @@ def build_pdf_chat_tools(
             limit_per_source=limit_per_source,
             settings=settings,
             embedding_runtime=embedding_runtime,
+            diagnostic_context=_external_source_diagnostic_context(tool_runtime),
+            source_ref_allocator=tool_runtime.external_source_citation_refs,
         )
         return json.dumps(model_result), artifact
 
@@ -300,22 +334,32 @@ def build_pdf_chat_tools(
     ) -> tuple[str, ExternalSourceToolArtifact]:
         """Read numbered Markdown lines from one stored external-source article.
 
-        Pass source, article, and offset directly from a search or link reference.
+        Pass source, article, and offset unchanged from a search or link reference.
         Use next_offset to continue reading the same article.
+        If the reference is rejected, search again; never substitute a title or URL.
         This tool never fetches an arbitrary URL or a project PDF.
+        Cite an nLab or Stacks window with its exact source_ref. Never alter or
+        invent the ref, and do not print its internal offsets as citation prose.
         """
         await authorize_local_search_sources(session_factory, (source,))
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
-        model_result, artifact = await external_source_fetch_impl(
-            session_factory=tool_runtime.session_factory,
-            source=source,
-            article=article,
-            offset=offset,
-            limit=limit,
-        )
+        try:
+            model_result, artifact = await external_source_fetch_impl(
+                session_factory=tool_runtime.session_factory,
+                source=source,
+                article=article,
+                offset=offset,
+                limit=limit,
+                diagnostic_context=_external_source_diagnostic_context(tool_runtime),
+                source_ref_allocator=tool_runtime.external_source_citation_refs,
+            )
+        except (ExternalSourceHandleError, ExternalSourceNotFoundError) as exc:
+            raise ToolException(EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE) from exc
+        except ExternalSourceUnavailableError as exc:
+            raise ToolException(EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE) from exc
         return json.dumps(model_result), artifact
 
     @tool(args_schema=_ArxivSearchRuntimeInput, response_format="content_and_artifact")
@@ -385,7 +429,14 @@ def build_pdf_chat_tools(
     arxiv_read.handle_tool_error = True
     arxiv_read.handle_validation_error = ARXIV_READ_VALIDATION_ERROR_MESSAGE
     external_source_search.handle_tool_error = True
+    external_source_search.handle_validation_error = (
+        EXTERNAL_SOURCE_SEARCH_VALIDATION_ERROR_MESSAGE
+    )
     external_source_fetch.handle_tool_error = True
+    external_source_fetch.handle_validation_error = (
+        EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE
+    )
+    read_file.handle_tool_error = True
 
     return [
         list_project_documents,
@@ -397,3 +448,16 @@ def build_pdf_chat_tools(
         arxiv_search,
         arxiv_read,
     ]
+
+
+def _external_source_diagnostic_context(
+    runtime: PdfChatToolRuntime,
+) -> ExternalSourceDiagnosticContext:
+    context = runtime.context
+    return ExternalSourceDiagnosticContext(
+        request_id=context.get("correlationRequestId"),
+        project_id=context.get("project_id"),
+        thread_id=context.get("correlationThreadId"),
+        turn_id=context.get("correlationChatTurnId"),
+        tool_call_id=runtime.tool_call_id,
+    )

@@ -1,6 +1,6 @@
 """Shared read_file line-count bounds for tool defaults and context hints.
 
-``read_file`` offsets are one-indexed markdown lines; limits are line counts
+``read_file`` offsets are one-indexed document-text lines; limits are line counts
 and renderer hints clamp to ``MAX_READ_FILE_LIMIT`` to stay inside tool policy.
 """
 

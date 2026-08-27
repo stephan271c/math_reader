@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Any, NotRequired, TypedDict, cast
 
 import pymupdf
+from pymupdf.mupdf import FzErrorBase
 
 from ..geometry_types import PdfRect
 from doc_processing.latex_utils.syntax.text import (
@@ -25,10 +26,56 @@ class PdfLineIndexBuildError(ValueError):
     """Source PDF bytes could not produce a required PDF line index."""
 
 
+_PYMUPDF_CONTENT_FAILURES = (
+    pymupdf.FileDataError,
+    FzErrorBase,
+)
+
+
 def _strict_int(value: Any, *, field_name: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"{field_name} must be an integer.")
     return value
+
+
+def _decoded_int(value: Any, *, field_name: str) -> int:
+    """Convert one untrusted PyMuPDF numeric field at its decode boundary."""
+
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PdfLineIndexBuildError(
+            f"Decoded PDF {field_name} is not an integer."
+        ) from exc
+
+
+def _decoded_float(value: Any, *, field_name: str) -> float:
+    """Convert one untrusted PyMuPDF geometry field at its decode boundary."""
+
+    try:
+        return float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PdfLineIndexBuildError(
+            f"Decoded PDF {field_name} is not numeric."
+        ) from exc
+
+
+def _decoded_list(payload: dict[str, Any], field_name: str) -> list[Any]:
+    """Read one list-valued field from PyMuPDF's decoded text dictionary."""
+
+    value = payload.get(field_name, [])
+    if not isinstance(value, list):
+        raise PdfLineIndexBuildError(f"Decoded PDF {field_name} must be a list.")
+    return value
+
+
+def _decoded_text(value: Any, *, field_name: str) -> str:
+    """Convert one untrusted PyMuPDF text field without widening later catches."""
+
+    try:
+        return str(value or "")
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PdfLineIndexBuildError(f"Decoded PDF {field_name} is not text.") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,10 +312,11 @@ def normalize_geometry_match_text(text: Any) -> str:
 
 def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:
     bbox = line.get("bbox")
+    geometry_failure: Exception | None = None
     try:
         return PdfRect.from_bbox(bbox, field_name="line.bbox")
-    except ValueError:
-        pass
+    except ValueError as exc:
+        geometry_failure = exc
 
     # PyMuPDF can omit or mangle a line bbox even when span boxes are usable;
     # the union preserves the same PDF page coordinate space.
@@ -277,10 +325,13 @@ def _line_bbox(line: dict[str, Any], spans: list[dict[str, Any]]) -> PdfRect:
         span_bbox = span.get("bbox")
         try:
             boxes.append(PdfRect.from_bbox(span_bbox, field_name="span.bbox"))
-        except ValueError:
+        except ValueError as exc:
+            geometry_failure = exc
             continue
     if not boxes:
-        raise ValueError("PDF text line is missing required bbox geometry.")
+        raise PdfLineIndexBuildError(
+            "Decoded PDF text line has malformed geometry."
+        ) from geometry_failure
     x0 = min(item.x0 for item in boxes)
     y0 = min(item.y0 for item in boxes)
     x1 = max(item.x1 for item in boxes)
@@ -305,35 +356,42 @@ def build_pdf_page_line_index(
     page_rect = page.rect
     page_meta = PdfPageMeta(
         page_index=page_index,
-        width=float(page_rect.width),
-        height=float(page_rect.height),
+        width=_decoded_float(page_rect.width, field_name="page width"),
+        height=_decoded_float(page_rect.height, field_name="page height"),
     )
-    page_dict = cast(dict[str, Any], page.get_text("dict", sort=True))
+    decoded_page = page.get_text("dict", sort=True)
+    if not isinstance(decoded_page, dict):
+        raise PdfLineIndexBuildError("Decoded PDF page must be a mapping.")
+    page_dict = cast(dict[str, Any], decoded_page)
     lines: list[PdfLine] = []
     global_line_index = global_line_start
 
-    for block_seq, block in enumerate(page_dict.get("blocks", [])):
+    for block_seq, block in enumerate(_decoded_list(page_dict, "blocks")):
         if not isinstance(block, dict) or block.get("type") != 0:
             continue
 
-        block_number = int(block.get("number", block_seq))
-        for line_seq, line in enumerate(block.get("lines", [])):
+        block_number = _decoded_int(
+            block.get("number", block_seq), field_name="block number"
+        )
+        for line_seq, line in enumerate(_decoded_list(block, "lines")):
             if not isinstance(line, dict):
                 continue
 
-            raw_spans = [
-                span for span in line.get("spans", []) if isinstance(span, dict)
-            ]
+            decoded_spans = _decoded_list(line, "spans")
+            raw_spans = [span for span in decoded_spans if isinstance(span, dict)]
             spans = [
                 span
                 for span in raw_spans
-                if str(span.get("text") or "").replace("\x00", "").strip()
+                if _decoded_text(span.get("text"), field_name="span text")
+                .replace("\x00", "")
+                .strip()
             ]
             if not spans:
                 continue
 
             line_text = "".join(
-                str(span.get("text") or "") for span in raw_spans
+                _decoded_text(span.get("text"), field_name="span text")
+                for span in raw_spans
             ).replace("\x00", "")
             line_text = line_text.strip()
             if not line_text:
@@ -343,7 +401,9 @@ def build_pdf_page_line_index(
             line_record = PdfLine(
                 page_index=page_meta.page_index,
                 block_index=block_number,
-                line_index=int(line.get("number", line_seq)),
+                line_index=_decoded_int(
+                    line.get("number", line_seq), field_name="line number"
+                ),
                 global_line_index=global_line_index,
                 bbox_2d=bbox,
                 text=line_text,
@@ -363,7 +423,15 @@ def iter_pdf_document_pages(
 
 
 def build_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
-    """Build a full-document PDF line index or raise a contract error."""
+    """Build a full-document PDF line index or raise a contract error.
+
+    Malformed or unsupported PDF content may fail after the document has opened,
+    while its page tree is traversed or text geometry is decoded.  Those ordinary
+    failures are part of this builder's input boundary and are normalized here so
+    callers do not need to know which PyMuPDF operation discovered the damage.
+    Process-control exceptions remain process control, and the opened document is
+    closed exactly once on every path.
+    """
     if not isinstance(source_pdf, bytes):
         raise PdfLineIndexBuildError("source_pdf must contain source PDF bytes.")
     if not source_pdf:
@@ -371,28 +439,45 @@ def build_pdf_line_index(source_pdf: bytes) -> PdfLineIndex:
 
     try:
         document = pymupdf.open(stream=source_pdf, filetype="pdf")
-    except Exception as exc:
+    except _PYMUPDF_CONTENT_FAILURES as exc:
         raise PdfLineIndexBuildError(
             "source_pdf could not be opened as a PDF for layout indexing."
         ) from exc
 
-    pages: list[PdfPageMeta] = []
-    lines: list[PdfLine] = []
-
+    build_completed = False
     try:
-        for page_index, page in iter_pdf_document_pages(document):
-            page_index_payload, _next_global_line_index = build_pdf_page_line_index(
-                page_index=page_index,
-                page=page,
-                global_line_start=len(lines),
-            )
-            pages.extend(page_index_payload.pages)
-            for line in page_index_payload.lines:
-                lines.append(line)
-    finally:
-        document.close()
+        pages: list[PdfPageMeta] = []
+        lines: list[PdfLine] = []
+        try:
+            for page_index, page in iter_pdf_document_pages(document):
+                page_index_payload, _next_global_line_index = build_pdf_page_line_index(
+                    page_index=page_index,
+                    page=page,
+                    global_line_start=len(lines),
+                )
+                pages.extend(page_index_payload.pages)
+                lines.extend(page_index_payload.lines)
+        except _PYMUPDF_CONTENT_FAILURES as exc:
+            raise PdfLineIndexBuildError(
+                "source_pdf could not produce a PDF line index."
+            ) from exc
 
-    return PdfLineIndex(pages=pages, lines=lines)
+        # This aggregate is assembled exclusively from validated page indexes.
+        # Its validation failures are internal invariant failures, not malformed
+        # source-content failures, and must remain visible to callers.
+        line_index = PdfLineIndex(pages=pages, lines=lines)
+        build_completed = True
+    finally:
+        if build_completed:
+            document.close()
+        else:
+            try:
+                document.close()
+            except Exception:
+                # Cleanup failure must not erase a pending parser, programming,
+                # invariant, or process-control exception.
+                pass
+    return line_index
 
 
 __all__ = [

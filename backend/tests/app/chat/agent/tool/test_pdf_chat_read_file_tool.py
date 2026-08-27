@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
 
+import pymupdf
 import pytest
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.tool.read_file import (
+    DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
+    DocumentTextUnavailableError,
     MAX_READ_FILE_LINE_CHARS,
     MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
     MAX_READ_FILE_SOURCE_COUNT,
@@ -12,10 +18,28 @@ from app.chat.agent.tool.read_file import (
     read_file_impl,
     read_file_with_sources_impl,
 )
+from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.documents.regions import AppLineRegion, MAX_CITATION_TARGET_REGIONS
 from app.rag.models import DocumentChunk
+from doc_processing.layout.artifacts.pdf_line_index import (
+    PdfLineIndexBuildError,
+    build_pdf_line_index,
+)
+from tests.ocr_source_fixtures import one_page_pdf_with_text
+
+
+def _pdf_with_page_lines(*pages: tuple[str, ...]) -> bytes:
+    document = pymupdf.open()
+    try:
+        for lines in pages:
+            page = document.new_page(width=360, height=400)
+            for index, line in enumerate(lines):
+                page.insert_text((48, 72 + index * 20), line, fontsize=12)
+        return document.tobytes()
+    finally:
+        document.close()
 
 
 def _line_span(markdown: str, start_line: int, end_line: int) -> tuple[int, int]:
@@ -24,6 +48,453 @@ def _line_span(markdown: str, start_line: int, end_line: int) -> tuple[int, int]
         sum(len(line) for line in lines[: start_line - 1]),
         sum(len(line) for line in lines[:end_line]),
     )
+
+
+class _OpenedPdfThatTracksClose:
+    def __init__(self, *, close_error: Exception | None = None) -> None:
+        self.close_calls = 0
+        self.close_error = close_error
+
+    def close(self) -> None:
+        self.close_calls += 1
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class _DecodedPdfPage:
+    rect = pymupdf.Rect(0, 0, 360, 400)
+
+    def __init__(
+        self,
+        *,
+        bbox: object = (10, 20, 100, 40),
+        block_number: object = 0,
+        line_number: object = 0,
+    ) -> None:
+        self.bbox = bbox
+        self.block_number = block_number
+        self.line_number = line_number
+
+    def get_text(self, *_args, **_kwargs) -> dict[str, object]:
+        return {
+            "blocks": [
+                {
+                    "type": 0,
+                    "number": self.block_number,
+                    "lines": [
+                        {
+                            "number": self.line_number,
+                            "bbox": self.bbox,
+                            "spans": [
+                                {
+                                    "text": "Decoded text",
+                                    "bbox": self.bbox,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ]
+        }
+
+
+def test_pdf_line_index_normalizes_page_traversal_failure_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+
+    def fail_page_traversal(_document):
+        raise pymupdf.mupdf.FzErrorFormat("private cyclic page-tree details")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        fail_page_traversal,
+    )
+
+    with pytest.raises(PdfLineIndexBuildError) as exc_info:
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert isinstance(exc_info.value.__cause__, pymupdf.mupdf.FzErrorFormat)
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_normalizes_decoded_geometry_failure_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter(
+            [(0, _DecodedPdfPage(bbox=["not-a-number", 20, 100, 40]))]
+        ),
+    )
+
+    with pytest.raises(PdfLineIndexBuildError) as exc_info:
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_normalizes_decoded_geometry_overflow_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage(bbox=[10**10_000, 20, 100, 40]))]),
+    )
+
+    with pytest.raises(PdfLineIndexBuildError) as exc_info:
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert isinstance(exc_info.value.__cause__, ValueError)
+    assert isinstance(exc_info.value.__cause__.__cause__, OverflowError)
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_internal_geometry_type_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage())]),
+    )
+
+    def fail_geometry_conversion(*_args, **_kwargs):
+        raise TypeError("internal geometry conversion failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.PdfRect.from_bbox",
+        fail_geometry_conversion,
+    )
+
+    with pytest.raises(TypeError, match="internal geometry conversion failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_normalizes_decoded_numeric_failure_at_conversion_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage(block_number=object()))]),
+    )
+
+    with pytest.raises(PdfLineIndexBuildError) as exc_info:
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert isinstance(exc_info.value.__cause__, TypeError)
+    assert document.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    (ValueError, TypeError, IndexError, OverflowError),
+)
+def test_pdf_line_index_propagates_builtin_page_index_programming_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, object())]),
+    )
+
+    def fail_page_index(**_kwargs):
+        raise error_type("page-index programming failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.build_pdf_page_line_index",
+        fail_page_index,
+    )
+
+    with pytest.raises(error_type, match="page-index programming failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+@pytest.mark.parametrize(
+    "error_type",
+    (ValueError, TypeError, IndexError, OverflowError),
+)
+def test_pdf_line_index_propagates_builtin_geometry_helper_programming_failures(
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage())]),
+    )
+
+    def fail_geometry(_line, _spans):
+        raise error_type("geometry helper programming failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index._line_bbox",
+        fail_geometry,
+    )
+
+    with pytest.raises(error_type, match="geometry helper programming failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_text_normalization_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage())]),
+    )
+
+    def fail_normalization(_text):
+        raise ValueError("normalization programming failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.normalize_geometry_match_text",
+        fail_normalization,
+    )
+
+    with pytest.raises(ValueError, match="normalization programming failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_page_local_validation_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, _DecodedPdfPage())]),
+    )
+
+    def fail_validation(**_kwargs):
+        raise IndexError("page-local validation programming failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index._validate_pdf_line_index_parts",
+        fail_validation,
+    )
+
+    with pytest.raises(IndexError, match="page-local validation programming failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_page_index_assertion_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter([(0, object())]),
+    )
+
+    def fail_page_index(**_kwargs):
+        raise AssertionError("page-index invariant failed")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.build_pdf_page_line_index",
+        fail_page_index,
+    )
+
+    with pytest.raises(AssertionError, match="page-index invariant failed"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_unexpected_application_failure_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+
+    def fail_page_traversal(_document):
+        raise RuntimeError("unexpected application failure")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        fail_page_traversal,
+    )
+
+    with pytest.raises(RuntimeError, match="unexpected application failure"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_propagates_aggregate_validation_failure_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter(()),
+    )
+
+    class AggregateInvariantError(ValueError):
+        pass
+
+    def reject_aggregate(**_kwargs):
+        raise AggregateInvariantError("aggregate invariant failed")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.PdfLineIndex",
+        reject_aggregate,
+    )
+
+    with pytest.raises(AggregateInvariantError, match="aggregate invariant failed"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_preserves_cancellation_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose(
+        close_error=RuntimeError("ordinary close failure")
+    )
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+
+    def cancel_page_traversal(_document):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        cancel_page_traversal,
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+@pytest.mark.parametrize("control_error", (KeyboardInterrupt, SystemExit))
+def test_pdf_line_index_preserves_nonordinary_control_flow_and_closes_document(
+    monkeypatch: pytest.MonkeyPatch,
+    control_error: type[BaseException],
+) -> None:
+    document = _OpenedPdfThatTracksClose(
+        close_error=RuntimeError("ordinary close failure")
+    )
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+
+    def stop_page_traversal(_document):
+        raise control_error("control flow")
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        stop_page_traversal,
+    )
+
+    with pytest.raises(control_error, match="control flow"):
+        build_pdf_line_index(b"%PDF-openable")
+
+    assert document.close_calls == 1
+
+
+def test_pdf_line_index_closes_document_once_on_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = _OpenedPdfThatTracksClose()
+
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.pymupdf.open",
+        lambda **_kwargs: document,
+    )
+    monkeypatch.setattr(
+        "doc_processing.layout.artifacts.pdf_line_index.iter_pdf_document_pages",
+        lambda _document: iter(()),
+    )
+
+    line_index = build_pdf_line_index(b"%PDF-openable")
+
+    assert line_index.pages == []
+    assert line_index.lines == []
+    assert document.close_calls == 1
 
 
 async def test_read_file_reads_default_window(
@@ -42,7 +513,7 @@ async def test_read_file_reads_default_window(
     )
 
     assert result["title"] == "paper.pdf"
-    assert result["content_type"] == "ocr_markdown"
+    assert "content_type" not in result
     assert result["line_numbering"] == "1-indexed"
     assert result["offset"] == 1
     assert result["limit"] == 200
@@ -443,11 +914,22 @@ async def test_read_file_rejects_nonpositive_window_bounds(
 async def test_read_file_rejects_unlinked_document(
     app_factory,
     session_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, document_id = await app_factory.create_project_with_ocr_document(
-        title="paper.pdf"
+    _, document_id = await app_factory.create_project_with_document(title="paper.pdf")
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=one_page_pdf_with_text("Private raw text"),
     )
     second_project_id = await app_factory.create_project(name="Second")
+
+    def reject_pdf_read(_source_pdf: bytes):
+        raise AssertionError("unauthorized source PDF bytes must not be read")
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.build_pdf_line_index",
+        reject_pdf_read,
+    )
 
     with pytest.raises(ValueError, match="not linked to the configured project"):
         await read_file_impl(
@@ -457,7 +939,7 @@ async def test_read_file_rejects_unlinked_document(
         )
 
 
-async def test_read_file_rejects_document_without_ocr(
+async def test_read_file_reports_document_text_unavailable_without_any_source(
     app_factory,
     session_factory,
 ) -> None:
@@ -465,12 +947,202 @@ async def test_read_file_rejects_document_without_ocr(
         title="paper.pdf"
     )
 
-    with pytest.raises(ValueError, match="OCR markdown"):
+    with pytest.raises(
+        DocumentTextUnavailableError,
+        match="^could not read this file$",
+    ):
         await read_file_impl(
             session_factory=session_factory,
             project_id=project_id,
             document_id=str(document_id),
         )
+
+
+async def test_read_file_prefers_ocr_when_pdf_text_is_also_available(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="paper.pdf",
+        source_pdf=one_page_pdf_with_text("Raw PDF line"),
+        ocr_markdown="Canonical OCR line",
+    )
+
+    result = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+
+    assert result["text"] == "00001 | Canonical OCR line"
+    assert "content_type" not in result
+
+
+async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=_pdf_with_page_lines(("Page one A", "Page one B"), ("Page two",)),
+    )
+
+    result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=2,
+        limit=2,
+    )
+
+    assert result["text"].splitlines() == [
+        "00002 | Page one B",
+        "00003 | Page two",
+    ]
+    assert result["total_lines"] == 3
+    assert result["has_more"] is False
+    assert result["next_offset"] is None
+    assert artifact == {"sources": []}
+
+
+async def test_raw_pdf_source_is_pinned_within_one_run(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=_pdf_with_page_lines(("Raw first", "Raw second")),
+    )
+    registry = ReadFileSourceRegistry()
+
+    first = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=1,
+        limit=1,
+        source_registry=registry,
+    )
+    await app_factory.add_artifact(document_id, ocr_markdown="OCR first\nOCR second")
+    continued = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=2,
+        limit=1,
+        source_registry=registry,
+    )
+    separate_run = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=2,
+        limit=1,
+        source_registry=ReadFileSourceRegistry(),
+    )
+
+    assert first["text"] == "00001 | Raw first"
+    assert continued["text"] == "00002 | Raw second"
+    assert separate_run["text"] == "00002 | OCR second"
+
+
+async def test_raw_pdf_fallback_skips_chunk_overlap_query_and_creates_no_chunks(
+    app_factory,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=one_page_pdf_with_text("Raw line"),
+    )
+
+    async def reject_scalars(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("raw fallback must not execute a chunk overlap query")
+
+    monkeypatch.setattr(AsyncSession, "scalars", reject_scalars)
+    _result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+    assert artifact == {"sources": []}
+
+    async with session_factory() as session:
+        chunk_count = await session.scalar(
+            select(func.count())
+            .select_from(DocumentChunk)
+            .where(DocumentChunk.document_id == document_id)
+        )
+    assert chunk_count == 0
+
+
+@pytest.mark.parametrize(
+    "source_pdf",
+    [None, b"not a pdf", _pdf_with_page_lines(())],
+    ids=["missing", "invalid", "image-only"],
+)
+async def test_read_file_bounds_missing_or_invalid_pdf_as_unavailable(
+    app_factory,
+    session_factory,
+    source_pdf: bytes | None,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
+    if source_pdf is not None:
+        await app_factory.add_artifact(document_id, source_pdf=source_pdf)
+
+    with pytest.raises(DocumentTextUnavailableError) as exc_info:
+        await read_file_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+        )
+
+    assert str(exc_info.value) == DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
+    assert len(str(exc_info.value)) <= 200
+
+
+async def test_read_file_bounds_page_extraction_failure_as_unavailable(
+    app_factory,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="paper.pdf"
+    )
+    await app_factory.add_artifact(
+        document_id,
+        source_pdf=one_page_pdf_with_text("Raw line"),
+    )
+
+    def fail_extraction(_source_pdf: bytes):
+        raise PdfLineIndexBuildError("private cyclic page-tree details")
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.build_pdf_line_index",
+        fail_extraction,
+    )
+
+    with pytest.raises(DocumentTextUnavailableError) as exc_info:
+        await read_file_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+        )
+
+    assert str(exc_info.value) == "could not read this file"
+    assert "cyclic" not in str(exc_info.value)
 
 
 async def test_read_file_rejects_offset_beyond_document(

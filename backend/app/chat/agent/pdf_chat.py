@@ -7,6 +7,7 @@ checkpointing, and model-call observability.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from time import perf_counter
@@ -38,6 +39,7 @@ from app.chat.agent.tool_call_safety import (
     build_tool_call_safety_tools,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.chat.agent.external_source_authorization import (
     ExternalSourceToolAuthorizationMiddleware,
 )
@@ -57,6 +59,7 @@ from app.llm_registry.provenance import (
     environment_model_execution_ref,
 )
 from app.chat.agent.model_history_lowering import lower_model_history
+from app.external_sources.citations import ExternalSourceCitationRefAllocator
 
 
 type PdfChatStreamMode = (
@@ -274,6 +277,8 @@ class _PdfChatAgentAdapter:
         return {
             **admitted_context,
             "runModel": model,
+            "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
+            "readFileSources": ReadFileSourceRegistry(),
             "runModelExecutionRef": _execution_ref_for_run(
                 admitted_context,
                 model,
@@ -412,12 +417,27 @@ class RecordPdfChatModelCallMiddleware(
         )
         try:
             response = await handler(request)
+        except asyncio.CancelledError as exc:
+            try:
+                await recorder.record_model_cancellation(
+                    llm_call_id=llm_call_id,
+                    duration_ms=duration_ms(started_at, perf_counter()),
+                    exc=exc,
+                )
+            except BaseException:
+                # Model-call cancellation remains primary over best-effort accounting.
+                pass
+            raise
         except Exception as exc:
-            await recorder.record_model_failure(
-                llm_call_id=llm_call_id,
-                duration_ms=duration_ms(started_at, perf_counter()),
-                exc=exc,
-            )
+            try:
+                await recorder.record_model_failure(
+                    llm_call_id=llm_call_id,
+                    duration_ms=duration_ms(started_at, perf_counter()),
+                    exc=exc,
+                )
+            except BaseException:
+                # Provider failure remains primary over best-effort accounting.
+                pass
             raise
         await recorder.record_model_success(
             response=response,

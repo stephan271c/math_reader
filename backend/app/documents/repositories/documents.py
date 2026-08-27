@@ -64,6 +64,16 @@ class SourcePdfReadRow:
 
 
 @dataclass(frozen=True, slots=True)
+class DocumentTextReadRow:
+    """Minimal authorized-document projection used to resolve readable text."""
+
+    document_id: UUID
+    title: str
+    ocr_markdown: str | None
+    source_pdf: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
 class DocumentPdfPresenceRow:
     """Document state plus a source-presence flag, without loading PDF bytes."""
 
@@ -258,18 +268,23 @@ class DocumentsRepository:
             return None
         return page_alignment_summary_read_source_from_document(document)
 
-    async def get_for_markdown_read(self, document_id: UUID) -> Document | None:
-        return await self.session.scalar(
-            select(Document)
-            .options(
-                load_only(Document.id, Document.title, raiseload=True),
-                selectinload(Document.artifact).load_only(
-                    DocumentArtifact.ocr_markdown,
-                    raiseload=True,
-                ),
+    async def get_for_text_read(self, document_id: UUID) -> DocumentTextReadRow | None:
+        """Load only identity and source fields used by ``read_file``."""
+
+        result = await self.session.execute(
+            select(
+                Document.id,
+                Document.title,
+                DocumentArtifact.ocr_markdown,
+                DocumentArtifact.source_pdf,
             )
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
             .where(Document.id == document_id)
         )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return DocumentTextReadRow(*row)
 
     async def get_source_pdf_read(self, document_id: UUID) -> SourcePdfReadRow | None:
         """Select only identity, filename, and the immutable PDF bytes served."""

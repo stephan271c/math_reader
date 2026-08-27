@@ -44,14 +44,17 @@ def render_line_window(
             next_line = line_number
             break
 
-        numbered_lines = _format_line(line_number, line)
+        numbered_lines = format_line_window_source_line(line_number, line)
         additional_chars = _additional_chars(len(rendered), numbered_lines)
         if rendered_chars + additional_chars > MAX_LINE_WINDOW_TOTAL_CHARS:
             truncated_by = "total_chars"
             if rendered:
                 next_line = line_number
                 break
-            shortened = _format_shortened_line(line_number, line)
+            shortened = format_truncated_line_window_source_prefix(
+                line_number,
+                line[: _shortened_source_chars(line_number)],
+            )
             rendered.append(shortened)
             canonical_lines.append(line[: _shortened_source_chars(line_number)])
             rendered_chars = len(shortened)
@@ -78,7 +81,9 @@ def render_line_window(
     )
 
 
-def _format_line(line_number: int, line: str) -> list[str]:
+def format_line_window_source_line(line_number: int, line: str) -> list[str]:
+    """Project one canonical source line into its numbered display lines."""
+
     if len(line) <= MAX_LINE_WINDOW_LINE_CHARS:
         return [f"{line_number:05d} | {line}"]
     return [
@@ -95,10 +100,13 @@ def _additional_chars(existing_count: int, new_lines: list[str]) -> int:
     )
 
 
-def _format_shortened_line(line_number: int, line: str) -> str:
+def format_truncated_line_window_source_prefix(
+    line_number: int, source_prefix: str
+) -> str:
+    """Project an already-bounded first-line prefix with the canonical marker."""
+
     prefix = f"{line_number:05d} | "
-    available = _shortened_source_chars(line_number)
-    return f"{prefix}{line[:available]}{_TRUNCATED_LINE_MARKER}"
+    return f"{prefix}{source_prefix}{_TRUNCATED_LINE_MARKER}"
 
 
 def _shortened_source_chars(line_number: int) -> int:
@@ -111,6 +119,8 @@ def _shortened_source_chars(line_number: int) -> int:
 
 __all__ = [
     "DEFAULT_LINE_WINDOW_LIMIT",
+    "format_line_window_source_line",
+    "format_truncated_line_window_source_prefix",
     "LineWindow",
     "MAX_LINE_WINDOW_LIMIT",
     "MAX_LINE_WINDOW_LINE_CHARS",

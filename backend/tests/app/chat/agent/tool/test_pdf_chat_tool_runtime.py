@@ -46,6 +46,28 @@ def test_pdf_chat_tool_runtime_rejects_malformed_project_id() -> None:
         )
 
 
+def test_pdf_chat_tool_runtime_requires_response_scoped_citation_refs() -> None:
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    del context["externalSourceCitationRefs"]
+
+    with pytest.raises(RuntimeError, match="response-scoped external-source"):
+        PdfChatToolRuntime.from_langchain(
+            _langchain_tool_runtime(context),
+            session_factory=_INERT_SESSION_FACTORY,
+        )
+
+
+def test_pdf_chat_tool_runtime_requires_response_scoped_read_sources() -> None:
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    del context["readFileSources"]
+
+    with pytest.raises(RuntimeError, match="response-scoped read-file"):
+        PdfChatToolRuntime.from_langchain(
+            _langchain_tool_runtime(context),
+            session_factory=_INERT_SESSION_FACTORY,
+        )
+
+
 def test_pdf_chat_tool_runtime_exposes_parsed_project_id() -> None:
     project_id = uuid4()
     context = _pdf_chat_model_call_context(project_id=str(project_id))
@@ -59,3 +81,7 @@ def test_pdf_chat_tool_runtime_exposes_parsed_project_id() -> None:
     assert runtime.project_id == project_id
     assert runtime.session_factory is _INERT_SESSION_FACTORY
     assert runtime.tool_call_id == "call-runtime"
+    assert (
+        runtime.external_source_citation_refs is context["externalSourceCitationRefs"]
+    )
+    assert runtime.read_file_sources is context["readFileSources"]

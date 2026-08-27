@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from uuid import uuid4
+
 import pytest
 from langchain.agents.middleware import AgentMiddleware
-from langchain.tools import tool
+from langchain.tools import ToolRuntime, tool
+from langchain_core.messages import ToolMessage
 
 import app.chat.agent.pdf_chat as pdf_chat_module
 from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
@@ -10,8 +13,17 @@ from app.chat.agent.tool.registration import (
     build_pdf_chat_tools,
     canonicalize_pdf_chat_tool_input,
 )
+from app.chat.agent.tool.read_file import (
+    DocumentTextUnavailableError,
+)
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.core.config import get_settings
+from app.external_sources.errors import (
+    ExternalSourceHandleError,
+    ExternalSourceNotFoundError,
+    ExternalSourceUnavailableError,
+)
+from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
@@ -21,6 +33,23 @@ def _pdf_chat_tools(session_factory):
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
     )
+
+
+def _external_source_tool_call(name: str, **arguments: object) -> dict[str, object]:
+    runtime = ToolRuntime(
+        state={},
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+        config={},
+        stream_writer=lambda _: None,
+        tool_call_id=f"call-{name}",
+        store=None,
+    )
+    return {
+        "name": name,
+        "args": {**arguments, "runtime": runtime},
+        "id": f"call-{name}",
+        "type": "tool_call",
+    }
 
 
 def test_registered_tool_names_includes_base_tool_middleware_tools() -> None:
@@ -133,6 +162,129 @@ def test_external_source_fetch_matches_document_read_style_contract(
             tool_name="external_source_fetch",
             tool_input={"article_id": "nlab:legacy-handle"},
         )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_text"),
+    (
+        (ExternalSourceHandleError("private page title"), "invalid or stale"),
+        (ExternalSourceNotFoundError("private stale key"), "invalid or stale"),
+        (
+            ExternalSourceUnavailableError("private SQL and credential"),
+            "temporarily unavailable",
+        ),
+    ),
+)
+async def test_registered_external_source_fetch_contains_recoverable_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    expected_text: str,
+) -> None:
+    async def authorize(_session_factory, sources):
+        return tuple(sources)
+
+    async def fail_fetch(**kwargs):
+        del kwargs
+        raise error
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.authorize_local_search_sources",
+        authorize,
+    )
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        fail_fetch,
+    )
+    fetch = next(
+        tool
+        for tool in build_pdf_chat_tools(
+            session_factory=object(),  # type: ignore[arg-type]
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+        )
+        if tool.name == "external_source_fetch"
+    )
+
+    result = await fetch.ainvoke(
+        _external_source_tool_call(
+            "external_source_fetch",
+            source="nlab",
+            article="fabricated private input",
+        )
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert expected_text in result.content
+    assert "external_source_search" in result.content
+    assert "fabricated" not in result.content
+    assert "private" not in result.content
+    assert len(result.content) <= 200
+
+
+async def test_registered_external_source_validation_is_recoverable() -> None:
+    tools = build_pdf_chat_tools(
+        session_factory=object(),  # type: ignore[arg-type]
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+    )
+    search = next(tool for tool in tools if tool.name == "external_source_search")
+    fetch = next(tool for tool in tools if tool.name == "external_source_fetch")
+
+    invalid_search = await search.ainvoke(
+        _external_source_tool_call(
+            "external_source_search",
+            query="   ",
+            sources=["nlab"],
+        )
+    )
+    invalid_fetch = await fetch.ainvoke(
+        _external_source_tool_call(
+            "external_source_fetch",
+            source="nlab",
+            article="pages/example.md",
+            offset=0,
+        )
+    )
+
+    assert isinstance(invalid_search, ToolMessage)
+    assert invalid_search.status == "error"
+    assert "arguments are invalid" in invalid_search.content
+    assert isinstance(invalid_fetch, ToolMessage)
+    assert invalid_fetch.status == "error"
+    assert "line offset is invalid" in invalid_fetch.content
+
+
+async def test_registered_read_file_unavailability_is_recoverable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def unavailable(**kwargs):
+        del kwargs
+        raise DocumentTextUnavailableError("private PDF parser details")
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.read_file_with_sources_impl",
+        unavailable,
+    )
+    read_file = next(
+        tool
+        for tool in build_pdf_chat_tools(
+            session_factory=object(),  # type: ignore[arg-type]
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+        )
+        if tool.name == "read_file"
+    )
+
+    result = await read_file.ainvoke(
+        _external_source_tool_call("read_file", document_id=str(uuid4()))
+    )
+
+    assert isinstance(result, ToolMessage)
+    assert result.status == "error"
+    assert result.content == "could not read this file"
+    assert "private" not in result.content
+    assert len(result.content) <= 200
 
 
 def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:

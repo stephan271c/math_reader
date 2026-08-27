@@ -58,7 +58,7 @@ class PdfRect:
                 raise ValueError(f"{field_name} must contain numeric values.")
             try:
                 number = float(value)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError(f"{field_name} must contain numeric values.") from exc
             if not isfinite(number):
                 raise ValueError(f"{field_name} must contain finite values.")
