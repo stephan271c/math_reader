@@ -21,7 +21,6 @@ import {
 } from "./chat-runtime-coordinator";
 import type { AgentRuntimeSelection } from "./chat-model-selection";
 
-const apiUrl = "http://api.test";
 const projectId = "project-1";
 const localThreadId = "local-1";
 const remoteThreadId = canonicalThreadId(
@@ -129,7 +128,6 @@ function coordinatorFixture(
   const thread = options.thread ?? threadFixture("Question");
   const ownerships = new Map<string, ThreadOwnership>();
   const scope = {
-    apiUrl,
     projectId: options.projectId ?? projectId,
     threadId: options.remoteThreadId ?? null,
   };
@@ -196,7 +194,7 @@ function coordinatorFixture(
   const settlements: SubmissionSettlement[] = [];
   const claimOwnership = (
     targetLocalThreadId: string,
-    owner: Readonly<{ apiUrl: string; projectId: string }>,
+    owner: Readonly<{ projectId: string }>,
     canonicalId: ReturnType<typeof canonicalThreadId> | null,
   ) => {
     const ownership = claimThreadOwnership(
@@ -280,7 +278,7 @@ test("existing-thread submission clears before append and uses its admitted stat
     onPreparedSubmission: ({ entries, scope, submissionId }) => {
       events.push(`handoff:${entries.map(({ id }) => id).join(",")}`);
       assert.deepEqual(entries, initialPending);
-      assert.deepEqual(scope, { apiUrl, projectId, threadId: remoteThreadId });
+      assert.deepEqual(scope, { projectId, threadId: remoteThreadId });
       assert.equal(submissionId, "coordinator-submission-id");
     },
     readPendingSelections: () =>
@@ -592,7 +590,6 @@ test("append failure preserves the composer and reports the original thread kind
   assert.deepEqual(events, ["text:", "append", "text:Question"]);
   assert.deepEqual(fixture.settlements, [
     {
-      apiUrl,
       outcome: "rejected",
       projectId,
       submissionId: "coordinator-submission-id",
@@ -632,7 +629,6 @@ test("draft navigation switches once and claims the selected draft", async () =>
     },
   });
   const intent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: remoteThreadId,
@@ -652,14 +648,9 @@ test("draft navigation rescopes an empty singleton with one switch", async () =>
   });
   fixture.ownerships.set(
     localThreadId,
-    claimThreadOwnership(
-      localThreadId,
-      { apiUrl: "http://prior-api.test", projectId: "prior-project" },
-      null,
-    ),
+    claimThreadOwnership(localThreadId, { projectId: "prior-project" }, null),
   );
   const intent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: null,
@@ -670,7 +661,6 @@ test("draft navigation rescopes an empty singleton with one switch", async () =>
   assert.equal(fixture.runtime?.getMainItemState().id, localThreadId);
   const ownership = fixture.ownerships.get(localThreadId);
   assert.deepEqual(ownership, {
-    apiUrl,
     lifecycle: { state: "draft" },
     localThreadId,
     projectId,
@@ -694,18 +684,13 @@ test("draft navigation does not rescope an initializing empty singleton", async 
     visibleThreadId: null,
   };
   const initializingOwnership = beginThreadInitialization(
-    claimThreadOwnership(
-      localThreadId,
-      { apiUrl: "http://prior-api.test", projectId: "prior-project" },
-      null,
-    ),
+    claimThreadOwnership(localThreadId, { projectId: "prior-project" }, null),
     "initializing-creation-token",
     initializationNavigationIntent,
     "Initializing question",
   );
   fixture.ownerships.set(localThreadId, initializingOwnership);
   const intent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: null,
@@ -716,7 +701,6 @@ test("draft navigation does not rescope an initializing empty singleton", async 
   assert.equal(fixture.runtime?.getMainItemState().id, localThreadId);
   assert.equal(fixture.ownerships.get(localThreadId), initializingOwnership);
   assert.deepEqual(initializingOwnership, {
-    apiUrl: "http://prior-api.test",
     lifecycle: {
       creationToken: "initializing-creation-token",
       navigationIntent: initializationNavigationIntent,
@@ -739,7 +723,6 @@ test("draft navigation does not rescope an initializing empty singleton", async 
 test("superseded draft navigation restores the newer visible thread", async () => {
   const restoredThreadIds: string[] = [];
   const newerIntent = {
-    apiUrl,
     generation: 1,
     projectId,
     threadId: remoteThreadId,
@@ -750,7 +733,6 @@ test("superseded draft navigation restores the newer visible thread", async () =
     remoteThreadId,
   });
   const supersededIntent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: null,
@@ -790,7 +772,6 @@ test("an unavailable mounted main item fails without switching", async () => {
   } satisfies ChatRuntimeCoordinatorRuntimePort;
   const fixture = coordinatorFixture({ runtime });
   const intent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: null,
@@ -814,7 +795,6 @@ test("draft navigation reports a controlled switch failure", async () => {
     },
   });
   const intent = {
-    apiUrl,
     generation: 0,
     projectId,
     threadId: remoteThreadId,

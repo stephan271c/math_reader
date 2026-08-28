@@ -11,7 +11,7 @@ import {
   ThreadOwnershipDirectory,
 } from "./thread-ownership";
 
-const owner = { apiUrl: "http://owner.test", projectId: "project-a" };
+const owner = { projectId: "project-a" };
 const localThreadId = "__LOCALID_draft";
 const canonicalId = canonicalThreadId("canonical-thread-id");
 const creationToken = "creation-operation-token";
@@ -204,7 +204,6 @@ test("directory rejects conflicting local claims without corrupting either index
 test("directory scopes canonical identity and removes both indexes on deletion and disposal", () => {
   const directory = new ThreadOwnershipDirectory();
   const otherOwner = {
-    apiUrl: "http://other-owner.test",
     projectId: "project-b",
   };
   const first = directory.claim("local-a", owner, canonicalId);

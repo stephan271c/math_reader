@@ -5,7 +5,6 @@ import {
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export type ThreadRouteOwner = Readonly<{
-  apiUrl: string;
   projectId: string;
 }>;
 
@@ -43,7 +42,7 @@ export function sameThreadOwner(
   left: ThreadRouteOwner,
   right: ThreadRouteOwner,
 ) {
-  return left.apiUrl === right.apiUrl && left.projectId === right.projectId;
+  return left.projectId === right.projectId;
 }
 
 export function claimThreadOwnership(
@@ -74,7 +73,6 @@ export function claimThreadOwnership(
     );
   }
   return {
-    apiUrl: owner.apiUrl,
     lifecycle:
       canonicalId === null
         ? (current?.lifecycle ?? { state: "draft" })
@@ -179,7 +177,7 @@ export class ThreadOwnershipDirectory {
   readonly #byLocalThreadId = new Map<string, ThreadOwnership>();
   readonly #byCanonicalThreadId = new Map<
     string,
-    Map<string, Map<CanonicalThreadId, ThreadOwnership>>
+    Map<CanonicalThreadId, ThreadOwnership>
   >();
   get size(): number {
     return this.#byLocalThreadId.size;
@@ -194,10 +192,7 @@ export class ThreadOwnershipDirectory {
     canonicalId: CanonicalThreadId,
   ): ThreadOwnership | null {
     return (
-      this.#byCanonicalThreadId
-        .get(owner.apiUrl)
-        ?.get(owner.projectId)
-        ?.get(canonicalId) ?? null
+      this.#byCanonicalThreadId.get(owner.projectId)?.get(canonicalId) ?? null
     );
   }
 
@@ -337,31 +332,22 @@ export class ThreadOwnershipDirectory {
     owner: ThreadRouteOwner,
     create: boolean,
   ): Map<CanonicalThreadId, ThreadOwnership> | undefined {
-    let projects = this.#byCanonicalThreadId.get(owner.apiUrl);
-    if (!projects && create) {
-      projects = new Map();
-      this.#byCanonicalThreadId.set(owner.apiUrl, projects);
-    }
-    let threads = projects?.get(owner.projectId);
+    let threads = this.#byCanonicalThreadId.get(owner.projectId);
     if (!threads && create) {
       threads = new Map();
-      projects?.set(owner.projectId, threads);
+      this.#byCanonicalThreadId.set(owner.projectId, threads);
     }
     return threads;
   }
 
   #deleteCanonicalIndex(ownership: ThreadOwnership): void {
     if (ownership.lifecycle.state !== "ready") return;
-    const projects = this.#byCanonicalThreadId.get(ownership.apiUrl);
     const threads = this.#canonicalProjectIndex(ownership, false);
     if (threads?.get(ownership.lifecycle.canonicalThreadId) === ownership) {
       threads.delete(ownership.lifecycle.canonicalThreadId);
     }
     if (threads?.size === 0) {
-      projects?.delete(ownership.projectId);
-    }
-    if (projects?.size === 0) {
-      this.#byCanonicalThreadId.delete(ownership.apiUrl);
+      this.#byCanonicalThreadId.delete(ownership.projectId);
     }
   }
 }

@@ -4,8 +4,12 @@ import type {
   ThreadMessage,
 } from "@assistant-ui/react";
 
+import type { PdfChatMessage } from "@/lib/chat/types";
 import type { MathReaderRunContext } from "./stream-request";
-import { regenerationRunConfig } from "./stream-request";
+import {
+  canonicalMessageRepository,
+  regenerationRunConfig,
+} from "./stream-request";
 
 export type ChatRuntimeObservedThread = Readonly<{
   composer: Pick<ComposerState, "canSend" | "runConfig" | "text">;
@@ -26,6 +30,8 @@ export type ChatRuntimeTestController = Readonly<{
       text: string,
       context: MathReaderRunContext,
     ) => Promise<void>;
+    initializeThreadItem: (threadId: string) => Promise<void>;
+    importSelectedMessages: (messages: PdfChatMessage[]) => void;
     reloadSelectedMessageIfIdle: (messageId: string) => boolean;
     reloadThreadItems: () => Promise<void>;
     loadMoreThreadItems: () => Promise<void>;
@@ -77,6 +83,12 @@ export function createChatRuntimeTestController(
         composer.setText(text);
         composer.setRunConfig({ custom: { mathReader: context } });
         composer.send();
+      },
+      async initializeThreadItem(threadId) {
+        await runtime.threads.getItemById(threadId).initialize();
+      },
+      importSelectedMessages(messages) {
+        runtime.thread.importExternalState(canonicalMessageRepository(messages));
       },
       reloadSelectedMessageIfIdle(messageId) {
         if (runtime.thread.getState().isRunning) return false;

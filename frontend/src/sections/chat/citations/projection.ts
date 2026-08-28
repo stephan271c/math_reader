@@ -35,7 +35,10 @@ export type AssistantCitationProjection = {
 export function buildAssistantCitationProjection(
   message: AssistantChatMessage,
 ): AssistantCitationProjection {
-  const messageCitationTargets = citationTargetsFromMessageParts(message.parts);
+  const messageCitationTargets = citationTargetsFromMessageParts(
+    message.parts,
+    message.id,
+  );
   const messageStatementDocumentId =
     message.metadata?.citation_context?.current_pdf_document_id ?? null;
   const statementMentions = statementMentionsFromMessage(
@@ -163,7 +166,7 @@ export function buildStreamingAssistantCitationProjection(
   message: AssistantChatMessage,
 ): AssistantCitationProjection {
   const citationIndex = new CitationIndex(
-    citationTargetsFromMessageParts(message.parts),
+    citationTargetsFromMessageParts(message.parts, message.id),
   );
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds: [],

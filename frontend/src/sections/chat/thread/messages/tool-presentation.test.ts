@@ -312,11 +312,12 @@ test("external-source projection retains exact historical text and canonical lin
           entries: [
             {
               source: "stacks",
-              source_key: "descent.tex",
-              title: "Descent",
-              canonical_url: "https://stacks.math.columbia.edu/tag/Z0HT",
-              section: "Z0HT",
+              source_key: "synthetic-fixture.tex",
+              title: "Synthetic Stacks Fixture",
+              canonical_url: "https://stacks.math.columbia.edu/tag/ZT04",
+              section: "ZT04",
               content: "Lemma and proof exactly as fetched.",
+              previewMarkdown: "**Lemma.** Proof exactly as fetched.",
             },
           ],
         },
@@ -366,6 +367,7 @@ test("restored arXiv projection retains exact text and stable source identity", 
               canonical_url: "https://arxiv.org/abs/2012.40076v2",
               section: "Main theorem",
               content: "Exact $x+y$ window.",
+              previewMarkdown: "Exact $x+y$ window.",
             },
           ],
         },
@@ -386,6 +388,7 @@ test("restored arXiv projection retains exact text and stable source identity", 
       canonical_url: "https://arxiv.org/abs/2012.40076v2",
       section: "Main theorem",
       content: "Exact $x+y$ window.",
+      previewMarkdown: "Exact $x+y$ window.",
     });
   }
 });

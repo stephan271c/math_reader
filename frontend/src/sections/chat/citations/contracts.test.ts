@@ -4,11 +4,24 @@ import test from "node:test";
 import { zPublicStatementMentionAnnotationsData } from "@/lib/api-client/zod.gen";
 import {
   documentStatementCitationTargetIngressSchema,
+  EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+  externalSourceToolDisplayDataSchema,
   pdfChatDataPartSchemas,
   ragSourcesDataSchema,
   statementMentionAnnotationsDataSchema,
   statementSearchSourceDataSchema,
 } from "@/sections/chat/citations/contracts";
+
+const locatedEntry = {
+  source: "stacks" as const,
+  source_key: "synthetic-lemma.tex",
+  title: "Synthetic Lemma",
+  canonical_url: "https://stacks.math.columbia.edu/tag/ZT01",
+  section: "ZT01",
+  content: "Synthetic lemma fixture text.",
+  previewMarkdown: "**Synthetic lemma.** Fixture text.",
+  sourceRef: "ext_001",
+};
 
 test("citation data boundaries are composed from generated OpenAPI validators", () => {
   assert.equal(
@@ -27,6 +40,116 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
     "statement-mention-annotations",
     "statement-search-source",
   ]);
+});
+
+test("external citation ingress admits display Markdown and rejects renderer identities", () => {
+  assert.equal(EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS, 50_000);
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [locatedEntry],
+      source_statuses: [],
+    }).success,
+    true,
+  );
+  for (const entry of [
+    { ...locatedEntry, canonical_url: "javascript:alert(1)" },
+    {
+      ...locatedEntry,
+      canonical_url: "https://stacks.math.columbia.edu.evil.test/tag/ZT01",
+    },
+  ]) {
+    assert.equal(
+      externalSourceToolDisplayDataSchema.safeParse({
+        entries: [entry],
+        source_statuses: [],
+      }).success,
+      false,
+    );
+  }
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [
+        {
+          ...locatedEntry,
+          previewMarkdown: undefined,
+          documentRenderRef: "xdr_legacy",
+          chunkFocusRef: "xcf_legacy",
+        },
+      ],
+      source_statuses: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [
+        {
+          ...locatedEntry,
+          sourceRef: undefined,
+          previewMarkdown: undefined,
+        },
+      ],
+      source_statuses: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [locatedEntry, { ...locatedEntry, source_key: "other.tex" }],
+      source_statuses: [],
+    }).success,
+    false,
+  );
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [
+        {
+          ...locatedEntry,
+          source: "arxiv",
+          sourceRef: "unsupported",
+        },
+      ],
+      source_statuses: [],
+    }).success,
+    false,
+  );
+  for (const field of ["content", "previewMarkdown"] as const) {
+    assert.equal(
+      externalSourceToolDisplayDataSchema.safeParse({
+        entries: [
+          {
+            ...locatedEntry,
+            [field]: "x".repeat(
+              EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+            ),
+          },
+        ],
+        source_statuses: [],
+      }).success,
+      true,
+    );
+    assert.equal(
+      externalSourceToolDisplayDataSchema.safeParse({
+        entries: [
+          {
+            ...locatedEntry,
+            [field]: "x".repeat(
+              EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS + 1,
+            ),
+          },
+        ],
+        source_statuses: [],
+      }).success,
+      false,
+    );
+  }
+  assert.equal(
+    externalSourceToolDisplayDataSchema.safeParse({
+      entries: [{ ...locatedEntry, previewMarkdown: " \n\t " }],
+      source_statuses: [],
+    }).success,
+    false,
+  );
 });
 
 test("current statement annotations parse", () => {

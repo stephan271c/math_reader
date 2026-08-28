@@ -172,9 +172,8 @@ export function ChatRuntimeProviderImplementation({
   const { selectCreatedChatThread } = useWorkspaceNavigation();
   const selectCreatedChatThreadRef = useLatestRef(selectCreatedChatThread);
   const captureWorkspaceRef = useWorkspaceCaptureRef();
-  const scopeRef = useLatestRef({ apiUrl, projectId, threadId });
+  const scopeRef = useLatestRef({ projectId, threadId });
   const navigationIntentRef = useRef<ChatNavigationIntent>({
-    apiUrl,
     generation: 0,
     projectId,
     threadId,
@@ -230,8 +229,7 @@ export function ChatRuntimeProviderImplementation({
         settlement.submissionId,
       );
       if (
-        rollback?.apiUrl === settlement.apiUrl &&
-        rollback.projectId === settlement.projectId &&
+        rollback?.projectId === settlement.projectId &&
         rollback.threadId === settlement.threadId
       ) {
         submissionDraftRollbacksRef.current.delete(settlement.submissionId);
@@ -283,25 +281,19 @@ export function ChatRuntimeProviderImplementation({
 
   useLayoutEffect(() => {
     const previous = navigationIntentRef.current;
-    if (
-      previous.apiUrl === apiUrl &&
-      previous.projectId === projectId &&
-      previous.threadId === threadId
-    ) {
+    if (previous.projectId === projectId && previous.threadId === threadId) {
       return;
     }
     navigationIntentRef.current = {
-      apiUrl,
       generation: previous.generation + 1,
       projectId,
       threadId,
     };
-  }, [apiUrl, projectId, threadId]);
+  }, [projectId, threadId]);
 
   const navigateToOwnedThread = useCallback(
     (owner: ThreadRouteOwner, nextThreadId: CanonicalThreadId) => {
       const visibleScope = scopeRef.current;
-      if (owner.apiUrl !== visibleScope.apiUrl) return;
       if (
         owner.projectId === visibleScope.projectId &&
         nextThreadId === visibleScope.threadId
@@ -310,15 +302,13 @@ export function ChatRuntimeProviderImplementation({
       }
       const pendingNavigation = pendingThreadNavigationRef.current;
       if (
-        pendingNavigation?.apiUrl === owner.apiUrl &&
-        pendingNavigation.projectId === owner.projectId &&
+        pendingNavigation?.projectId === owner.projectId &&
         pendingNavigation.threadId === nextThreadId
       ) {
         return;
       }
 
       const navigation = {
-        apiUrl: owner.apiUrl,
         projectId: owner.projectId,
         threadId: nextThreadId,
       } satisfies PendingThreadNavigation;
@@ -361,7 +351,6 @@ export function ChatRuntimeProviderImplementation({
         localThreadId !== ownership.localThreadId ||
         runtimeRef.current?.threads.mainItem.getState().id !==
           ownership.localThreadId ||
-        current.apiUrl !== ownership.apiUrl ||
         current.projectId !== ownership.projectId ||
         current.threadId !== intent.visibleThreadId ||
         current.generation !== intent.generation
@@ -386,6 +375,7 @@ export function ChatRuntimeProviderImplementation({
     // render. React's ref lint cannot distinguish that dependency contract.
     // eslint-disable-next-line react-hooks/refs
     return createRemoteThreadAdapter({
+      apiUrl,
       captureWorkspace,
       claimOwnership,
       createCreationToken: uuidv4,
@@ -394,7 +384,7 @@ export function ChatRuntimeProviderImplementation({
       ownerships: threadOwnerships,
       queryClient,
       readNavigationIntent,
-      scope: { apiUrl, projectId },
+      scope: { projectId },
     });
   }, [
     apiUrl,
@@ -521,7 +511,6 @@ export function ChatRuntimeProviderImplementation({
   const startNewDraft = useCallback(async () => {
     const scope = scopeRef.current;
     const intent = {
-      apiUrl: scope.apiUrl,
       generation: navigationIntentRef.current.generation + 1,
       projectId: scope.projectId,
       threadId: null,
@@ -538,7 +527,7 @@ export function ChatRuntimeProviderImplementation({
     } catch {
       return;
     }
-    const target = { apiUrl, projectId } satisfies ThreadRouteOwner;
+    const target = { projectId } satisfies ThreadRouteOwner;
     const ownership =
       threadOwnerships.get(selected.id) ??
       (selected.remoteId
@@ -560,7 +549,6 @@ export function ChatRuntimeProviderImplementation({
     }
     void transitionToDraft(navigationIntentRef.current);
   }, [
-    apiUrl,
     claimOwnership,
     ownershipForCanonical,
     projectId,

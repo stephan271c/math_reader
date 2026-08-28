@@ -166,11 +166,10 @@ export function ChatPanel() {
   const createEditRunContext = useCallback(
     () =>
       captureRunContextRef.current([], {
-        apiUrl,
         projectId,
         threadId: threadId ?? null,
       }),
-    [apiUrl, captureRunContextRef, projectId, threadId],
+    [captureRunContextRef, projectId, threadId],
   );
 
   const handleFork = useCallback(
@@ -180,7 +179,7 @@ export function ChatPanel() {
         toast.error("The reader workspace is not ready to fork this chat.");
         return;
       }
-      const sourceScope = { apiUrl, projectId, threadId };
+      const sourceScope = { projectId, threadId };
       if (!sameVisibleWorkspaceScope(workspaceCapture.scope, sourceScope)) {
         toast.error(
           "The reader workspace changed before the fork was created.",
@@ -205,14 +204,14 @@ export function ChatPanel() {
         }
 
         try {
-          setChatThreadDetailCache(queryClient, apiUrl, forked);
-          upsertProjectThread(queryClient, { apiUrl, projectId }, forked);
+          setChatThreadDetailCache(queryClient, forked);
+          upsertProjectThread(queryClient, { projectId }, forked);
         } catch (error) {
           logApiError("Failed to publish the created chat fork", error);
         }
         try {
           await queryClient.invalidateQueries({
-            queryKey: queryKeys.projectThreadsRoot(apiUrl, projectId),
+            queryKey: queryKeys.projectThreadsRoot(projectId),
           });
         } catch (error) {
           logApiError("Failed to refresh chats after creating a fork", error);

@@ -6,7 +6,6 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import {
-  apiUrl,
   boundedWait,
   projectA,
   projectB,
@@ -237,7 +236,6 @@ test(
       pendingSelectionText: "Wrong-scope selection",
       renderChatPanel: true,
       workspaceCaptureScope: {
-        apiUrl,
         projectId: projectB,
         threadId: threadA,
       },

@@ -13,7 +13,7 @@ export class CitationIndex {
   readonly targetIndexes: Map<string, number>;
   readonly targetsById: Map<string, CitationTarget>;
   readonly chunkTargets: ChunkCitationTarget[];
-  readonly targetsBySourceRef: Map<string, ChunkCitationTarget[]>;
+  readonly targetsBySourceRef: Map<string, CitationTarget[]>;
   readonly chunkTargetsByChunkId: Map<string, ChunkCitationTarget[]>;
   readonly documentLabels: Map<string, DocumentDisplayLabel>;
 
@@ -31,14 +31,21 @@ export class CitationIndex {
     this.targetsBySourceRef = new Map();
     this.chunkTargetsByChunkId = new Map();
     for (const target of this.chunkTargets) {
-      if (target.sourceRef) {
-        const existing = this.targetsBySourceRef.get(target.sourceRef) ?? [];
-        existing.push(target);
-        this.targetsBySourceRef.set(target.sourceRef, existing);
-      }
       const existing = this.chunkTargetsByChunkId.get(target.chunkId) ?? [];
       existing.push(target);
       this.chunkTargetsByChunkId.set(target.chunkId, existing);
+    }
+    for (const target of this.targets) {
+      const sourceRef =
+        target.kind === "chunk"
+          ? target.sourceRef
+          : target.kind === "external-source"
+            ? target.sourceRef
+            : undefined;
+      if (!sourceRef) continue;
+      const existing = this.targetsBySourceRef.get(sourceRef) ?? [];
+      existing.push(target);
+      this.targetsBySourceRef.set(sourceRef, existing);
     }
     this.documentLabels = documentDisplayLabels(this.targets);
   }
@@ -57,15 +64,16 @@ export class CitationIndex {
   }
 
   resolveSourceRef(rawId: string): CitationTarget | null {
+    const targetById = this.targetById(rawId);
     return (
-      this.targetById(rawId) ??
+      (targetById?.kind === "external-source" ? null : targetById) ??
       this.uniqueSourceRefTarget(rawId) ??
       this.uniqueChunkTarget(rawId) ??
       null
     );
   }
 
-  uniqueSourceRefTarget(sourceRef: string | null): ChunkCitationTarget | null {
+  uniqueSourceRefTarget(sourceRef: string | null): CitationTarget | null {
     if (!sourceRef) return null;
     const matches = this.targetsBySourceRef.get(sourceRef) ?? [];
     return matches.length === 1 ? matches[0] : null;

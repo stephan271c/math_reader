@@ -12,17 +12,35 @@ import type {
   ChatThreadObservation,
   ChatThreadObservationStateSnapshot,
 } from "./chat-thread-observation";
-import { continueRetainedStream } from "./retained-stream-continuation";
-import type { ResumableChatStreamIdentity } from "./resumable-chat";
+import { continueRetainedStream as continueRetainedStreamWithTransport } from "./retained-stream-continuation";
+import {
+  parseResumableChatStreamId,
+  type ResumableChatStreamIdentity,
+} from "./resumable-chat";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const MAX_RETAINED_STREAM_BYTES = 4 * 1024 * 1024;
+const apiUrl = "http://api.test";
 const threadId = canonicalThreadId("thread-1");
+const streamId = parseResumableChatStreamId(
+  "11111111-1111-4111-8111-111111111111",
+);
+assert.ok(streamId);
 const identity = {
-  scope: { apiUrl: "http://api.test", threadId },
-  streamId: "stream-1",
+  scope: { threadId },
+  streamId,
 } satisfies ResumableChatStreamIdentity;
+
+function continueRetainedStream(
+  initial: ReadableStream<Uint8Array>,
+  options: Omit<
+    Parameters<typeof continueRetainedStreamWithTransport>[1],
+    "apiUrl"
+  >,
+) {
+  return continueRetainedStreamWithTransport(initial, { apiUrl, ...options });
+}
 
 function bytes(value: string): Uint8Array {
   return encoder.encode(value);

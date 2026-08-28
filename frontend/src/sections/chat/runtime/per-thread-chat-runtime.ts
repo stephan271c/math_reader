@@ -1,10 +1,7 @@
 "use client";
 
 import { useAuiState, type AppendMessage } from "@assistant-ui/react";
-import {
-  useChatRuntime,
-  type UseChatRuntimeOptions,
-} from "@assistant-ui/react-ai-sdk";
+import type { UseChatRuntimeOptions } from "@assistant-ui/react-ai-sdk";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateUIMessage } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
@@ -62,10 +59,8 @@ import type {
   ThreadOwnershipDirectory,
   ThreadRouteOwner,
 } from "./thread-ownership";
-import {
-  chatModelRouteKey,
-  loadChatModelCatalog,
-} from "./chat-model-selection";
+import { loadChatModelCatalog } from "./chat-model-selection";
+import { useChatRuntimeWithClearError } from "./use-chat-runtime-with-clear-error";
 
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
@@ -147,7 +142,8 @@ export type PerThreadChatRuntimePorts = Readonly<{
 
 /**
  * Owns one mounted thread's immutable scope, canonical projection, and
- * disposable stream readers. Its captured API/project defaults never follow the
+ * disposable stream readers. Its configured API transport and captured project
+ * never follow the
  * currently visible route after this assistant-ui thread has mounted.
  */
 export function usePerThreadChatRuntime(
@@ -175,16 +171,14 @@ export function usePerThreadChatRuntime(
     return typeof value === "string" ? value : undefined;
   });
   const isRunning = useAuiState((state) => state.thread.isRunning);
-  const [[initialApiUrl, initialProjectId]] = useState(
-    () => [apiUrl, projectId] as const,
-  );
+  const [initialApiUrl] = useState(apiUrl);
+  const [initialProjectId] = useState(projectId);
   function readOwnership() {
     return (
       threadOwnerships.get(localThreadId) ??
       (remoteCanonicalId
         ? ownershipForCanonical(
             {
-              apiUrl: initialApiUrl,
               projectId: metadataProjectId ?? initialProjectId,
             },
             remoteCanonicalId,
@@ -196,12 +190,11 @@ export function usePerThreadChatRuntime(
   const ownsPromotedCanonicalRuntime =
     ownership?.lifecycle.state === "ready" &&
     ownership.localThreadId !== ownership.lifecycle.canonicalThreadId;
-  const ownedApiUrl = ownership?.apiUrl ?? initialApiUrl;
   const ownedProjectId =
     ownership?.projectId ?? metadataProjectId ?? initialProjectId;
   const chatModelCatalogQuery = useQuery({
-    queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
-    queryFn: () => loadChatModelCatalog(ownedApiUrl),
+    queryKey: queryKeys.llmChatModelCatalog(),
+    queryFn: () => loadChatModelCatalog(initialApiUrl),
     staleTime: 30_000,
   });
   const [pendingModelKey, setPendingModelKey] = useState<
@@ -212,17 +205,18 @@ export function usePerThreadChatRuntime(
   const hasLocalPendingRuntimeSelectionRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
-      ? { apiUrl: ownedApiUrl, threadId: remoteCanonicalId }
+      ? { threadId: remoteCanonicalId }
       : ownership?.lifecycle.state === "ready"
         ? {
-            apiUrl: ownership.apiUrl,
             threadId: ownership.lifecycle.canonicalThreadId,
           }
         : null
   ) satisfies ResumableChatScope | null;
   const observedCanonicalId = resumableScope?.threadId ?? null;
-  const observedApiUrl = resumableScope?.apiUrl ?? ownedApiUrl;
-  const [observationState] = useState(() => new ChatThreadObservationState());
+  const observedApiUrl = initialApiUrl;
+  const [observationState] = useState(
+    () => new ChatThreadObservationState(initialApiUrl),
+  );
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const [forcedCanonicalImportGeneration, setForcedCanonicalImportGeneration] =
     useState(0);
@@ -282,7 +276,6 @@ export function usePerThreadChatRuntime(
   const handledForcedCanonicalImportRef = useRef(0);
   const requestedHistoryTargetRef = useRef<
     | Readonly<{
-        apiUrl: string;
         revision: number;
         threadId: CanonicalThreadId;
       }>
@@ -325,29 +318,26 @@ export function usePerThreadChatRuntime(
       await Promise.all([
         invalidateChatAnchorMutationScope(
           queryClient,
-          ownedApiUrl,
           ownedAnchorMutationScopeRef.current,
         ),
         invalidateThreadSelectionHighlightMutationScope(queryClient, {
-          apiUrl: ownedApiUrl,
           projectId: ownedProjectId,
           scope: ownedSelectionHighlightMutationScopeRef.current,
           threadId,
         }),
       ]);
     },
-    [ownedApiUrl, ownedProjectId, queryClient],
+    [ownedProjectId, queryClient],
   );
 
   const resumableSession = useResumableChatSession(
+    initialApiUrl,
     resumableScope,
     {
       observation: observationState,
       resolveSubmissionScope() {
         const canonicalId = resolveCanonicalThreadId();
-        const owner = readOwnership();
         return {
-          apiUrl: owner?.apiUrl ?? ownedApiUrl,
           threadId: canonicalId,
         };
       },
@@ -389,7 +379,7 @@ export function usePerThreadChatRuntime(
             : { kind: "unknown" };
         return prepareMathReaderStreamRequest({
           action,
-          apiUrl: scope.apiUrl,
+          apiUrl: initialApiUrl,
           canonicalThreadId: scope.threadId,
         });
       },
@@ -413,7 +403,6 @@ export function usePerThreadChatRuntime(
         const handoff = handoffSubmissionRef.current;
         if (!handoff) return;
         reportSubmissionSettlement({
-          apiUrl: scope.apiUrl,
           outcome: "rejected",
           projectId: ownedProjectId,
           submissionId: handoff.id,
@@ -425,7 +414,6 @@ export function usePerThreadChatRuntime(
         handoffSubmissionRef.current = undefined;
         if (localSubmissionId) {
           reportSubmissionSettlement({
-            apiUrl: scope.apiUrl,
             outcome: "retired",
             projectId: ownedProjectId,
             submissionId: localSubmissionId,
@@ -435,7 +423,7 @@ export function usePerThreadChatRuntime(
         setForcedCanonicalImportGeneration((generation) => generation + 1);
         void queryClient.invalidateQueries({
           exact: true,
-          queryKey: queryKeys.threadMessages(scope.apiUrl, scope.threadId),
+          queryKey: queryKeys.threadMessages(scope.threadId),
           refetchType: "active",
         });
         if (reason === "timeout") {
@@ -450,7 +438,6 @@ export function usePerThreadChatRuntime(
         if (!response.ok) {
           if (handoff) {
             reportSubmissionSettlement({
-              apiUrl: scope.apiUrl,
               outcome: "rejected",
               projectId: ownedProjectId,
               submissionId: handoff.id,
@@ -463,7 +450,6 @@ export function usePerThreadChatRuntime(
         if (handoff && handoff.state !== "admitted") {
           handoffSubmissionRef.current = { ...handoff, state: "admitted" };
           reportSubmissionSettlement({
-            apiUrl: scope.apiUrl,
             outcome: "admitted",
             projectId: ownedProjectId,
             submissionId: handoff.id,
@@ -488,11 +474,15 @@ export function usePerThreadChatRuntime(
 
   const chatRuntimeOptions = {
     dataPartSchemas: aiSdkPdfChatDataPartSchemas,
-    transport: resumableSession.transport,
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
+    transport: resumableSession.transport,
   } satisfies UseChatRuntimeOptions<PdfChatMessage>;
-  const runtime = useChatRuntime<PdfChatMessage>(chatRuntimeOptions);
+  const { clearError: clearChatError, runtime } =
+    useChatRuntimeWithClearError<PdfChatMessage>(
+      localThreadId,
+      chatRuntimeOptions,
+    );
   const streamConnection = useSyncExternalStore(
     resumableSession.subscribeConnection,
     resumableSession.getConnection,
@@ -543,10 +533,10 @@ export function usePerThreadChatRuntime(
     if (modelPickerLocked) return;
     await queryClient.refetchQueries({
       exact: true,
-      queryKey: queryKeys.llmChatModelCatalog(ownedApiUrl),
+      queryKey: queryKeys.llmChatModelCatalog(),
       type: "active",
     });
-  }, [modelPickerLocked, ownedApiUrl, queryClient]);
+  }, [modelPickerLocked, queryClient]);
   const modelSelection = useMemo(
     () => ({
       error: chatModelCatalogQuery.isError,
@@ -617,7 +607,6 @@ export function usePerThreadChatRuntime(
       return;
     }
     observationState.connect({
-      apiUrl: observedApiUrl,
       threadId: observedCanonicalId,
     });
     return () => observationState.disconnect();
@@ -654,7 +643,6 @@ export function usePerThreadChatRuntime(
     if (!remoteCanonicalId || !ownedProjectId) return;
     return sessionCleanupRegistry.register(
       {
-        apiUrl: ownedApiUrl,
         projectId: ownedProjectId,
         threadId: remoteCanonicalId,
       },
@@ -662,7 +650,6 @@ export function usePerThreadChatRuntime(
         resumableSession.detachAfterDeletion(() => runtime.thread.cancelRun()),
     );
   }, [
-    ownedApiUrl,
     ownedProjectId,
     remoteCanonicalId,
     resumableSession,
@@ -680,7 +667,6 @@ export function usePerThreadChatRuntime(
         if (handoff && handoff.state !== "admitted") {
           handoffSubmissionRef.current = { ...handoff, state: "admitted" };
           reportSubmissionSettlement({
-            apiUrl: ownedApiUrl,
             outcome: "admitted",
             projectId: ownedProjectId,
             submissionId: handoff.id,
@@ -725,7 +711,6 @@ export function usePerThreadChatRuntime(
         void (async () => {
           await invalidateOwnedSelectionGeometry(observation.threadId);
           reportSubmissionSettlement({
-            apiUrl: ownedApiUrl,
             outcome,
             projectId: ownedProjectId,
             submissionId: handoffSubmission.id,
@@ -747,7 +732,7 @@ export function usePerThreadChatRuntime(
     ownedSelectionHighlightMutationScopeRef.current = { kind: "unknown" };
     if (ownedProjectId) {
       void queryClient.invalidateQueries({
-        queryKey: queryKeys.projectThreadsRoot(ownedApiUrl, ownedProjectId),
+        queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
       });
     }
   }, [
@@ -757,7 +742,7 @@ export function usePerThreadChatRuntime(
     observationSnapshot.sequence,
     observationState,
     mustAwaitRunningOrParserSettlement,
-    ownedApiUrl,
+    initialApiUrl,
     ownedProjectId,
     queryClient,
     reportSubmissionSettlement,
@@ -770,7 +755,7 @@ export function usePerThreadChatRuntime(
     const pending = incompleteCheckRef.current;
     const observation = observationSnapshot.observation;
     if (!history || !observation || observation.activity !== "idle") return;
-    const noticeId = `chat-incomplete:${observedApiUrl}:${observation.threadId}`;
+    const noticeId = `chat-incomplete:${observation.threadId}`;
     const lastCanonicalMessage = history.messages.at(-1);
     if (lastCanonicalMessage?.role === "assistant") {
       toast.dismiss(noticeId);
@@ -809,13 +794,11 @@ export function usePerThreadChatRuntime(
     }
     const requestedTarget = requestedHistoryTargetRef.current;
     const currentTarget = {
-      apiUrl: observedApiUrl,
       revision: observation.canonicalRevision,
       threadId: observedCanonicalId,
     } as const;
     if (
-      requestedTarget?.apiUrl === observedApiUrl &&
-      requestedTarget.threadId === observedCanonicalId &&
+      requestedTarget?.threadId === observedCanonicalId &&
       requestedTarget.revision === observation.canonicalRevision
     ) {
       return;
@@ -823,7 +806,7 @@ export function usePerThreadChatRuntime(
     requestedHistoryTargetRef.current = currentTarget;
     void queryClient.invalidateQueries({
       exact: true,
-      queryKey: queryKeys.threadMessages(observedApiUrl, observedCanonicalId),
+      queryKey: queryKeys.threadMessages(observedCanonicalId),
       refetchType: "active",
     });
   }, [
@@ -878,6 +861,7 @@ export function usePerThreadChatRuntime(
     }
     const importCanonicalHistory = () => {
       const repository = canonicalMessageRepository(history.messages);
+      clearChatError();
       runtime.thread.importExternalState(repository);
       importedHistoryRef.current = {
         history,
@@ -897,6 +881,7 @@ export function usePerThreadChatRuntime(
     return () => globalThis.clearTimeout(timeout);
   }, [
     isRunning,
+    clearChatError,
     forcedCanonicalImportGeneration,
     messagesQuery.data,
     messagesQuery.isError,

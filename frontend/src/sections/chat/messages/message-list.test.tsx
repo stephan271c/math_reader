@@ -1,14 +1,14 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import test, { afterEach } from "node:test";
+import test, { afterEach, type TestContext } from "node:test";
 import {
   AssistantRuntimeProvider,
+  useAuiState,
   useExternalStoreRuntime,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor, within } from "@testing-library/react";
+import { act, cleanup, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useLayoutEffect, useState } from "react";
 
@@ -18,6 +18,15 @@ import {
   messageWithRagSources,
 } from "@/sections/chat/citations/test-fixtures";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import {
+  projectA,
+  renderRuntimeHarness,
+  threadA,
+} from "@/sections/chat/runtime/chat-runtime-test-support";
+import {
+  useMathReaderChatRuntime,
+  useMathReaderChatThreadPresentation,
+} from "@/sections/chat/runtime/chat-runtime-provider";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
 import { MessageList, runThreadActionIfIdle } from "./message-list";
 
@@ -41,6 +50,13 @@ type RuntimeHarnessControls = Readonly<{
   updateRunning: (isRunning: boolean) => void;
 }>;
 
+type RuntimeHarnessProps = Readonly<{
+  initialMessages: PdfChatMessage[];
+  initialRunning?: boolean;
+  onControls?: (controls: RuntimeHarnessControls) => void;
+  reloads: Array<string | null>;
+}>;
+
 function assertSingleRespondingStatus(container: HTMLElement): void {
   const statuses = within(container).getAllByRole("status", {
     name: "Assistant is responding",
@@ -53,17 +69,14 @@ function RuntimeHarness({
   initialRunning = false,
   onControls,
   reloads,
-}: {
-  initialMessages: PdfChatMessage[];
-  initialRunning?: boolean;
-  onControls?: (controls: RuntimeHarnessControls) => void;
-  reloads: Array<string | null>;
-}) {
+}: RuntimeHarnessProps) {
+  const selectedLocalThreadId = useAuiState((state) => state.threadListItem.id);
+  const selectedThreadPresentation = useMathReaderChatThreadPresentation(
+    selectedLocalThreadId,
+  );
+  const { presentationStore } = useMathReaderChatRuntime();
   const [messages, setMessages] = useState(initialMessages);
   const [isRunning, setIsRunning] = useState(initialRunning);
-  const [queryClient] = useState(
-    () => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  );
   useLayoutEffect(() => {
     onControls?.({
       updateMessages: setMessages,
@@ -97,34 +110,58 @@ function RuntimeHarness({
       reloads.push(parentId);
     },
   });
+  const nestedLocalThreadId = runtime.threads.mainItem.getState().id;
+  useLayoutEffect(() => {
+    if (nestedLocalThreadId === selectedLocalThreadId) return;
+    // MessageList reads model selection through the production chat provider,
+    // so the nested external-store runtime must observe that same selection.
+    presentationStore.set(nestedLocalThreadId, selectedThreadPresentation);
+    return () => {
+      presentationStore.delete(nestedLocalThreadId);
+    };
+  }, [
+    nestedLocalThreadId,
+    presentationStore,
+    selectedLocalThreadId,
+    selectedThreadPresentation,
+  ]);
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <AssistantRuntimeProvider runtime={runtime}>
-        <PdfViewerHighlightContext.Provider
-          value={{
-            clearTransientHighlightOwner: () => true,
-            highlightBackendDocumentRegions: async () => true,
-            reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    <AssistantRuntimeProvider runtime={runtime}>
+      <PdfViewerHighlightContext.Provider
+        value={{
+          clearTransientHighlightOwner: () => true,
+          highlightBackendDocumentRegions: async () => true,
+          reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+        }}
+      >
+        <MessageList
+          assistantRendering={{
+            apiUrl: "http://api.test",
           }}
-        >
-          <MessageList
-            assistantRendering={{
-              apiUrl: "http://api.test",
-            }}
-            chatStarted
-            createEditRunContext={() => null}
-            footer={null}
-            onFork={() => undefined}
-            projectDocuments={[]}
-          />
-        </PdfViewerHighlightContext.Provider>
-      </AssistantRuntimeProvider>
-    </QueryClientProvider>
+          chatStarted
+          createEditRunContext={() => null}
+          footer={null}
+          onFork={() => undefined}
+          projectDocuments={[]}
+        />
+      </PdfViewerHighlightContext.Provider>
+    </AssistantRuntimeProvider>
   );
 }
 
-test("running tool-only assistant output remains visible without actions", async () => {
+function renderMessageList(t: TestContext, props: RuntimeHarnessProps) {
+  const harness = renderRuntimeHarness(t, {
+    initialProjectId: projectA,
+    initialThreadId: threadA,
+    runtimeChildren: <RuntimeHarness {...props} />,
+  });
+  return Object.assign(within(harness.container), {
+    container: harness.container,
+  });
+}
+
+test("running tool-only assistant output remains visible without actions", async (t) => {
   const message: PdfChatMessage = {
     id: "assistant-tool",
     role: "assistant",
@@ -138,9 +175,11 @@ test("running tool-only assistant output remains visible without actions", async
       },
     ],
   };
-  const view = render(
-    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [message],
+    initialRunning: true,
+    reloads: [],
+  });
 
   assert.ok(await view.findByText("Listing documents"));
   assertSingleRespondingStatus(view.container);
@@ -148,7 +187,7 @@ test("running tool-only assistant output remains visible without actions", async
   assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
 });
 
-test("running typed source-only assistant output remains visible", async () => {
+test("running typed source-only assistant output remains visible", async (t) => {
   const source = chunkCitationTarget({
     chunkId: "chunk-1",
     documentId: "doc-1",
@@ -157,14 +196,16 @@ test("running typed source-only assistant output remains visible", async () => {
     snippet: "Live source",
   });
   const message = messageWithRagSources("", [source]);
-  const view = render(
-    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [message],
+    initialRunning: true,
+    reloads: [],
+  });
 
   assert.ok(await view.findByTitle("Live source"));
 });
 
-test("running reasoning is nested and hidden until its thought is expanded", async () => {
+test("running reasoning is nested and hidden until its thought is expanded", async (t) => {
   const message: PdfChatMessage = {
     id: "assistant-reasoning",
     role: "assistant",
@@ -172,9 +213,11 @@ test("running reasoning is nested and hidden until its thought is expanded", asy
       { type: "reasoning", text: "Checking the source", state: "streaming" },
     ],
   };
-  const view = render(
-    <RuntimeHarness initialMessages={[message]} initialRunning reloads={[]} />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [message],
+    initialRunning: true,
+    reloads: [],
+  });
   const user = userEvent.setup();
 
   const workingSummary = await view.findByText("Working…");
@@ -187,7 +230,7 @@ test("running reasoning is nested and hidden until its thought is expanded", asy
   assert.ok(await view.findByText("Checking the source"));
 });
 
-test("completed activity is collapsed with independently expandable thoughts", async () => {
+test("completed activity is collapsed with independently expandable thoughts", async (t) => {
   const message: PdfChatMessage = {
     id: "assistant-completed-reasoning",
     role: "assistant",
@@ -207,15 +250,16 @@ test("completed activity is collapsed with independently expandable thoughts", a
   };
   const originalParts = message.parts;
   const originalValue = structuredClone(message.parts);
-  const view = render(
-    <RuntimeHarness initialMessages={[message]} reloads={[]} />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [message],
+    reloads: [],
+  });
   const user = userEvent.setup();
 
   assert.equal(view.queryByText("Plan first"), null);
   assert.equal(view.queryByText("Check result"), null);
   assert.ok(await view.findByText("Final answer"));
-  const workedSummary = view.getByText("Worked");
+  const workedSummary = view.getByText("Work details");
   const activity = workedSummary.closest("details");
   assert.ok(activity instanceof HTMLElement);
   assert.equal(activity.tagName, "DETAILS");
@@ -223,7 +267,7 @@ test("completed activity is collapsed with independently expandable thoughts", a
 
   await user.click(workedSummary);
   assert.equal((activity as HTMLDetailsElement).open, true);
-  const thoughtSummaries = view.getAllByText("Thought");
+  const thoughtSummaries = view.getAllByText("Thought details");
   assert.equal(thoughtSummaries.length, 2);
   await user.click(thoughtSummaries[0]!);
   await user.click(thoughtSummaries[1]!);
@@ -243,7 +287,7 @@ test("completed activity is collapsed with independently expandable thoughts", a
   assert.deepEqual(message.parts, originalValue);
 });
 
-test("running tools are shown while a genuinely empty response stays a placeholder", async () => {
+test("empty output exposes only non-copy actions after settlement", async (t) => {
   const runningTool: PdfChatMessage = {
     id: "assistant-running-tool",
     role: "assistant",
@@ -257,58 +301,53 @@ test("running tools are shown while a genuinely empty response stays a placehold
       },
     ],
   };
-  const view = render(
-    <RuntimeHarness
-      initialMessages={[runningTool]}
-      initialRunning
-      reloads={[]}
-    />,
-  );
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const view = renderMessageList(t, {
+    initialMessages: [runningTool],
+    initialRunning: true,
+    onControls: (nextControls) => {
+      controls.current = nextControls;
+    },
+    reloads: [],
+  });
   assert.ok(await view.findByText("Visible listing"));
   assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
-  view.unmount();
 
   const emptyMessage: PdfChatMessage = {
     id: "assistant-empty",
     parts: [],
     role: "assistant",
   };
-  const empty = render(
-    <RuntimeHarness
-      initialMessages={[emptyMessage]}
-      initialRunning
-      reloads={[]}
-    />,
-  );
-  assert.equal(
-    empty.queryByRole("button", { name: "Fork conversation" }),
-    null,
-  );
-  assertSingleRespondingStatus(empty.container);
-  empty.unmount();
+  assert.ok(controls.current);
+  const runtimeControls = controls.current;
+  await act(async () => {
+    runtimeControls.updateMessages([emptyMessage]);
+  });
+  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
+  assertSingleRespondingStatus(view.container);
 
-  const settled = render(
-    <RuntimeHarness initialMessages={[emptyMessage]} reloads={[]} />,
-  );
-  assert.ok(settled.getByRole("button", { name: "Fork conversation" }));
-  assert.ok(settled.getByRole("button", { name: "Regenerate response" }));
-  assert.equal(settled.queryByRole("button", { name: "Copy content" }), null);
+  await act(async () => {
+    runtimeControls.updateRunning(false);
+  });
+  await waitFor(() => {
+    assert.ok(view.getByRole("button", { name: "Fork conversation" }));
+    assert.ok(view.getByRole("button", { name: "Regenerate response" }));
+    assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
+  });
 });
 
-test("streamed text becomes actionable only after runtime settlement", async () => {
+test("streamed text becomes actionable only after runtime settlement", async (t) => {
   const controls = { current: null as RuntimeHarnessControls | null };
-  const view = render(
-    <RuntimeHarness
-      initialMessages={[
-        { id: "assistant-streaming", parts: [], role: "assistant" },
-      ]}
-      initialRunning
-      onControls={(nextControls) => {
-        controls.current = nextControls;
-      }}
-      reloads={[]}
-    />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [
+      { id: "assistant-streaming", parts: [], role: "assistant" },
+    ],
+    initialRunning: true,
+    onControls: (nextControls) => {
+      controls.current = nextControls;
+    },
+    reloads: [],
+  });
   assert.equal(view.queryByText("Streamed answer"), null);
   assert.ok(controls.current);
   const runtimeControls = controls.current;
@@ -327,37 +366,30 @@ test("streamed text becomes actionable only after runtime settlement", async () 
   );
   assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
 
-  view.unmount();
-
-  const settled = render(
-    <RuntimeHarness
-      initialMessages={[
-        assistantMessage("assistant-streaming", "Streamed answer"),
-      ]}
-      reloads={[]}
-    />,
-  );
-  assert.ok(settled.getByRole("button", { name: "Copy content" }));
-  assert.ok(settled.container.querySelector(".assistant-message-actions"));
-  assert.ok(settled.getByRole("button", { name: "Fork conversation" }));
-  assert.ok(settled.getByRole("button", { name: "Regenerate response" }));
+  await act(async () => {
+    runtimeControls.updateRunning(false);
+  });
+  await waitFor(() => {
+    assert.ok(view.container.querySelector(".assistant-message-actions"));
+    assert.ok(view.getByRole("button", { name: "Copy content" }));
+    assert.ok(view.getByRole("button", { name: "Fork conversation" }));
+    assert.ok(view.getByRole("button", { name: "Regenerate response" }));
+  });
 });
 
-test("valid assistant updates stay on the normal render path", async () => {
+test("valid assistant updates stay on the normal render path", async (t) => {
   const reloads: Array<string | null> = [];
   const controls = { current: null as RuntimeHarnessControls | null };
-  const view = render(
-    <RuntimeHarness
-      initialMessages={[
-        userMessage("valid-user"),
-        assistantMessage("valid-assistant"),
-      ]}
-      onControls={(nextControls) => {
-        controls.current = nextControls;
-      }}
-      reloads={reloads}
-    />,
-  );
+  const view = renderMessageList(t, {
+    initialMessages: [
+      userMessage("valid-user"),
+      assistantMessage("valid-assistant"),
+    ],
+    onControls: (nextControls) => {
+      controls.current = nextControls;
+    },
+    reloads,
+  });
   await view.findByText("Answer");
   assert.ok(controls.current);
   const mountedControls = controls.current;
@@ -373,18 +405,29 @@ test("valid assistant updates stay on the normal render path", async () => {
   assert.equal(view.queryByRole("button", { name: "Retry" }), null);
 });
 
-test("malformed assistant fallback retries only its canonical user parent while idle", async () => {
+test("malformed assistant retries only its canonical user parent after settlement", async (t) => {
   const reloads: Array<string | null> = [];
-  const view = render(
-    <RuntimeHarness
-      initialMessages={[
-        userMessage("retry-user"),
-        userMessage("malformed-assistant"),
-      ]}
-      reloads={reloads}
-    />,
-  );
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const view = renderMessageList(t, {
+    initialMessages: [
+      userMessage("retry-user"),
+      userMessage("malformed-assistant"),
+    ],
+    initialRunning: true,
+    onControls: (nextControls) => {
+      controls.current = nextControls;
+    },
+    reloads,
+  });
 
+  assert.equal(view.queryByRole("button", { name: "Retry" }), null);
+  assert.deepEqual(reloads, []);
+  assert.ok(controls.current);
+  const runtimeControls = controls.current;
+
+  await act(async () => {
+    runtimeControls.updateRunning(false);
+  });
   await userEvent
     .setup()
     .click(await view.findByRole("button", { name: "Retry" }));

@@ -39,7 +39,8 @@ function assertLifecycleNarrowing(lifecycle: ThreadOwnershipLifecycle) {
 
 if (false) {
   const admittedThreadId = canonicalThreadId("canonical-thread-id");
-  const owner = { apiUrl: "http://api.test", projectId: "project-id" };
+  const apiUrl = "http://api.test";
+  const owner = { projectId: "project-id" };
   const draft = claimThreadOwnership("__LOCALID_0", owner, null);
   const initializing = beginThreadInitialization(
     draft,
@@ -49,8 +50,8 @@ if (false) {
   );
   const cancellation = new SessionCleanupRegistry();
 
-  void getChatThreadForApi(owner.apiUrl, admittedThreadId);
-  void queryKeys.chatThread(owner.apiUrl, admittedThreadId);
+  void getChatThreadForApi(apiUrl, admittedThreadId);
+  void queryKeys.chatThread(admittedThreadId);
   removeDeletedThreadFromCache(queryClient, {
     ...owner,
     threadId: admittedThreadId,
@@ -63,7 +64,7 @@ if (false) {
       selections: [],
       workspaceState,
     },
-    apiUrl: owner.apiUrl,
+    apiUrl,
     canonicalThreadId: admittedThreadId,
   });
   initializing.lifecycle satisfies ThreadOwnershipLifecycle;
@@ -73,7 +74,7 @@ if (false) {
     "creation-operation-token",
     {
       // @ts-expect-error Navigation intent cannot duplicate owner API identity.
-      apiUrl: owner.apiUrl,
+      apiUrl,
       generation: 1,
       visibleThreadId: null,
     },
@@ -81,9 +82,9 @@ if (false) {
   );
 
   // @ts-expect-error Canonical thread API rejects an ordinary/local string.
-  void getChatThreadForApi(owner.apiUrl, "__LOCALID_0");
+  void getChatThreadForApi(apiUrl, "__LOCALID_0");
   // @ts-expect-error Canonical query keys reject an ordinary/local string.
-  void queryKeys.threadMessages(owner.apiUrl, "__LOCALID_0");
+  void queryKeys.threadMessages("__LOCALID_0");
   removeDeletedThreadFromCache(queryClient, {
     ...owner,
     // @ts-expect-error Canonical cache operations reject ordinary/local strings.

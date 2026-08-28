@@ -21,7 +21,6 @@ export type ObservationScheduler = Readonly<{
 }>;
 
 type ObservationScope = Readonly<{
-  apiUrl: string;
   threadId: CanonicalThreadId;
 }>;
 
@@ -54,7 +53,7 @@ function defaultReconnectDelayMs(attempt: number): number {
 }
 
 function sameScope(left: ObservationScope, right: ObservationScope): boolean {
-  return left.apiUrl === right.apiUrl && left.threadId === right.threadId;
+  return left.threadId === right.threadId;
 }
 
 function parseObservation(
@@ -128,6 +127,7 @@ function observationEvents(
  * or durable event cursor exists in the browser.
  */
 export class ChatThreadObservationState {
+  readonly #apiUrl: string;
   readonly #fetch: typeof globalThis.fetch;
   readonly #listeners = new Set<() => void>();
   readonly #reconnectDelayMs: (attempt: number) => number;
@@ -141,7 +141,8 @@ export class ChatThreadObservationState {
   #newestCanonicalRevision = -1;
   #submissionNeedsFreshSnapshot = false;
 
-  constructor(options: ObservationStateOptions = {}) {
+  constructor(apiUrl: string, options: ObservationStateOptions = {}) {
+    this.#apiUrl = apiUrl;
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.#reconnectDelayMs =
@@ -307,7 +308,7 @@ export class ChatThreadObservationState {
   ): Promise<void> {
     try {
       const response = await this.#fetch(
-        `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/observation`,
+        `${this.#apiUrl}/api/v1/chat/threads/${scope.threadId}/observation`,
         {
           headers: { Accept: "text/event-stream" },
           signal: controller.signal,

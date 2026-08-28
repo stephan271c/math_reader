@@ -8,6 +8,104 @@ import {
 } from "@/sections/chat/citations/test-fixtures";
 import type { AssistantChatMessage } from "@/lib/chat/types";
 
+function messageWithExternalCitation(text: string): AssistantChatMessage {
+  return {
+    id: "assistant-external",
+    role: "assistant",
+    metadata: {},
+    parts: [
+      {
+        type: "data-external-source-tool-result",
+        id: "call-external",
+        data: {
+          entries: [
+            {
+              source: "nlab",
+              source_key: "pages/synthetic-topic-alpha.md",
+              title: "Synthetic Topic Alpha",
+              canonical_url:
+                "https://ncatlab.org/nlab/show/synthetic+topic+alpha",
+              content: "Synthetic fixture content for topic alpha.",
+              previewMarkdown: "Synthetic **fixture content** for topic alpha.",
+              sourceRef: "ext_001",
+            },
+          ],
+          source_statuses: [],
+        },
+      },
+      { type: "text", text, state: "done" },
+    ],
+  };
+}
+
+test("external source markers resolve to message-scoped non-PDF targets", () => {
+  const projection = buildAssistantCitationProjection(
+    messageWithExternalCitation("Use [source:ext_001] twice [source:ext_001]."),
+  );
+
+  assert.deepEqual(projection.citationTargets, [
+    {
+      id: "assistant-external:external-source:ext_001",
+      kind: "external-source",
+      label: "Synthetic Topic Alpha",
+      sourceRef: "ext_001",
+      entry: {
+        source: "nlab",
+        source_key: "pages/synthetic-topic-alpha.md",
+        title: "Synthetic Topic Alpha",
+        canonical_url: "https://ncatlab.org/nlab/show/synthetic+topic+alpha",
+        content: "Synthetic fixture content for topic alpha.",
+        previewMarkdown: "Synthetic **fixture content** for topic alpha.",
+        sourceRef: "ext_001",
+      },
+      snippet: "Synthetic fixture content for topic alpha.",
+    },
+  ]);
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use [Synthetic Topic Alpha](citation:assistant-external%3Aexternal-source%3Aext_001) twice [Synthetic Topic Alpha](citation:assistant-external%3Aexternal-source%3Aext_001).",
+  );
+  assert.equal(projection.sourceRow, null);
+});
+
+test("unknown and malformed external markers remain visible text", () => {
+  const projection = buildAssistantCitationProjection(
+    messageWithExternalCitation(
+      "[source:ext_999] [source:] [source:ext_001 [source:assistant-external:external-source:ext_001]",
+    ),
+  );
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "[source:ext_999] [source:] [source:ext_001 [source:assistant-external:external-source:ext_001]",
+  );
+});
+
+test("external source refs duplicated across tool results remain ambiguous", () => {
+  const message = messageWithExternalCitation("Use [source:ext_001].");
+  const firstResult = message.parts[0];
+  assert.equal(firstResult?.type, "data-external-source-tool-result");
+  if (firstResult?.type !== "data-external-source-tool-result") return;
+  message.parts.splice(1, 0, {
+    ...firstResult,
+    id: "call-external-duplicate",
+    data: {
+      ...firstResult.data,
+      entries: [
+        {
+          ...firstResult.data.entries[0]!,
+          source_key: "pages/synthetic-topic-beta.md",
+          title: "Synthetic Topic Beta",
+        },
+      ],
+    },
+  });
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.deepEqual(projection.citationTargets, []);
+  assert.equal(projection.annotations[2]?.markdown, "Use [source:ext_001].");
+});
+
 test("assistant citation projection exposes render-ready citation and highlight models", () => {
   const message: AssistantChatMessage = {
     id: "assistant-1",

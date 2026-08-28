@@ -11,6 +11,7 @@ import {
   multiChunkTargets,
   statementCitationTarget,
 } from "@/sections/chat/citations/test-fixtures";
+import type { ExternalSourceCitationTarget } from "@/sections/chat/citations/targets";
 
 const documentId = "doc-current";
 
@@ -57,6 +58,10 @@ test("citation URL transform preserves citation hrefs and sanitizes unsafe urls"
   assert.equal(
     citationUrlTransform("citation:doc-1%3Astatement%3A4", "href"),
     "citation:doc-1%3Astatement%3A4",
+  );
+  assert.equal(
+    citationUrlTransform("CITATION:doc-1%3Astatement%3A4", "href"),
+    "CITATION:doc-1%3Astatement%3A4",
   );
   assert.equal(citationUrlTransform("javascript:alert(1)", "href"), "");
   assert.equal(
@@ -263,5 +268,30 @@ test("chunk targets remain usable without statement annotations", () => {
   assert.equal(
     annotateMarkdownWithCitations("Use [source:chunk_001].", [target]).markdown,
     "Use [D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
+  );
+});
+
+test("external source markers reuse the existing tokenizer without guessed links", () => {
+  const target: ExternalSourceCitationTarget = {
+    id: "assistant-1:external-source:ext_001",
+    kind: "external-source",
+    label: "Synthetic Lemma: ZT01",
+    sourceRef: "ext_001",
+    entry: {
+      source: "stacks",
+      source_key: "synthetic-lemma.tex",
+      title: "Synthetic Lemma",
+      canonical_url: "https://stacks.math.columbia.edu/tag/ZT01",
+      section: "ZT01",
+      content: "Synthetic lemma fixture text.",
+      previewMarkdown: "Synthetic lemma fixture text.",
+      sourceRef: "ext_001",
+    },
+  };
+  assert.equal(
+    annotateMarkdownWithCitations("[source:ext_001] [source:invented]", [
+      target,
+    ]).markdown,
+    "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [source:invented]",
   );
 });

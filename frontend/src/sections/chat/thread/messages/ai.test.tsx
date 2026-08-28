@@ -27,6 +27,7 @@ import {
   AssistantMessage,
   AssistantMessageContent,
   AssistantMessageLoading,
+  formatAssistantDuration,
 } from "./ai";
 
 ensureCssModuleHooks();
@@ -113,6 +114,7 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
                 "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
               section: "Definition",
               content: "A model has an identity $e$.",
+              previewMarkdown: "A model has an identity $e$.",
             },
           ],
         },
@@ -163,6 +165,7 @@ test("restored arXiv evidence shows exact text and canonical link", () => {
               canonical_url: "https://arxiv.org/abs/2012.40076v2",
               section: "Main theorem",
               content: "Exact $x+y$ source window.",
+              previewMarkdown: "Exact $x+y$ source window.",
             },
           ],
         },
@@ -236,7 +239,26 @@ function assistantMessagesElement(
   );
 }
 
-test("activity opens while running, then collapses with a duration-free completed label", async () => {
+function assistantMessageSlotElement(
+  highlightContext: HighlightContextValue,
+  message: AssistantMessageTestProps,
+) {
+  return (
+    <PdfViewerHighlightContext.Provider value={highlightContext}>
+      <AssistantMessageContent {...message} />
+    </PdfViewerHighlightContext.Provider>
+  );
+}
+
+test("assistant duration formatter uses stable whole-second boundaries", () => {
+  assert.equal(formatAssistantDuration(999), "<1 s");
+  assert.equal(formatAssistantDuration(1_000), "1 s");
+  assert.equal(formatAssistantDuration(59_999), "59 s");
+  assert.equal(formatAssistantDuration(60_000), "1 m 0 s");
+  assert.equal(formatAssistantDuration(127_000), "2 m 7 s");
+});
+
+test("activity uses stable active labels and preserves disclosure state when server durations settle", async () => {
   const running: AssistantChatMessage = {
     id: "assistant-activity",
     role: "assistant",
@@ -271,13 +293,22 @@ test("activity opens while running, then collapses with a duration-free complete
   assert.equal((working as HTMLDetailsElement).open, true);
   assert.ok(view.getByText("Listing documents"));
   assert.equal(view.queryByText("Inspect the source"), null);
+  assert.equal(view.queryByText(/^Working for /), null);
+  assert.equal(view.queryByText(/^Thinking for /), null);
   await user.click(view.getByText("Thinking"));
   assert.ok(await view.findByText("Inspect the source"));
 
   const completed: AssistantChatMessage = {
     ...running,
+    metadata: { activity_duration_ms: 18_000 },
     parts: running.parts.map((part) =>
-      part.type === "reasoning" ? { ...part, state: "done" } : part,
+      part.type === "reasoning"
+        ? {
+            ...part,
+            state: "done",
+            providerMetadata: { mathReader: { durationMs: 8_000 } },
+          }
+        : part,
     ),
   };
   view.rerender(
@@ -286,11 +317,375 @@ test("activity opens while running, then collapses with a duration-free complete
     ]),
   );
 
-  const worked = view.getByText("Worked").closest("details");
+  const worked = view.getByText("Worked for 18 s").closest("details");
   assert.ok(worked instanceof HTMLElement);
   assert.equal(worked.tagName, "DETAILS");
-  assert.equal((worked as HTMLDetailsElement).open, false);
-  assert.equal(view.queryByText("Inspect the source"), null);
+  assert.equal((worked as HTMLDetailsElement).open, true);
+  const thought = view.getByText("Thought for 8 s").closest("details");
+  assert.ok(thought instanceof HTMLElement);
+  assert.equal((thought as HTMLDetailsElement).open, true);
+  assert.ok(view.getByText("Inspect the source"));
+});
+
+test("a replacement assistant in the same slot receives the active default disclosure state", async () => {
+  const highlightContext = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const completed: AssistantChatMessage = {
+    id: "assistant-completed-before-regenerate",
+    role: "assistant",
+    metadata: { activity_duration_ms: 4_000 },
+    parts: [
+      {
+        type: "reasoning",
+        text: "Completed thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+    ],
+  };
+  const replacement: AssistantChatMessage = {
+    id: "assistant-active-after-regenerate",
+    role: "assistant",
+    parts: [
+      {
+        type: "reasoning",
+        text: "Replacement thought",
+        state: "streaming",
+      },
+    ],
+  };
+  const view = render(
+    assistantMessageSlotElement(highlightContext, { message: completed }),
+  );
+  const user = userEvent.setup();
+
+  await user.click(view.getByText("Worked for 4 s"));
+  await user.click(view.getByText("Worked for 4 s"));
+  const completedActivity = view.getByText("Worked for 4 s").closest("details");
+  assert.ok(completedActivity instanceof HTMLElement);
+  assert.equal((completedActivity as HTMLDetailsElement).open, false);
+
+  view.rerender(
+    assistantMessageSlotElement(highlightContext, {
+      isLoading: true,
+      message: replacement,
+    }),
+  );
+
+  const replacementActivity = view.getByText("Working…").closest("details");
+  assert.ok(replacementActivity instanceof HTMLElement);
+  assert.equal((replacementActivity as HTMLDetailsElement).open, true);
+  assert.ok(view.getByText("Thinking"));
+  assert.equal(view.queryByText("Worked for 4 s"), null);
+  assert.equal(view.queryByText("Completed thought"), null);
+});
+
+test("a replacement assistant does not inherit expanded reasoning in the same slot", async () => {
+  const highlightContext = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const first: AssistantChatMessage = {
+    id: "assistant-expanded-before-replacement",
+    role: "assistant",
+    metadata: { activity_duration_ms: 6_000 },
+    parts: [
+      {
+        type: "reasoning",
+        text: "First expanded thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+    ],
+  };
+  const replacement: AssistantChatMessage = {
+    id: "assistant-collapsed-after-replacement",
+    role: "assistant",
+    metadata: { activity_duration_ms: 7_000 },
+    parts: [
+      {
+        type: "reasoning",
+        text: "Fresh replacement thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 3_000 } },
+      },
+    ],
+  };
+  const view = render(
+    assistantMessageSlotElement(highlightContext, { message: first }),
+  );
+  const user = userEvent.setup();
+
+  await user.click(view.getByText("Worked for 6 s"));
+  await user.click(view.getByText("Thought for 2 s"));
+  assert.ok(view.getByText("First expanded thought"));
+
+  view.rerender(
+    assistantMessageSlotElement(highlightContext, { message: replacement }),
+  );
+
+  const replacementActivity = view
+    .getByText("Worked for 7 s")
+    .closest("details");
+  assert.ok(replacementActivity instanceof HTMLElement);
+  assert.equal((replacementActivity as HTMLDetailsElement).open, false);
+  assert.equal(view.queryByText("First expanded thought"), null);
+  assert.equal(view.queryByText("Fresh replacement thought"), null);
+
+  await user.click(view.getByText("Worked for 7 s"));
+  assert.equal(view.queryByText("Fresh replacement thought"), null);
+  await user.click(view.getByText("Thought for 3 s"));
+  assert.ok(view.getByText("Fresh replacement thought"));
+});
+
+test("active and historical activity install no browser duration scheduler", (t) => {
+  let now = 100;
+  let intervalCount = 0;
+  let animationFrameCount = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(window, "setInterval", () => {
+    intervalCount += 1;
+    return 17;
+  });
+  t.mock.method(window, "requestAnimationFrame", () => {
+    animationFrameCount += 1;
+    return 18;
+  });
+  const running: AssistantChatMessage = {
+    id: "assistant-live-work-clock",
+    role: "assistant",
+    parts: [
+      {
+        type: "reasoning",
+        text: "Earlier thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-live-work-clock",
+        state: "output-available",
+        input: { summary: "List documents" },
+        output: null,
+      },
+      { type: "reasoning", text: "Current thought", state: "streaming" },
+    ],
+  };
+  const highlightContext = {
+    clearTransientHighlightOwner: () => true,
+    highlightBackendDocumentRegions: async () => true,
+    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+  };
+  const historical: AssistantChatMessage = {
+    id: "assistant-historical-work",
+    role: "assistant",
+    metadata: { activity_duration_ms: 3_000 },
+    parts: [
+      {
+        type: "reasoning",
+        text: "Historical thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 1_000 } },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(highlightContext, [
+    { isLoading: true, message: running },
+    { message: historical },
+  ]);
+  assert.equal(intervalCount, 0);
+  assert.equal(animationFrameCount, 0);
+  assert.ok(view.getByText("Thought for 2 s"));
+  assert.ok(view.getByText("Thinking"));
+  assert.ok(view.getByText("Working…"));
+  assert.ok(view.getByText("Worked for 3 s"));
+  assert.ok(view.getByText("Thought for 1 s"));
+
+  now = 8_100;
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      { isLoading: true, message: running },
+      { message: historical },
+    ]),
+  );
+  assert.ok(view.getByText("Working…"));
+  assert.ok(view.getByText("Thinking"));
+  assert.ok(view.getByText("Thought for 2 s"));
+  assert.equal(intervalCount, 0);
+  assert.equal(animationFrameCount, 0);
+
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      {
+        isLoading: false,
+        message: {
+          ...running,
+          metadata: { activity_duration_ms: 1_000 },
+          parts: running.parts.map((part) =>
+            part.type === "reasoning" && part.state === "streaming"
+              ? {
+                  ...part,
+                  state: "done",
+                  providerMetadata: { mathReader: { durationMs: 500 } },
+                }
+              : part,
+          ),
+        },
+      },
+      { message: historical },
+    ]),
+  );
+  assert.ok(view.getByText("Worked for 1 s"));
+  assert.ok(view.getByText("Thought for <1 s"));
+  assert.equal(intervalCount, 0);
+  assert.equal(animationFrameCount, 0);
+
+  const replacement: AssistantChatMessage = {
+    id: "assistant-replacement-work",
+    role: "assistant",
+    parts: [
+      {
+        type: "reasoning",
+        text: "Replacement thought",
+        state: "streaming",
+      },
+    ],
+  };
+  view.rerender(
+    assistantMessagesElement(highlightContext, [
+      { isLoading: true, message: replacement },
+      { message: historical },
+    ]),
+  );
+  assert.ok(view.getByText("Working…"));
+  assert.ok(view.getByText("Thinking"));
+  assert.equal(view.queryByText("Thought for <1 s"), null);
+  assert.equal(intervalCount, 0);
+  assert.equal(animationFrameCount, 0);
+});
+
+test("streaming reasoning remains active after final text begins until metadata settles", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-final-text-before-metadata",
+    role: "assistant",
+    parts: [
+      { type: "reasoning", text: "Still settling", state: "streaming" },
+      { type: "text", text: "Visible answer", state: "streaming" },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ isLoading: true, message }],
+  );
+  assert.ok(view.getByText("Working…"));
+  assert.ok(view.getByText("Thinking"));
+  assert.ok(view.getByText("Visible answer"));
+});
+
+test("stopped streaming reasoning is labeled interrupted", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-interrupted-thought",
+    role: "assistant",
+    parts: [
+      {
+        type: "reasoning",
+        text: "Incomplete reasoning",
+        state: "streaming",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ isLoading: false, message }],
+  );
+  assert.ok(view.getByText("Thinking interrupted"));
+  assert.equal(view.queryByText("Thought for 2 s"), null);
+});
+
+test("three persisted reasoning blocks retain independent durations around tools", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-three-thoughts",
+    role: "assistant",
+    metadata: { activity_duration_ms: 12_000 },
+    parts: [
+      {
+        type: "reasoning",
+        text: "Repeated thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 1_000 } },
+      },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-three-thoughts",
+        state: "output-available",
+        input: { summary: "List documents" },
+        output: null,
+      },
+      {
+        type: "reasoning",
+        text: "Repeated thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+      {
+        type: "tool-read_file",
+        toolCallId: "read-three-thoughts",
+        state: "output-available",
+        input: { summary: "Read source" },
+        output: null,
+      },
+      {
+        type: "reasoning",
+        text: "Repeated thought",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 3_000 } },
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  assert.ok(view.getByText("Worked for 12 s"));
+  assert.ok(view.getByText("Thought for 1 s"));
+  assert.ok(view.getByText("Thought for 2 s"));
+  assert.ok(view.getByText("Thought for 3 s"));
+});
+
+test("text-only answers do not synthesize a work-duration disclosure", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-text-only-duration",
+    role: "assistant",
+    metadata: { activity_duration_ms: 0 },
+    parts: [{ type: "text", text: "Direct answer", state: "done" }],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+  assert.ok(view.getByText("Direct answer"));
+  assert.equal(view.queryByText(/^(?:Worked|Working)/), null);
 });
 
 function expandableSummary(status: HTMLElement): HTMLElement {
@@ -574,6 +969,7 @@ test("statement tool markers hydrate missing geometry before navigation", async 
         message,
         hydrateCitationTarget: async (target) => {
           hydratedTargetId = target.id;
+          if (target.kind === "external-source") return target;
           return {
             ...target,
             pageIndices: [4],

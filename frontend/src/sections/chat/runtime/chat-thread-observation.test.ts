@@ -8,8 +8,9 @@ import {
 } from "./chat-thread-observation";
 
 const encoder = new TextEncoder();
+const apiUrl = "http://api.test";
 const threadId = canonicalThreadId("thread-1");
-const scope = { apiUrl: "http://api.test", threadId };
+const scope = { threadId };
 
 function event(
   canonicalRevision: number,
@@ -37,7 +38,7 @@ async function until(assertion: () => void): Promise<void> {
 
 test("observations are current-state replacements and reject lower revisions", async () => {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const state = new ChatThreadObservationState({
+  const state = new ChatThreadObservationState(apiUrl, {
     fetch: async () =>
       new Response(
         new ReadableStream({
@@ -70,7 +71,7 @@ test("observations are current-state replacements and reject lower revisions", a
 
 test("only the idle snapshot already delivered before submission is stale", async () => {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const state = new ChatThreadObservationState({
+  const state = new ChatThreadObservationState(apiUrl, {
     fetch: async () =>
       new Response(
         new ReadableStream({
@@ -111,7 +112,7 @@ test("two reconnects preserve one semantic snapshot and never send Stop", async 
     },
   };
   let requestCount = 0;
-  const state = new ChatThreadObservationState({
+  const state = new ChatThreadObservationState(apiUrl, {
     fetch: async (input, init) => {
       requests.push(new Request(input, init));
       requestCount += 1;
@@ -155,7 +156,7 @@ test("two reconnects preserve one semantic snapshot and never send Stop", async 
 test("disposal aborts the observation reader and cancels scheduled retries", async () => {
   let aborted = false;
   let cancelledRetry = false;
-  const state = new ChatThreadObservationState({
+  const state = new ChatThreadObservationState(apiUrl, {
     fetch: async (_input, init) => {
       init?.signal?.addEventListener("abort", () => {
         aborted = true;

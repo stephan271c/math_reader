@@ -10,8 +10,12 @@ import { lazy, Suspense, useMemo, type ComponentProps, type FC } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { CitationButton } from "@/sections/chat/citations/citation-button";
+import { ExternalSourceCitationMarker } from "@/sections/chat/citations/external-source-citation-preview";
 import { TooltipIconButton } from "@/sections/chat/thread/tooltip-icon-button";
-import { citationUrlTransform } from "@/sections/chat/citations/markdown";
+import {
+  citationUrlTransform,
+  parseInternalCitationUri,
+} from "@/sections/chat/citations/markdown";
 import type { CitationTarget } from "@/sections/chat/citations/targets";
 import { useCopyFeedback } from "@/sections/chat/thread/use-copy-feedback";
 import { cn } from "@/lib/utils";
@@ -104,17 +108,33 @@ export interface MarkdownTextImplProps {
   children: string;
   className?: string;
   citationTargets?: CitationTarget[];
+  presentation?: "default" | "external-source-preview";
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;
 }
 
-const citationHrefPrefix = "citation:";
+function uniqueCitationTargetsById(
+  citationTargets: CitationTarget[],
+): Map<string, CitationTarget> {
+  const targets = new Map<string, CitationTarget>();
+  const ambiguousIds = new Set<string>();
+  for (const target of citationTargets) {
+    if (targets.has(target.id)) {
+      targets.delete(target.id);
+      ambiguousIds.add(target.id);
+    } else if (!ambiguousIds.has(target.id)) {
+      targets.set(target.id, target);
+    }
+  }
+  return targets;
+}
 
 function decodeCitationHref(href: string | undefined): string | null {
-  if (!href?.startsWith(citationHrefPrefix)) return null;
+  const citation = parseInternalCitationUri(href);
+  if (!citation) return null;
   try {
-    return decodeURIComponent(href.slice(citationHrefPrefix.length));
+    return decodeURIComponent(citation.encodedIdentifier);
   } catch {
     return null;
   }
@@ -136,6 +156,23 @@ const codeRenderer = (({ className, children, node: _node, ...props }) => {
 
   return (
     <code className={cn("rounded font-semibold", className)} {...props}>
+      {children}
+    </code>
+  );
+}) satisfies Components["code"];
+
+const plainCodeRenderer = (({ className, children, node: _node, ...props }) => {
+  const fenced = /language-(\w+)/.test(className || "");
+  return (
+    <code
+      className={cn(
+        fenced
+          ? "block whitespace-pre px-4 py-4 font-mono text-xs font-normal leading-5 text-zinc-100"
+          : "rounded font-semibold",
+        className,
+      )}
+      {...props}
+    >
       {children}
     </code>
   );
@@ -278,18 +315,22 @@ export function MarkdownTextImpl({
   children,
   className,
   citationTargets = EMPTY_CITATION_TARGETS,
+  presentation = "default",
   suppressLinksAndImages = false,
   selectedCitationId,
   onCitationClick,
 }: MarkdownTextImplProps) {
   const citationTargetById = useMemo(
-    () =>
-      new Map(citationTargets.map((target) => [target.id, target] as const)),
+    () => uniqueCitationTargetsById(citationTargets),
     [citationTargets],
   );
   const components = useMemo<Components>(() => {
     const dynamicComponents = {
       ...defaultComponents,
+      code:
+        presentation === "external-source-preview"
+          ? plainCodeRenderer
+          : codeRenderer,
       a: ({
         className,
         href,
@@ -304,7 +345,14 @@ export function MarkdownTextImpl({
         const target = citationId
           ? citationTargetById.get(citationId)
           : undefined;
-        if (target) {
+        if (target?.kind === "external-source") {
+          return (
+            <ExternalSourceCitationMarker className={className} target={target}>
+              {linkChildren}
+            </ExternalSourceCitationMarker>
+          );
+        }
+        if (target?.kind === "chunk" || target?.kind === "statement") {
           const selected = selectedCitationId === target.id;
           return (
             <CitationButton
@@ -316,6 +364,9 @@ export function MarkdownTextImpl({
               {linkChildren}
             </CitationButton>
           );
+        }
+        if (parseInternalCitationUri(href)) {
+          return <span className={className}>{linkChildren}</span>;
         }
         return (
           <a
@@ -343,6 +394,7 @@ export function MarkdownTextImpl({
   }, [
     citationTargetById,
     onCitationClick,
+    presentation,
     selectedCitationId,
     suppressLinksAndImages,
   ]);

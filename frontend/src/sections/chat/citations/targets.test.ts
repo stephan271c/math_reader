@@ -96,6 +96,64 @@ test("RAG sources ignore entries without drawable regions", () => {
   assert.deepEqual(citationTargetsFromMessageParts(parts)[0]?.pageIndices, [3]);
 });
 
+test("external source targets preserve occurrences and message-owned previews", () => {
+  const baseEntry = {
+    source: "nlab" as const,
+    source_key: "pages/synthetic-topic-alpha.md",
+    title: "Synthetic Topic Alpha",
+    canonical_url: "https://ncatlab.org/nlab/show/synthetic+topic+alpha",
+    content: "Synthetic fixture content for topic alpha.",
+    previewMarkdown: "Synthetic **fixture content** for topic alpha.",
+  };
+  const parts: AssistantChatMessage["parts"] = [
+    {
+      type: "data-external-source-tool-result",
+      id: "call-external",
+      data: {
+        entries: [
+          { ...baseEntry, sourceRef: "ext_001" },
+          { ...baseEntry, sourceRef: "ext_002" },
+          {
+            source: "stacks",
+            source_key: "legacy.tex",
+            title: "Legacy source",
+            canonical_url: "https://stacks.math.columbia.edu/tag/ZT02",
+            content: "Synthetic bounded fallback content.",
+            previewMarkdown: "Synthetic bounded fallback content.",
+            sourceRef: "ext_003",
+          },
+        ],
+        source_statuses: [],
+      },
+    },
+  ];
+
+  const targets = citationTargetsFromMessageParts(parts, "assistant-1");
+
+  assert.deepEqual(
+    targets.map((target) => target.id),
+    [
+      "assistant-1:external-source:ext_001",
+      "assistant-1:external-source:ext_002",
+      "assistant-1:external-source:ext_003",
+    ],
+  );
+  assert.equal(targets[0]?.kind, "external-source");
+  assert.equal(targets[1]?.kind, "external-source");
+  if (
+    targets[0]?.kind !== "external-source" ||
+    targets[1]?.kind !== "external-source"
+  ) {
+    return;
+  }
+  assert.equal(
+    targets[0].entry.previewMarkdown,
+    "Synthetic **fixture content** for topic alpha.",
+  );
+  assert.notEqual(targets[0].sourceRef, targets[1].sourceRef);
+  assert.equal(targets[2]?.snippet, "Synthetic bounded fallback content.");
+});
+
 test("one RAG target keeps its identity and separate noncontiguous companion targets", () => {
   const parts: AssistantChatMessage["parts"] = [
     {

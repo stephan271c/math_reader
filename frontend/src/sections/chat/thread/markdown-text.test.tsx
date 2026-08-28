@@ -9,6 +9,7 @@ import type { ComponentType } from "react";
 import type {
   ChunkCitationTarget,
   CitationTarget,
+  ExternalSourceCitationTarget,
 } from "@/sections/chat/citations/targets";
 import {
   ensureCssModuleHooks,
@@ -21,6 +22,7 @@ type MarkdownTextComponent = ComponentType<{
   children: string;
   className?: string;
   citationTargets?: CitationTarget[];
+  presentation?: "default" | "external-source-preview";
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;
@@ -73,25 +75,128 @@ test("MarkdownText renders known citation links as citation buttons", async () =
   assert.equal(clickedTarget, target);
 });
 
-test("MarkdownText falls back to normal links for regular and unknown citation links", async () => {
+test("MarkdownText resolves citation URI scheme casing consistently", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const target = citationTarget();
+  const view = render(
+    <MarkdownText citationTargets={[target]}>
+      {
+        "Use [lower](citation:doc-1%3Achunk%3Achunk_001), [title](Citation:doc-1%3Achunk%3Achunk_001), and [upper](CITATION:doc-1%3Achunk%3Achunk_001)."
+      }
+    </MarkdownText>,
+  );
+
+  for (const name of ["lower", "title", "upper"]) {
+    assert.ok(await view.findByRole("button", { name }));
+  }
+});
+
+test("MarkdownText renders resolved external citations as protected canonical links", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const target: ExternalSourceCitationTarget = {
+    id: "assistant:external-source:ext_001",
+    kind: "external-source",
+    label: "Synthetic Stacks Entry",
+    sourceRef: "ext_001",
+    snippet: "Trusted exact source",
+    entry: {
+      source: "stacks",
+      source_key: "synthetic-test-entry.tex",
+      title: "Synthetic Stacks Entry",
+      canonical_url: "https://stacks.math.columbia.edu/tag/ZT03",
+      section: "Synthetic lemma",
+      content: "Exact source",
+      previewMarkdown: "Exact source",
+      sourceRef: "ext_001",
+    },
+  };
+  let clicked = false;
+  const view = render(
+    <MarkdownText
+      citationTargets={[target]}
+      onCitationClick={() => {
+        clicked = true;
+      }}
+    >
+      {"Use [1](CITATION:assistant%3Aexternal-source%3Aext_001)."}
+    </MarkdownText>,
+  );
+
+  const link = await view.findByRole("link", { name: "1" });
+  assert.equal(
+    link.getAttribute("href"),
+    "https://stacks.math.columbia.edu/tag/ZT03",
+  );
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+  await userEvent.click(link);
+  assert.equal(clicked, false);
+});
+
+test("MarkdownText renders unresolved citation links as visible inert text", async () => {
   const MarkdownText = await loadMarkdownText();
 
-  const { findByRole } = render(
+  const { findByRole, getByText, queryByRole } = render(
     <MarkdownText citationTargets={[]}>
       {
-        "Read [paper](https://example.test/paper), [missing](citation:missing), and [bad](citation:%E0%A4%A)."
+        "Read [paper](https://example.test/paper), [missing](Citation:missing), and [bad](CITATION:%E0%A4%A)."
       }
     </MarkdownText>,
   );
 
   const paperLink = await findByRole("link", { name: "paper" });
-  const missingLink = await findByRole("link", { name: "missing" });
-  const malformedLink = await findByRole("link", { name: "bad" });
 
   assert.equal(paperLink.getAttribute("href"), "https://example.test/paper");
-  assert.equal(missingLink.getAttribute("href"), "citation:missing");
-  assert.equal(malformedLink.getAttribute("href"), "citation:%E0%A4%25A");
+  assert.ok(getByText("missing"));
+  assert.ok(getByText("bad"));
+  assert.equal(queryByRole("link", { name: "missing" }), null);
+  assert.equal(queryByRole("link", { name: "bad" }), null);
+  assert.equal(queryByRole("button", { name: "missing" }), null);
+  assert.equal(queryByRole("button", { name: "bad" }), null);
   assert.match(paperLink.className, /underline/);
+});
+
+test("MarkdownText treats duplicate citation targets as unresolved", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const duplicateId = "doc-1:chunk:chunk_001";
+  const view = render(
+    <MarkdownText
+      citationTargets={[
+        citationTarget({ id: duplicateId, label: "First" }),
+        citationTarget({ id: duplicateId, label: "Second" }),
+      ]}
+    >
+      {"Use [inspectable marker](citation:doc-1%3Achunk%3Achunk_001)."}
+    </MarkdownText>,
+  );
+
+  assert.ok(view.getByText("inspectable marker"));
+  assert.equal(view.queryByRole("link", { name: "inspectable marker" }), null);
+  assert.equal(
+    view.queryByRole("button", { name: "inspectable marker" }),
+    null,
+  );
+});
+
+test("MarkdownText treats unsupported runtime citation targets as unresolved", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const unsupported = {
+    id: "runtime:unsupported",
+    kind: "future-target-kind",
+    label: "Unsupported",
+  } as unknown as CitationTarget;
+  const view = render(
+    <MarkdownText citationTargets={[unsupported]}>
+      {"Use [inspectable marker](citation:runtime%3Aunsupported)."}
+    </MarkdownText>,
+  );
+
+  assert.ok(view.getByText("inspectable marker"));
+  assert.equal(view.queryByRole("link", { name: "inspectable marker" }), null);
+  assert.equal(
+    view.queryByRole("button", { name: "inspectable marker" }),
+    null,
+  );
 });
 
 test("MarkdownText suppresses links and images when requested", async () => {
@@ -111,6 +216,19 @@ test("MarkdownText suppresses links and images when requested", async () => {
   assert.equal(queryAllByRole("img").length, 0);
   assert.ok(getByText("paper"));
   assert.ok(getByText("Diagram"));
+});
+
+test("external-source preview presentation keeps fenced code plain", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const view = render(
+    <MarkdownText presentation="external-source-preview">
+      {"```js\nconst answer = 42;\n```"}
+    </MarkdownText>,
+  );
+
+  assert.ok(await view.findByText("const answer = 42;"));
+  assert.equal(view.queryByRole("button", { name: "Copy" }), null);
+  assert.equal(view.container.querySelector("[data-syntax-highlighter]"), null);
 });
 
 test("citation-free Markdown keeps its link renderer stable across unrelated rerenders", async () => {

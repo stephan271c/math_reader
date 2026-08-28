@@ -61,6 +61,7 @@ function fixture(
     }>
   > = [];
   const adapter = createRemoteThreadAdapter({
+    apiUrl,
     captureWorkspace: () => {
       const payload = options.captureWorkspace
         ? options.captureWorkspace()
@@ -69,7 +70,6 @@ function fixture(
         ? {
             payload,
             scope: options.captureScope ?? {
-              apiUrl,
               projectId: options.projectId ?? projectA,
               threadId: null,
             },
@@ -116,12 +116,11 @@ function fixture(
     ownerships,
     queryClient,
     readNavigationIntent: () => ({
-      apiUrl,
       generation: 7,
       projectId: options.projectId ?? projectA,
       threadId: null,
     }),
-    scope: { apiUrl, projectId: options.projectId ?? projectA },
+    scope: { projectId: options.projectId ?? projectA },
   });
   return { adapter, claims, events, ownerships, queryClient };
 }
@@ -130,14 +129,10 @@ function seedThreadCaches(
   queryClient: QueryClient,
   targetThread: ChatThread,
 ): void {
-  queryClient.setQueryData(
-    queryKeys.projectThreads(apiUrl, targetThread.project_id),
-    [threadSummaryFixture(targetThread)],
-  );
-  queryClient.setQueryData(
-    queryKeys.chatThread(apiUrl, targetThread.id),
-    targetThread,
-  );
+  queryClient.setQueryData(queryKeys.projectThreads(targetThread.project_id), [
+    threadSummaryFixture(targetThread),
+  ]);
+  queryClient.setQueryData(queryKeys.chatThread(targetThread.id), targetThread);
 }
 
 test("list projects pagination and claims each returned thread in its backend scope", async () => {
@@ -202,22 +197,19 @@ test("list without a project is empty without consulting the directory", async (
 
 test("initialization promotes one immutable owner and publishes exact caches", async () => {
   const { adapter, ownerships, queryClient } = fixture();
-  queryClient.setQueryData(queryKeys.projectThreads(apiUrl, projectA), []);
+  queryClient.setQueryData(queryKeys.projectThreads(projectA), []);
 
   const initialized = await adapter.initialize("local-draft");
 
   assert.equal(initialized.remoteId, threadA);
   assert.equal(ownerships.get("local-draft")?.lifecycle.state, "ready");
   assert.equal(
-    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadA))
-      ?.id,
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadA))?.id,
     threadA,
   );
   assert.deepEqual(
     queryClient
-      .getQueryData<ChatThreadSummary[]>(
-        queryKeys.projectThreads(apiUrl, projectA),
-      )
+      .getQueryData<ChatThreadSummary[]>(queryKeys.projectThreads(projectA))
       ?.map(({ id }) => id),
     [threadA],
   );
@@ -235,7 +227,7 @@ test("initialization still rejects a raced missing workspace capture", async () 
 
 test("initialization rejects a capture from a different visible scope", async () => {
   const { adapter, events } = fixture({
-    captureScope: { apiUrl, projectId: projectB, threadId: null },
+    captureScope: { projectId: projectB, threadId: null },
   });
 
   await assert.rejects(
@@ -253,7 +245,7 @@ test("initialization promotes identity before cancelling stale list reads", asyn
     const ownership = ownerships.get("local-draft");
     assert.equal(ownership?.lifecycle.state, "ready");
     assert.deepEqual(filters, {
-      queryKey: queryKeys.projectThreadsRoot(apiUrl, projectA),
+      queryKey: queryKeys.projectThreadsRoot(projectA),
     });
   });
 
@@ -276,8 +268,7 @@ test("list does not register a second runtime for a promoted local draft", async
   assert.deepEqual(page, { nextCursor: undefined, threads: [] });
   assert.equal(ownerships.size, 1);
   assert.equal(
-    ownerships.getCanonical({ apiUrl, projectId: projectA }, threadA)
-      ?.localThreadId,
+    ownerships.getCanonical({ projectId: projectA }, threadA)?.localThreadId,
     "local-draft",
   );
   assert.deepEqual(claims, [
@@ -361,8 +352,7 @@ test("list waits only through promotion before claiming a committed thread", asy
   assert.deepEqual(page, { nextCursor: undefined, threads: [] });
   assert.equal(ownerships.size, 1);
   assert.equal(
-    ownerships.getCanonical({ apiUrl, projectId: projectA }, threadA)
-      ?.localThreadId,
+    ownerships.getCanonical({ projectId: projectA }, threadA)?.localThreadId,
     "local-draft",
   );
   assert.deepEqual(claims, [
@@ -486,8 +476,7 @@ test("fetch hydrates detail and registers the backend project owner", async (t) 
     { canonicalId: threadB, localThreadId: threadB, projectId: projectB },
   ]);
   assert.equal(
-    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadB))
-      ?.id,
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadB))?.id,
     threadB,
   );
 });
@@ -539,27 +528,24 @@ test("rename uses the registered stale-scope owner and publishes only that scope
       return renamed;
     },
   });
-  ownerships.claim(threadB, { apiUrl, projectId: projectB }, threadB);
+  ownerships.claim(threadB, { projectId: projectB }, threadB);
   seedThreadCaches(queryClient, threadFixture(threadB, projectB));
-  queryClient.setQueryData(queryKeys.projectThreads(apiUrl, projectA), []);
+  queryClient.setQueryData(queryKeys.projectThreads(projectA), []);
 
   await adapter.rename(threadB, "Renamed B");
 
   assert.deepEqual(events, [`rename:${threadB}`]);
   assert.equal(
-    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadB))
-      ?.title,
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadB))?.title,
     "Renamed B",
   );
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projectThreads(apiUrl, projectA)),
+    queryClient.getQueryData(queryKeys.projectThreads(projectA)),
     [],
   );
   assert.deepEqual(
     queryClient
-      .getQueryData<ChatThreadSummary[]>(
-        queryKeys.projectThreads(apiUrl, projectB),
-      )
+      .getQueryData<ChatThreadSummary[]>(queryKeys.projectThreads(projectB))
       ?.map(({ id, title }) => ({ id, title })),
     [{ id: threadB, title: "Renamed B" }],
   );
@@ -570,19 +556,16 @@ test("confirmed deletion performs exact cleanup after backend success", async ()
   const deleted = threadFixture(threadB, projectB);
   const survivor = threadFixture(threadA, projectA);
   const { adapter, ownerships, queryClient } = fixture({ events });
-  ownerships.claim(threadB, { apiUrl, projectId: projectB }, threadB);
+  ownerships.claim(threadB, { projectId: projectB }, threadB);
   seedThreadCaches(queryClient, deleted);
   seedThreadCaches(queryClient, survivor);
-  queryClient.setQueryData(queryKeys.threadMessages(apiUrl, threadB), [
+  queryClient.setQueryData(queryKeys.threadMessages(threadB), [
     { id: "message-b" },
   ]);
-  queryClient.setQueryData(
-    queryKeys.documentChatAnchors(apiUrl, "document-b", 0, 0),
-    [
-      { id: "anchor-b", thread_id: threadB },
-      { id: "anchor-a", thread_id: threadA },
-    ],
-  );
+  queryClient.setQueryData(queryKeys.documentChatAnchors("document-b", 0, 0), [
+    { id: "anchor-b", thread_id: threadB },
+    { id: "anchor-a", thread_id: threadA },
+  ]);
 
   await adapter.delete(threadB);
 
@@ -592,26 +575,25 @@ test("confirmed deletion performs exact cleanup after backend success", async ()
   ]);
   assert.equal(ownerships.get(threadB), undefined);
   assert.equal(
-    queryClient.getQueryData(queryKeys.chatThread(apiUrl, threadB)),
+    queryClient.getQueryData(queryKeys.chatThread(threadB)),
     undefined,
   );
   assert.equal(
-    queryClient.getQueryData(queryKeys.threadMessages(apiUrl, threadB)),
+    queryClient.getQueryData(queryKeys.threadMessages(threadB)),
     undefined,
   );
   assert.deepEqual(
-    queryClient.getQueryData(queryKeys.projectThreads(apiUrl, projectB)),
+    queryClient.getQueryData(queryKeys.projectThreads(projectB)),
     [],
   );
   assert.deepEqual(
     queryClient.getQueryData<Array<{ id: string }>>(
-      queryKeys.documentChatAnchors(apiUrl, "document-b", 0, 0),
+      queryKeys.documentChatAnchors("document-b", 0, 0),
     ),
     [{ id: "anchor-a", thread_id: threadA }],
   );
   assert.equal(
-    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadA))
-      ?.id,
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadA))?.id,
     threadA,
   );
 });
@@ -624,14 +606,13 @@ test("failed deletion retains ownership and cache for an exact retry", async () 
       if (attempts === 1) throw new Error("temporary delete failure");
     },
   });
-  ownerships.claim(threadA, { apiUrl, projectId: projectA }, threadA);
+  ownerships.claim(threadA, { projectId: projectA }, threadA);
   seedThreadCaches(queryClient, thread);
 
   await assert.rejects(adapter.delete(threadA), /temporary delete failure/);
   assert.equal(ownerships.findCanonical(threadA)?.projectId, projectA);
   assert.equal(
-    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(apiUrl, threadA))
-      ?.id,
+    queryClient.getQueryData<ChatThread>(queryKeys.chatThread(threadA))?.id,
     threadA,
   );
 

@@ -19,6 +19,7 @@ import { toast } from "sonner";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { ExternalSourcePreviewPopoverProvider } from "@/sections/chat/citations/external-source-citation-preview";
 import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
   AssistantMessage,
@@ -38,8 +39,8 @@ import {
   regenerationRunConfig,
 } from "@/sections/chat/runtime/stream-request";
 import {
-  appendRuntimeUserEdit,
   canonicalAssistantRetryTarget,
+  submitRuntimeUserEdit,
 } from "./assistant-action-admission";
 
 type MessageListContextValue = Readonly<{
@@ -99,6 +100,7 @@ function RuntimeMessageList({
   footer,
 }: Pick<MessageListProps, "chatStarted" | "footer">) {
   const runPresentation = useThreadRunPresentation();
+  const localThreadId = useAuiState((state) => state.threadListItem.id);
   return (
     <ThreadPrimitive.Viewport
       autoScroll
@@ -119,31 +121,41 @@ function RuntimeMessageList({
               : "Load earlier messages"}
           </button>
         ) : null}
-        <ThreadPrimitive.Messages>
-          {({ message }) => {
-            if (message.role === "user") {
-              return message.composer.isEditing ? (
-                <RuntimeUserEditComposer
-                  isRunning={runPresentation.isRunning}
-                />
-              ) : (
-                <RuntimeHumanMessage isRunning={runPresentation.isRunning} />
-              );
-            }
-            if (message.role === "assistant") {
-              return (
-                <RuntimeAssistantMessage
-                  isRunning={runPresentation.isRunning}
-                />
-              );
-            }
-            return null;
-          }}
-        </ThreadPrimitive.Messages>
+        <VisibleThreadPreviewPopover key={localThreadId}>
+          <ThreadPrimitive.Messages>
+            {({ message }) => {
+              if (message.role === "user") {
+                return message.composer.isEditing ? (
+                  <RuntimeUserEditComposer
+                    isRunning={runPresentation.isRunning}
+                  />
+                ) : (
+                  <RuntimeHumanMessage isRunning={runPresentation.isRunning} />
+                );
+              }
+              if (message.role === "assistant") {
+                return (
+                  <RuntimeAssistantMessage
+                    isRunning={runPresentation.isRunning}
+                  />
+                );
+              }
+              return null;
+            }}
+          </ThreadPrimitive.Messages>
+        </VisibleThreadPreviewPopover>
         <RuntimeStatus presentation={runPresentation} />
       </div>
       {footer}
     </ThreadPrimitive.Viewport>
+  );
+}
+
+function VisibleThreadPreviewPopover({ children }: { children: ReactNode }) {
+  return (
+    <ExternalSourcePreviewPopoverProvider>
+      {children}
+    </ExternalSourcePreviewPopoverProvider>
   );
 }
 
@@ -308,10 +320,7 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
     const composerState = composer.getState();
     const messageState = aui.message().getState();
     const submittedText = composerState.text.trim();
-    const sourceId = messageState.id;
-    const parentId = messageState.parentId;
     if (!composerState.canSend || !submittedText) return;
-    if (parentId !== null && typeof parentId !== "string") return;
     const sourceText = messageState.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -328,16 +337,12 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
     }
     const runContext = context.createEditRunContext();
     if (!runContext) return;
-    const appendAccepted = appendRuntimeUserEdit(aui.thread(), {
-      role: "user",
-      content: [{ type: "text", text: submittedText }],
-      parentId,
-      sourceId,
+    // The native edit composer preserves a root message's explicit null parent.
+    // Sending through thread.append would normalize that null to the current tail.
+    submitRuntimeUserEdit(composer, {
+      text: submittedText,
       runConfig: { custom: { mathReader: runContext } },
     });
-    // The edit remains open with its unsent text when admission fails.
-    if (!appendAccepted) return;
-    composer.cancel();
   };
   return (
     <ComposerPrimitive.Root

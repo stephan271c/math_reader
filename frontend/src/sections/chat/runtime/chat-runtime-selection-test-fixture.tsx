@@ -151,7 +151,6 @@ export function ChatRuntimeSelectionFixture({
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const selectionContext = useMemo<SelectionResolutionContext>(
     () => ({
-      apiUrl,
       clearNativeSelection: () => true,
       clearTransientHighlightOwner: (viewerDocumentId, owner) =>
         highlightRuntime.clearTransientHighlightOwner(
@@ -172,6 +171,7 @@ export function ChatRuntimeSelectionFixture({
         ),
       reservePendingSelection,
       resolvePendingSelection,
+      transportApiUrl: apiUrl,
       viewerIdentity: fixtureViewerIdentity,
     }),
     [

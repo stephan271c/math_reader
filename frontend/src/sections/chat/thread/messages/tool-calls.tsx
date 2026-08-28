@@ -18,11 +18,13 @@ function toolTitle(part: ToolPart): string {
 }
 
 export function ToolResult({
+  messageId,
   part,
   presentation,
   selectedCitationId,
   onCitationClick,
 }: {
+  messageId: string;
   part: ToolPart;
   presentation?: ToolPresentation | null;
   selectedCitationId?: string | null;
@@ -88,6 +90,7 @@ export function ToolResult({
           {header}
         </summary>
         <ToolPresentationDetails
+          messageId={messageId}
           presentation={presentation}
           selectedCitationId={selectedCitationId ?? null}
           onCitationClick={onCitationClick}
@@ -108,10 +111,12 @@ export function ToolResult({
 }
 
 function ToolPresentationDetails({
+  messageId,
   presentation,
   selectedCitationId,
   onCitationClick,
 }: {
+  messageId: string;
   presentation: ToolPresentation;
   selectedCitationId: string | null;
   onCitationClick?: (target: CitationTarget) => void;
@@ -238,7 +243,16 @@ function ToolPresentationDetails({
         {result.entries.length ? (
           result.entries.map((entry, index) => (
             <div
-              key={`${entry.source}-${entry.source_key}-${entry.section ?? "article"}-${index}`}
+              key={
+                entry.sourceRef
+                  ? `${messageId}:${entry.sourceRef}`
+                  : `${entry.source}-${entry.source_key}-${entry.section ?? "article"}-${index}`
+              }
+              id={
+                entry.sourceRef
+                  ? `${messageId}-external-source-${entry.sourceRef}`
+                  : undefined
+              }
               className="min-w-0 rounded-lg bg-card p-2 text-xs"
             >
               <div className="flex min-w-0 items-start gap-2">
@@ -246,7 +260,7 @@ function ToolPresentationDetails({
                   <a
                     href={entry.canonical_url}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
                   >
                     {entry.title}

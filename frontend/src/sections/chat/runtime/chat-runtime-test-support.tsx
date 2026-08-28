@@ -54,6 +54,7 @@ import {
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
+import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import {
   useRegisterWorkspaceCapture,
   type WorkspaceCaptureReadiness,
@@ -143,6 +144,11 @@ type NuqsAdapterProps = Omit<
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
+const OptionalChildrenWorkspaceScopeProvider =
+  WorkspaceScopeProvider as ComponentType<{
+    apiUrl?: string;
+    children?: ReactNode;
+  }>;
 
 export function selectedMessageText(
   controller: ChatRuntimeTestController,
@@ -220,9 +226,9 @@ function ProjectKeyedProbe({
 }: {
   onSnapshot: (value: ProbeSnapshot) => void;
 }) {
-  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
+  const { activeProjectId } = useWorkspaceScope();
   return (
-    <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
+    <WorkspaceSelectionScope projectId={activeProjectId}>
       <Probe onSnapshot={onSnapshot} />
     </WorkspaceSelectionScope>
   );
@@ -246,27 +252,21 @@ function WorkspaceCaptureRegistration({
   onCapture: (projectId: string) => MathReaderRunContext["workspaceState"];
   readiness: WorkspaceCaptureReadiness;
   scopeOverride?: Readonly<{
-    apiUrl: string;
     projectId: string;
     threadId: string | null;
   }>;
 }) {
   const registerWorkspaceCapture = useRegisterWorkspaceCapture();
-  const {
-    activeProjectId: projectId,
-    apiUrl: scopeApiUrl,
-    threadId,
-  } = useWorkspaceScope();
+  const { activeProjectId: projectId, threadId } = useWorkspaceScope();
   const capture = useCallback(() => {
     return {
       payload: onCapture(projectId),
       scope: scopeOverride ?? {
-        apiUrl: scopeApiUrl,
         projectId,
         threadId: threadId ?? null,
       },
     };
-  }, [onCapture, projectId, scopeApiUrl, scopeOverride, threadId]);
+  }, [onCapture, projectId, scopeOverride, threadId]);
 
   useLayoutEffect(() => {
     return registerWorkspaceCapture({
@@ -275,6 +275,23 @@ function WorkspaceCaptureRegistration({
     });
   }, [capture, readiness, registerWorkspaceCapture]);
   return null;
+}
+
+function ProjectKeyedWorkspaceCaptureRegistration({
+  onCapture,
+  readiness,
+  scopeOverride,
+}: ComponentProps<typeof WorkspaceCaptureRegistration>) {
+  const { activeProjectId } = useWorkspaceScope();
+  return (
+    <WorkspaceSelectionScope projectId={activeProjectId}>
+      <WorkspaceCaptureRegistration
+        onCapture={onCapture}
+        readiness={readiness}
+        scopeOverride={scopeOverride}
+      />
+    </WorkspaceSelectionScope>
+  );
 }
 
 function ProjectKeyedChatPanel({
@@ -299,14 +316,13 @@ function ProjectKeyedChatPanel({
   pendingSelectionText?: string;
   workspaceCaptureReadiness: WorkspaceCaptureReadiness;
   workspaceCaptureScope?: Readonly<{
-    apiUrl: string;
     projectId: string;
     threadId: string | null;
   }>;
 }) {
-  const { activeProjectId, apiUrl: scopeApiUrl } = useWorkspaceScope();
+  const { activeProjectId } = useWorkspaceScope();
   return (
-    <WorkspaceSelectionScope apiUrl={scopeApiUrl} projectId={activeProjectId}>
+    <WorkspaceSelectionScope projectId={activeProjectId}>
       <ChatRuntimeHighlightOwnerProvider harness={highlightOwnerHarness}>
         <WorkspaceCaptureRegistration
           onCapture={onCapture}
@@ -401,6 +417,7 @@ export type RuntimeHarness = Readonly<{
   releaseStreamResponse: () => void;
   resolveNavigation: () => void;
   routeUpdates: URLSearchParams[];
+  selectApiUrl: (apiUrl: string) => void;
   selectRoute: (projectId: string, threadId?: string) => void;
   snapshot: () => RuntimeSnapshot;
   stream: (threadId: string) => ControlledStream;
@@ -451,6 +468,8 @@ export function renderRuntimeHarness(
     failInitialization?: boolean;
     forkResponseStatus?: number;
     gateNavigation?: boolean;
+    handleFetch?: (request: Request) => Promise<Response | undefined>;
+    initialApiUrl?: string;
     initialProjectId: string;
     initialThreadId?: string;
     initialMessages?: ChatHistoryFixtureMessage[];
@@ -494,6 +513,8 @@ export function renderRuntimeHarness(
     renderMessages?: boolean;
     renderProjectNavigation?: boolean;
     renderToaster?: boolean;
+    registerWorkspaceCapture?: boolean;
+    runtimeChildren?: ReactNode;
     resumeResponse?: Readonly<{
       body?: BodyInit | null;
       headers?: HeadersInit;
@@ -507,6 +528,7 @@ export function renderRuntimeHarness(
     }>;
     streamMessageMetadata?: PdfChatMessage["metadata"];
     scriptedStreamLifecycle?: boolean;
+    streamIds?: readonly string[];
     streamError?: Readonly<{
       code: string;
       details: Record<string, unknown>;
@@ -526,7 +548,6 @@ export function renderRuntimeHarness(
     ) => MathReaderRunContext["workspaceState"];
     workspaceCaptureReadiness?: WorkspaceCaptureReadiness;
     workspaceCaptureScope?: Readonly<{
-      apiUrl: string;
       projectId: string;
       threadId: string | null;
     }>;
@@ -590,7 +611,25 @@ export function renderRuntimeHarness(
       };
     }
     const parts = metadata?.ui_parts?.length
-      ? metadata.ui_parts
+      ? metadata.ui_parts.map((part) => {
+          if (
+            part.type.startsWith("tool-") &&
+            "state" in part &&
+            part.state === "output-available" &&
+            "input" in part &&
+            "title" in part &&
+            "toolCallId" in part
+          ) {
+            return {
+              input: part.input,
+              state: part.state,
+              title: part.title,
+              toolCallId: part.toolCallId,
+              type: part.type,
+            };
+          }
+          return part;
+        })
       : message.content
         ? [
             {
@@ -647,7 +686,6 @@ export function renderRuntimeHarness(
   for (const fixture of options.initialDocumentAnchors ?? []) {
     queryClient.setQueryData(
       queryKeys.documentChatAnchors(
-        apiUrl,
         fixture.documentId,
         fixture.pageIndex ?? 0,
         fixture.pageIndex ?? 0,
@@ -674,6 +712,7 @@ export function renderRuntimeHarness(
     stopResponse: options.stopResponse,
   });
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
+  let selectApiUrl: ((apiUrl: string) => void) | undefined;
   let replaceWorkspaceCapture: (() => void) | undefined;
   let updateWorkspaceCaptureReadiness:
     ((readiness: WorkspaceCaptureReadiness) => void) | undefined;
@@ -817,7 +856,6 @@ export function renderRuntimeHarness(
     });
   };
   const initialSearchParams = new URLSearchParams({
-    apiUrl,
     projectId: options.initialProjectId,
     ...(options.initialThreadId ? { threadId: options.initialThreadId } : {}),
   });
@@ -857,6 +895,8 @@ export function renderRuntimeHarness(
   };
   globalThis.fetch = async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
+    const handledResponse = await options.handleFetch?.(request);
+    if (handledResponse) return handledResponse;
     const url = new URL(request.url);
     const projectThreadMatch = url.pathname.match(
       /^\/api\/v1\/projects\/([^/]+)\/chat\/threads\/([^/]+)$/,
@@ -1327,7 +1367,10 @@ export function renderRuntimeHarness(
           runningThreads.delete(threadId);
           observationServer.emit(threadId);
         },
-        { messageMetadata: options.streamMessageMetadata },
+        {
+          messageMetadata: options.streamMessageMetadata,
+          streamId: options.streamIds?.[streamBodies.length - 1],
+        },
       );
       if (cleanupStarted) controlled.stream.abort();
       if (options.delayStreamResponseAfterAdmission) await streamResponseGate;
@@ -1342,6 +1385,9 @@ export function renderRuntimeHarness(
   };
 
   function TestTree() {
+    const [scopeApiUrl, setScopeApiUrl] = useState(
+      options.initialApiUrl ?? apiUrl,
+    );
     const [searchParams, setSearchParams] = useState(initialSearchParams);
     const [workspaceRegistration, setWorkspaceRegistration] = useState(0);
     const [workspaceCaptureReadiness, setWorkspaceCaptureReadiness] = useState(
@@ -1366,10 +1412,16 @@ export function renderRuntimeHarness(
       [workspaceRegistration],
     );
     useEffect(() => {
+      selectApiUrl = setScopeApiUrl;
+      return () => {
+        selectApiUrl = undefined;
+      };
+    }, []);
+    useEffect(() => {
       selectRoute = (nextProjectId, nextThreadId) => {
         setSearchParams(
           new URLSearchParams({
-            apiUrl,
+            apiUrl: scopeApiUrl,
             projectId: nextProjectId,
             ...(nextThreadId ? { threadId: nextThreadId } : {}),
           }),
@@ -1378,7 +1430,7 @@ export function renderRuntimeHarness(
       return () => {
         selectRoute = undefined;
       };
-    }, []);
+    }, [scopeApiUrl]);
     useEffect(() => {
       replaceWorkspaceCapture = () => {
         setWorkspaceRegistration((current) => current + 1);
@@ -1409,8 +1461,8 @@ export function renderRuntimeHarness(
           SearchParamsContext.Provider,
           { value: searchParams },
           createElement(
-            WorkspaceScopeProvider,
-            null,
+            OptionalChildrenWorkspaceScopeProvider,
+            { apiUrl: scopeApiUrl },
             createElement(
               WorkspaceNavigationProvider,
               { onChatThreadNavigation },
@@ -1449,17 +1501,40 @@ export function renderRuntimeHarness(
                       })
                     : null,
                   options.renderMessages
-                    ? createElement(MessageList, {
-                        assistantRendering: {
-                          apiUrl,
+                    ? createElement(
+                        PdfViewerHighlightContext.Provider,
+                        {
+                          value: {
+                            clearTransientHighlightOwner: () => true,
+                            highlightBackendDocumentRegions: async () => true,
+                            reserveDocumentHighlightFocus: () => ({
+                              isCurrent: () => true,
+                            }),
+                          },
                         },
-                        chatStarted: true,
-                        createEditRunContext: () => runConfig.custom.mathReader,
-                        footer: null,
-                        onFork: () => undefined,
-                        projectDocuments: [],
-                      })
+                        createElement(MessageList, {
+                          assistantRendering: {
+                            apiUrl: scopeApiUrl,
+                          },
+                          chatStarted: true,
+                          createEditRunContext: () =>
+                            runConfig.custom.mathReader,
+                          footer: options.registerWorkspaceCapture
+                            ? createElement(
+                                ProjectKeyedWorkspaceCaptureRegistration,
+                                {
+                                  onCapture: handleWorkspaceCapture,
+                                  readiness: workspaceCaptureReadiness,
+                                  scopeOverride: options.workspaceCaptureScope,
+                                },
+                              )
+                            : null,
+                          onFork: () => undefined,
+                          projectDocuments: [],
+                        }),
+                      )
                     : null,
+                  options.runtimeChildren ?? null,
                 ),
               ),
             ),
@@ -1572,23 +1647,23 @@ export function renderRuntimeHarness(
     forkRequests,
     getCachedThread: (threadId) =>
       queryClient.getQueryData<ChatThread>(
-        queryKeys.chatThread(apiUrl, canonicalThreadId(threadId)),
+        queryKeys.chatThread(canonicalThreadId(threadId)),
       ),
     getCachedDocumentAnchors: (documentId, pageIndex = 0) =>
       queryClient.getQueryData<ChatAnchorOverlayRead[]>(
-        queryKeys.documentChatAnchors(apiUrl, documentId, pageIndex, pageIndex),
+        queryKeys.documentChatAnchors(documentId, pageIndex, pageIndex),
       ),
     getCachedMessages: (threadId) =>
       queryClient.getQueryData<CanonicalChatHistory>(
-        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+        queryKeys.threadMessages(canonicalThreadId(threadId)),
       )?.messages,
     getCachedProjectDocuments: (projectId) =>
       queryClient.getQueryData<ProjectDocumentSummaryRead[]>(
-        queryKeys.projectDocuments(apiUrl, projectId),
+        queryKeys.projectDocuments(projectId),
       ),
     getCachedProjectDocumentsPagination: (projectId) =>
       queryClient.getQueryData<string | null>(
-        queryKeys.projectDocumentsPagination(apiUrl, projectId),
+        queryKeys.projectDocumentsPagination(projectId),
       ),
     invalidatedQueryKeys,
     highlightOwnerRefs: highlightOwnerHarness.ownerRefs,
@@ -1599,11 +1674,11 @@ export function renderRuntimeHarness(
     invalidateThreadMessages: (threadId) =>
       queryClient.invalidateQueries({
         exact: true,
-        queryKey: queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+        queryKey: queryKeys.threadMessages(canonicalThreadId(threadId)),
       }),
     messageCacheUpdateCount: (threadId) =>
       queryClient.getQueryState(
-        queryKeys.threadMessages(apiUrl, canonicalThreadId(threadId)),
+        queryKeys.threadMessages(canonicalThreadId(threadId)),
       )?.dataUpdateCount ?? 0,
     messageRequests,
     pendingQueryCount: () => queryClient.isFetching(),
@@ -1639,6 +1714,10 @@ export function renderRuntimeHarness(
       resolvePendingNavigation();
     },
     routeUpdates,
+    selectApiUrl: (nextApiUrl) => {
+      assert.ok(selectApiUrl);
+      selectApiUrl(nextApiUrl);
+    },
     selectRoute: (projectId, threadId) => {
       assert.ok(selectRoute);
       selectRoute(projectId, threadId);

@@ -11,6 +11,7 @@ const fixtureRoot = new URL(
   "../../../../../backend/tests/fixtures/chat_ui_stream/",
   import.meta.url,
 );
+const STREAM_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 type StreamContract = Readonly<{
   headers: Readonly<{
@@ -25,8 +26,8 @@ function streamEvents(body: string): unknown[] {
     .split("\n\n")
     .filter((event) => event.startsWith("data: "))
     .map((event) => event.slice("data: ".length))
-    .filter((data) => data !== "[DONE]")
-    .map((data) => JSON.parse(data) as unknown);
+    .filter((data) => data.trim() !== "[DONE]")
+    .map((data) => JSON.parse(data.trim()) as unknown);
 }
 
 test("controlled runtime streams match the shared Python success wire contract", async () => {
@@ -47,6 +48,7 @@ test("controlled runtime streams match the shared Python success wire contract",
     activeStreams,
     () => assert.fail("success fake must not abort"),
     (text) => finishedText.push(text),
+    { streamId: STREAM_ID },
   );
 
   controlled.stream.pushText("Answer");
@@ -69,11 +71,12 @@ test("controlled runtime streams match the shared Python success wire contract",
   );
   assert.equal(
     controlled.response.headers.get(contract.headers.stream_id),
-    "stream-assistant-stable",
+    STREAM_ID,
   );
   assert.deepEqual(finishedText, ["Answer"]);
   assert.equal(streams.size, 0);
   assert.equal(activeStreams.size, 0);
+  assert.equal(controlled.stream.streamId, STREAM_ID);
 });
 
 test("disposing a response reader does not settle the modeled producer", async () => {

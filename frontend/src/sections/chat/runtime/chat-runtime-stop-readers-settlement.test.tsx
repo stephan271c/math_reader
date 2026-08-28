@@ -39,8 +39,10 @@ import {
   waitForStream,
 } from "./chat-runtime-test-support";
 
+const HUMAN_MESSAGE_ID = "10000000-0000-4000-8000-000000000001";
+
 function resumableKey(threadId: CanonicalThreadId): string {
-  return resumableChatStorageKey({ apiUrl, threadId });
+  return resumableChatStorageKey({ threadId });
 }
 
 async function yieldUntil(settled: () => boolean): Promise<void> {
@@ -50,19 +52,19 @@ async function yieldUntil(settled: () => boolean): Promise<void> {
 }
 
 function expectedSettlementInvalidations(
-  targetApiUrl: string,
+  _targetApiUrl: string,
   projectId: string,
   threadId: CanonicalThreadId,
   affectedDocumentIds: readonly string[] | "unknown" = "unknown",
 ): unknown[][] {
   return [
-    [...queryKeys.threadMessages(targetApiUrl, threadId)],
+    [...queryKeys.threadMessages(threadId)],
     ...(affectedDocumentIds === "unknown"
-      ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
+      ? [[...queryKeys.documentChatAnchorsRoot()]]
       : affectedDocumentIds.map((documentId) => [
-          ...queryKeys.documentChatAnchorsForDocument(targetApiUrl, documentId),
+          ...queryKeys.documentChatAnchorsForDocument(documentId),
         ])),
-    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
+    [...queryKeys.projectThreadsRoot(projectId)],
   ];
 }
 
@@ -457,11 +459,11 @@ test(
     await waitForRunning(sessionRuntime, [threadA, threadC]);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadA)),
-      `stream-${threadA}`,
+      harness.stream(threadA).streamId,
     );
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadC)),
-      `stream-${threadC}`,
+      harness.stream(threadC).streamId,
     );
 
     await act(async () => {
@@ -539,18 +541,12 @@ test(
     );
     assert.ok(
       deleteInvalidations.some((queryKey) =>
-        isDeepStrictEqual(
-          queryKey,
-          queryKeys.projectThreadsRoot(apiUrl, projectA),
-        ),
+        isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
       ),
     );
     assert.equal(
       deleteInvalidations.some((queryKey) =>
-        isDeepStrictEqual(
-          queryKey,
-          queryKeys.projectThreadsRoot(apiUrl, projectB),
-        ),
+        isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectB)),
       ),
       false,
     );
@@ -647,7 +643,7 @@ test(
         },
       ],
       initialMessages: [
-        historyMessage(threadB, "human-b", "human", "Question B"),
+        historyMessage(threadB, HUMAN_MESSAGE_ID, "human", "Question B"),
       ],
       initialProjectId: projectA,
       initialThreadId: threadB,
@@ -675,10 +671,7 @@ test(
     );
     assert.ok(
       harness.invalidatedQueryKeys.some((queryKey) =>
-        isDeepStrictEqual(
-          queryKey,
-          queryKeys.projectThreadsRoot(apiUrl, projectA),
-        ),
+        isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
       ),
     );
     assert.equal(
@@ -720,7 +713,7 @@ test(
     await waitForRunning(sessionRuntime, [threadA, threadC]);
 
     await act(async () => {
-      current.actions.detachProjectReaders({ apiUrl, projectId: projectA });
+      current.actions.detachProjectReaders({ projectId: projectA });
     });
     await waitForStopped(sessionRuntime, [threadA]);
     assert.equal(sessionRuntime.observation.getThread(threadC).isRunning, true);
@@ -731,7 +724,7 @@ test(
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadC)),
-      `stream-${threadC}`,
+      harness.stream(threadC).streamId,
     );
 
     await act(async () => {

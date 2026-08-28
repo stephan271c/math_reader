@@ -10,8 +10,17 @@ import {
 
 export type { AnnotatedCitationMarkdown };
 
+export type InternalCitationUri = Readonly<{ encodedIdentifier: string }>;
+
+export function parseInternalCitationUri(
+  url: string | undefined,
+): InternalCitationUri | null {
+  if (url === undefined || !/^citation:/i.test(url)) return null;
+  return { encodedIdentifier: url.slice(url.indexOf(":") + 1) };
+}
+
 export function citationUrlTransform(url: string, key: string): string {
-  if (key === "href" && url.startsWith("citation:")) {
+  if (key === "href" && parseInternalCitationUri(url)) {
     return url;
   }
   return defaultUrlTransform(url);

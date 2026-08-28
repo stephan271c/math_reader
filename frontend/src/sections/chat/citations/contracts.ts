@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   zCitationRegionRead,
   zDocumentStatementCitationTargetRead,
+  zPublicExternalSourceArtifactEntry,
   zPublicExternalSourceToolDisplayData,
   zPublicProjectDocumentDisplay,
   zPublicProjectDocumentsDisplayData,
@@ -18,6 +19,8 @@ import { codePointBoundedString } from "@/lib/api/openapi-zod";
 
 // These narrow overrides preserve the generated object authority while adding
 // constraints that OpenAPI's generated Zod schema cannot currently express.
+export const EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS = 50_000;
+
 export const strictSelectionRectIngressSchema = zStrictSelectionRect.refine(
   ({ x0, x1, y0, y1 }) =>
     [x0, x1, y0, y1].every(Number.isFinite) && x0 < x1 && y0 < y1,
@@ -40,6 +43,18 @@ const publicRagCitationSourceSchema = zPublicRagCitationSource.safeExtend({
 const publicProjectDocumentDisplaySchema =
   zPublicProjectDocumentDisplay.safeExtend({
     title: codePointBoundedString(160),
+  });
+const publicExternalSourceArtifactEntrySchema =
+  zPublicExternalSourceArtifactEntry.safeExtend({
+    content: codePointBoundedString(
+      EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+    ),
+    previewMarkdown: codePointBoundedString(
+      EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
+    ).refine(
+      (value) => value.trim().length > 0,
+      "External-source preview Markdown must not be blank",
+    ),
   });
 
 /**
@@ -64,7 +79,60 @@ export const documentStatementCitationTargetIngressSchema =
   });
 
 export const externalSourceToolDisplayDataSchema =
-  zPublicExternalSourceToolDisplayData;
+  zPublicExternalSourceToolDisplayData
+    .safeExtend({
+      entries: z.array(publicExternalSourceArtifactEntrySchema).max(20),
+    })
+    .superRefine(({ entries }, context) => {
+      const sourceRefIndexes = new Map<string, number>();
+      entries.forEach((entry, index) => {
+        const isLocal = entry.source === "nlab" || entry.source === "stacks";
+        if (!isLocal && entry.sourceRef !== undefined) {
+          context.addIssue({
+            code: "custom",
+            message: "External-source citation identity is unsupported",
+            path: ["entries", index],
+          });
+          return;
+        }
+        if (entry.sourceRef !== undefined) {
+          const previousIndex = sourceRefIndexes.get(entry.sourceRef!);
+          if (previousIndex !== undefined) {
+            context.addIssue({
+              code: "custom",
+              message: "External-source citation refs must be unique",
+              path: ["entries", index, "sourceRef"],
+            });
+          } else {
+            sourceRefIndexes.set(entry.sourceRef!, index);
+          }
+        }
+        if (isLocal) {
+          const expectedHost =
+            entry.source === "nlab"
+              ? "ncatlab.org"
+              : "stacks.math.columbia.edu";
+          try {
+            const url = new URL(entry.canonical_url);
+            if (
+              url.protocol !== "https:" ||
+              url.hostname !== expectedHost ||
+              (url.port !== "" && url.port !== "443") ||
+              url.username !== "" ||
+              url.password !== ""
+            ) {
+              throw new Error("untrusted");
+            }
+          } catch {
+            context.addIssue({
+              code: "custom",
+              message: "External-source canonical URL is not trusted",
+              path: ["entries", index, "canonical_url"],
+            });
+          }
+        }
+      });
+    });
 export const projectDocumentsDisplayDataSchema =
   zPublicProjectDocumentsDisplayData.safeExtend({
     documents: z.array(publicProjectDocumentDisplaySchema).max(5),

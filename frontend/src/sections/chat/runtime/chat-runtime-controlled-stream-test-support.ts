@@ -1,8 +1,18 @@
+import { v4 as uuidv4 } from "uuid";
+
+import {
+  parseResumableChatStreamId,
+  PUBLIC_CHAT_STREAM_ERROR,
+  type ResumableChatStreamId,
+} from "@/lib/chat/chat-stream-error";
+
 export type ControlledStream = Readonly<{
   abort: () => void;
   disconnect: () => void;
+  fail: () => void;
   finish: () => void;
   pushText: (text: string) => void;
+  streamId: ResumableChatStreamId;
 }>;
 
 export function createControlledStream(
@@ -13,13 +23,17 @@ export function createControlledStream(
   activeStreams: Set<ControlledStream>,
   onAbort: () => void,
   onFinish: (text: string) => void,
-  options: Readonly<{ messageMetadata?: unknown }> = {},
+  options: Readonly<{ messageMetadata?: unknown; streamId?: string }> = {},
 ): Readonly<{ response: Response; stream: ControlledStream }> {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
   let settled = false;
   let accumulatedText = "";
   const textPartId = `text-${messageId}`;
+  const streamId = parseResumableChatStreamId(options.streamId ?? uuidv4());
+  if (!streamId) {
+    throw new Error("Controlled stream ID must be a valid UUIDv4.");
+  }
   const enqueue = (chunk: unknown) => {
     if (settled || !controller) return;
     controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunk)}\n\n`));
@@ -65,6 +79,14 @@ export function createControlledStream(
   const controlledStream: ControlledStream = {
     abort,
     disconnect,
+    fail: () => {
+      if (settled) return;
+      enqueue({ type: "error", errorText: PUBLIC_CHAT_STREAM_ERROR });
+      controller?.enqueue(encoder.encode("data: [DONE]\n\n"));
+      settled = true;
+      release();
+      controller?.close();
+    },
     finish: () => {
       if (settled) return;
       enqueue({ type: "text-end", id: textPartId });
@@ -79,6 +101,7 @@ export function createControlledStream(
       accumulatedText += text;
       enqueue({ type: "text-delta", id: textPartId, delta: text });
     },
+    streamId,
   };
   streams.set(streamKey, controlledStream);
   activeStreams.add(controlledStream);
@@ -88,7 +111,7 @@ export function createControlledStream(
     response: new Response(stream, {
       headers: {
         "content-type": "text/event-stream",
-        "x-resumable-stream-id": `stream-${messageId}`,
+        "x-resumable-stream-id": streamId,
         "x-vercel-ai-ui-message-stream": "v1",
       },
       status: 200,

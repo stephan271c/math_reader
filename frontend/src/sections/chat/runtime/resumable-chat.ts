@@ -1,16 +1,23 @@
 import type { ResumableClientStorage } from "@assistant-ui/react-ai-sdk";
 
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import {
+  parseResumableChatStreamId,
+  type ResumableChatStreamId,
+} from "@/lib/chat/chat-stream-error";
+
+export { parseResumableChatStreamId } from "@/lib/chat/chat-stream-error";
+export type { ResumableChatStreamId } from "@/lib/chat/chat-stream-error";
 
 const RESUMABLE_STORAGE_PREFIX = "math-reader:chat-stream";
+
 export type ResumableChatScope = Readonly<{
-  apiUrl: string;
   threadId: CanonicalThreadId;
 }>;
 
 export type ResumableChatStreamIdentity = Readonly<{
   scope: ResumableChatScope;
-  streamId: string;
+  streamId: ResumableChatStreamId;
 }>;
 
 export type CanonicalHydrationOutcome = "ready" | "failed";
@@ -25,7 +32,7 @@ export type ThreadResumableStorage = ResumableClientStorage &
     armMountResume: () => void;
     beginStreamIdCapture: (scope: ResumableChatScope) => void;
     getActiveStream: () => ResumableChatStreamIdentity | null;
-    getActiveStreamId: () => string | null;
+    getActiveStreamId: () => ResumableChatStreamId | null;
     getSubmissionScope: () => ResumableChatScope | null;
   }>;
 
@@ -53,14 +60,13 @@ function sessionStorageOrNull(): Storage | null {
 }
 
 export function resumableChatStorageKey(scope: ResumableChatScope): string {
-  const apiOrigin = new URL(scope.apiUrl).origin;
-  return `${RESUMABLE_STORAGE_PREFIX}:${encodeURIComponent(apiOrigin)}:${scope.threadId}`;
+  return `${RESUMABLE_STORAGE_PREFIX}:${scope.threadId}`;
 }
 
 export function createThreadResumableStorage(
   getScope: () => ResumableChatScope | null,
 ): ThreadResumableStorage {
-  const memoryByKey = new Map<string, string>();
+  const memoryByKey = new Map<string, ResumableChatStreamId>();
   let captureState: StreamCaptureState = { state: "idle" };
   let mountResumeArmed = false;
   let mountResumeCandidate: ResumableChatStreamIdentity | null = null;
@@ -88,12 +94,18 @@ export function createThreadResumableStorage(
   const readOwner = (
     owner: StreamStorageOwner,
   ): ResumableChatStreamIdentity | null => {
-    let streamId: string | null = null;
+    let streamId: ResumableChatStreamId | null = null;
     const storage = sessionStorageOrNull();
     if (storage) {
       try {
-        streamId = storage.getItem(owner.key);
-        if (streamId !== null) memoryByKey.set(owner.key, streamId);
+        const stored = storage.getItem(owner.key);
+        streamId = parseResumableChatStreamId(stored);
+        if (streamId) {
+          memoryByKey.set(owner.key, streamId);
+        } else if (stored !== null) {
+          storage.removeItem(owner.key);
+          memoryByKey.delete(owner.key);
+        }
       } catch {
         // The mounted runtime may still have this identity in memory.
       }
@@ -140,9 +152,14 @@ export function createThreadResumableStorage(
       );
     },
     setStreamId(streamId) {
+      const validatedStreamId = parseResumableChatStreamId(streamId);
+      if (!validatedStreamId) {
+        clearCapture();
+        return;
+      }
       if (
         captureState.state === "active" &&
-        captureState.identity.streamId === streamId
+        captureState.identity.streamId === validatedStreamId
       ) {
         return;
       }
@@ -152,13 +169,13 @@ export function createThreadResumableStorage(
         );
       }
       const owner = captureState.owner;
-      const identity = { scope: owner.scope, streamId };
+      const identity = { scope: owner.scope, streamId: validatedStreamId };
       captureState = { state: "active", owner, identity };
-      memoryByKey.set(owner.key, streamId);
+      memoryByKey.set(owner.key, validatedStreamId);
       const storage = sessionStorageOrNull();
       if (!storage) return;
       try {
-        storage.setItem(owner.key, streamId);
+        storage.setItem(owner.key, validatedStreamId);
       } catch {
         // Refresh recovery is unavailable, but explicit Stop still uses memory.
       }

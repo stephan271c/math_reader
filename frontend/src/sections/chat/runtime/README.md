@@ -3,7 +3,8 @@
 This directory owns the client-side runtime for project-scoped chat threads. It
 connects assistant-ui to thread persistence, workspace context, backend stream
 endpoints, and canonical message history while keeping a mounted thread bound
-to the API and project that created it.
+to the project and thread identity that created it within the one configured
+application backend.
 
 Message rendering, composer controls, selection capture, and workspace routing
 live in neighboring `chat`, `pdf-viewer`, and `workspace` modules. Backend API
@@ -39,8 +40,9 @@ the runtime coordinates them rather than redefining them.
 
 ## How it works
 
-1. `ChatRuntimeProvider` derives the visible API/project/thread scope and gives
-   assistant-ui a remote thread adapter plus one runtime hook per mounted thread.
+1. `ChatRuntimeProvider` derives the visible project/thread scope, uses the
+   configured browser API transport, and gives assistant-ui a remote thread
+   adapter plus one runtime hook per mounted thread.
 2. A submit is admitted against the initiating local thread. A draft is first
    initialized with a captured workspace snapshot, promoted to its backend ID,
    and then appended with selections, settings, and workspace state.
@@ -78,9 +80,10 @@ are implementation details of the provider.
 
 ## Key invariants
 
-- Thread ownership is scoped by API URL and project. A ready local-to-canonical
-  mapping cannot be reassigned, and draft promotion must pass through the
-  initializing lifecycle with a stable creation token and workspace snapshot.
+- Draft thread ownership is scoped by project, and ready ownership includes the
+  canonical thread identity. A ready local-to-canonical mapping cannot be
+  reassigned, and draft promotion must pass through the initializing lifecycle
+  with a stable creation token and workspace snapshot.
 - A mounted per-thread runtime keeps its original owner scope even if the
   visible route changes. Async submission and initialization boundaries must
   reacquire the initiating thread and revalidate workspace scope.
@@ -88,9 +91,11 @@ are implementation details of the provider.
   lifecycle and do not issue Stop. Backend observation is authoritative for
   running/idle state; canonical history is authoritative for the settled
   transcript.
-- Resumable capabilities are stored by API origin and canonical thread ID.
-  Unresolved drafts cannot read or overwrite them, and continuation starts at
-  the last confirmed complete SSE-event boundary so the backend returns only
-  the unconsumed suffix.
+- A resumable capability addresses transient replay owned by the configured API
+  process and is stored by canonical thread ID within that one backend.
+  Unresolved drafts cannot read or overwrite it, and continuation starts at the
+  last confirmed complete SSE-event boundary so the backend returns only the
+  unconsumed suffix. API process restart or settlement retires replay; the
+  canonical SQL transcript remains durable truth.
 - Confirmed destructive actions detach only matching readers. Ordinary disposal
   leaves the capability available for a later remount.

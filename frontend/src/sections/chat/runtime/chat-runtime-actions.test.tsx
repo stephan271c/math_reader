@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 
 import { Toaster } from "@/components/ui/sonner";
 import { queryKeys } from "@/lib/query-keys";
-import { appendRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
+import { submitRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
 import {
   boundedWait,
   historyMessage,
@@ -616,7 +616,7 @@ test(
   "a running observation before successful POST settlement admits captured selections once",
   { timeout: 5_000 },
   async (t) => {
-    const anchorRoot = queryKeys.documentChatAnchorsRoot("http://api.test");
+    const anchorRoot = queryKeys.documentChatAnchorsRoot();
     const harness = renderRuntimeHarness(t, {
       delayStreamResponseAfterAdmission: true,
       initialDocumentAnchors: [
@@ -924,6 +924,10 @@ test(
       boundedWait,
     );
     await waitForRunning(runtime, [threadA]);
+    await waitFor(() => {
+      assert.equal(panel.queryByText("Original response"), null);
+      assert.ok(panel.getByText("Edited with current context"));
+    }, boundedWait);
     assert.equal(harness.workspaceCaptureCount(), 1);
     const request = harness.streamBodies[0]!;
     assert.equal(request.command, "edit");
@@ -944,7 +948,7 @@ test(
   },
 );
 
-test("synchronous Edit append failure shows a bounded error and logs safely", async (t) => {
+test("synchronous Edit submission failure shows a bounded error and logs safely", async (t) => {
   const originalConsoleError = console.error;
   const originalMatchMedia = window.matchMedia;
   const reportedErrors: unknown[][] = [];
@@ -971,21 +975,21 @@ test("synchronous Edit append failure shows a bounded error and logs safely", as
   const secret = "sk-secret12345678";
   const rawMessage = `Synthetic Edit failure api_key=\"${secret}\" ${"x".repeat(1_000)}`;
 
-  const appendAccepted = appendRuntimeUserEdit(
+  const submissionAccepted = submitRuntimeUserEdit(
     {
-      append: () => {
+      send: () => {
         throw new Error(rawMessage);
       },
+      setRunConfig: () => undefined,
+      setText: () => undefined,
     },
     {
-      role: "user",
-      content: [{ type: "text", text: "Edited question" }],
-      parentId: null,
-      sourceId: "failed-edit-user",
+      runConfig: { custom: {} },
+      text: "Edited question",
     },
   );
 
-  assert.equal(appendAccepted, false);
+  assert.equal(submissionAccepted, false);
   await within(document.body).findByText("Unable to submit this edit.");
   await within(document.body).findByText("Please try again.");
   assert.doesNotMatch(document.body.textContent ?? "", /sk-secret12345678/);

@@ -3,6 +3,7 @@ import {
   ActionBarPrimitive,
   ErrorPrimitive,
   MessagePrimitive,
+  useAuiState,
 } from "@assistant-ui/react";
 import { Brain, ChevronDown, Copy, GitFork, RefreshCcw } from "lucide-react";
 import type { AssistantChatMessage } from "@/lib/chat/types";
@@ -19,6 +20,7 @@ import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlig
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
 import { TooltipIconButton } from "../tooltip-icon-button";
+import { chatStreamErrorValue } from "@/lib/chat/chat-stream-error";
 
 interface AssistantMessageProps {
   canReload?: boolean;
@@ -36,6 +38,34 @@ type AssistantMessageContentProps = Pick<
 > & {
   isLoading?: boolean;
 };
+
+const MAX_ASSISTANT_ACTIVITY_DURATION_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export function formatAssistantDuration(durationMs: number): string {
+  const wholeSeconds = Math.floor(Math.max(0, durationMs) / 1_000);
+  if (wholeSeconds < 1) return "<1 s";
+  if (wholeSeconds < 60) return `${wholeSeconds} s`;
+  return `${Math.floor(wholeSeconds / 60)} m ${wholeSeconds % 60} s`;
+}
+
+function boundedDuration(value: unknown): number | null {
+  return Number.isSafeInteger(value) &&
+    typeof value === "number" &&
+    value >= 0 &&
+    value <= MAX_ASSISTANT_ACTIVITY_DURATION_MS
+    ? value
+    : null;
+}
+
+function reasoningDurationMs(part: {
+  providerMetadata?: unknown;
+}): number | null {
+  const providerMetadata = part.providerMetadata;
+  if (!providerMetadata || typeof providerMetadata !== "object") return null;
+  const mathReader = (providerMetadata as { mathReader?: unknown }).mathReader;
+  if (!mathReader || typeof mathReader !== "object") return null;
+  return boundedDuration((mathReader as { durationMs?: unknown }).durationMs);
+}
 
 function hasRenderableAssistantContent(message: AssistantChatMessage): boolean {
   return message.parts.some((part) => {
@@ -67,9 +97,14 @@ export function AssistantMessageContent({
   const activityParts = message.parts.filter(
     (part) => part.type === "reasoning" || isToolUIPart(part),
   );
+  const persistedActivityDurationMs = boundedDuration(
+    message.metadata?.activity_duration_ms,
+  );
+  const activityIsActive = isLoading && persistedActivityDurationMs === null;
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
+      if (target.kind === "external-source") return;
       setSelectedCitationId(target.id);
       const focusReservation = reserveDocumentHighlightFocus();
       void (async () => {
@@ -78,6 +113,7 @@ export function AssistantMessageContent({
             ? await hydrateCitationTarget(target)
             : target;
           if (!focusReservation.isCurrent()) return;
+          if (hydratedTarget.kind === "external-source") return;
           const highlightGeometry =
             highlightGeometryForCitationTarget(hydratedTarget);
           await highlightBackendDocumentRegions(
@@ -108,11 +144,11 @@ export function AssistantMessageContent({
 
   return (
     <>
-      {!isLoading || activityParts.length > 0 ? (
+      {activityParts.length > 0 ? (
         <AssistantActivity
-          key={isLoading ? "running" : "complete"}
-          hasActivity={activityParts.length > 0}
-          isLoading={isLoading}
+          key={message.id}
+          active={activityIsActive}
+          durationMs={persistedActivityDurationMs}
         >
           {activityParts.map((part, index) =>
             part.type === "reasoning" ? (
@@ -120,10 +156,13 @@ export function AssistantMessageContent({
                 key={`${message.id}-reasoning-${index}`}
                 isStreaming={part.state === "streaming"}
                 text={part.text}
+                durationMs={reasoningDurationMs(part)}
+                interrupted={part.state === "streaming" && !isLoading}
               />
             ) : (
               <ToolResult
                 key={`${message.id}-${part.toolCallId}`}
+                messageId={message.id}
                 part={part}
                 presentation={buildToolPresentation(message, part)}
                 selectedCitationId={selectedCitationId}
@@ -175,24 +214,26 @@ export function AssistantMessageContent({
 }
 
 function AssistantActivity({
+  active,
   children,
-  hasActivity,
-  isLoading,
+  durationMs,
 }: {
+  active: boolean;
   children: React.ReactNode;
-  hasActivity: boolean;
-  isLoading: boolean;
+  durationMs: number | null;
 }) {
-  const label = isLoading ? "Working…" : "Worked";
-
-  if (!hasActivity) {
-    return <div className="py-1 text-sm text-muted-foreground">{label}</div>;
-  }
+  const [open, setOpen] = useState(active);
+  const label = active
+    ? "Working…"
+    : durationMs === null
+      ? "Work details"
+      : `Worked for ${formatAssistantDuration(durationMs)}`;
 
   return (
     <details
       className="group/activity min-w-0 max-w-full"
-      open={isLoading || undefined}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 text-sm text-muted-foreground marker:content-none focus-visible:rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <span>{label}</span>
@@ -209,13 +250,24 @@ function AssistantActivity({
 }
 
 function ReasoningDisclosure({
+  durationMs,
+  interrupted,
   isStreaming,
   text,
 }: {
+  durationMs: number | null;
+  interrupted: boolean;
   isStreaming: boolean;
   text: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const label = interrupted
+    ? "Thinking interrupted"
+    : isStreaming
+      ? "Thinking"
+      : durationMs === null
+        ? "Thought details"
+        : `Thought for ${formatAssistantDuration(durationMs)}`;
   return (
     <details
       className="min-w-0 max-w-full text-sm text-muted-foreground"
@@ -223,7 +275,7 @@ function ReasoningDisclosure({
     >
       <summary className="flex cursor-pointer list-none items-center gap-2 rounded-md py-1 marker:content-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <Brain aria-hidden="true" className="size-4 shrink-0" />
-        <span>{isStreaming ? "Thinking" : "Thought"}</span>
+        <span>{label}</span>
         <ChevronDown
           aria-hidden="true"
           className={`size-4 transition-transform ${expanded ? "rotate-180" : ""}`}
@@ -247,6 +299,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   onFork,
   hydrateCitationTarget,
 }: AssistantMessageProps) {
+  const hasTerminalError = useAuiState(
+    (state) =>
+      state.message.status?.type === "incomplete" &&
+      state.message.status.reason === "error",
+  );
   const handleFork = onFork ? () => onFork(messageId) : undefined;
   const hasCopyableText =
     !isLoading &&
@@ -254,7 +311,11 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showActions =
     !isLoading && Boolean(hasCopyableText || handleFork || canReload);
 
-  if (isLoading && !hasRenderableAssistantContent(message)) {
+  if (
+    isLoading &&
+    !hasTerminalError &&
+    !hasRenderableAssistantContent(message)
+  ) {
     return null;
   }
 
@@ -316,10 +377,28 @@ export function AssistantMessageErrorFallback({
 }
 
 function AssistantMessageError({ onRetry }: { onRetry?: () => void }) {
+  const error = useAuiState((state) =>
+    state.message.status?.type === "incomplete" &&
+    state.message.status.reason === "error"
+      ? state.message.status.error
+      : null,
+  );
+  const streamError = chatStreamErrorValue(error);
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
         <ErrorPrimitive.Message />
+        {streamError ? (
+          <span className="text-xs text-red-700/80 dark:text-red-300/80">
+            Reference{" "}
+            <code
+              aria-label={`Support reference ${streamError.streamId}`}
+              className="select-all font-mono"
+            >
+              {streamError.streamId}
+            </code>
+          </span>
+        ) : null}
         {onRetry ? (
           <button
             type="button"

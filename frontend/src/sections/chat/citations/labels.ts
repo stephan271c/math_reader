@@ -34,6 +34,7 @@ export function documentDisplayLabels(
   const ordinalsByDocument = new Map<string, string>();
 
   for (const target of targets) {
+    if (target.kind === "external-source") continue;
     const title = target.documentTitle?.trim() || undefined;
     if (!ordinalsByDocument.has(target.documentId)) {
       ordinalsByDocument.set(
@@ -96,18 +97,29 @@ function sourceTokenLabelWithDocumentLabel(
   fallbackIndex: number,
   documentLabel?: DocumentDisplayLabel,
 ): string {
-  const displayLabel =
-    documentLabel?.label ?? target.documentTitle?.trim() ?? target.documentId;
   switch (target.kind) {
-    case "statement":
+    case "statement": {
+      const displayLabel =
+        documentLabel?.label ??
+        target.documentTitle?.trim() ??
+        target.documentId;
       return `${displayLabel}: ${target.name ?? target.label}`;
+    }
     case "chunk": {
+      const displayLabel =
+        documentLabel?.label ??
+        target.documentTitle?.trim() ??
+        target.documentId;
       const descriptor = chunkSourceDescriptor(target, fallbackIndex);
       if (documentLabel?.title && documentLabel.hasDuplicateTitle) {
         return `${documentLabel.title} (${documentLabel.ordinal}, ${descriptor})`;
       }
       return `${displayLabel} (${descriptor})`;
     }
+    case "external-source":
+      return target.entry.section
+        ? `${target.entry.title}: ${target.entry.section}`
+        : target.entry.title;
   }
 }
 
@@ -124,7 +136,9 @@ export function sourceTokenMarkdown(
     sourceTokenLabelWithDocumentLabel(
       target,
       index + 1,
-      documentLabels.get(target.documentId),
+      target.kind === "external-source"
+        ? undefined
+        : documentLabels.get(target.documentId),
     ),
   );
   return `[${label}](citation:${encodeURIComponent(target.id)})`;

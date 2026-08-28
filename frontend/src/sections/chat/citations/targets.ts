@@ -1,5 +1,6 @@
 import type {
   AssistantChatMessage,
+  ExternalSourceArtifactEntryData,
   RagSourceData,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
@@ -9,12 +10,16 @@ import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 type CitationTargetBase = Readonly<{
   id: string;
   label: string;
-  documentId: string;
-  documentTitle?: string;
-  pageIndices: readonly number[];
-  regions: readonly DrawableHighlightRegion[];
   snippet?: string | null;
 }>;
+
+type DocumentCitationTargetBase = CitationTargetBase &
+  Readonly<{
+    documentId: string;
+    documentTitle?: string;
+    pageIndices: readonly number[];
+    regions: readonly DrawableHighlightRegion[];
+  }>;
 
 export type ChunkCitationCompanionTarget = Readonly<{
   statementIndex: number;
@@ -24,7 +29,7 @@ export type ChunkCitationCompanionTarget = Readonly<{
   regions: readonly DrawableHighlightRegion[];
 }>;
 
-export type ChunkCitationTarget = CitationTargetBase &
+export type ChunkCitationTarget = DocumentCitationTargetBase &
   Readonly<{
     kind: "chunk";
     chunkId: string;
@@ -32,14 +37,29 @@ export type ChunkCitationTarget = CitationTargetBase &
     companionTargets?: readonly ChunkCitationCompanionTarget[];
   }>;
 
-export type StatementCitationTarget = CitationTargetBase &
+export type StatementCitationTarget = DocumentCitationTargetBase &
   Readonly<{
     kind: "statement";
     statementIndex: number;
     name?: string;
   }>;
 
-export type CitationTarget = ChunkCitationTarget | StatementCitationTarget;
+export type ExternalSourceCitationTarget = CitationTargetBase &
+  Readonly<{
+    kind: "external-source";
+    sourceRef: string;
+    entry: ExternalSourceArtifactEntryData & {
+      source: "nlab" | "stacks";
+      sourceRef: string;
+    };
+    documentId?: never;
+    documentTitle?: never;
+    pageIndices?: never;
+    regions?: never;
+  }>;
+
+export type CitationTarget =
+  ChunkCitationTarget | StatementCitationTarget | ExternalSourceCitationTarget;
 
 export interface CitationHighlightTarget {
   documentId: string;
@@ -114,6 +134,9 @@ function uniquePageIndices(pageIndices: readonly number[]): number[] {
 export function highlightGeometryForCitationTarget(
   target: CitationTarget,
 ): CitationHighlightGeometry {
+  if (target.kind === "external-source") {
+    return { pageIndices: [], regions: [] };
+  }
   if (target.kind !== "chunk" || !target.companionTargets?.length) {
     return {
       pageIndices: [...target.pageIndices],
@@ -183,8 +206,10 @@ export function citationTargetFromStatementSearchSource(
 
 export function citationTargetsFromMessageParts(
   parts: AssistantChatMessage["parts"],
+  messageId = "assistant",
 ): CitationTarget[] {
   const targets: CitationTarget[] = [];
+  const externalSourceRefCounts = new Map<string, number>();
   for (const part of parts) {
     if (part.type === "data-rag-sources") {
       for (const source of part.data.sources) {
@@ -196,15 +221,52 @@ export function citationTargetsFromMessageParts(
 
     if (part.type === "data-statement-search-source") {
       targets.push(citationTargetFromStatementSearchSource(part.data));
+      continue;
+    }
+
+    if (part.type === "data-external-source-tool-result") {
+      for (const entry of part.data.entries) {
+        if (
+          (entry.source !== "nlab" && entry.source !== "stacks") ||
+          entry.sourceRef === undefined
+        ) {
+          continue;
+        }
+        targets.push({
+          id: `${messageId}:external-source:${entry.sourceRef}`,
+          kind: "external-source",
+          label: entry.section
+            ? `${entry.title}: ${entry.section}`
+            : entry.title,
+          sourceRef: entry.sourceRef,
+          entry: {
+            ...entry,
+            source: entry.source,
+            sourceRef: entry.sourceRef,
+          },
+          snippet: entry.content,
+        });
+        externalSourceRefCounts.set(
+          entry.sourceRef,
+          (externalSourceRefCounts.get(entry.sourceRef) ?? 0) + 1,
+        );
+      }
     }
   }
 
-  return uniqueCitationTargets(targets);
+  return uniqueCitationTargets(
+    targets.filter(
+      (target) =>
+        target.kind !== "external-source" ||
+        externalSourceRefCounts.get(target.sourceRef) === 1,
+    ),
+  );
 }
 
 export function pageIndicesForCitationTarget(
   target: CitationTarget,
 ): readonly number[] {
+  if (target.kind === "external-source") return [];
   return uniquePageIndicesFromRegions(target.regions);
 }
 

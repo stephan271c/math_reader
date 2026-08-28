@@ -47,6 +47,11 @@ const streamFixtureRoot = new URL(
   "../../../../../backend/tests/fixtures/chat_ui_stream/",
   import.meta.url,
 );
+const STREAM_ID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const STREAM_ID_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const STREAM_ID_C = "cccccccc-cccc-4ccc-9ccc-cccccccccccc";
+const HUMAN_MESSAGE_ID = "10000000-0000-4000-8000-000000000001";
+const ASSISTANT_MESSAGE_ID = "20000000-0000-4000-8000-000000000001";
 
 async function streamFixture(name: "success") {
   return new Uint8Array(
@@ -55,7 +60,7 @@ async function streamFixture(name: "success") {
 }
 
 function resumableKey(threadId: CanonicalThreadId): string {
-  return resumableChatStorageKey({ apiUrl, threadId });
+  return resumableChatStorageKey({ threadId });
 }
 
 function expectedSettlementInvalidations(
@@ -63,7 +68,7 @@ function expectedSettlementInvalidations(
   projectId: string,
   _threadId: CanonicalThreadId,
 ): unknown[][] {
-  return [[...queryKeys.projectThreadsRoot(targetApiUrl, projectId)]];
+  return [[...queryKeys.projectThreadsRoot(projectId)]];
 }
 
 function assertExpectedInvalidations(
@@ -464,7 +469,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "human-stable", "human", "Question"),
+      historyMessage(threadA, HUMAN_MESSAGE_ID, "human", "Question"),
     ];
     const fixtureText = new TextDecoder().decode(
       await streamFixture("success"),
@@ -484,7 +489,7 @@ test(
         };
       },
     });
-    window.sessionStorage.setItem(resumableKey(threadA), "resume-stream-a");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const harness = renderRuntimeHarness(t, {
       delayMessages: true,
       initialMessages: canonicalMessages,
@@ -506,11 +511,11 @@ test(
     );
 
     assert.deepEqual(harness.resumeSnapshots[0]?.messages, [
-      { id: "human-stable", role: "user" },
+      { id: HUMAN_MESSAGE_ID, role: "user" },
     ]);
     assert.ok(
       harness.events.indexOf(`messages:${threadA}`) <
-        harness.events.indexOf(`resume:${threadA}:resume-stream-a`),
+        harness.events.indexOf(`resume:${threadA}:${STREAM_ID_A}`),
     );
     await waitFor(() => {
       assert.deepEqual(
@@ -518,7 +523,7 @@ test(
           .getThread(threadA)
           .messages.map(({ id, role }) => ({ id, role })),
         [
-          { id: "human-stable", role: "user" },
+          { id: HUMAN_MESSAGE_ID, role: "user" },
           { id: "assistant-stable", role: "assistant" },
         ],
       );
@@ -528,10 +533,10 @@ test(
     await waitForStopped(runtime, [threadA]);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadA)),
-      "resume-stream-a",
+      STREAM_ID_A,
     );
     const canonicalAssistant = {
-      ...historyMessage(threadA, "assistant-stable", "ai", "Answer"),
+      ...historyMessage(threadA, ASSISTANT_MESSAGE_ID, "ai", "Answer"),
       metadata_json: {
         ui_parts: [
           { type: "text" as const, text: "Answer", state: "done" as const },
@@ -564,8 +569,8 @@ test(
           .getThread(threadA)
           .messages.map(({ id, role }) => ({ id, role })),
         [
-          { id: "human-stable", role: "user" },
-          { id: "assistant-stable", role: "assistant" },
+          { id: HUMAN_MESSAGE_ID, role: "user" },
+          { id: ASSISTANT_MESSAGE_ID, role: "assistant" },
         ],
       );
       assert.deepEqual(
@@ -954,9 +959,9 @@ test(
       },
     });
     const canonicalMessages = [
-      historyMessage(threadA, "human-stable", "human", "Question"),
+      historyMessage(threadA, HUMAN_MESSAGE_ID, "human", "Question"),
     ];
-    window.sessionStorage.setItem(resumableKey(threadA), "resume-partial");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_B);
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
@@ -1123,10 +1128,10 @@ test(
   "resume 204 while observed running retires only the stale capability",
   { timeout: 5_000 },
   async (t) => {
-    window.sessionStorage.setItem(resumableKey(threadA), "stale-stream");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_C);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(threadA, "human-stable", "human", "Question"),
+        historyMessage(threadA, HUMAN_MESSAGE_ID, "human", "Question"),
       ],
       initialProjectId: projectA,
       initialRunningThreadIds: [threadA],
@@ -1587,7 +1592,7 @@ test(
     await waitFor(() => {
       assert.equal(
         window.sessionStorage.getItem(resumableKey(threadB)),
-        `stream-${threadB}`,
+        harness.stream(threadB).streamId,
       );
     }, boundedWait);
 
@@ -1605,7 +1610,7 @@ test(
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadB)),
-      `stream-${threadB}`,
+      harness.stream(threadB).streamId,
     );
     assert.ok(
       harness.events.indexOf(`delete:${threadA}`) <

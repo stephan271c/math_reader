@@ -40,6 +40,7 @@ export type RemoteThreadOperations = Readonly<{
 }>;
 
 export type RemoteThreadAdapterPorts = Readonly<{
+  apiUrl: string;
   captureWorkspace: () => ThreadWorkspaceCapture | null;
   claimOwnership: (
     localThreadId: string,
@@ -67,6 +68,7 @@ const DEFAULT_OPERATIONS: RemoteThreadOperations = {
  * Local/live runtime state never writes these projections directly.
  */
 export function createRemoteThreadAdapter({
+  apiUrl,
   captureWorkspace,
   claimOwnership,
   createCreationToken,
@@ -98,7 +100,7 @@ export function createRemoteThreadAdapter({
 
   const publishThread = async (owner: ThreadRouteOwner, thread: ChatThread) => {
     await publishProjectThread(queryClient, owner, thread);
-    setChatThreadDetailCache(queryClient, owner.apiUrl, thread);
+    setChatThreadDetailCache(queryClient, thread);
   };
 
   return {
@@ -109,7 +111,6 @@ export function createRemoteThreadAdapter({
       if (promotion) await promotion;
       const threads = page.threads.filter((thread) => {
         const owner = {
-          apiUrl: scope.apiUrl,
           projectId: thread.project_id,
         };
         const canonicalOwner = ownerships.getCanonical(owner, thread.id);
@@ -162,7 +163,6 @@ export function createRemoteThreadAdapter({
         ? retainedWorkspace
         : liveWorkspaceCapture &&
             sameVisibleWorkspaceScope(liveWorkspaceCapture.scope, {
-              apiUrl: ownership.apiUrl,
               projectId: ownership.projectId,
               threadId: null,
             })
@@ -189,7 +189,7 @@ export function createRemoteThreadAdapter({
       let thread: ChatThread;
       try {
         thread = await operations.create(
-          ownership.apiUrl,
+          apiUrl,
           ownership.projectId,
           pending.creationToken,
           {
@@ -221,14 +221,10 @@ export function createRemoteThreadAdapter({
       const requestedThreadId = canonicalThreadId(remoteId);
       const thread = await fetchChatThreadDetail(
         queryClient,
-        scope.apiUrl,
+        apiUrl,
         requestedThreadId,
       );
-      claimOwnership(
-        thread.id,
-        { apiUrl: scope.apiUrl, projectId: thread.project_id },
-        thread.id,
-      );
+      claimOwnership(thread.id, { projectId: thread.project_id }, thread.id);
       return {
         status: "regular",
         remoteId: thread.id,
@@ -246,11 +242,7 @@ export function createRemoteThreadAdapter({
           "Cannot rename a chat thread before its canonical owner is registered.",
         );
       }
-      const receipt = await operations.rename(
-        owner.apiUrl,
-        targetThreadId,
-        title,
-      );
+      const receipt = await operations.rename(apiUrl, targetThreadId, title);
       await publishProjectThreadRename(queryClient, owner, receipt);
     },
 
@@ -262,16 +254,14 @@ export function createRemoteThreadAdapter({
           "Cannot delete a chat thread before its canonical owner is registered.",
         );
       }
-      await operations.delete(owner.apiUrl, owner.projectId, targetThreadId);
+      await operations.delete(apiUrl, owner.projectId, targetThreadId);
       cleanupActions.detachThreadReader({
-        apiUrl: owner.apiUrl,
         projectId: owner.projectId,
         threadId: targetThreadId,
       });
       ownerships.delete(owner.localThreadId);
       try {
         removeDeletedThreadFromCache(queryClient, {
-          apiUrl: owner.apiUrl,
           projectId: owner.projectId,
           threadId: targetThreadId,
         });

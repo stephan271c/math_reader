@@ -24,7 +24,6 @@ import {
 } from "./thread-ownership";
 
 export type ChatNavigationIntent = Readonly<{
-  apiUrl: string;
   generation: number;
   projectId: string;
   threadId: CanonicalThreadId | null;
@@ -38,7 +37,6 @@ export type SubmitToLocalThreadInput = Readonly<{
     submission: Readonly<{
       entries: readonly PendingSelectionEntry[];
       scope: Readonly<{
-        apiUrl: string;
         projectId: string;
         threadId: CanonicalThreadId;
       }>;
@@ -139,7 +137,6 @@ type ChatRuntimeCoordinatorDependencies = Readonly<{
 }>;
 
 export type SubmissionSettlement = Readonly<{
-  apiUrl: string;
   outcome: "admitted" | "rejected" | "retired";
   projectId: string;
   submissionId: string;
@@ -147,7 +144,6 @@ export type SubmissionSettlement = Readonly<{
 }>;
 
 export type SubmissionDraftRollback = Readonly<{
-  apiUrl: string;
   composer: ChatRuntimeComposerPort;
   projectId: string;
   submissionId: string;
@@ -326,14 +322,12 @@ export function createChatRuntimeCoordinator(
       onPreparedSubmission?.({
         entries: pending,
         scope: {
-          apiUrl: actionScope.apiUrl,
           projectId: actionScope.projectId,
           threadId: submittedThreadId,
         },
         submissionId,
       });
       dependencies.retainSubmissionDraft({
-        apiUrl: actionScope.apiUrl,
         composer: submittingComposer,
         projectId: actionScope.projectId,
         submissionId,
@@ -349,7 +343,6 @@ export function createChatRuntimeCoordinator(
         });
       } catch (error) {
         dependencies.reportSubmissionSettlement({
-          apiUrl: actionScope.apiUrl,
           outcome: "rejected",
           projectId: actionScope.projectId,
           submissionId,
@@ -428,7 +421,7 @@ export function createChatRuntimeCoordinator(
     }
     dependencies.claimOwnership(
       selected.id,
-      { apiUrl: intent.apiUrl, projectId: intent.projectId },
+      { projectId: intent.projectId },
       selected.remoteId ? canonicalThreadId(selected.remoteId) : null,
     );
     return "ready";

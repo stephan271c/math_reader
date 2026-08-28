@@ -190,11 +190,21 @@ function assertValidMentionSpans(
 ): void {
   const identities = new Set<string>();
   for (const mention of mentions) {
+    if (mention.end_utf16 <= mention.start_utf16) {
+      throw new Error("Statement mention span must be non-empty");
+    }
+    if (
+      mention.overlap_group !== null &&
+      mention.overlap_group.trim().length === 0
+    ) {
+      throw new Error(
+        "Expected a non-empty string for statement overlap group",
+      );
+    }
     if (
       !Number.isSafeInteger(mention.start_utf16) ||
       !Number.isSafeInteger(mention.end_utf16) ||
       mention.start_utf16 < 0 ||
-      mention.end_utf16 <= mention.start_utf16 ||
       mention.end_utf16 > text.length
     ) {
       throw new Error("Invalid statement mention UTF-16 bounds");

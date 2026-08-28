@@ -11,12 +11,18 @@ export function canonicalAssistantRetryTarget(
   return parent?.role === "user" ? parentId : null;
 }
 
-export function appendRuntimeUserEdit<Message>(
-  thread: Readonly<{ append: (message: Message) => void }>,
-  message: Message,
+export function submitRuntimeUserEdit<RunConfig>(
+  composer: Readonly<{
+    send: () => void;
+    setRunConfig: (runConfig: RunConfig) => void;
+    setText: (text: string) => void;
+  }>,
+  submission: Readonly<{ runConfig: RunConfig; text: string }>,
 ): boolean {
   try {
-    thread.append(message);
+    composer.setText(submission.text);
+    composer.setRunConfig(submission.runConfig);
+    composer.send();
     return true;
   } catch (error) {
     logApiError("Failed to admit edited chat message", error);

@@ -17,6 +17,7 @@ export type RetainedStreamScheduler = Readonly<{
 }>;
 
 type RetainedStreamContinuationOptions = Readonly<{
+  apiUrl: string;
   fetch: typeof globalThis.fetch;
   identity: ResumableChatStreamIdentity;
   observation: Readonly<{
@@ -58,10 +59,11 @@ function defaultReconnectDelayMs(attempt: number): number {
 }
 
 function streamUrl(
+  apiUrl: string,
   identity: ResumableChatStreamIdentity,
   cursor: number,
 ): string {
-  return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=${cursor}`;
+  return `${apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=${cursor}`;
 }
 
 function matchingTerminalByteCount(
@@ -189,7 +191,7 @@ export function continueRetainedStream(
       if (!latest || latest.activity === "idle") return false;
       try {
         const response = await options.fetch(
-          streamUrl(options.identity, confirmedCursor),
+          streamUrl(options.apiUrl, options.identity, confirmedCursor),
           {
             headers: { Accept: "text/event-stream" },
             signal: owner.signal,

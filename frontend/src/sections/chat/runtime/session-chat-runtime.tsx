@@ -7,13 +7,11 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
 
 export type SessionChatRuntimeTarget = Readonly<{
-  apiUrl: string;
   projectId: string;
   threadId: CanonicalThreadId;
 }>;
 
 export type SessionChatProjectTarget = Readonly<{
-  apiUrl: string;
   projectId: string;
 }>;
 
@@ -28,7 +26,7 @@ type RegisteredRuntime = Readonly<{
 }>;
 
 function runtimeKey(target: SessionChatRuntimeTarget): string {
-  return JSON.stringify([target.apiUrl, target.projectId, target.threadId]);
+  return JSON.stringify([target.projectId, target.threadId]);
 }
 
 export class SessionCleanupRegistry implements SessionCleanupActions {
@@ -61,9 +59,7 @@ export class SessionCleanupRegistry implements SessionCleanupActions {
 
   detachProjectReaders = (target: SessionChatProjectTarget): void => {
     const matches = [...this.#runtimes.values()].filter(
-      (entry) =>
-        entry.target.apiUrl === target.apiUrl &&
-        entry.target.projectId === target.projectId,
+      (entry) => entry.target.projectId === target.projectId,
     );
     for (const registered of matches) {
       try {

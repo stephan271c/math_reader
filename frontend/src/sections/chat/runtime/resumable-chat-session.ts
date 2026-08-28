@@ -4,7 +4,7 @@ import {
   AssistantChatTransport,
   RESUMABLE_STREAM_ID_HEADER,
 } from "@assistant-ui/react-ai-sdk";
-import type { ChatTransport } from "ai";
+import type { ChatTransport, UIMessageChunk } from "ai";
 import type { PrepareSendMessagesRequest } from "ai";
 import { useLayoutEffect, useState } from "react";
 import { toast } from "sonner";
@@ -13,6 +13,10 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { logApiError } from "@/lib/frontend-logger";
 import { ChatThreadObservationState } from "./chat-thread-observation";
+import {
+  attachChatStreamFailure,
+  type ChatStreamError,
+} from "@/lib/chat/chat-stream-error";
 import {
   continueRetainedStream,
   type RetainedStreamConnection,
@@ -24,6 +28,8 @@ import {
   type CanonicalHydrationOutcome,
   type ResumableChatScope,
   type ResumableChatStreamIdentity,
+  type ResumableChatStreamId,
+  parseResumableChatStreamId,
 } from "./resumable-chat";
 
 type SendRequestOptions = Parameters<
@@ -34,6 +40,9 @@ type PreparedSendRequest = ReturnType<
 >;
 type SendMessagesOptions = Parameters<
   ChatTransport<PdfChatMessage>["sendMessages"]
+>[0];
+type ReconnectToStreamOptions = Parameters<
+  ChatTransport<PdfChatMessage>["reconnectToStream"]
 >[0];
 
 export type PreDispatchRetirementReason = "stopped" | "timeout";
@@ -122,6 +131,9 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
   >();
   readonly #scheduler: ChatStopScheduler;
   readonly #timeoutMs: number;
+  readonly #transformResponseStream: (
+    stream: ReadableStream<UIMessageChunk>,
+  ) => ReadableStream<UIMessageChunk>;
   #pendingAttempt: PendingPreDispatchAttempt | null = null;
 
   constructor(
@@ -136,6 +148,9 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
       scheduler: ChatStopScheduler;
       timeoutMs: number;
       beforeDispatch?: () => Promise<void>;
+      transformResponseStream?: (
+        stream: ReadableStream<UIMessageChunk>,
+      ) => ReadableStream<UIMessageChunk>;
     }>,
   ) {
     super(options);
@@ -143,6 +158,8 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
     this.#onRetired = watchdog.onRetired;
     this.#scheduler = watchdog.scheduler;
     this.#timeoutMs = watchdog.timeoutMs;
+    this.#transformResponseStream =
+      watchdog.transformResponseStream ?? ((stream) => stream);
   }
 
   override async sendMessages(
@@ -173,13 +190,21 @@ class PreDispatchWatchdogTransport extends AssistantChatTransport<PdfChatMessage
       return super.sendMessages(options);
     })();
     try {
-      return await Promise.race([send, retirement]);
+      const stream = await Promise.race([send, retirement]);
+      return this.#transformResponseStream(stream);
     } finally {
       if (this.#pendingAttempt === attempt) {
         attempt.cancelDeadline();
         this.#pendingAttempt = null;
       }
     }
+  }
+
+  override async reconnectToStream(
+    options: ReconnectToStreamOptions,
+  ): ReturnType<ChatTransport<PdfChatMessage>["reconnectToStream"]> {
+    const stream = await super.reconnectToStream(options);
+    return stream ? this.#transformResponseStream(stream) : null;
   }
 
   markDispatched(): void {
@@ -236,6 +261,7 @@ function localSubmissionId(options: SendMessagesOptions): string | undefined {
 export class ResumableChatSession {
   readonly transport: PreDispatchWatchdogTransport;
 
+  readonly #apiUrl: string;
   readonly #fetch: typeof globalThis.fetch;
   readonly #hydration = createCanonicalHydrationBarrier();
   readonly #listeners = new Set<() => void>();
@@ -246,12 +272,15 @@ export class ResumableChatSession {
   #ports: ResumableChatSessionPorts;
   #scope: ResumableChatScope | null = null;
   #streamOwner: AbortController | null = null;
+  #pendingTransportStreamId: ResumableChatStreamId | null = null;
   readonly #storage = createThreadResumableStorage(() => this.#scope);
 
   constructor(
+    apiUrl: string,
     ports: ResumableChatSessionPorts,
     options: ResumableChatSessionOptions = {},
   ) {
+    this.#apiUrl = apiUrl;
     this.#ports = ports;
     this.#fetch =
       options.fetch ?? ((input, init) => globalThis.fetch(input, init));
@@ -316,6 +345,13 @@ export class ResumableChatSession {
         scheduler: preDispatchScheduler,
         timeoutMs: options.preDispatchTimeoutMs ?? PRE_DISPATCH_TIMEOUT_MS,
         beforeDispatch: options.beforeDispatch,
+        transformResponseStream: (stream) => {
+          const streamId = this.#pendingTransportStreamId;
+          this.#pendingTransportStreamId = null;
+          return attachChatStreamFailure(stream, streamId, (error) =>
+            this.#logChatStreamError(error),
+          );
+        },
       },
     );
   }
@@ -441,20 +477,27 @@ export class ResumableChatSession {
       const response = await sanitizeChatTransportResponse(await request);
       this.#ports.onSubmissionResponse(scope, response);
       const streamId = response.headers.get(RESUMABLE_STREAM_ID_HEADER);
-      if (!streamId) {
+      const validatedStreamId = parseResumableChatStreamId(streamId);
+      if (!validatedStreamId) {
+        this.#pendingTransportStreamId = null;
         this.#storage.clear();
-        return response;
+        return streamId ? this.#withoutStreamIdHeader(response) : response;
       }
       // Capture at the response boundary before any observation/effect can
       // race with the adapter's outer response wrapper.
-      this.#storage.setStreamId(streamId);
-      return this.#continueResponse(response, { scope, streamId });
+      this.#storage.setStreamId(validatedStreamId);
+      this.#pendingTransportStreamId = validatedStreamId;
+      return this.#continueResponse(response, {
+        scope,
+        streamId: validatedStreamId,
+      });
     } catch (error) {
       // The request may have been admitted even when its response headers were
       // lost. Retain the canonical active scope for explicit Stop and
       // observation projection, but do not reserve capture and wedge a later
       // submission. Observation, not this browser exception, selects the
       // outcome.
+      this.#pendingTransportStreamId = null;
       this.#storage.clear();
       this.#ports.onSubmissionError(scope, error);
       throw error;
@@ -481,6 +524,7 @@ export class ResumableChatSession {
     try {
       const response = await this.#fetch(input, init);
       if (response.status === 204) {
+        this.#pendingTransportStreamId = null;
         this.#storage.clear();
         this.#setConnection("connected");
         return new Response(null, {
@@ -490,9 +534,14 @@ export class ResumableChatSession {
         });
       }
       const sanitized = await sanitizeChatTransportResponse(response);
-      if (!sanitized.ok) return sanitized;
+      if (!sanitized.ok) {
+        this.#pendingTransportStreamId = null;
+        return sanitized;
+      }
+      this.#pendingTransportStreamId = identity.streamId;
       return this.#continueResponse(sanitized, identity);
     } catch (error) {
+      this.#pendingTransportStreamId = null;
       this.#setConnection("reconnecting");
       logApiError("Failed to resume chat response", error);
       throw error;
@@ -503,12 +552,16 @@ export class ResumableChatSession {
     response: Response,
     identity: ResumableChatStreamIdentity,
   ): Response {
-    if (!response.body) return response;
+    if (!response.body) {
+      this.#pendingTransportStreamId = null;
+      return response;
+    }
     this.#cancelStreamReader();
     const owner = new AbortController();
     this.#streamOwner = owner;
     this.#setConnection("connected");
     const body = continueRetainedStream(response.body, {
+      apiUrl: this.#apiUrl,
       fetch: this.#fetch,
       identity,
       observation: this.#observation(),
@@ -533,6 +586,20 @@ export class ResumableChatSession {
     return scope;
   }
 
+  #logChatStreamError(error: ChatStreamError): void {
+    logApiError("Assistant response failed", error);
+  }
+
+  #withoutStreamIdHeader(response: Response): Response {
+    const headers = new Headers(response.headers);
+    headers.delete(RESUMABLE_STREAM_ID_HEADER);
+    return new Response(response.body, {
+      headers,
+      status: response.status,
+      statusText: response.statusText,
+    });
+  }
+
   #observation(): ChatThreadObservationState {
     return this.#ports.observation;
   }
@@ -551,21 +618,22 @@ export class ResumableChatSession {
   }
 
   #streamUrl(identity: ResumableChatStreamIdentity): string {
-    return `${identity.scope.apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=0`;
+    return `${this.#apiUrl}/api/v1/chat/threads/${identity.scope.threadId}/streams/${encodeURIComponent(identity.streamId)}?cursor=0`;
   }
 
   #activeStreamUrl(scope: ResumableChatScope): string {
-    return `${scope.apiUrl}/api/v1/chat/threads/${scope.threadId}/active-stream`;
+    return `${this.#apiUrl}/api/v1/chat/threads/${scope.threadId}/active-stream`;
   }
 }
 
 export function useResumableChatSession(
+  apiUrl: string,
   scope: ResumableChatScope | null,
   ports: ResumableChatSessionPorts,
   dependencies: ResumableChatSessionDependencies = {},
 ): ResumableChatSession {
   const [session] = useState(
-    () => new ResumableChatSession(ports, dependencies),
+    () => new ResumableChatSession(apiUrl, ports, dependencies),
   );
   useLayoutEffect(() => {
     session.updatePorts(ports);

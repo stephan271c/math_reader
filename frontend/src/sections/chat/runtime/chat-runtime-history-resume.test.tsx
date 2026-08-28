@@ -20,6 +20,8 @@ import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 
+import { PUBLIC_CHAT_STREAM_ERROR } from "@/lib/chat/chat-stream-error";
+
 import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
 
 import { canonicalThreadId as refineCanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -48,6 +50,19 @@ const streamFixtureRoot = new URL(
   "../../../../../backend/tests/fixtures/chat_ui_stream/",
   import.meta.url,
 );
+const STREAM_ID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const STREAM_ID_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const STREAM_ID_C = "cccccccc-cccc-4ccc-9ccc-cccccccccccc";
+const STREAM_ID_D = "dddddddd-dddd-4ddd-addd-dddddddddddd";
+const HUMAN_MESSAGE_ID_A = "10000000-0000-4000-8000-000000000001";
+const HUMAN_MESSAGE_ID_B = "10000000-0000-4000-8000-000000000002";
+const HUMAN_MESSAGE_ID_C = "10000000-0000-4000-8000-000000000003";
+const HUMAN_MESSAGE_ID_D = "10000000-0000-4000-8000-000000000004";
+const HUMAN_MESSAGE_ID_E = "10000000-0000-4000-8000-000000000005";
+const ASSISTANT_MESSAGE_ID_A = "20000000-0000-4000-8000-000000000001";
+const ASSISTANT_MESSAGE_ID_B = "20000000-0000-4000-8000-000000000002";
+const ASSISTANT_MESSAGE_ID_C = "20000000-0000-4000-8000-000000000003";
+const ASSISTANT_MESSAGE_ID_D = "20000000-0000-4000-8000-000000000004";
 
 async function streamFixture(
   name: "success" | "error" | "statement-annotations",
@@ -80,23 +95,23 @@ async function statementAnnotationStreamBody(): Promise<
 }
 
 function resumableKey(threadId: CanonicalThreadId): string {
-  return resumableChatStorageKey({ apiUrl, threadId });
+  return resumableChatStorageKey({ threadId });
 }
 
 function expectedSettlementInvalidations(
-  targetApiUrl: string,
+  _targetApiUrl: string,
   projectId: string,
   threadId: CanonicalThreadId,
   affectedDocumentIds: readonly string[] | "unknown" = "unknown",
 ): unknown[][] {
   return [
     ...(affectedDocumentIds === "unknown"
-      ? [[...queryKeys.documentChatAnchorsRoot(targetApiUrl)]]
+      ? [[...queryKeys.documentChatAnchorsRoot()]]
       : affectedDocumentIds.map((documentId) => [
-          ...queryKeys.documentChatAnchorsForDocument(targetApiUrl, documentId),
+          ...queryKeys.documentChatAnchorsForDocument(documentId),
         ])),
-    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
-    [...queryKeys.threadMessages(targetApiUrl, threadId)],
+    [...queryKeys.projectThreadsRoot(projectId)],
+    [...queryKeys.threadMessages(threadId)],
   ];
 }
 
@@ -255,7 +270,7 @@ async function expandLatestActivityThoughts(
   const panel = within(container);
   const user = userEvent.setup();
   const activityLabel = panel
-    .getAllByText(/^(?:Worked(?: for .+)?|Working…)$/)
+    .getAllByText(/^(?:Worked(?: for .+)?|Working…|Work details)$/)
     .at(-1);
   assert.ok(activityLabel);
   const activity = activityLabel.closest(
@@ -263,7 +278,14 @@ async function expandLatestActivityThoughts(
   ) as HTMLDetailsElement | null;
   assert.ok(activity);
   if (!activity.open) await user.click(activityLabel);
-  for (const thoughtLabel of panel.getAllByText(/^(?:Thought|Thinking)$/)) {
+  const thoughtLabels = await waitFor(() => {
+    const labels = panel.getAllByText(
+      /^(?:Thought(?: for .+| details)?|Thinking)$/,
+    );
+    assert.ok(labels.length > 0);
+    return labels;
+  }, boundedWait);
+  for (const thoughtLabel of thoughtLabels) {
     const thought = thoughtLabel.closest(
       "details",
     ) as HTMLDetailsElement | null;
@@ -299,11 +321,11 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "human-lifecycle", "human", "Question"),
+      historyMessage(threadA, HUMAN_MESSAGE_ID_A, "human", "Question"),
     ];
-    window.sessionStorage.setItem(resumableKey(threadA), "resume-lifecycle");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const canonicalAssistant = {
-      ...historyMessage(threadA, "assistant-lifecycle", "ai", "Final answer"),
+      ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_A, "ai", "Final answer"),
       metadata_json: {
         ui_parts: [
           {
@@ -399,7 +421,12 @@ test(
       });
     });
     await waitFor(
-      () => assert.ok(within(harness.container).getByText(/^Worked/)),
+      () =>
+        assert.ok(
+          within(harness.container).getByText(
+            /^(?:Worked(?: for .+)?|Work details)$/,
+          ),
+        ),
       boundedWait,
     );
     await expandLatestActivityThoughts(harness.container);
@@ -412,10 +439,12 @@ test(
         "Final answer",
       ]);
     }, boundedWait);
-    assert.deepEqual(
-      harness.getCachedMessages(threadA)?.[1]?.parts,
-      canonicalAssistant.metadata_json.ui_parts,
-    );
+    await waitFor(() => {
+      assert.deepEqual(
+        harness.getCachedMessages(threadA)?.[1]?.parts,
+        canonicalAssistant.metadata_json.ui_parts,
+      );
+    }, boundedWait);
   },
 );
 
@@ -454,12 +483,219 @@ async function submitComposer(
 }
 
 test(
+  "real failed regeneration keeps its reference until canonical idle handoff",
+  { timeout: 5_000 },
+  async (t) => {
+    const canonicalMessages = [
+      historyMessage(threadA, HUMAN_MESSAGE_ID_A, "human", "Question"),
+      historyMessage(threadA, ASSISTANT_MESSAGE_ID_A, "ai", "Previous answer"),
+    ];
+    const loggedErrors: Parameters<typeof console.error>[] = [];
+    const originalConsoleError = console.error;
+    console.error = (...args) => loggedErrors.push(args);
+    t.after(() => {
+      console.error = originalConsoleError;
+    });
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: canonicalMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+      scriptedStreamLifecycle: true,
+      streamIds: [STREAM_ID_A, STREAM_ID_B],
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+
+    await waitFor(() => {
+      assert.equal(
+        runtime.actions.reloadSelectedMessageIfIdle(ASSISTANT_MESSAGE_ID_A),
+        true,
+      );
+    }, boundedWait);
+    await waitForStream(harness, threadA);
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "running",
+        canonicalRevision: canonicalMessages.length,
+      });
+    });
+    await waitFor(
+      () =>
+        assert.ok(
+          within(harness.container).getByRole("button", { name: "Stop" }),
+        ),
+      boundedWait,
+    );
+    await act(async () => {
+      harness.stream(threadA).fail();
+    });
+
+    await waitFor(() => {
+      assert.ok(within(harness.container).getByText(PUBLIC_CHAT_STREAM_ERROR));
+      assert.equal(
+        within(harness.container).getByLabelText(
+          `Support reference ${STREAM_ID_A}`,
+        ).textContent,
+        STREAM_ID_A,
+      );
+      assert.ok(
+        within(harness.container).getByRole("button", { name: "Stop" }),
+      );
+    }, boundedWait);
+    assert.equal(
+      within(harness.container).queryByRole("button", { name: "Retry" }),
+      null,
+    );
+    assert.deepEqual(
+      loggedErrors.filter((call) => call[0] === "Assistant response failed"),
+      [
+        [
+          "Assistant response failed",
+          {
+            error_name: "ChatStreamError",
+            error_message: PUBLIC_CHAT_STREAM_ERROR,
+            stream_id: STREAM_ID_A,
+          },
+        ],
+      ],
+    );
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: canonicalMessages.length,
+        messages: canonicalMessages,
+      });
+    });
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      assert.equal(
+        within(harness.container).queryByText(PUBLIC_CHAT_STREAM_ERROR),
+        null,
+      );
+      assert.equal(
+        within(harness.container).queryByLabelText(
+          `Support reference ${STREAM_ID_A}`,
+        ),
+        null,
+      );
+      assert.match(selectedMessageText(runtime), /Previous answer/);
+    }, boundedWait);
+
+    await act(async () => {
+      assert.equal(
+        runtime.actions.reloadSelectedMessageIfIdle(ASSISTANT_MESSAGE_ID_A),
+        true,
+      );
+    });
+    await waitFor(
+      () => assert.equal(harness.streamBodies.length, 2),
+      boundedWait,
+    );
+    assert.equal(harness.stream(threadA).streamId, STREAM_ID_B);
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "running",
+        canonicalRevision: canonicalMessages.length,
+      });
+      harness.stream(threadA).fail();
+    });
+    await waitFor(() => {
+      assert.ok(
+        within(harness.container).getByLabelText(
+          `Support reference ${STREAM_ID_B}`,
+        ),
+      );
+      assert.equal(
+        within(harness.container).queryByLabelText(
+          `Support reference ${STREAM_ID_A}`,
+        ),
+        null,
+      );
+    }, boundedWait);
+  },
+);
+
+test(
+  "post-commit delivery failure imports the committed assistant without the old reference",
+  { timeout: 5_000 },
+  async (t) => {
+    t.mock.method(console, "error", () => undefined);
+    const originalMessages = [
+      historyMessage(threadA, HUMAN_MESSAGE_ID_B, "human", "Question"),
+      historyMessage(threadA, ASSISTANT_MESSAGE_ID_B, "ai", "Previous answer"),
+    ];
+    const committedMessages = [
+      originalMessages[0],
+      historyMessage(threadA, ASSISTANT_MESSAGE_ID_C, "ai", "Committed answer"),
+    ];
+    const harness = renderRuntimeHarness(t, {
+      initialMessages: originalMessages,
+      initialProjectId: projectA,
+      initialThreadId: threadA,
+      renderChatPanel: true,
+      scriptedStreamLifecycle: true,
+      streamIds: [STREAM_ID_C],
+    });
+    const runtime = (await waitForRemoteThread(harness, threadA)).controller;
+
+    await act(async () => {
+      assert.equal(
+        runtime.actions.reloadSelectedMessageIfIdle(ASSISTANT_MESSAGE_ID_B),
+        true,
+      );
+    });
+    await waitForStream(harness, threadA);
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "running",
+        canonicalRevision: originalMessages.length,
+      });
+      harness.stream(threadA).fail();
+    });
+    await waitFor(
+      () =>
+        assert.ok(
+          within(harness.container).getByLabelText(
+            `Support reference ${STREAM_ID_C}`,
+          ),
+        ),
+      boundedWait,
+    );
+
+    await act(async () => {
+      harness.setThreadObservation(threadA, {
+        activity: "idle",
+        canonicalRevision: originalMessages.length + 1,
+        messages: committedMessages,
+      });
+    });
+    await waitForStopped(runtime, [threadA]);
+    await waitFor(() => {
+      const text = selectedMessageText(runtime);
+      assert.match(text, /Committed answer/);
+      assert.doesNotMatch(text, /Previous answer/);
+      assert.equal(
+        within(harness.container).queryByText(PUBLIC_CHAT_STREAM_ERROR),
+        null,
+      );
+      assert.equal(
+        within(harness.container).queryByLabelText(
+          `Support reference ${STREAM_ID_C}`,
+        ),
+        null,
+      );
+    }, boundedWait);
+  },
+);
+
+test(
   "resumed typed sources use the full citation projector after canonical handoff",
   { timeout: 5_000 },
   async (t) => {
     const answer = "Use [source:chunk-1].";
     const canonicalMessages = [
-      historyMessage(threadA, "human-citation", "human", "Question"),
+      historyMessage(threadA, HUMAN_MESSAGE_ID_B, "human", "Question"),
     ];
     const fixtureText = new TextDecoder()
       .decode(await streamFixture("success"))
@@ -479,7 +715,7 @@ test(
         };
       },
     });
-    window.sessionStorage.setItem(resumableKey(threadA), "resume-citation");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_B);
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
@@ -487,7 +723,7 @@ test(
       initialThreadId: threadA,
       onResumeRequest: () => {
         canonicalMessages.push({
-          ...historyMessage(threadA, "assistant-stable", "ai", answer),
+          ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_B, "ai", answer),
           metadata_json: {
             ui_parts: [
               { type: "text", text: answer, state: "done" },
@@ -526,7 +762,12 @@ test(
     await waitFor(() => assert.equal(canonicalMessages.length, 2), boundedWait);
     const canonicalSnapshot = structuredClone(canonicalMessages);
     await waitFor(
-      () => assert.ok(within(harness.container).getByText("Working…")),
+      () =>
+        assert.ok(
+          within(harness.container).getByText(
+            /^(?:Working…|Work details|Worked(?: for .+)?)$/,
+          ),
+        ),
       boundedWait,
     );
     await expandLatestActivityThoughts(harness.container);
@@ -591,17 +832,9 @@ test(
       annotationPart,
     ];
     const canonicalMessages = [
-      historyMessage(
-        threadA,
-        "human-statement-annotation",
-        "human",
-        "Question",
-      ),
+      historyMessage(threadA, HUMAN_MESSAGE_ID_C, "human", "Question"),
     ];
-    window.sessionStorage.setItem(
-      resumableKey(threadA),
-      "resume-statement-annotation",
-    );
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_C);
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
@@ -609,12 +842,7 @@ test(
       initialThreadId: threadA,
       onResumeRequest: () => {
         canonicalMessages.push({
-          ...historyMessage(
-            threadA,
-            "assistant-statement-annotations",
-            "ai",
-            answer,
-          ),
+          ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_C, "ai", answer),
           metadata_json: {
             citation_context: { current_pdf_document_id: "doc-1" },
             ui_parts: canonicalParts,
@@ -686,7 +914,7 @@ test(
     const harness = renderRuntimeHarness(t, {
       delayMessages: true,
       initialMessages: [
-        historyMessage(threadA, "stale-human", "human", "Stale history"),
+        historyMessage(threadA, HUMAN_MESSAGE_ID_D, "human", "Stale history"),
       ],
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -717,8 +945,8 @@ test(
   "clean edit and immediate regeneration preserve canonical message identity",
   { timeout: 5_000 },
   async (t) => {
-    const humanId = "canonical-human-id";
-    const initialAssistantId = "canonical-assistant-old";
+    const humanId = HUMAN_MESSAGE_ID_E;
+    const initialAssistantId = ASSISTANT_MESSAGE_ID_D;
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(threadA, humanId, "human", "Original question"),
@@ -745,6 +973,11 @@ test(
       });
     });
     await waitForStream(harness, threadA);
+    await waitFor(() => {
+      const text = selectedMessageText(runtime);
+      assert.match(text, /Edited question/);
+      assert.doesNotMatch(text, /Original answer/);
+    }, boundedWait);
     const editRequest = harness.streamBodies.at(-1);
     assert.ok(editRequest && editRequest.command === "edit");
     assert.equal(editRequest.targetMessageId, humanId);
@@ -839,9 +1072,9 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "human-stable", "human", "Question"),
+      historyMessage(threadA, HUMAN_MESSAGE_ID_A, "human", "Question"),
     ];
-    window.sessionStorage.setItem(resumableKey(threadA), "settled-stream");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
       initialProjectId: projectA,
@@ -849,7 +1082,12 @@ test(
       initialThreadId: threadA,
       onResumeRequest: () => {
         canonicalMessages.push(
-          historyMessage(threadA, "assistant-stable", "ai", "Canonical answer"),
+          historyMessage(
+            threadA,
+            ASSISTANT_MESSAGE_ID_A,
+            "ai",
+            "Canonical answer",
+          ),
         );
       },
       resumeResponse: {
@@ -876,13 +1114,13 @@ test(
           .getThread(threadA)
           .messages.map((message) => ({ id: message.id, role: message.role })),
         [
-          { id: "human-stable", role: "user" },
-          { id: "assistant-stable", role: "assistant" },
+          { id: HUMAN_MESSAGE_ID_A, role: "user" },
+          { id: ASSISTANT_MESSAGE_ID_A, role: "assistant" },
         ],
       );
     }, boundedWait);
     assert.deepEqual(harness.resumeSnapshots[0]?.messages, [
-      { id: "human-stable", role: "user" },
+      { id: HUMAN_MESSAGE_ID_A, role: "user" },
     ]);
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
   },
@@ -892,11 +1130,11 @@ test(
   "expired resume clears only its capability while backend activity stays visible",
   { timeout: 5_000 },
   async (t) => {
-    window.sessionStorage.setItem(resumableKey(threadA), "expired-stream");
-    window.sessionStorage.setItem(resumableKey(threadB), "unrelated-stream");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
+    window.sessionStorage.setItem(resumableKey(threadB), STREAM_ID_B);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(threadA, "human-unanswered", "human", "Retry me"),
+        historyMessage(threadA, HUMAN_MESSAGE_ID_B, "human", "Retry me"),
       ],
       initialProjectId: projectA,
       initialRunningThreadIds: [threadA],
@@ -914,7 +1152,7 @@ test(
       runtime.observation
         .getThread(threadA)
         .messages.map((message) => ({ id: message.id, role: message.role })),
-      [{ id: "human-unanswered", role: "user" }],
+      [{ id: HUMAN_MESSAGE_ID_B, role: "user" }],
     );
     assert.ok(
       within(harness.container).getByRole("status", {
@@ -924,7 +1162,7 @@ test(
     assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadB)),
-      "unrelated-stream",
+      STREAM_ID_B,
     );
   },
 );
@@ -933,11 +1171,11 @@ test(
   "resume failure stays transport-local while backend activity remains visible",
   { timeout: 5_000 },
   async (t) => {
-    window.sessionStorage.setItem(resumableKey(threadA), "failed-stream");
-    window.sessionStorage.setItem(resumableKey(threadB), "unrelated-stream");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_C);
+    window.sessionStorage.setItem(resumableKey(threadB), STREAM_ID_B);
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(threadA, "human-unanswered", "human", "Retry me"),
+        historyMessage(threadA, HUMAN_MESSAGE_ID_C, "human", "Retry me"),
       ],
       initialProjectId: projectA,
       initialRunningThreadIds: [threadA],
@@ -969,11 +1207,11 @@ test(
     );
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadA)),
-      "failed-stream",
+      STREAM_ID_C,
     );
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadB)),
-      "unrelated-stream",
+      STREAM_ID_B,
     );
     assert.doesNotMatch(document.body.textContent ?? "", /private|provider/);
   },
@@ -983,7 +1221,7 @@ test(
   "canonical hydration failure releases resume cleanup without a reconnect loop",
   { timeout: 5_000 },
   async (t) => {
-    window.sessionStorage.setItem(resumableKey(threadA), "blocked-by-history");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_D);
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
       initialRunningThreadIds: [threadA],
@@ -1012,10 +1250,11 @@ test(
   "a new draft stores only its initialized canonical thread identity",
   { timeout: 5_000 },
   async (t) => {
-    window.sessionStorage.setItem(resumableKey(threadA), "existing-stream-a");
+    window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectB,
       renderChatPanel: true,
+      streamIds: [STREAM_ID_C],
     });
     await waitFor(() => {
       assert.match(harness.snapshot().localThreadId, /^__LOCALID_/);
@@ -1033,11 +1272,11 @@ test(
 
     assert.equal(
       window.sessionStorage.getItem(resumableKey(threadA)),
-      "existing-stream-a",
+      STREAM_ID_A,
     );
     assert.equal(
       window.sessionStorage.getItem(resumableKey(initializedId)),
-      `stream-${initializedId}`,
+      STREAM_ID_C,
     );
     assert.equal(
       [...Array(window.sessionStorage.length).keys()]

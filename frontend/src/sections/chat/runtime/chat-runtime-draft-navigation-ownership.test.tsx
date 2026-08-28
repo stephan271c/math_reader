@@ -30,13 +30,13 @@ import {
 } from "./chat-runtime-test-support";
 
 function expectedObservationHandoffInvalidations(
-  targetApiUrl: string,
+  _targetApiUrl: string,
   projectId: string,
   threadId: CanonicalThreadId,
 ): unknown[][] {
   return [
-    [...queryKeys.projectThreadsRoot(targetApiUrl, projectId)],
-    [...queryKeys.threadMessages(targetApiUrl, threadId)],
+    [...queryKeys.projectThreadsRoot(projectId)],
+    [...queryKeys.threadMessages(threadId)],
   ];
 }
 
@@ -890,10 +890,7 @@ test(
         harness.invalidatedQueryKeys
           .slice(invalidationsBeforeSubmission)
           .some((queryKey) =>
-            isDeepStrictEqual(
-              queryKey,
-              queryKeys.documentChatAnchorsRoot(apiUrl),
-            ),
+            isDeepStrictEqual(queryKey, queryKeys.documentChatAnchorsRoot()),
           ),
       );
     }, boundedWait);

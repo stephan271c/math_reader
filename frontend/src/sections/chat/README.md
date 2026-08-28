@@ -39,7 +39,7 @@ presentation modules.
 
 1. The workspace mounts `ChatRuntimeProvider` and `ChatSurfaceProvider`, then
    renders `ChatPanel` beside the PDF viewer.
-2. `ChatPanel` reads the visible API/project/thread scope. Before a send or
+2. `ChatPanel` reads the visible project/thread scope. Before a send or
    edit, it captures the matching reader workspace plus current agent settings;
    a new send also prepares a handoff of ready pending PDF selections.
 3. The runtime admits the action, creates or reuses the appropriate thread,
@@ -76,7 +76,7 @@ boundaries and should be imported directly rather than through a barrel.
 ## Key invariants
 
 - A send requires an active project and a ready workspace capture whose scope
-  still matches the initiating API, project, and thread. Scope changes must not
+  still matches the initiating project and thread. Scope changes must not
   attach one workspace's state to another thread.
 - Resolving selections and an unready reader block submission. Prepared text
   and selections survive pre-dispatch rejection or retirement and are consumed
