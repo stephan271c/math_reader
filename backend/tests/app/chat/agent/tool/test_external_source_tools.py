@@ -234,6 +234,35 @@ def test_search_display_bound_does_not_slice_ordinary_inline_code() -> None:
     assert bounded == prefix.rstrip()
 
 
+def test_search_display_bound_ignores_escaped_literal_before_inline_code() -> None:
+    prefix = r"Visible escaped \` literal. "
+    code = "`" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "`"
+
+    bounded = _bounded_search_display_markdown(prefix + code)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_accepts_escaped_looking_inline_closer() -> None:
+    prefix = "Visible preview. "
+    code = "`" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + r"\`"
+
+    bounded = _bounded_search_display_markdown(prefix + code)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_protects_tex_fallback_after_escaped_backtick() -> None:
+    prefix = r"Visible escaped \` literal. "
+    source = r"\unknown{" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "}"
+    fallback = render_external_source_display_markdown("stacks", source)
+    assert fallback.startswith("`")
+
+    bounded = _bounded_search_display_markdown(prefix + fallback)
+
+    assert bounded == prefix.rstrip()
+
+
 def test_search_display_bound_keeps_code_dollars_inert_for_following_math() -> None:
     code = "`price is $5` "
     prose = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(code) - 10)
@@ -242,6 +271,16 @@ def test_search_display_bound_keeps_code_dollars_inert_for_following_math() -> N
     bounded = _bounded_search_display_markdown(display)
 
     assert bounded == (code + prose).rstrip()
+
+
+def test_search_display_bound_keeps_dollars_in_code_inert_after_escaped_tick() -> None:
+    prefix = r"Escaped \` literal and `price is $5` "
+    prose = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(prefix) - 10)
+    display = prefix + prose + "$formula crossing the bound$"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert bounded == (prefix + prose).rstrip()
 
 
 @pytest.mark.parametrize(
@@ -274,7 +313,7 @@ def test_search_display_bound_keeps_inline_code_ending_at_bound() -> None:
 
 def test_fetch_display_bound_does_not_slice_inline_code() -> None:
     fetch_bound = EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS
-    prefix = "Visible fetch preview. "
+    prefix = r"Visible fetch preview with escaped \` literal. "
     code = "`` " + ("x" * fetch_bound) + "` ``"
 
     bounded = _bounded_display_markdown(prefix + code, max_code_points=fetch_bound)

@@ -1093,47 +1093,68 @@ def _markdown_inline_code_spans(
     """Return exact-run inline-code spans outside authoritative fenced blocks."""
 
     spans: list[tuple[int, int]] = []
+    blocked_index = 0
     position = 0
     while position < len(text):
-        if containing := _span_containing_position(blocked, position):
-            position = containing[1]
-            continue
-        if text[position] != "`":
-            position += 1
+        while blocked_index < len(blocked) and blocked[blocked_index][1] <= position:
+            blocked_index += 1
+        if blocked_index < len(blocked) and blocked[blocked_index][0] <= position:
+            position = blocked[blocked_index][1]
+            blocked_index += 1
             continue
 
-        opening_end = position + 1
-        while opening_end < len(text) and text[opening_end] == "`":
-            opening_end += 1
-        delimiter_length = opening_end - position
-        candidate = opening_end
-        blocked_start = min(
-            (start for start, _end in blocked if start >= opening_end),
-            default=len(text),
+        segment_end = (
+            blocked[blocked_index][0] if blocked_index < len(blocked) else len(text)
         )
-        matched = False
-        while candidate < len(text):
-            candidate = text.find("`", candidate)
-            if candidate < 0 or candidate >= blocked_start:
+        runs: list[tuple[int, int, bool]] = []
+        while position < segment_end:
+            run_start = text.find("`", position, segment_end)
+            if run_start < 0:
+                position = segment_end
                 break
-            closing_end = candidate + 1
-            while closing_end < len(text) and text[closing_end] == "`":
-                closing_end += 1
-            if closing_end - candidate == delimiter_length:
-                spans.append((position, closing_end))
-                position = closing_end
-                matched = True
-                break
-            candidate = closing_end
-        if not matched:
-            position = opening_end
+            run_end = run_start + 1
+            while run_end < segment_end and text[run_end] == "`":
+                run_end += 1
+            runs.append(
+                (
+                    run_start,
+                    run_end,
+                    _is_markdown_backtick_escaped(text, run_start),
+                )
+            )
+            position = run_end
+
+        next_run_by_length: dict[int, int] = {}
+        matching_closers: list[int | None] = [None] * len(runs)
+        for run_index in range(len(runs) - 1, -1, -1):
+            run_start, run_end, opener_is_escaped = runs[run_index]
+            opening_start = run_start + int(opener_is_escaped)
+            opening_length = run_end - opening_start
+            if opening_length:
+                matching_closers[run_index] = next_run_by_length.get(opening_length)
+            # Backslashes are literal after an opener, so the whole physical run
+            # remains eligible to close an earlier span.
+            next_run_by_length[run_end - run_start] = run_index
+
+        run_index = 0
+        while run_index < len(runs):
+            closing_index = matching_closers[run_index]
+            if closing_index is None:
+                run_index += 1
+                continue
+            opening_start = runs[run_index][0] + int(runs[run_index][2])
+            spans.append((opening_start, runs[closing_index][1]))
+            run_index = closing_index + 1
     return tuple(spans)
 
 
-def _span_containing_position(
-    spans: Iterable[tuple[int, int]], position: int
-) -> tuple[int, int] | None:
-    return next((span for span in spans if span[0] <= position < span[1]), None)
+def _is_markdown_backtick_escaped(text: str, position: int) -> bool:
+    backslashes = 0
+    cursor = position - 1
+    while cursor >= 0 and text[cursor] == "\\":
+        backslashes += 1
+        cursor -= 1
+    return backslashes % 2 == 1
 
 
 def _span_starting_at(

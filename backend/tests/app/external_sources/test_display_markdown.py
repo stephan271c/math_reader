@@ -10,6 +10,8 @@ from app.external_sources.contracts import (
 )
 from app.external_sources.display_markdown import (
     EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION,
+    _markdown_code_spans,
+    _markdown_inline_code_spans,
     render_external_source_display_markdown,
 )
 from app.external_sources.references import (
@@ -186,6 +188,86 @@ def test_stacks_texttt_uses_a_delimiter_longer_than_source_backtick_runs() -> No
     rendered = render_external_source_display_markdown("stacks", source)
 
     assert rendered == "``````before ````` after``````"
+
+
+@pytest.mark.parametrize("backslash_count", [1, 2, 3, 4])
+def test_inline_code_scanner_honors_odd_and_even_backslash_runs(
+    backslash_count: int,
+) -> None:
+    prefix = "\\" * backslash_count
+    markdown = prefix + "`one` and ``two``"
+    double_opening = markdown.index("``")
+    expected = [(double_opening, len(markdown))]
+    if backslash_count % 2 == 0:
+        expected.insert(0, (backslash_count, backslash_count + len("`one`")))
+
+    assert _markdown_inline_code_spans(markdown) == tuple(expected)
+
+
+def test_inline_code_scanner_reconsiders_run_after_escaped_backtick() -> None:
+    markdown = r"\```code``"
+
+    assert _markdown_inline_code_spans(markdown) == ((2, len(markdown)),)
+
+
+def test_nlab_keeps_escaped_looking_inline_code_closer_literal() -> None:
+    source = r"`<strong>literal</strong>\`"
+
+    rendered = render_external_source_display_markdown("nlab", source)
+
+    assert rendered == source
+    assert _markdown_code_spans(rendered) == ((0, len(rendered)),)
+
+
+def test_markdown_code_scanner_keeps_fences_authoritative_over_backticks() -> None:
+    fenced = "```text\nescaped \\` and `plain` and ``paired``\n```\n"
+    markdown = fenced + "`outside`"
+
+    assert _markdown_code_spans(markdown) == (
+        (0, len(fenced)),
+        (len(fenced), len(markdown)),
+    )
+
+
+def test_inline_code_scanner_advances_through_ordered_fences_monotonically() -> None:
+    class MonotonicBlockedSpans(tuple[tuple[int, int], ...]):
+        last_index = -1
+        accessed_indices: list[int]
+
+        def __new__(cls, spans: list[tuple[int, int]]):
+            instance = super().__new__(cls, spans)
+            instance.accessed_indices = []
+            return instance
+
+        def __iter__(self):
+            raise AssertionError("ordered blocked spans must not be rescanned")
+
+        def __getitem__(self, index: int):
+            assert index >= self.last_index
+            self.last_index = index
+            self.accessed_indices.append(index)
+            return super().__getitem__(index)
+
+    parts: list[str] = []
+    fence_spans: list[tuple[int, int]] = []
+    expected_inline_spans: list[tuple[int, int]] = []
+    offset = 0
+    for index in range(250):
+        inline = f"`code {index}`\n"
+        parts.append(inline)
+        expected_inline_spans.append((offset, offset + len(inline) - 1))
+        offset += len(inline)
+        fence = f"```text\n`inside {index}` \\` escaped\n```\n"
+        parts.append(fence)
+        fence_spans.append((offset, offset + len(fence)))
+        offset += len(fence)
+    blocked = MonotonicBlockedSpans(fence_spans)
+
+    assert _markdown_inline_code_spans("".join(parts), blocked=blocked) == tuple(
+        expected_inline_spans
+    )
+    assert blocked.accessed_indices == sorted(blocked.accessed_indices)
+    assert set(blocked.accessed_indices) == set(range(len(fence_spans)))
 
 
 def test_stacks_projects_corpus_block_environments_without_tex_fences() -> None:
