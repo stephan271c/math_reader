@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.chat.agent.chat_model import create_chat_model
+from app.chat.agent.compaction import DynamicPdfChatCompactionMiddleware
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.tool_call_safety import (
     ChatAgentMiddleware,
@@ -377,6 +378,7 @@ def _compile_pdf_chat_agent(
             ExternalSourceToolAuthorizationMiddleware(
                 session_factory=session_factory,
             ),
+            DynamicPdfChatCompactionMiddleware(),
             RecordPdfChatModelCallMiddleware(),
         ],
         context_schema=PdfChatModelCallContext,

@@ -112,6 +112,29 @@ def test_repeated_model_rounds_replace_instead_of_sum_prompt_usage() -> None:
     assert snapshot.accounting_provenance == "authoritative"
 
 
+def test_snapshot_carries_bounded_compaction_lifecycle() -> None:
+    accumulator = ChatContextRunAccumulator()
+    accumulator.begin_compaction(before_tokens=120)
+    assert accumulator.last_compaction is not None
+    assert accumulator.last_compaction.status == "compacting"
+    accumulator.succeed_compaction(after_tokens=45)
+    accumulator.record_request(_request([HumanMessage("compacted question")]))
+    accumulator.record_response(_response(AIMessage("answer")))
+
+    snapshot = accumulator.snapshot(
+        thread_id=uuid4(),
+        canonical_revision=3,
+        route=_route(),
+    )
+
+    assert snapshot is not None
+    assert snapshot.last_compaction is not None
+    assert snapshot.last_compaction.status == "succeeded"
+    assert snapshot.last_compaction.before_tokens == 120
+    assert snapshot.last_compaction.after_tokens == 45
+    assert snapshot.last_compaction.generation == 1
+
+
 def test_hidden_reasoning_count_informs_total_without_exposing_content() -> None:
     accumulator = ChatContextRunAccumulator()
     accumulator.record_request(_request([HumanMessage("question")]))

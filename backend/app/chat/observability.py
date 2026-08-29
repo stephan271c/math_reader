@@ -28,6 +28,7 @@ from doc_processing.llm_io.usage import (
 
 
 CHAT_LLM_OPERATION = "pdf_chat"
+CHAT_COMPACTION_LLM_OPERATION = "pdf_chat_compaction"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
 type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
@@ -52,9 +53,11 @@ class ChatObservabilityRecorder:
         self,
         *,
         correlation: CorrelationSnapshot,
+        operation: str = CHAT_LLM_OPERATION,
     ) -> None:
         self._usage_recorder = NormalizedLlmUsageRecorder()
         self.correlation = correlation
+        self.operation = operation
 
     async def record_model_success(
         self,
@@ -72,7 +75,7 @@ class ChatObservabilityRecorder:
                 response_metadata if isinstance(response_metadata, Mapping) else None
             )
             return LlmUsageRecord(
-                operation=CHAT_LLM_OPERATION,
+                operation=self.operation,
                 success=True,
                 correlation=self._llm_correlation(llm_call_id),
                 metrics=LlmUsageMetrics(
@@ -93,7 +96,7 @@ class ChatObservabilityRecorder:
     ) -> None:
         await self._attempt_usage_accounting(
             lambda: LlmUsageRecord(
-                operation=CHAT_LLM_OPERATION,
+                operation=self.operation,
                 success=False,
                 correlation=self._llm_correlation(llm_call_id),
                 metrics=LlmUsageMetrics(duration_ms=duration_ms),
@@ -110,7 +113,7 @@ class ChatObservabilityRecorder:
     ) -> None:
         await self._attempt_usage_accounting(
             lambda: LlmUsageRecord(
-                operation=CHAT_LLM_OPERATION,
+                operation=self.operation,
                 success=False,
                 cancelled=True,
                 correlation=self._llm_correlation(llm_call_id),

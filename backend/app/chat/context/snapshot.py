@@ -162,6 +162,8 @@ class ChatContextRunAccumulator:
         self._request_weights: _TokenWeights | None = None
         self._tool_contract_fingerprint: str | None = None
         self._basis: _AccountingBasis | None = None
+        self._last_compaction: ChatContextCompactionFacts | None = None
+        self._compaction_generation = 0
 
     def configure(
         self,
@@ -208,6 +210,75 @@ class ChatContextRunAccumulator:
             tool_contract_fingerprint=self._tool_contract_fingerprint,
         )
 
+    def estimate_request_tokens(self, request: Any) -> int:
+        """Estimate one fully assembled request without changing final-call state."""
+
+        messages = list(getattr(request, "messages", ()) or ())
+        system_message = getattr(request, "system_message", None)
+        if system_message is not None:
+            messages.insert(0, system_message)
+        tools = list(getattr(request, "tools", ()) or ())
+        return _weights_for_request(
+            messages=messages,
+            tools=tools,
+            token_counter=self._token_counter,
+        ).total_tokens
+
+    def begin_compaction(
+        self,
+        *,
+        before_tokens: int,
+        updated_at: datetime | None = None,
+    ) -> None:
+        """Publish the start of one bounded compaction attempt."""
+
+        self._compaction_generation += 1
+        self._last_compaction = ChatContextCompactionFacts(
+            status="compacting",
+            before_tokens=before_tokens,
+            generation=self._compaction_generation,
+            updated_at=updated_at or datetime.now(timezone.utc),
+        )
+
+    def succeed_compaction(
+        self,
+        *,
+        after_tokens: int,
+        updated_at: datetime | None = None,
+    ) -> None:
+        """Publish successful replacement for the active attempt."""
+
+        current = self._require_active_compaction()
+        self._last_compaction = current.model_copy(
+            update={
+                "status": "succeeded",
+                "after_tokens": after_tokens,
+                "updated_at": updated_at or datetime.now(timezone.utc),
+            }
+        )
+
+    def fail_compaction(self, *, updated_at: datetime | None = None) -> None:
+        """Publish failure without manufacturing an after-count."""
+
+        current = self._require_active_compaction()
+        self._last_compaction = current.model_copy(
+            update={
+                "status": "failed",
+                "after_tokens": None,
+                "updated_at": updated_at or datetime.now(timezone.utc),
+            }
+        )
+
+    @property
+    def last_compaction(self) -> ChatContextCompactionFacts | None:
+        return self._last_compaction
+
+    def _require_active_compaction(self) -> ChatContextCompactionFacts:
+        current = self._last_compaction
+        if current is None or current.status != "compacting":
+            raise RuntimeError("context accounting has no active compaction")
+        return current
+
     def snapshot(
         self,
         *,
@@ -245,7 +316,9 @@ class ChatContextRunAccumulator:
             tool_contract_fingerprint=self._basis.tool_contract_fingerprint,
             cached_input_tokens=cached_input_tokens,
             updated_at=updated_at or datetime.now(timezone.utc),
-            last_compaction=last_compaction,
+            last_compaction=(
+                self._last_compaction if last_compaction is None else last_compaction
+            ),
         )
 
     @property
