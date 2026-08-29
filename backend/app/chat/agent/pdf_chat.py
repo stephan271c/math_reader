@@ -242,6 +242,15 @@ class _CompiledPdfChatGraph(Protocol):
     ) -> StateSnapshot: ...
 
 
+@dataclass(frozen=True, slots=True)
+class _StoredContextAnchor:
+    checkpoint_id: str
+    anchor: ChatContextProviderAnchor
+
+
+MAX_CONTEXT_ANCHORS = 16
+
+
 class _PdfChatAgentAdapter:
     """Narrow LangGraph's permissive graph API to the app-owned protocol."""
 
@@ -258,7 +267,7 @@ class _PdfChatAgentAdapter:
         self._registered_tools = tuple(registered_tools)
         self._session_factory = session_factory
         self._context_anchors: OrderedDict[
-            tuple[UUID, str, ModelExecutionRef], ChatContextProviderAnchor
+            tuple[UUID, ModelExecutionRef], _StoredContextAnchor
         ] = OrderedDict()
 
     def astream(
@@ -316,11 +325,13 @@ class _PdfChatAgentAdapter:
         checkpoint_id: str,
         execution_ref: ModelExecutionRef,
     ) -> ChatContextProviderAnchor | None:
-        key = (thread_id, checkpoint_id, execution_ref)
-        anchor = self._context_anchors.get(key)
-        if anchor is not None:
+        key = (thread_id, execution_ref)
+        stored = self._context_anchors.get(key)
+        if stored is not None:
             self._context_anchors.move_to_end(key)
-        return anchor
+        if stored is None or stored.checkpoint_id != checkpoint_id:
+            return None
+        return stored.anchor
 
     def store_context_anchor(
         self,
@@ -330,10 +341,13 @@ class _PdfChatAgentAdapter:
         execution_ref: ModelExecutionRef,
         anchor: ChatContextProviderAnchor,
     ) -> None:
-        key = (thread_id, checkpoint_id, execution_ref)
-        self._context_anchors[key] = anchor
+        key = (thread_id, execution_ref)
+        self._context_anchors[key] = _StoredContextAnchor(
+            checkpoint_id=checkpoint_id,
+            anchor=anchor,
+        )
         self._context_anchors.move_to_end(key)
-        while len(self._context_anchors) > 256:
+        while len(self._context_anchors) > MAX_CONTEXT_ANCHORS:
             self._context_anchors.popitem(last=False)
 
     def _context_with_run_model(

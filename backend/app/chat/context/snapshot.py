@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -168,9 +169,39 @@ class _RequestProjection:
 class ChatContextProviderAnchor:
     """Process-local provider usage anchored to an exact model-visible prefix."""
 
-    message_payloads: tuple[object, ...]
-    tool_payloads: tuple[object, ...]
+    message_count: int
+    message_digest: str
+    tool_digest: str
     used_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class _CategorizedPayload:
+    """One canonical model-visible serialization plus its semantic partition."""
+
+    value: object
+    input_parts: tuple[object, ...] = ()
+    reasoning_parts: tuple[object, ...] = ()
+    tool_call_parts: tuple[object, ...] = ()
+    output_parts: tuple[object, ...] = ()
+
+    def weights(self) -> _TokenWeights:
+        direct = _TokenWeights(
+            input_tokens=_serialized_character_count(self.input_parts),
+            reasoning_tokens=_serialized_character_count(self.reasoning_parts),
+            tool_call_tokens=_serialized_character_count(self.tool_call_parts),
+            output_tokens=_serialized_character_count(self.output_parts),
+        )
+        protocol_residual = max(
+            _serialized_character_count(self.value) - direct.total_tokens,
+            0,
+        )
+        return _TokenWeights(
+            input_tokens=direct.input_tokens + protocol_residual,
+            reasoning_tokens=direct.reasoning_tokens,
+            tool_call_tokens=direct.tool_call_tokens,
+            output_tokens=direct.output_tokens,
+        )
 
 
 class ChatContextRunAccumulator:
@@ -217,13 +248,13 @@ class ChatContextRunAccumulator:
 
         if self._request_messages is not None or self._request_projection is not None:
             raise RuntimeError("provider anchor must be seeded before a model call")
-        self._provider_anchor = deepcopy(anchor)
+        self._provider_anchor = anchor
         self._known_delta_tokens = 0
 
     def export_provider_anchor(self) -> ChatContextProviderAnchor | None:
         """Return the latest exact anchor for process-local continuation reuse."""
 
-        return deepcopy(self._provider_anchor)
+        return self._provider_anchor
 
     def record_request(self, request: Any) -> None:
         projection = self._projection_for_request(request)
@@ -260,12 +291,14 @@ class ChatContextRunAccumulator:
             self._provider_anchor = None
             self._known_delta_tokens = 0
             return
+        anchored_messages = (
+            *self._request_projection.message_payloads,
+            *(_model_visible_message(message) for message in result),
+        )
         self._provider_anchor = ChatContextProviderAnchor(
-            message_payloads=(
-                *self._request_projection.message_payloads,
-                *(_model_visible_message(message) for message in result),
-            ),
-            tool_payloads=self._request_projection.tool_payloads,
+            message_count=len(anchored_messages),
+            message_digest=_payload_digest(anchored_messages),
+            tool_digest=_payload_digest(self._request_projection.tool_payloads),
             used_tokens=anchor_tokens,
         )
         self._known_delta_tokens = 0
@@ -289,12 +322,12 @@ class ChatContextRunAccumulator:
         anchor = self._provider_anchor
         if (
             anchor is not None
-            and tool_payloads == anchor.tool_payloads
-            and len(message_payloads) >= len(anchor.message_payloads)
-            and message_payloads[: len(anchor.message_payloads)]
-            == anchor.message_payloads
+            and _payload_digest(tool_payloads) == anchor.tool_digest
+            and len(message_payloads) >= anchor.message_count
+            and _payload_digest(message_payloads[: anchor.message_count])
+            == anchor.message_digest
         ):
-            additions = message_payloads[len(anchor.message_payloads) :]
+            additions = message_payloads[anchor.message_count :]
             self._known_delta_tokens = estimated_serialized_tokens(additions)
             return _RequestProjection(
                 message_payloads=message_payloads,
@@ -477,22 +510,13 @@ def estimated_serialized_tokens(value: object) -> int:
 
     if value in (None, "", [], {}, ()):
         return 0
-    serialized = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    return max(1, (len(serialized) + 3) // 4)
+    return max(1, (_serialized_character_count(value) + 3) // 4)
 
 
 def estimated_tokens_for_messages(messages: Sequence[object]) -> int:
     """Estimate a complete model-visible message sequence as one value."""
 
-    return estimated_serialized_tokens(
-        tuple(_model_visible_message(message) for message in messages)
-    )
+    return estimated_serialized_tokens(_messages_payload(messages).value)
 
 
 def reconcile_token_breakdown(
@@ -551,7 +575,10 @@ def _resolve_breakdown(
         or (request_has_content and input_tokens == 0)
         or (response_has_content and output_tokens == 0)
     ):
-        combined = request_weights + response_weights
+        combined = _weights_for_request(
+            messages=(*basis.request_messages, *basis.response_messages),
+            tools=basis.tools,
+        )
         return (
             _breakdown_from_weights(combined),
             "estimated",
@@ -644,33 +671,123 @@ def _request_values(request: Any) -> tuple[list[object], list[object]]:
 
 
 def _model_visible_message(message: object) -> object:
+    return _message_payload(message).value
+
+
+def _request_payload(
+    *,
+    messages: Sequence[object],
+    tools: Sequence[object],
+) -> _CategorizedPayload:
+    message_projection = _messages_payload(messages)
+    tool_payloads = tuple(_tool_schema(tool) for tool in tools)
+    return _CategorizedPayload(
+        value={"messages": message_projection.value, "tools": tool_payloads},
+        input_parts=(*message_projection.input_parts, *tool_payloads),
+        reasoning_parts=message_projection.reasoning_parts,
+        tool_call_parts=message_projection.tool_call_parts,
+        output_parts=message_projection.output_parts,
+    )
+
+
+def _messages_payload(messages: Sequence[object]) -> _CategorizedPayload:
+    projections = tuple(_message_payload(message) for message in messages)
+    return _CategorizedPayload(
+        value=tuple(projection.value for projection in projections),
+        input_parts=tuple(
+            part for projection in projections for part in projection.input_parts
+        ),
+        reasoning_parts=tuple(
+            part for projection in projections for part in projection.reasoning_parts
+        ),
+        tool_call_parts=tuple(
+            part for projection in projections for part in projection.tool_call_parts
+        ),
+        output_parts=tuple(
+            part for projection in projections for part in projection.output_parts
+        ),
+    )
+
+
+def _message_payload(message: object) -> _CategorizedPayload:
     if not isinstance(message, BaseMessage):
-        return deepcopy(message)
-    payload: dict[str, object] = {
+        value = deepcopy(message)
+        return _CategorizedPayload(value=value, input_parts=(value,))
+
+    envelope: dict[str, object] = {
         "type": message.type,
         "name": message.name,
         "id": message.id,
-        "content": deepcopy(message.content),
     }
-    if message.additional_kwargs:
-        payload["additional_kwargs"] = deepcopy(message.additional_kwargs)
     provider_metadata = {
-        key: value
+        key: deepcopy(value)
         for key, value in message.response_metadata.items()
         if key != MODEL_EXECUTION_REF_METADATA_KEY
     }
+    additional_kwargs = deepcopy(message.additional_kwargs)
+    payload = dict(envelope)
+    input_parts: list[object] = [envelope]
     if provider_metadata:
-        payload["response_metadata"] = deepcopy(provider_metadata)
+        payload["response_metadata"] = provider_metadata
+        input_parts.append(provider_metadata)
+
     if isinstance(message, ToolMessage):
+        payload["content"] = deepcopy(message.content)
         payload["tool_call_id"] = message.tool_call_id
         if message.status is not None:
             payload["status"] = message.status
-    elif isinstance(message, AIMessage):
-        if message.tool_calls:
-            payload["tool_calls"] = deepcopy(message.tool_calls)
-        if message.invalid_tool_calls:
-            payload["invalid_tool_calls"] = deepcopy(message.invalid_tool_calls)
-    return payload
+        if additional_kwargs:
+            payload["additional_kwargs"] = additional_kwargs
+            input_parts.append(additional_kwargs)
+        return _CategorizedPayload(
+            value=payload,
+            input_parts=tuple(input_parts),
+            tool_call_parts=(deepcopy(message.content),),
+        )
+
+    if not isinstance(message, AIMessage):
+        payload["content"] = deepcopy(message.content)
+        input_parts.append(deepcopy(message.content))
+        if additional_kwargs:
+            payload["additional_kwargs"] = additional_kwargs
+            input_parts.append(additional_kwargs)
+        return _CategorizedPayload(value=payload, input_parts=tuple(input_parts))
+
+    reasoning, native_tool_calls, visible, canonical_content = _partition_ai_content(
+        message
+    )
+    payload["content"] = canonical_content
+    additional_reasoning = additional_kwargs.pop("reasoning_content", None)
+    additional_tool_calls = [
+        additional_kwargs.pop(key)
+        for key in ("function_call", "tool_calls")
+        if key in additional_kwargs
+    ]
+    if additional_reasoning is not None and not reasoning:
+        reasoning.append(additional_reasoning)
+        payload["reasoning_content"] = deepcopy(additional_reasoning)
+    canonical_tool_calls = _deduplicated_tool_payloads(
+        native_tool_calls,
+        additional_tool_calls,
+        message.tool_calls,
+        message.invalid_tool_calls,
+    )
+    if canonical_tool_calls:
+        payload["tool_calls"] = canonical_tool_calls
+    if additional_kwargs:
+        payload["additional_kwargs"] = additional_kwargs
+        input_parts.append(additional_kwargs)
+    return _CategorizedPayload(
+        value=payload,
+        input_parts=tuple(input_parts),
+        reasoning_parts=tuple(reasoning),
+        tool_call_parts=tuple(
+            body
+            for tool_call in canonical_tool_calls
+            if (body := _tool_payload_body(tool_call)) is not None
+        ),
+        output_parts=tuple(visible),
+    )
 
 
 def _weights_for_request(
@@ -678,63 +795,24 @@ def _weights_for_request(
     messages: Sequence[object],
     tools: Sequence[object],
 ) -> _TokenWeights:
-    message_weights = _weights_for_messages(messages)
-    tool_weight = _serialized_weight(tuple(_tool_schema(tool) for tool in tools))
-    return message_weights + _TokenWeights(input_tokens=tool_weight)
+    return _weights_from_payload(_request_payload(messages=messages, tools=tools))
 
 
 def _weights_for_messages(messages: Sequence[object]) -> _TokenWeights:
-    weights = _TokenWeights()
-    for message in messages:
-        weights += _weights_for_message(message)
-    return weights
-
-
-def _weights_for_message(message: object) -> _TokenWeights:
-    if not isinstance(message, BaseMessage):
-        return _TokenWeights(input_tokens=_serialized_weight(message))
-    envelope = {
-        "type": message.type,
-        "name": message.name,
-        "id": message.id,
-    }
-    envelope_weight = _serialized_weight(envelope)
-    if isinstance(message, ToolMessage):
-        return _TokenWeights(
-            tool_call_tokens=envelope_weight
-            + _serialized_weight(
-                {"tool_call_id": message.tool_call_id, "content": message.content}
-            )
-        )
-    if isinstance(message, AIMessage):
-        reasoning_content, content_tool_calls, visible_content = _partition_ai_content(
-            message
-        )
-        return _TokenWeights(
-            reasoning_tokens=_serialized_weight(reasoning_content),
-            tool_call_tokens=_serialized_weight(
-                [
-                    *content_tool_calls,
-                    *message.tool_calls,
-                    *message.invalid_tool_calls,
-                ]
-            ),
-            output_tokens=envelope_weight + _serialized_weight(visible_content),
-        )
-    return _TokenWeights(
-        input_tokens=envelope_weight + _serialized_weight(message.content)
-    )
+    return _weights_from_payload(_messages_payload(messages))
 
 
 def _partition_ai_content(
     message: AIMessage,
-) -> tuple[list[object], list[object], list[object]]:
+) -> tuple[list[object], list[object], list[object], object]:
     reasoning: list[object] = []
     tool_calls: list[object] = []
     visible: list[object] = []
+    retained_content: list[object] = []
     content = message.content
     values = content if isinstance(content, list) else [content]
     for item in values:
+        original = deepcopy(item)
         block = item
         kind = block.get("type") if isinstance(block, Mapping) else None
         if kind == "non_standard" and isinstance(block, Mapping):
@@ -750,7 +828,8 @@ def _partition_ai_content(
         } or (
             isinstance(block, Mapping) and ("reasoning" in block or "thinking" in block)
         ):
-            reasoning.append(block)
+            reasoning.append(original)
+            retained_content.append(original)
         elif kind in {
             "code_interpreter_call",
             "computer_call",
@@ -763,17 +842,83 @@ def _partition_ai_content(
             "tool_use",
             "web_search_call",
         }:
-            tool_calls.append(block)
+            tool_calls.append(original)
         else:
-            visible.append(block)
-    additional_reasoning = message.additional_kwargs.get("reasoning_content")
-    if additional_reasoning is not None and not reasoning:
-        reasoning.append(additional_reasoning)
-    for key in ("function_call", "tool_calls"):
-        additional_tool_payload = message.additional_kwargs.get(key)
-        if additional_tool_payload is not None:
-            tool_calls.append(additional_tool_payload)
-    return reasoning, tool_calls, visible
+            visible.append(original)
+            retained_content.append(original)
+    if isinstance(content, list):
+        canonical_content: object = retained_content
+    else:
+        canonical_content = deepcopy(content)
+    return reasoning, tool_calls, visible, canonical_content
+
+
+def _deduplicated_tool_payloads(*groups: object) -> list[object]:
+    result: list[object] = []
+    seen: set[str] = set()
+    for group in groups:
+        values = group if isinstance(group, (list, tuple)) else [group]
+        for value in values:
+            if value in (None, "", [], {}, ()):
+                continue
+            copied = deepcopy(value)
+            identity = _tool_payload_identity(copied)
+            key = identity if identity is not None else _payload_digest(copied)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(copied)
+    return result
+
+
+def _tool_payload_identity(value: object) -> str | None:
+    if not isinstance(value, Mapping):
+        return None
+    nested = value.get("function")
+    function = nested if isinstance(nested, Mapping) else value
+    call_id = next(
+        (
+            candidate
+            for key in ("id", "call_id", "tool_call_id")
+            if isinstance((candidate := value.get(key)), str) and candidate
+        ),
+        None,
+    )
+    name = function.get("name")
+    if not isinstance(name, str) or not name:
+        name = value.get("name")
+    arguments = next(
+        (
+            function.get(key)
+            for key in ("args", "input", "arguments")
+            if key in function
+        ),
+        None,
+    )
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except json.JSONDecodeError:
+            pass
+    if call_id is None and not isinstance(name, str) and arguments is None:
+        return None
+    return _payload_digest(
+        {"id": call_id, "name": name, "arguments": arguments}
+    )
+
+
+def _tool_payload_body(value: object) -> object | None:
+    if not isinstance(value, Mapping):
+        return value
+    nested = value.get("function")
+    function = nested if isinstance(nested, Mapping) else value
+    for key in ("args", "input", "arguments"):
+        if key in function:
+            return function[key]
+    for key in ("output", "result", "content"):
+        if key in value:
+            return value[key]
+    return None
 
 
 def _tool_schema(tool: object) -> object:
@@ -794,8 +939,42 @@ def _tool_schema(tool: object) -> object:
     return {"name": name, "description": description, "input_schema": schema}
 
 
-def _serialized_weight(value: object) -> int:
-    return estimated_serialized_tokens(value)
+def _weights_from_payload(payload: _CategorizedPayload) -> _TokenWeights:
+    breakdown = reconcile_token_breakdown(
+        _breakdown_from_weights(payload.weights()),
+        estimated_serialized_tokens(payload.value),
+    )
+    return _TokenWeights(
+        input_tokens=breakdown.input_tokens,
+        reasoning_tokens=breakdown.reasoning_tokens,
+        tool_call_tokens=breakdown.tool_call_tokens,
+        output_tokens=breakdown.output_tokens,
+    )
+
+
+def _serialized_character_count(value: object) -> int:
+    if value in (None, "", [], {}, ()):
+        return 0
+    return len(
+        json.dumps(
+            value,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        )
+    )
+
+
+def _payload_digest(value: object) -> str:
+    serialized = json.dumps(
+        value,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return sha256(serialized.encode("utf-8")).hexdigest()
 
 
 def _normalized_response_usage(messages: Sequence[object]) -> NormalizedLlmUsage:

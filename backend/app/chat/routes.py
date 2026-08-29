@@ -362,8 +362,7 @@ async def get_chat_thread_context(
                 reason="stale_revision",
             )
         )
-    assistants = [message for message in history.messages if message.role.value == "ai"]
-    if not assistants:
+    if not history.messages:
         return ChatContextReadRoot(
             root=_context_unavailable(
                 thread_id=thread_id,
@@ -373,7 +372,17 @@ async def get_chat_thread_context(
                 reason="empty_thread",
             )
         )
-    latest_assistant = assistants[-1]
+    canonical_tail = history.messages[-1]
+    if canonical_tail.role.value != "ai":
+        return ChatContextReadRoot(
+            root=_context_unavailable(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                reason="accounting_unavailable",
+            )
+        )
     route = await LlmRegistryService(session).resolve_context_model_ref(
         ProviderModelRef(provider_slug, remote_model_id),
         task_kind=LlmTaskKind.AGENT_CHAT,
@@ -394,7 +403,7 @@ async def get_chat_thread_context(
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     checkpoint_ref = await checkpoint_history.resolve_canonical_head(
         thread_id=thread_id,
-        assistant_message=latest_assistant,
+        assistant_message=canonical_tail,
     )
     messages = await checkpoint_history.messages_for_checkpoint(
         thread_id=thread_id,

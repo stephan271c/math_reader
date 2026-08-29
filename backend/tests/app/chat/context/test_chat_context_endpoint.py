@@ -45,6 +45,61 @@ async def test_empty_and_stale_context_reads_are_typed_not_false_zero(
     assert "used_tokens" not in stale.json()
 
 
+async def test_first_canonical_human_is_accounting_unavailable_not_empty(
+    client,
+    app_factory,
+    session_factory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "accepted question")],
+    )
+    async with session_factory() as session:
+        assert await ChatRepository(session).advance_canonical_revision(thread_id) == 1
+        await session.commit()
+
+    response = await client.get(_query(thread_id, 1))
+
+    assert response.status_code == 200
+    assert response.json()["reason"] == "accounting_unavailable"
+
+
+async def test_new_human_tail_cannot_relabel_preceding_assistant_checkpoint(
+    client,
+    app,
+    app_factory,
+    session_factory,
+    monkeypatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    await app_factory.seed_messages(
+        thread_id,
+        [
+            (ChatMessageRole.human, "first question"),
+            (ChatMessageRole.ai, "first answer"),
+            (ChatMessageRole.human, "second accepted question"),
+        ],
+    )
+    async with session_factory() as session:
+        assert await ChatRepository(session).advance_canonical_revision(thread_id) == 1
+        await session.commit()
+
+    async def reject_checkpoint_resolution(**_kwargs):
+        raise AssertionError("a human SQL tail must not resolve an older checkpoint")
+
+    monkeypatch.setattr(
+        app.state.pdf_chat_checkpoint_history,
+        "resolve_canonical_head",
+        reject_checkpoint_resolution,
+    )
+
+    response = await client.get(_query(thread_id, 1))
+
+    assert response.status_code == 200
+    assert response.json()["reason"] == "accounting_unavailable"
+
+
 async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snapshot(
     client,
     app,

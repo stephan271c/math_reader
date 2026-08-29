@@ -253,6 +253,7 @@ async def stream_chat_run(
             if (
                 checkpoint_id is not None
                 and execution_ref is not None
+                and prepared.replacement_plan is None
                 and callable(anchor_reader)
             ):
                 prior_anchor = anchor_reader(

@@ -18,7 +18,6 @@ import {
   abbreviatedTokenCount,
   ChatContextDetails,
   ChatContextIndicator,
-  reconciledBreakdown,
   useChatContextQuery,
   type ChatContextQueryState,
 } from "./chat-context";
@@ -343,7 +342,7 @@ function modelContext(
   };
 }
 
-test("details reconcile breakdown and save, warn, roll back, and reset model-scoped thresholds", async () => {
+test("details trust breakdown and save, warn, roll back, and reset model-scoped thresholds", async () => {
   const requests: Array<{ body: unknown; method: string; url: string }> = [];
   let failNextPatch = false;
   let current = modelContext();
@@ -404,7 +403,7 @@ test("details reconcile breakdown and save, warn, roll back, and reset model-sco
   );
   assert.equal(
     displayed.reduce((sum, value) => sum + value, 0),
-    69_000,
+    10,
   );
 
   const numeric = await view.findByRole("spinbutton", {
@@ -553,21 +552,4 @@ test("running context query does not poll the full checkpoint", async (t) => {
   await view.findByText("available");
   await new Promise((resolve) => setTimeout(resolve, 1_100));
   assert.equal(requestCount, 1);
-});
-
-test("breakdown reconciliation always returns four nonnegative rows summing to usage", () => {
-  const breakdown = reconciledBreakdown(
-    {
-      input_tokens: 5,
-      reasoning_tokens: 5,
-      tool_call_tokens: 5,
-      output_tokens: 5,
-    },
-    7,
-  );
-  assert.equal(
-    Object.values(breakdown).reduce((sum, value) => sum + value, 0),
-    7,
-  );
-  assert.ok(Object.values(breakdown).every((value) => value >= 0));
 });

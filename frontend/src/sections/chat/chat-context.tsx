@@ -18,7 +18,6 @@ import {
   updateLlmModelContext,
 } from "@/lib/api/llm-registry";
 import type {
-  ChatContextBreakdown,
   ChatContextReadRoot,
   ChatContextSnapshot,
   ModelContextRead,
@@ -318,10 +317,7 @@ function AvailableContextDetails({
     snapshot.context_limit_tokens,
   );
   const route = presentation.modelSelection.selected?.concreteRoute;
-  const breakdown = reconciledBreakdown(
-    snapshot.breakdown,
-    snapshot.used_tokens,
-  );
+  const breakdown = snapshot.breakdown;
   const statuses = [
     snapshot.accounting_provenance === "estimated"
       ? "Estimated usage"
@@ -411,38 +407,6 @@ function LargeUsageRing({ percent }: { percent: number }) {
       </span>
     </div>
   );
-}
-
-export function reconciledBreakdown(
-  breakdown: ChatContextBreakdown,
-  usedTokens: number,
-): ChatContextBreakdown {
-  const values = {
-    input_tokens: Math.max(0, Math.round(breakdown.input_tokens)),
-    reasoning_tokens: Math.max(0, Math.round(breakdown.reasoning_tokens)),
-    tool_call_tokens: Math.max(0, Math.round(breakdown.tool_call_tokens)),
-    output_tokens: Math.max(0, Math.round(breakdown.output_tokens)),
-  };
-  const keys = [
-    "input_tokens",
-    "output_tokens",
-    "tool_call_tokens",
-    "reasoning_tokens",
-  ] as const;
-  let difference =
-    Math.max(0, Math.round(usedTokens)) -
-    Object.values(values).reduce((sum, value) => sum + value, 0);
-  if (difference >= 0) {
-    values.input_tokens += difference;
-    return values;
-  }
-  for (const key of keys) {
-    const reduction = Math.min(values[key], -difference);
-    values[key] -= reduction;
-    difference += reduction;
-    if (difference === 0) break;
-  }
-  return values;
 }
 
 function BreakdownRow({ label, value }: { label: string; value: number }) {

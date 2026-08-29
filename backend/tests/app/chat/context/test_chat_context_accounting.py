@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 import app.chat.context.snapshot as snapshot_module
+from app.chat.agent.pdf_chat import MAX_CONTEXT_ANCHORS, _PdfChatAgentAdapter
 from app.chat.context.snapshot import (
     ChatContextBreakdown,
+    ChatContextProviderAnchor,
     ChatContextRunAccumulator,
     estimated_serialized_tokens,
     estimated_snapshot_from_messages,
@@ -16,6 +20,7 @@ from app.chat.context.snapshot import (
     reconcile_token_breakdown,
 )
 from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.provenance import environment_model_execution_ref
 from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
@@ -158,6 +163,14 @@ def test_next_turn_reuses_process_local_anchor_for_only_new_messages() -> None:
     first_turn.record_response(_response(answer))
     anchor = first_turn.export_provider_anchor()
     assert anchor is not None
+    assert set(anchor.__dataclass_fields__) == {
+        "message_count",
+        "message_digest",
+        "tool_digest",
+        "used_tokens",
+    }
+    assert len(anchor.message_digest) == 64
+    assert len(anchor.tool_digest) == 64
 
     next_turn = ChatContextRunAccumulator()
     next_turn.seed_provider_anchor(anchor)
@@ -328,6 +341,157 @@ def test_fallback_estimate_includes_replayable_provider_metadata() -> None:
 
     assert estimated_tokens_for_messages([provider_native]) > (
         estimated_tokens_for_messages([portable])
+    )
+
+
+def test_live_terminal_fallback_and_offline_share_one_provider_visible_projection() -> (
+    None
+):
+    thread_id = uuid4()
+    question = HumanMessage(
+        "question",
+        additional_kwargs={"provider_input_id": "input-" + "x" * 100},
+    )
+    answer = AIMessage(
+        "answer",
+        response_metadata={"provider_continuation": "continuation-" + "y" * 200},
+    )
+    tools = [{"name": "lookup", "description": "schema"}]
+    accumulator = ChatContextRunAccumulator()
+    request = _request([question], tools=tools)
+
+    live_tokens = accumulator.estimate_request_tokens(request)
+    accumulator.record_request(request)
+    accumulator.record_response(_response(answer))
+    terminal = accumulator.snapshot(
+        thread_id=thread_id,
+        canonical_revision=2,
+        route=_route(),
+    )
+    offline = estimated_snapshot_from_messages(
+        thread_id=thread_id,
+        canonical_revision=2,
+        route=_route(),
+        messages=[question, answer],
+        tools=tools,
+    )
+
+    assert terminal is not None and offline is not None
+    assert live_tokens < offline.used_tokens
+    assert terminal.accounting_provenance == "estimated"
+    assert terminal.used_tokens == offline.used_tokens
+    assert terminal.breakdown == offline.breakdown
+
+
+def test_native_and_normalized_tool_call_duplicates_are_counted_once() -> None:
+    native_call = {
+        "type": "tool_use",
+        "id": "call-1",
+        "name": "lookup",
+        "input": {"query": "same"},
+    }
+    normalized_call = {
+        "id": "call-1",
+        "name": "lookup",
+        "args": {"query": "same"},
+    }
+    duplicated = AIMessage([native_call], tool_calls=[normalized_call])
+    native_only = AIMessage([native_call])
+
+    duplicated_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[duplicated],
+    )
+    native_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[native_only],
+    )
+
+    assert duplicated_snapshot is not None and native_snapshot is not None
+    assert duplicated_snapshot.used_tokens == native_snapshot.used_tokens
+    assert duplicated_snapshot.breakdown == native_snapshot.breakdown
+
+
+def test_compact_provider_anchor_rejects_a_mismatched_prefix() -> None:
+    accumulator = ChatContextRunAccumulator()
+    accumulator.seed_provider_anchor(
+        ChatContextProviderAnchor(
+            message_count=1,
+            message_digest="0" * 64,
+            tool_digest="0" * 64,
+            used_tokens=500,
+        )
+    )
+
+    projected = accumulator.estimate_request_tokens(
+        _request([HumanMessage("different canonical prefix")])
+    )
+
+    assert projected > 0
+    assert projected != 500
+    assert accumulator.provider_anchor_tokens is None
+
+
+def test_agent_retains_only_the_latest_bounded_anchor_per_thread_and_model() -> None:
+    adapter: Any = object.__new__(_PdfChatAgentAdapter)
+    adapter._context_anchors = OrderedDict()
+    execution_ref = environment_model_execution_ref(
+        provider="test",
+        model="same-model",
+        adapter_family="test",
+    )
+    first = ChatContextProviderAnchor(1, "1" * 64, "2" * 64, 10)
+    latest = ChatContextProviderAnchor(2, "3" * 64, "4" * 64, 20)
+    thread_id = uuid4()
+
+    adapter.store_context_anchor(
+        thread_id=thread_id,
+        checkpoint_id="checkpoint-1",
+        execution_ref=execution_ref,
+        anchor=first,
+    )
+    adapter.store_context_anchor(
+        thread_id=thread_id,
+        checkpoint_id="checkpoint-2",
+        execution_ref=execution_ref,
+        anchor=latest,
+    )
+
+    assert len(adapter._context_anchors) == 1
+    assert (
+        adapter.context_anchor_for_checkpoint(
+            thread_id=thread_id,
+            checkpoint_id="checkpoint-1",
+            execution_ref=execution_ref,
+        )
+        is None
+    )
+    assert (
+        adapter.context_anchor_for_checkpoint(
+            thread_id=thread_id,
+            checkpoint_id="checkpoint-2",
+            execution_ref=execution_ref,
+        )
+        is latest
+    )
+
+    for index in range(MAX_CONTEXT_ANCHORS + 2):
+        adapter.store_context_anchor(
+            thread_id=uuid4(),
+            checkpoint_id=f"abandoned-{index}",
+            execution_ref=execution_ref,
+            anchor=latest,
+        )
+
+    assert len(adapter._context_anchors) == MAX_CONTEXT_ANCHORS
+    assert all(
+        not hasattr(stored.anchor, "message_payloads")
+        and not hasattr(stored.anchor, "tool_payloads")
+        for stored in adapter._context_anchors.values()
     )
 
 
