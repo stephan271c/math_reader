@@ -400,6 +400,65 @@ def test_cancel_and_result_publication_have_one_terminal_winner() -> None:
     assert cancelled_first.complete("succeeded") == "cancelled"
 
 
+def test_cancel_before_registration_consumes_one_bounded_tombstone() -> None:
+    now = [10.0]
+    registry = agent.JobRegistry(
+        pre_cancel_limit=2,
+        pre_cancel_ttl_seconds=5.0,
+        monotonic=lambda: now[0],
+    )
+    first = "1" * 32
+    second = "2" * 32
+    third = "3" * 32
+
+    assert registry.cancel(first) == "cancelled"
+    assert registry.cancel(first) == "cancelled"
+    assert registry.begin(first).status == "pre_cancelled"
+    assert registry.begin(first).status == "duplicate"
+
+    assert registry.cancel(second) == "cancelled"
+    assert registry.cancel(third) == "cancelled"
+    assert registry.begin(second).status == "pre_cancelled"
+
+    expired = "4" * 32
+    assert registry.cancel(expired) == "cancelled"
+    now[0] += 6.0
+    admission = registry.begin(expired)
+    assert admission.status == "admitted"
+    assert admission.job is not None
+    registry.finish(admission.job)
+
+
+def test_cancel_and_begin_linearize_to_one_job_owner() -> None:
+    registry = agent.JobRegistry()
+    job_id = "b" * 32
+    release = threading.Event()
+    outcomes: list[str] = []
+
+    def begin_and_finish() -> None:
+        admission = registry.begin(job_id)
+        outcomes.append(admission.status)
+        if admission.job is not None:
+            assert release.wait(2)
+            admission.job.complete("cancelled")
+            registry.finish(admission.job)
+
+    thread = threading.Thread(target=begin_and_finish)
+    thread.start()
+    while not outcomes:
+        time.sleep(0.001)
+    cancel_thread = threading.Thread(
+        target=lambda: outcomes.append(registry.cancel(job_id))
+    )
+    cancel_thread.start()
+    release.set()
+    thread.join(timeout=2)
+    cancel_thread.join(timeout=2)
+
+    assert outcomes == ["admitted", "cancelled"]
+    assert registry.begin(job_id).status == "duplicate"
+
+
 def test_unreaped_process_group_is_a_terminal_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

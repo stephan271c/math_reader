@@ -217,40 +217,93 @@ class ActiveJob:
                     raise
 
 
+@dataclass(frozen=True, slots=True)
+class JobAdmission:
+    """One atomic decision about whether a published job may start."""
+
+    status: Literal["admitted", "duplicate", "pre_cancelled"]
+    job: ActiveJob | None = None
+
+
 class JobRegistry:
     """Bounded in-memory cancellation/replay state; never a durable job system."""
 
-    def __init__(self, *, completed_limit: int = 4096) -> None:
+    def __init__(
+        self,
+        *,
+        completed_limit: int = 4096,
+        pre_cancel_limit: int = 4096,
+        pre_cancel_ttl_seconds: float = 60.0,
+        monotonic: object = time.monotonic,
+    ) -> None:
+        if completed_limit < 1 or pre_cancel_limit < 1:
+            raise ValueError("host-tool registry limits must be positive")
+        if pre_cancel_ttl_seconds <= 0:
+            raise ValueError("host-tool pre-cancel TTL must be positive")
+        if not callable(monotonic):
+            raise TypeError("host-tool registry clock must be callable")
         self._active: dict[str, ActiveJob] = {}
         self._completed_order: deque[str] = deque()
         self._completed: set[str] = set()
         self._completed_limit = completed_limit
+        self._pre_cancelled: dict[str, float] = {}
+        self._pre_cancel_limit = pre_cancel_limit
+        self._pre_cancel_ttl_seconds = pre_cancel_ttl_seconds
+        self._monotonic = monotonic
         self._lock = threading.Lock()
 
-    def begin(self, job_id: str) -> ActiveJob | None:
+    def _prune_pre_cancelled(self, now: float) -> None:
+        expired = [
+            job_id
+            for job_id, expires_at in self._pre_cancelled.items()
+            if expires_at <= now
+        ]
+        for job_id in expired:
+            del self._pre_cancelled[job_id]
+
+    def begin(self, job_id: str) -> JobAdmission:
         with self._lock:
+            now = self._monotonic()
+            self._prune_pre_cancelled(now)
+            if job_id in self._pre_cancelled:
+                del self._pre_cancelled[job_id]
+                self._remember_completed(job_id)
+                return JobAdmission("pre_cancelled")
             if self._active or job_id in self._completed:
-                return None
+                return JobAdmission("duplicate")
             job = ActiveJob(job_id)
             self._active[job_id] = job
-            return job
+            return JobAdmission("admitted", job)
+
+    def _remember_completed(self, job_id: str) -> None:
+        self._completed.add(job_id)
+        self._completed_order.append(job_id)
+        while len(self._completed_order) > self._completed_limit:
+            self._completed.discard(self._completed_order.popleft())
 
     def finish(self, job: ActiveJob) -> None:
         with self._lock:
             if self._active.get(job.job_id) is job:
                 del self._active[job.job_id]
-                self._completed.add(job.job_id)
-                self._completed_order.append(job.job_id)
-                while len(self._completed_order) > self._completed_limit:
-                    self._completed.discard(self._completed_order.popleft())
+                self._remember_completed(job.job_id)
         job.done.set()
 
     def cancel(self, job_id: str) -> Literal["cancelled", "not_active", "unknown"]:
         with self._lock:
             job = self._active.get(job_id)
             completed = job_id in self._completed
+            if job is None and not completed:
+                now = self._monotonic()
+                self._prune_pre_cancelled(now)
+                if job_id not in self._pre_cancelled:
+                    while len(self._pre_cancelled) >= self._pre_cancel_limit:
+                        del self._pre_cancelled[next(iter(self._pre_cancelled))]
+                    self._pre_cancelled[job_id] = (
+                        now + self._pre_cancel_ttl_seconds
+                    )
+                return "cancelled"
         if job is None:
-            return "not_active" if completed else "unknown"
+            return "not_active"
         if not job.request_cancel():
             return "not_active"
         maximum_cleanup = (
@@ -1712,8 +1765,20 @@ class HostToolRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_job(self, request: dict[str, object], operation: str) -> None:
         job_id = str(request["job_id"])
-        active = self.server.registry.begin(job_id)
-        if active is None:
+        admission = self.server.registry.begin(job_id)
+        if admission.status == "pre_cancelled":
+            self._send(
+                HTTPStatus.OK,
+                {
+                    "protocol_version": PROTOCOL_VERSION,
+                    "job_id": job_id,
+                    "status": "cancelled",
+                    "code": "job_cancelled",
+                    "result_member": None,
+                },
+            )
+            return
+        if admission.status == "duplicate":
             self._send(
                 HTTPStatus.CONFLICT,
                 {
@@ -1725,6 +1790,8 @@ class HostToolRequestHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        active = admission.job
+        assert active is not None
         try:
             if operation == "mineru":
                 status, code, result_member = _run_mineru(

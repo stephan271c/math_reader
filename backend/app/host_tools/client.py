@@ -6,6 +6,7 @@ import asyncio
 from contextlib import suppress
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
+import logging
 from threading import Event
 from typing import Literal
 from typing import TypeVar
@@ -33,6 +34,7 @@ from .contracts import (
 _ResponseModel = TypeVar("_ResponseModel", bound=BaseModel)
 _MAX_HTTP_RESPONSE_BYTES = 64 * 1024
 _JOB_REAP_AND_PUBLICATION_MARGIN_SECONDS = 45.0
+logger = logging.getLogger(__name__)
 
 
 class HostToolClientError(RuntimeError):
@@ -246,8 +248,14 @@ class HostToolClient:
             while not request_task.done():
                 with suppress(asyncio.CancelledError):
                     await asyncio.shield(request_task)
-            with suppress(BaseException):
+            try:
                 cancel_task.result()
+            except BaseException:
+                logger.warning(
+                    "Host-tool cancellation transport failed; owned request was "
+                    "awaited through settlement.",
+                    exc_info=True,
+                )
             with suppress(BaseException):
                 request_task.result()
             raise

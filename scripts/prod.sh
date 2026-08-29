@@ -25,6 +25,7 @@ BACKEND_IMAGE="math-reader-backend:local"
 RUNTIME_DIR="$ROOT/.runtime"
 LEGACY_WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
 HOST_TOOL_AGENT="$ROOT/scripts/host_tool_agent.py"
+HOST_TOOL_PROCESS_OWNERSHIP="$ROOT/scripts/host_tool_process_ownership.py"
 HOST_TOOL_SPOOL_DIR="$RUNTIME_DIR/host-tool-jobs"
 HOST_TOOL_AGENT_PID_FILE="$RUNTIME_DIR/host-tool-agent.pid"
 HOST_TOOL_AGENT_LOG_FILE="$RUNTIME_DIR/host-tool-agent.log"
@@ -430,52 +431,62 @@ transition_legacy_host_worker() {
   # math_reader.ocr consumer. Never overlap it with the Compose worker.
   [[ -f "$LEGACY_WORKER_PID_FILE" ]] || return 0
 
-  local pid waited=0
+  local status
   local timeout_deciseconds="${MATH_READER_LEGACY_WORKER_STOP_TIMEOUT_DECISECONDS:-300}"
-  pid="$(<"$LEGACY_WORKER_PID_FILE")"
-  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$pid" 2>/dev/null; then
-    rm -f -- "$LEGACY_WORKER_PID_FILE"
-    return 0
-  fi
   [[ "$timeout_deciseconds" =~ ^[1-9][0-9]*$ ]] || {
     printf '%s Legacy worker stop timeout must be a positive integer.\n' \
       "$PROD_PREFIX" >&2
     return 1
   }
 
-  printf '%s Waiting for legacy host Celery worker (PID %s) to stop.\n' \
-    "$PROD_PREFIX" "$pid"
-  kill -TERM "$pid" 2>/dev/null || true
-  while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt "$timeout_deciseconds" ]]; do
-    sleep 0.1
-    waited=$((waited + 1))
-  done
-  if kill -0 "$pid" 2>/dev/null; then
+  printf '%s Waiting for the owned legacy host Celery worker to stop.\n' \
+    "$PROD_PREFIX"
+  if python3 "$HOST_TOOL_PROCESS_OWNERSHIP" stop-legacy \
+    "$LEGACY_WORKER_PID_FILE" --backend "$ROOT/backend" \
+    --timeout "$(awk "BEGIN { print $timeout_deciseconds / 10 }")"; then
+    rm -f -- "$LEGACY_WORKER_PID_FILE"
+    return 0
+  else
+    status=$?
+  fi
+  if [[ "$status" -eq 3 ]]; then
+    rm -f -- "$LEGACY_WORKER_PID_FILE"
+    return 0
+  fi
+  if [[ "$status" -eq 5 ]]; then
     printf '%s Legacy host worker is still running; startup aborted. PID record retained at %s.\n' \
       "$PROD_PREFIX" "$LEGACY_WORKER_PID_FILE" >&2
     return 1
   fi
-  rm -f -- "$LEGACY_WORKER_PID_FILE"
+  printf '%s Legacy worker ownership is ambiguous; startup aborted. PID record retained at %s.\n' \
+    "$PROD_PREFIX" "$LEGACY_WORKER_PID_FILE" >&2
+  return 1
 }
 
 stop_host_tool_agent() {
   [[ -f "$HOST_TOOL_AGENT_PID_FILE" ]] || return 0
 
-  local pid waited=0
-  pid="$(<"$HOST_TOOL_AGENT_PID_FILE")"
-  if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
-    kill -TERM "$pid" 2>/dev/null || true
-    while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt 50 ]]; do
-      sleep 0.1
-      waited=$((waited + 1))
-    done
-    if kill -0 "$pid" 2>/dev/null; then
-      printf '%s Optional host-tool agent is still running; PID record retained at %s.\n' \
-        "$PROD_PREFIX" "$HOST_TOOL_AGENT_PID_FILE" >&2
-      return 1
-    fi
+  local status
+  if python3 "$HOST_TOOL_PROCESS_OWNERSHIP" stop-agent \
+    "$HOST_TOOL_AGENT_PID_FILE" --script "$HOST_TOOL_AGENT" \
+    --checkout "$ROOT" --timeout 5; then
+    rm -f -- "$HOST_TOOL_AGENT_PID_FILE"
+    return 0
+  else
+    status=$?
   fi
-  rm -f -- "$HOST_TOOL_AGENT_PID_FILE"
+  if [[ "$status" -eq 3 ]]; then
+    rm -f -- "$HOST_TOOL_AGENT_PID_FILE"
+    return 0
+  fi
+  if [[ "$status" -eq 5 ]]; then
+    printf '%s Optional host-tool agent is still running; ownership record retained at %s.\n' \
+      "$PROD_PREFIX" "$HOST_TOOL_AGENT_PID_FILE" >&2
+    return 1
+  fi
+  printf '%s Optional host-tool agent ownership does not match; no signal was sent. Record retained at %s.\n' \
+    "$PROD_PREFIX" "$HOST_TOOL_AGENT_PID_FILE" >&2
+  return 1
 }
 
 host_tools_requested() {
@@ -558,10 +569,30 @@ start_optional_host_tool_agent() {
     MATH_READER_HOST_TOOL_MINERU_EXECUTABLE="$host_tool_mineru_executable" \
     python3 "$HOST_TOOL_AGENT" >"$HOST_TOOL_AGENT_LOG_FILE" 2>&1 &
   local agent_pid=$!
-  printf '%s\n' "$agent_pid" >"$HOST_TOOL_AGENT_PID_FILE"
+  if ! python3 "$HOST_TOOL_PROCESS_OWNERSHIP" write-agent \
+    "$HOST_TOOL_AGENT_PID_FILE" --pid "$agent_pid" \
+    --script "$HOST_TOOL_AGENT" --checkout "$ROOT"; then
+    printf '%s Optional host-tool agent identity could not be recorded; continuing without it.\n' \
+      "$PROD_PREFIX" >&2
+    kill -TERM "$agent_pid" 2>/dev/null || true
+    wait "$agent_pid" 2>/dev/null || true
+    MATH_READER_HOST_TOOL_TOKEN=""
+    return 0
+  fi
   if ! wait_for_host_tool_agent; then
     printf '%s Optional host-tool agent failed its readiness check; continuing without MinerU/TeX execution. See %s.\n' \
       "$PROD_PREFIX" "$HOST_TOOL_AGENT_LOG_FILE" >&2
+    stop_host_tool_agent || true
+    MATH_READER_HOST_TOOL_TOKEN=""
+    return 0
+  fi
+  # Readiness may span an interpreter-wrapper exec. Refresh the immutable
+  # identity only after the serving process has reached its final command.
+  if ! python3 "$HOST_TOOL_PROCESS_OWNERSHIP" write-agent \
+    "$HOST_TOOL_AGENT_PID_FILE" --pid "$agent_pid" \
+    --script "$HOST_TOOL_AGENT" --checkout "$ROOT"; then
+    printf '%s Optional host-tool agent final identity could not be recorded; continuing without it.\n' \
+      "$PROD_PREFIX" >&2
     stop_host_tool_agent || true
     MATH_READER_HOST_TOOL_TOKEN=""
     return 0
@@ -627,8 +658,14 @@ case "$command_name" in
   ps|status)
     compose_all ps "$@"
     if [[ -f "$HOST_TOOL_AGENT_PID_FILE" ]]; then
-      printf '%s Optional host-tool agent PID: %s\n' \
-        "$PROD_PREFIX" "$(<"$HOST_TOOL_AGENT_PID_FILE")"
+      if agent_pid="$(python3 "$HOST_TOOL_PROCESS_OWNERSHIP" show-agent-pid \
+        "$HOST_TOOL_AGENT_PID_FILE")"; then
+        printf '%s Optional host-tool agent PID: %s\n' \
+          "$PROD_PREFIX" "$agent_pid"
+      else
+        printf '%s Optional host-tool agent ownership record is invalid: %s\n' \
+          "$PROD_PREFIX" "$HOST_TOOL_AGENT_PID_FILE" >&2
+      fi
     fi
     ;;
   *) compose_all "$command_name" "$@" ;;

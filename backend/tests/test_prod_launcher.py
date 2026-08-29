@@ -27,6 +27,10 @@ def launcher(tmp_path: Path):
     backend.mkdir()
     fake_bin.mkdir()
     shutil.copy2(REPOSITORY_ROOT / "scripts" / "prod.sh", scripts / "prod.sh")
+    shutil.copy2(
+        REPOSITORY_ROOT / "scripts" / "host_tool_process_ownership.py",
+        scripts / "host_tool_process_ownership.py",
+    )
     compose = root / "deploy" / "compose"
     compose.mkdir(parents=True)
     (compose / "prod.yaml").write_text("services: {}\n", encoding="utf-8")
@@ -206,7 +210,14 @@ exec "$REAL_STAT" "$@"
         root / ".runtime" / "host-tool-agent.pid",
     ):
         if pid_file.exists():
-            pid = int(pid_file.read_text(encoding="utf-8"))
+            raw_record = pid_file.read_text(encoding="utf-8")
+            try:
+                pid = int(json.loads(raw_record)["pid"])
+            except (json.JSONDecodeError, KeyError, TypeError):
+                try:
+                    pid = int(raw_record)
+                except ValueError:
+                    continue
             try:
                 os.kill(pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -290,12 +301,36 @@ while True:
     time.sleep(0.05)
 """
     subprocess.run(
-        [sys.executable, "-c", program, str(pid_path)],
+        [
+            sys.executable,
+            "-c",
+            program,
+            str(pid_path),
+            "celery",
+            "-A",
+            "app.celery_app",
+            "worker",
+            "--queues=math_reader.ocr",
+        ],
         check=True,
         start_new_session=True,
+        cwd=pid_path.parents[1] / "backend",
     )
     _wait_for_path(pid_path)
     return int(pid_path.read_text(encoding="utf-8"))
+
+
+def _agent_ownership_record(root: Path, process: subprocess.Popen[bytes]) -> dict[str, object]:
+    stat_line = (Path("/proc") / str(process.pid) / "stat").read_text(encoding="ascii")
+    fields_after_command = stat_line[stat_line.rfind(")") + 2 :].split()
+    return {
+        "version": 1,
+        "pid": process.pid,
+        "start_token": fields_after_command[19],
+        "executable": str((Path("/proc") / str(process.pid) / "exe").resolve()),
+        "script": str(root / "scripts" / "host_tool_agent.py"),
+        "cwd": str(root),
+    }
 
 
 def test_fresh_up_needs_no_env_file_and_defaults_to_glmocr(launcher) -> None:
@@ -832,6 +867,60 @@ def test_up_aborts_and_preserves_live_legacy_worker_record(launcher) -> None:
     assert pid_file.read_text(encoding="utf-8").strip() == str(legacy_pid)
     os.kill(legacy_pid, 0)
     assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
+
+
+def test_up_rejects_ambiguous_legacy_process_without_signalling(launcher) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    pid_file = root / ".runtime" / "prod-worker.pid"
+    pid_file.parent.mkdir(parents=True)
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], cwd=root
+    )
+    pid_file.write_text(f"{sleeper.pid}\n", encoding="ascii")
+    try:
+        result = _run(root, environment, "up")
+
+        assert result.returncode != 0
+        assert "ownership is ambiguous" in result.stderr
+        assert sleeper.poll() is None
+        assert pid_file.exists()
+        assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=5)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux /proc")
+@pytest.mark.parametrize("mutation", ["command", "start_token", "malformed"])
+def test_down_never_signals_mismatched_host_agent_record(
+    launcher, mutation: str
+) -> None:
+    root, _config, _events_path, _worker_records, environment = launcher
+    agent_path = root / "scripts" / "host_tool_agent.py"
+    agent_path.write_text("# identity marker\n", encoding="utf-8")
+    record_path = root / ".runtime" / "host-tool-agent.pid"
+    record_path.parent.mkdir(parents=True)
+    sleeper = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"], cwd=root
+    )
+    try:
+        if mutation == "malformed":
+            record_path.write_text("not-json\n", encoding="ascii")
+        else:
+            record = _agent_ownership_record(root, sleeper)
+            if mutation == "start_token":
+                record["start_token"] = str(int(record["start_token"]) + 1)
+            record_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+        result = _run(root, environment, "down")
+
+        assert result.returncode != 0
+        assert "no signal was sent" in result.stderr
+        assert sleeper.poll() is None
+        assert record_path.exists()
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=5)
 
 
 @pytest.mark.parametrize("command", ["down", "ps"])
