@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import logging
@@ -994,8 +994,8 @@ class ExternalSourceSynchronizer:
                     ),
                 )
 
-            discovery_diagnostic_index: int | None = None
-            parser_count_after_discovery = metrics.full_parser_invocation_count
+            discovery_parser_count_start = metrics.full_parser_invocation_count
+            discovery_scan_count_start = metrics.identity_scan_invocation_count
             if batch_keys:
                 reference_catalog = await self._discover_incoming_reference_catalog(
                     reference_catalog,
@@ -1005,8 +1005,13 @@ class ExternalSourceSynchronizer:
                     owned_stacks_tags,
                     metrics=metrics,
                 )
-                discovery_diagnostic_index = len(metrics.identity_discovery) - 1
-                parser_count_after_discovery = metrics.full_parser_invocation_count
+                self._report_progress(
+                    source,
+                    stage="identity-discovery",
+                    completed_documents=len(batch_keys),
+                    total_documents=len(batch_keys),
+                    metrics=metrics,
+                )
 
             total = len(deleted_keys) + len(batch_keys)
             completed = 0
@@ -1179,24 +1184,19 @@ class ExternalSourceSynchronizer:
                     metrics=metrics,
                 )
 
-            if discovery_diagnostic_index is not None:
-                discovery_diagnostics = metrics.identity_discovery[
-                    discovery_diagnostic_index
-                ]
-                metrics.identity_discovery[discovery_diagnostic_index] = replace(
-                    discovery_diagnostics,
-                    full_parser_invocation_count=(
-                        discovery_diagnostics.full_parser_invocation_count
-                        + metrics.full_parser_invocation_count
-                        - parser_count_after_discovery
-                    ),
-                )
-                self._report_progress(
-                    source,
-                    stage="identity-discovery",
-                    completed_documents=len(batch_keys),
-                    total_documents=len(batch_keys),
-                    metrics=metrics,
+            if batch_keys:
+                metrics.identity_discovery.append(
+                    ExternalSourceIdentityDiscoveryDiagnostics(
+                        candidate_count=len(batch_keys),
+                        full_parser_invocation_count=(
+                            metrics.full_parser_invocation_count
+                            - discovery_parser_count_start
+                        ),
+                        identity_scan_invocation_count=(
+                            metrics.identity_scan_invocation_count
+                            - discovery_scan_count_start
+                        ),
+                    )
                 )
 
             first_batch = False
@@ -1260,7 +1260,6 @@ class ExternalSourceSynchronizer:
 
         if not source_keys:
             return catalog
-        scan_start = metrics.identity_scan_invocation_count
         for source_key in source_keys:
             projection = await self._read_identity_projection(
                 workspace,
@@ -1272,14 +1271,6 @@ class ExternalSourceSynchronizer:
             for identity in identity_projection_catalog_identities(projection):
                 catalog.add_identity(identity)
             del projection
-        diagnostics = ExternalSourceIdentityDiscoveryDiagnostics(
-            candidate_count=len(source_keys),
-            full_parser_invocation_count=0,
-            identity_scan_invocation_count=(
-                metrics.identity_scan_invocation_count - scan_start
-            ),
-        )
-        metrics.identity_discovery.append(diagnostics)
         return catalog
 
     async def _read_unresolved_document_input(

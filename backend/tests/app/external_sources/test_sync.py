@@ -162,13 +162,7 @@ async def test_nlab_candidates_are_scanned_then_fully_parsed_for_small_and_large
         for path in (source_key, str(Path(source_key).parent / "name"))
     ]
     assert workspace.reads == discovery_reads
-    assert metrics.identity_discovery == [
-        sync_module.ExternalSourceIdentityDiscoveryDiagnostics(
-            candidate_count=candidate_count,
-            full_parser_invocation_count=0,
-            identity_scan_invocation_count=candidate_count,
-        )
-    ]
+    assert metrics.identity_discovery == []
     status, target = catalog.resolve("nlab", target_title)
     assert status == "resolved"
     assert target is not None and target.article == source_keys[-1]
@@ -229,13 +223,7 @@ async def test_large_stacks_identity_discovery_uses_manifest_without_tex_reads()
     )
 
     assert metrics.parsed_documents == 0
-    assert metrics.identity_discovery == [
-        sync_module.ExternalSourceIdentityDiscoveryDiagnostics(
-            candidate_count=2,
-            full_parser_invocation_count=0,
-            identity_scan_invocation_count=2,
-        )
-    ]
+    assert metrics.identity_discovery == []
 
 
 def test_hybrid_identity_discovery_surfaces_are_removed() -> None:
