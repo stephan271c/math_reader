@@ -29,10 +29,15 @@ from app.llm_registry.contracts import (
 )
 from app.llm_registry.discovery import UnsupportedDiscoveryError, adapters
 from app.llm_registry.models import (
+    LlmModelContextPreference,
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
     LlmTaskSelection,
+)
+from app.llm_registry.model_context import (
+    litellm_context_limit_tokens,
+    resolve_model_context,
 )
 from app.llm_registry.reasoning_capabilities import (
     freeze_model_execution_facts,
@@ -45,6 +50,8 @@ from app.llm_registry.schemas import (
     ConnectionUpsert,
     ManualModelCreate,
     ManualModelUpdate,
+    ModelContextRead,
+    ModelContextUpdate,
     ModelRead,
     ReasoningControlRead,
     TaskSelectionRead,
@@ -167,7 +174,23 @@ class LlmRegistryService:
                 )
             )
         ).all()
-        return CatalogRead(models=[self._model_read(model) for model in rows])
+        contexts: dict[str, ModelContextRead] = {}
+        created = False
+        for model in rows:
+            preference, was_created = await self._model_context_preference(
+                provider_slug=provider_slug,
+                remote_model_id=model.remote_model_id,
+            )
+            contexts[model.remote_model_id] = self._model_context_read(preference)
+            created = created or was_created
+        if created:
+            await self.session.commit()
+        return CatalogRead(
+            models=[
+                self._model_read(model, context=contexts[model.remote_model_id])
+                for model in rows
+            ]
+        )
 
     async def create_manual_model(
         self,
@@ -196,12 +219,16 @@ class LlmRegistryService:
             self.session.add(model)
         model.display_name = payload.display_name or payload.remote_model_id
         model.discovery_source = "manual"
+        preference, _ = await self._model_context_preference(
+            provider_slug=provider_slug,
+            remote_model_id=payload.remote_model_id,
+        )
         try:
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise ConflictError("This model was added concurrently.") from exc
-        return self._model_read(model)
+        return self._model_read(model, context=self._model_context_read(preference))
 
     async def update_manual_model(
         self,
@@ -220,7 +247,77 @@ class LlmRegistryService:
             raise NotFoundError("Manual LLM model was not found for this provider.")
         model.display_name = payload.display_name
         await self.session.commit()
-        return self._model_read(model)
+        preference, created = await self._model_context_preference(
+            provider_slug=provider_slug,
+            remote_model_id=model.remote_model_id,
+        )
+        if created:
+            await self.session.commit()
+        return self._model_read(model, context=self._model_context_read(preference))
+
+    async def delete_manual_model(
+        self, provider_slug: str, remote_model_id: str
+    ) -> None:
+        provider = await self._provider(provider_slug)
+        connection = await self.get_connection(provider_slug)
+        self._require_manual_catalog(provider, connection)
+        admitted_model_id = admit_remote_model_id(remote_model_id)
+        model = await self.session.get(
+            LlmProviderModel,
+            (provider_slug, admitted_model_id),
+        )
+        if model is None or model.discovery_source != "manual":
+            raise NotFoundError("Manual LLM model was not found for this provider.")
+        await self.session.delete(model)
+        preference = await self.session.get(
+            LlmModelContextPreference,
+            (provider_slug, admitted_model_id),
+        )
+        if preference is not None:
+            await self.session.delete(preference)
+        await self.session.commit()
+
+    async def get_model_context(
+        self, provider_slug: str, remote_model_id: str
+    ) -> ModelContextRead:
+        await self._provider(provider_slug)
+        preference, created = await self._model_context_preference(
+            provider_slug=provider_slug,
+            remote_model_id=admit_remote_model_id(remote_model_id),
+        )
+        if created:
+            await self.session.commit()
+        return self._model_context_read(preference)
+
+    async def update_model_context(
+        self,
+        provider_slug: str,
+        remote_model_id: str,
+        payload: ModelContextUpdate,
+    ) -> ModelContextRead:
+        await self._provider(provider_slug)
+        preference, _ = await self._model_context_preference(
+            provider_slug=provider_slug,
+            remote_model_id=admit_remote_model_id(remote_model_id),
+        )
+        if "context_limit_tokens" in payload.model_fields_set:
+            preference.context_limit_tokens = payload.context_limit_tokens
+            if payload.context_limit_tokens is None or (
+                preference.compaction_threshold_tokens_override is not None
+                and preference.compaction_threshold_tokens_override
+                > payload.context_limit_tokens
+            ):
+                preference.compaction_threshold_tokens_override = None
+        if "compaction_threshold_tokens_override" in payload.model_fields_set:
+            override = payload.compaction_threshold_tokens_override
+            limit = preference.context_limit_tokens
+            if override is not None and (limit is None or override > limit):
+                raise UnprocessableEntityError(
+                    "Compaction threshold must be within the model context limit."
+                )
+            preference.compaction_threshold_tokens_override = override
+        await self.session.commit()
+        return self._model_context_read(preference)
 
     async def refresh_models(self, provider_slug: str) -> CatalogRead:
         return await self._discover_models(provider_slug, allow_openai_compatible=False)
@@ -464,6 +561,18 @@ class LlmRegistryService:
             )
         )
         reasoning_control = reasoning_control_from_execution_facts(execution_facts)
+        context_preference, context_created = await self._model_context_preference(
+            provider_slug=model_ref.provider_slug,
+            remote_model_id=model_ref.remote_model_id,
+        )
+        if context_created:
+            await self.session.commit()
+        model_context = resolve_model_context(
+            context_limit_tokens=context_preference.context_limit_tokens,
+            compaction_threshold_tokens_override=(
+                context_preference.compaction_threshold_tokens_override
+            ),
+        )
         if reasoning_effort in {None, "default"} and reasoning_control is not None:
             reasoning_effort = reasoning_control.default
         if (
@@ -484,6 +593,11 @@ class LlmRegistryService:
             reasoning_control_kind=(
                 None if reasoning_control is None else reasoning_control.kind
             ),
+            context_limit_tokens=model_context.context_limit_tokens,
+            effective_compaction_threshold_tokens=(
+                model_context.effective_compaction_threshold_tokens
+            ),
+            compaction_threshold_source=model_context.compaction_threshold_source,
         )
 
     async def _replace_catalog(
@@ -519,6 +633,10 @@ class LlmRegistryService:
                     capability_hints=execution_facts,
                     discovery_source="remote",
                 )
+            )
+            await self._model_context_preference(
+                provider_slug=provider_slug,
+                remote_model_id=item.remote_model_id,
             )
         try:
             await self.session.commit()
@@ -758,8 +876,54 @@ class LlmRegistryService:
                 "Disabled provider connections cannot add manual models."
             )
 
+    async def _model_context_preference(
+        self,
+        *,
+        provider_slug: str,
+        remote_model_id: str,
+    ) -> tuple[LlmModelContextPreference, bool]:
+        key = (provider_slug, remote_model_id)
+        preference = await self.session.get(LlmModelContextPreference, key)
+        if preference is not None:
+            return preference, False
+        preference = LlmModelContextPreference(
+            provider_slug=provider_slug,
+            remote_model_id=remote_model_id,
+            context_limit_tokens=litellm_context_limit_tokens(
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+            ),
+            compaction_threshold_tokens_override=None,
+        )
+        self.session.add(preference)
+        return preference, True
+
     @staticmethod
-    def _model_read(model: LlmProviderModel) -> ModelRead:
+    def _model_context_read(
+        preference: LlmModelContextPreference,
+    ) -> ModelContextRead:
+        resolved = resolve_model_context(
+            context_limit_tokens=preference.context_limit_tokens,
+            compaction_threshold_tokens_override=(
+                preference.compaction_threshold_tokens_override
+            ),
+        )
+        return ModelContextRead(
+            status="available" if resolved.available else "unavailable",
+            provider_slug=preference.provider_slug,
+            remote_model_id=preference.remote_model_id,
+            context_limit_tokens=resolved.context_limit_tokens,
+            effective_compaction_threshold_tokens=(
+                resolved.effective_compaction_threshold_tokens
+            ),
+            compaction_threshold_tokens_override=(
+                preference.compaction_threshold_tokens_override
+            ),
+            compaction_threshold_source=resolved.compaction_threshold_source,
+        )
+
+    @staticmethod
+    def _model_read(model: LlmProviderModel, *, context: ModelContextRead) -> ModelRead:
         reasoning_control = reasoning_control_from_execution_facts(
             model.capability_hints
         )
@@ -776,6 +940,7 @@ class LlmRegistryService:
                     default=reasoning_control.default,
                 )
             ),
+            context=context,
         )
 
 

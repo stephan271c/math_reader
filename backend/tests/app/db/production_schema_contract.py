@@ -220,6 +220,12 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "connection service",
         "provider lifetime; rotated in place",
     ),
+    "llm_model_context_preferences": TableAuthority(
+        "Provider/model context limit and nullable automatic-compaction override",
+        "LLM admission, context accounting, and model settings",
+        "model context settings service",
+        "provider lifetime; manual-model deletion removes its exact preference",
+    ),
     "llm_provider_models": TableAuthority(
         "Current replaceable model catalog cache and durable manual entries",
         "model picker and task selection validation",

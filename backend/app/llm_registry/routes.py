@@ -15,6 +15,8 @@ from app.llm_registry.schemas import (
     ConnectionUpsert,
     ManualModelCreate,
     ManualModelUpdate,
+    ModelContextRead,
+    ModelContextUpdate,
     ModelRead,
     ProviderRead,
     TaskSelectionRead,
@@ -95,6 +97,35 @@ async def list_models(provider_slug: str, session: Session) -> CatalogRead:
     return await LlmRegistryService(session).list_models(provider_slug)
 
 
+@router.get(
+    "/providers/{provider_slug}/model-context/{remote_model_id:path}",
+    response_model=ModelContextRead,
+    operation_id="getLlmModelContext",
+)
+async def get_model_context(
+    provider_slug: str, remote_model_id: str, session: Session
+) -> ModelContextRead:
+    return await LlmRegistryService(session).get_model_context(
+        provider_slug, remote_model_id
+    )
+
+
+@router.patch(
+    "/providers/{provider_slug}/model-context/{remote_model_id:path}",
+    response_model=ModelContextRead,
+    operation_id="updateLlmModelContext",
+)
+async def update_model_context(
+    provider_slug: str,
+    remote_model_id: str,
+    payload: ModelContextUpdate,
+    session: Session,
+) -> ModelContextRead:
+    return await LlmRegistryService(session).update_model_context(
+        provider_slug, remote_model_id, payload
+    )
+
+
 @router.post(
     "/providers/{provider_slug}/models",
     response_model=ModelRead,
@@ -121,6 +152,20 @@ async def update_manual_model(
     return await LlmRegistryService(session).update_manual_model(
         provider_slug, remote_model_id, payload
     )
+
+
+@router.delete(
+    "/providers/{provider_slug}/models/{remote_model_id:path}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteManualLlmModel",
+)
+async def delete_manual_model(
+    provider_slug: str, remote_model_id: str, session: Session
+) -> Response:
+    await LlmRegistryService(session).delete_manual_model(
+        provider_slug, remote_model_id
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

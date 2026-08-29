@@ -16,6 +16,7 @@ from app.documents.models import (
     DocumentTexSourceCheckpoint,
 )
 from app.llm_registry.models import (
+    LlmModelContextPreference,
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
@@ -55,6 +56,7 @@ __all__ = [
     "DocumentStatementExtractionCheckpoint",
     "DocumentTexSourceCheckpoint",
     "LlmProvider",
+    "LlmModelContextPreference",
     "LlmProviderConnection",
     "LlmProviderModel",
     "LlmTaskSelection",

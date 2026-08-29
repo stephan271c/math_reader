@@ -10,6 +10,7 @@ from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
     ManualModelCreate,
+    ModelContextUpdate,
     TaskSelectionUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
@@ -53,7 +54,36 @@ async def test_environment_route_is_default_without_persisted_selection(
     assert route.base_url == "https://environment.example/v1"
     assert route.api_key == "environment-secret"
     assert route.reasoning_effort == "high"
+    assert route.context_limit_tokens is None
+    assert route.effective_compaction_threshold_tokens is None
+    assert route.compaction_threshold_source is None
     assert "environment-secret" not in repr(route)
+
+
+@pytest.mark.asyncio
+async def test_task_default_captures_concrete_model_context_preference(
+    session_factory,
+) -> None:
+    settings = _chat_environment()
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.update_model_context(
+            "openai",
+            "environment-model",
+            ModelContextUpdate(
+                context_limit_tokens=100_000,
+                compaction_threshold_tokens_override=88_000,
+            ),
+        )
+        route = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=settings,
+        )
+
+    assert route.model_ref == ProviderModelRef("openai", "environment-model")
+    assert route.context_limit_tokens == 100_000
+    assert route.effective_compaction_threshold_tokens == 88_000
+    assert route.compaction_threshold_source == "override"
 
 
 @pytest.mark.asyncio

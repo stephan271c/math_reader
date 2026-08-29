@@ -25,16 +25,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "chat_messages",
-      "type": "uuid"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "thread_id",
       "nullable": false,
       "table": "chat_messages",
@@ -62,6 +52,16 @@
     },
     {
       "collation": null,
+      "default": "0",
+      "generated": "",
+      "identity": "",
+      "name": "canonical_index",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "integer"
+    },
+    {
+      "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
@@ -82,13 +82,13 @@
     },
     {
       "collation": null,
-      "default": "0",
+      "default": null,
       "generated": "",
       "identity": "",
-      "name": "canonical_index",
+      "name": "id",
       "nullable": false,
       "table": "chat_messages",
-      "type": "integer"
+      "type": "uuid"
     },
     {
       "collation": null,
@@ -145,16 +145,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "chat_threads",
-      "type": "uuid"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "project_id",
       "nullable": false,
       "table": "chat_threads",
@@ -169,26 +159,6 @@
       "nullable": false,
       "table": "chat_threads",
       "type": "character varying(255)"
-    },
-    {
-      "collation": null,
-      "default": "CURRENT_TIMESTAMP",
-      "generated": "",
-      "identity": "",
-      "name": "updated_at",
-      "nullable": false,
-      "table": "chat_threads",
-      "type": "timestamp with time zone"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "metadata_json",
-      "nullable": true,
-      "table": "chat_threads",
-      "type": "jsonb"
     },
     {
       "collation": null,
@@ -209,6 +179,36 @@
       "nullable": false,
       "table": "chat_threads",
       "type": "boolean"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "metadata_json",
+      "nullable": true,
+      "table": "chat_threads",
+      "type": "jsonb"
+    },
+    {
+      "collation": null,
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "updated_at",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "chat_threads",
+      "type": "uuid"
     },
     {
       "collation": null,
@@ -245,16 +245,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "alignment_json",
-      "nullable": false,
-      "table": "document_alignment_pages",
-      "type": "jsonb"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "pipeline_generation_id",
       "nullable": false,
       "table": "document_alignment_pages",
@@ -285,6 +275,16 @@
       "default": null,
       "generated": "",
       "identity": "",
+      "name": "alignment_json",
+      "nullable": false,
+      "table": "document_alignment_pages",
+      "type": "jsonb"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
       "name": "document_id",
       "nullable": false,
       "table": "document_artifacts",
@@ -299,6 +299,16 @@
       "nullable": true,
       "table": "document_artifacts",
       "type": "bytea"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "annotations_json",
+      "nullable": false,
+      "table": "document_artifacts",
+      "type": "jsonb"
     },
     {
       "collation": "pg_catalog.default",
@@ -319,16 +329,6 @@
       "nullable": true,
       "table": "document_artifacts",
       "type": "jsonb"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "annotation_revision",
-      "nullable": false,
-      "table": "document_artifacts",
-      "type": "integer"
     },
     {
       "collation": null,
@@ -365,20 +365,10 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "annotations_json",
+      "name": "annotation_revision",
       "nullable": false,
       "table": "document_artifacts",
-      "type": "jsonb"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "document_chat_anchors",
-      "type": "uuid"
+      "type": "integer"
     },
     {
       "collation": null,
@@ -411,6 +401,26 @@
       "type": "uuid"
     },
     {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "selection_index",
+      "nullable": true,
+      "table": "document_chat_anchors",
+      "type": "integer"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source",
+      "nullable": false,
+      "table": "document_chat_anchors",
+      "type": "character varying(32)"
+    },
+    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -431,33 +441,13 @@
       "type": "jsonb"
     },
     {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "source",
-      "nullable": false,
-      "table": "document_chat_anchors",
-      "type": "character varying(32)"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "selection_index",
-      "nullable": true,
-      "table": "document_chat_anchors",
-      "type": "integer"
-    },
-    {
       "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "document_chunks",
+      "table": "document_chat_anchors",
       "type": "uuid"
     },
     {
@@ -491,14 +481,14 @@
       "type": "text"
     },
     {
-      "collation": null,
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "embedding",
-      "nullable": true,
+      "name": "search_text",
+      "nullable": false,
       "table": "document_chunks",
-      "type": "vector(1024)"
+      "type": "text"
     },
     {
       "collation": null,
@@ -521,16 +511,6 @@
       "type": "integer"
     },
     {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "search_text",
-      "nullable": false,
-      "table": "document_chunks",
-      "type": "text"
-    },
-    {
       "collation": null,
       "default": null,
       "generated": "",
@@ -539,6 +519,26 @@
       "nullable": false,
       "table": "document_chunks",
       "type": "jsonb"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "embedding",
+      "nullable": true,
+      "table": "document_chunks",
+      "type": "vector(1024)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "document_chunks",
+      "type": "uuid"
     },
     {
       "collation": null,
@@ -675,16 +675,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "document_statements",
-      "type": "uuid"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "document_id",
       "nullable": false,
       "table": "document_statements",
@@ -795,6 +785,16 @@
       "default": null,
       "generated": "",
       "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "document_statements",
+      "type": "uuid"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
       "name": "document_id",
       "nullable": false,
       "table": "document_tex_source_checkpoints",
@@ -851,16 +851,6 @@
       "type": "timestamp with time zone"
     },
     {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "documents",
-      "type": "uuid"
-    },
-    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -882,6 +872,26 @@
     },
     {
       "collation": "pg_catalog.default",
+      "default": "'application/pdf'::character varying",
+      "generated": "",
+      "identity": "",
+      "name": "media_type",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "pipeline_generation_id",
+      "nullable": false,
+      "table": "documents",
+      "type": "uuid"
+    },
+    {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -896,6 +906,36 @@
       "generated": "",
       "identity": "",
       "name": "processing_progress_json",
+      "nullable": true,
+      "table": "documents",
+      "type": "jsonb"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_task_id",
+      "nullable": true,
+      "table": "documents",
+      "type": "character varying(255)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_lease_expires_at",
+      "nullable": true,
+      "table": "documents",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_config_reference_json",
       "nullable": true,
       "table": "documents",
       "type": "jsonb"
@@ -935,59 +975,9 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "pipeline_generation_id",
-      "nullable": false,
-      "table": "documents",
-      "type": "uuid"
-    },
-    {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "statement_extraction_task_id",
-      "nullable": true,
-      "table": "documents",
-      "type": "character varying(255)"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "statement_extraction_lease_expires_at",
-      "nullable": true,
-      "table": "documents",
-      "type": "timestamp with time zone"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "statement_extraction_config_reference_json",
-      "nullable": true,
-      "table": "documents",
-      "type": "jsonb"
-    },
-    {
-      "collation": "pg_catalog.default",
-      "default": "'application/pdf'::character varying",
-      "generated": "",
-      "identity": "",
-      "name": "media_type",
-      "nullable": false,
-      "table": "documents",
-      "type": "character varying(255)"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_catalog_identities",
+      "table": "documents",
       "type": "uuid"
     },
     {
@@ -1087,7 +1077,7 @@
       "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_documents",
+      "table": "external_source_catalog_identities",
       "type": "uuid"
     },
     {
@@ -1177,7 +1167,7 @@
       "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_nlab_aliases",
+      "table": "external_source_documents",
       "type": "uuid"
     },
     {
@@ -1199,6 +1189,16 @@
       "nullable": false,
       "table": "external_source_nlab_aliases",
       "type": "text"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_nlab_aliases",
+      "type": "uuid"
     },
     {
       "collation": null,
@@ -1255,16 +1255,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "external_source_reference_edges",
-      "type": "uuid"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "document_id",
       "nullable": false,
       "table": "external_source_reference_edges",
@@ -1307,7 +1297,7 @@
       "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_resolution_dependencies",
+      "table": "external_source_reference_edges",
       "type": "uuid"
     },
     {
@@ -1377,7 +1367,7 @@
       "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_search_chunks",
+      "table": "external_source_resolution_dependencies",
       "type": "uuid"
     },
     {
@@ -1435,26 +1425,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "search_text",
-      "nullable": false,
-      "table": "external_source_search_chunks",
-      "type": "text"
-    },
-    {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "embedding",
-      "nullable": true,
-      "table": "external_source_search_chunks",
-      "type": "vector(1024)"
-    },
-    {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "model_text",
       "nullable": false,
       "table": "external_source_search_chunks",
@@ -1466,6 +1436,16 @@
       "generated": "",
       "identity": "",
       "name": "display_markdown",
+      "nullable": false,
+      "table": "external_source_search_chunks",
+      "type": "text"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "search_text",
       "nullable": false,
       "table": "external_source_search_chunks",
       "type": "text"
@@ -1495,9 +1475,19 @@
       "default": null,
       "generated": "",
       "identity": "",
+      "name": "embedding",
+      "nullable": true,
+      "table": "external_source_search_chunks",
+      "type": "vector(1024)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
       "name": "id",
       "nullable": false,
-      "table": "external_source_sections",
+      "table": "external_source_search_chunks",
       "type": "uuid"
     },
     {
@@ -1605,20 +1595,30 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "linked_section_keys",
-      "nullable": false,
+      "name": "label",
+      "nullable": true,
       "table": "external_source_sections",
-      "type": "text[]"
+      "type": "text"
     },
     {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "label",
-      "nullable": true,
+      "name": "linked_section_keys",
+      "nullable": false,
       "table": "external_source_sections",
-      "type": "text"
+      "type": "text[]"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "external_source_sections",
+      "type": "uuid"
     },
     {
       "collation": "pg_catalog.default",
@@ -1671,6 +1671,26 @@
       "type": "character varying(256)"
     },
     {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "completed_index_fingerprint",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "character varying(256)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "reconciliation_incomplete",
+      "nullable": false,
+      "table": "external_source_sync_states",
+      "type": "boolean"
+    },
+    {
       "collation": null,
       "default": null,
       "generated": "",
@@ -1715,20 +1735,40 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "completed_index_fingerprint",
-      "nullable": true,
-      "table": "external_source_sync_states",
-      "type": "character varying(256)"
+      "name": "provider_slug",
+      "nullable": false,
+      "table": "llm_model_context_preferences",
+      "type": "character varying(64)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "remote_model_id",
+      "nullable": false,
+      "table": "llm_model_context_preferences",
+      "type": "character varying(512)"
     },
     {
       "collation": null,
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "reconciliation_incomplete",
-      "nullable": false,
-      "table": "external_source_sync_states",
-      "type": "boolean"
+      "name": "context_limit_tokens",
+      "nullable": true,
+      "table": "llm_model_context_preferences",
+      "type": "integer"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "compaction_threshold_tokens_override",
+      "nullable": true,
+      "table": "llm_model_context_preferences",
+      "type": "integer"
     },
     {
       "collation": "pg_catalog.default",
@@ -1941,16 +1981,6 @@
       "type": "timestamp with time zone"
     },
     {
-      "collation": null,
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "id",
-      "nullable": false,
-      "table": "projects",
-      "type": "uuid"
-    },
-    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -1969,6 +1999,16 @@
       "nullable": false,
       "table": "projects",
       "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "projects",
+      "type": "uuid"
     }
   ],
   "constraints": [
@@ -2672,6 +2712,42 @@
       "kind": "p",
       "name": "external_source_sync_states_pkey",
       "table": "external_source_sync_states",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (context_limit_tokens IS NULL OR context_limit_tokens >= 1)",
+      "kind": "c",
+      "name": "ck_llm_model_context_preferences_limit",
+      "table": "llm_model_context_preferences",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (compaction_threshold_tokens_override IS NULL OR context_limit_tokens IS NOT NULL AND compaction_threshold_tokens_override >= 1 AND compaction_threshold_tokens_override <= context_limit_tokens)",
+      "kind": "c",
+      "name": "ck_llm_model_context_preferences_override",
+      "table": "llm_model_context_preferences",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (provider_slug, remote_model_id)",
+      "kind": "p",
+      "name": "llm_model_context_preferences_pkey",
+      "table": "llm_model_context_preferences",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (provider_slug) REFERENCES llm_providers(slug) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "llm_model_context_preferences_provider_slug_fkey",
+      "table": "llm_model_context_preferences",
       "validated": true
     },
     {
@@ -4623,6 +4699,36 @@
           "included": false,
           "nulls": "last",
           "opclass": "pg_catalog.text_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "remote_model_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "llm_model_context_preferences_pkey",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "llm_model_context_preferences",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "provider_slug",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
         }
       ],
       "method": "btree",
@@ -4954,6 +5060,12 @@
     {
       "kind": "ordinary_table",
       "name": "external_source_sync_states",
+      "persistence": "p",
+      "reloptions": []
+    },
+    {
+      "kind": "ordinary_table",
+      "name": "llm_model_context_preferences",
       "persistence": "p",
       "reloptions": []
     },

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -25,6 +25,9 @@ class LlmProvider(Base):
         back_populates="provider", cascade="all, delete-orphan", single_parent=True
     )
     models: Mapped[list["LlmProviderModel"]] = relationship(
+        back_populates="provider", cascade="all, delete-orphan"
+    )
+    model_context_preferences: Mapped[list["LlmModelContextPreference"]] = relationship(
         back_populates="provider", cascade="all, delete-orphan"
     )
 
@@ -66,6 +69,37 @@ class LlmProviderModel(Base):
         NulStrippingString(32), nullable=False
     )
     provider: Mapped[LlmProvider] = relationship(back_populates="models")
+
+
+class LlmModelContextPreference(Base):
+    """Durable execution settings independent of the replaceable model catalog."""
+
+    __tablename__ = "llm_model_context_preferences"
+    __table_args__ = (
+        CheckConstraint(
+            "context_limit_tokens IS NULL OR context_limit_tokens >= 1",
+            name="ck_llm_model_context_preferences_limit",
+        ),
+        CheckConstraint(
+            "compaction_threshold_tokens_override IS NULL OR "
+            "(context_limit_tokens IS NOT NULL AND "
+            "compaction_threshold_tokens_override >= 1 AND "
+            "compaction_threshold_tokens_override <= context_limit_tokens)",
+            name="ck_llm_model_context_preferences_override",
+        ),
+    )
+
+    provider_slug: Mapped[str] = mapped_column(
+        ForeignKey("llm_providers.slug", ondelete="CASCADE"), primary_key=True
+    )
+    remote_model_id: Mapped[str] = mapped_column(
+        NulStrippingString(512), primary_key=True
+    )
+    context_limit_tokens: Mapped[int | None] = mapped_column(Integer)
+    compaction_threshold_tokens_override: Mapped[int | None] = mapped_column(Integer)
+    provider: Mapped[LlmProvider] = relationship(
+        back_populates="model_context_preferences"
+    )
 
 
 class LlmTaskSelection(Base):

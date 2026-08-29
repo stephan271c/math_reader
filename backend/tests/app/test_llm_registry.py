@@ -7,11 +7,16 @@ from sqlalchemy import inspect
 from app.core.exceptions import ConflictError, ServiceUnavailableError
 from app.llm_registry.contracts import ApiKeySecret, DiscoveryCredential
 from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
-from app.llm_registry.models import LlmProviderModel
+from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
+from app.llm_registry.model_context import (
+    default_compaction_threshold_tokens,
+    resolve_model_context,
+)
 from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
     ManualModelCreate,
+    ModelContextUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
 
@@ -26,6 +31,91 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
         response = self.responses.pop(0)
         response.request = request
         return response
+
+
+@pytest.mark.parametrize(
+    ("context_limit", "expected"),
+    [(11, 9), (100_000, 90_000), (258_000, 232_200), (400_000, 300_000)],
+)
+def test_default_compaction_threshold_is_bounded(
+    context_limit: int, expected: int
+) -> None:
+    assert default_compaction_threshold_tokens(context_limit) == expected
+
+
+def test_unknown_context_is_typed_unavailable_not_zero() -> None:
+    result = resolve_model_context(
+        context_limit_tokens=None,
+        compaction_threshold_tokens_override=None,
+    )
+
+    assert result.available is False
+    assert result.context_limit_tokens is None
+    assert result.effective_compaction_threshold_tokens is None
+    assert result.compaction_threshold_source is None
+
+
+@pytest.mark.asyncio
+async def test_model_context_preferences_are_pair_specific_and_resettable(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        first = await service.update_model_context(
+            "openai",
+            "shared-id",
+            ModelContextUpdate(
+                context_limit_tokens=100_000,
+                compaction_threshold_tokens_override=80_000,
+            ),
+        )
+        other_provider = await service.update_model_context(
+            "anthropic",
+            "shared-id",
+            ModelContextUpdate(context_limit_tokens=258_000),
+        )
+        other_model = await service.update_model_context(
+            "openai",
+            "other-id",
+            ModelContextUpdate(context_limit_tokens=400_000),
+        )
+        reset = await service.update_model_context(
+            "openai",
+            "shared-id",
+            ModelContextUpdate(compaction_threshold_tokens_override=None),
+        )
+
+    assert first.effective_compaction_threshold_tokens == 80_000
+    assert first.compaction_threshold_source == "override"
+    assert other_provider.effective_compaction_threshold_tokens == 232_200
+    assert other_model.effective_compaction_threshold_tokens == 300_000
+    assert reset.compaction_threshold_tokens_override is None
+    assert reset.effective_compaction_threshold_tokens == 90_000
+    assert reset.compaction_threshold_source == "default"
+
+
+@pytest.mark.asyncio
+async def test_reducing_context_limit_clears_an_invalid_override(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.update_model_context(
+            "openai",
+            "adjusted-model",
+            ModelContextUpdate(
+                context_limit_tokens=100_000,
+                compaction_threshold_tokens_override=95_000,
+            ),
+        )
+        reduced = await service.update_model_context(
+            "openai",
+            "adjusted-model",
+            ModelContextUpdate(context_limit_tokens=90_000),
+        )
+
+    assert reduced.compaction_threshold_tokens_override is None
+    assert reduced.effective_compaction_threshold_tokens == 81_000
 
 
 async def _discover_payload(payload: object):
@@ -124,6 +214,14 @@ async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation
         await service.put_connection("openai", ConnectionUpsert(api_key="secret"))
         first = await service.refresh_models("openai")
         assert {row.remote_model_id for row in first.models} == {"first", "removed"}
+        await service.update_model_context(
+            "openai",
+            "first",
+            ModelContextUpdate(
+                context_limit_tokens=100_000,
+                compaction_threshold_tokens_override=77_000,
+            ),
+        )
 
         with pytest.raises(
             ServiceUnavailableError, match="cached catalog was retained"
@@ -140,6 +238,10 @@ async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation
             ("first", "Changed"),
             ("new", "New"),
         }
+        preserved_context = await service.get_model_context("openai", "first")
+
+    assert preserved_context.effective_compaction_threshold_tokens == 77_000
+    assert preserved_context.compaction_threshold_source == "override"
 
 
 @pytest.mark.asyncio
@@ -339,6 +441,37 @@ async def test_manual_model_is_current_symbolic_entry_and_usable_without_discove
     assert created.editable is True
     assert row is not None
     assert row.discovery_source == "manual"
+
+
+@pytest.mark.asyncio
+async def test_manual_model_deletion_removes_its_context_preference(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        await service.create_manual_model(
+            "openai-compatible",
+            ManualModelCreate(remote_model_id="deleted/model"),
+        )
+        await service.update_model_context(
+            "openai-compatible",
+            "deleted/model",
+            ModelContextUpdate(context_limit_tokens=100_000),
+        )
+        await service.delete_manual_model("openai-compatible", "deleted/model")
+        preference = await session.get(
+            LlmModelContextPreference,
+            ("openai-compatible", "deleted/model"),
+        )
+
+    assert preference is None
 
 
 def test_registry_orm_has_no_uuid_fingerprint_or_authority_residue() -> None:

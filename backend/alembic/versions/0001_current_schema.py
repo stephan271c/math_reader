@@ -233,6 +233,28 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("task_kind"),
     )
     op.create_table(
+        "llm_model_context_preferences",
+        sa.Column("provider_slug", sa.String(length=64), nullable=False),
+        sa.Column("remote_model_id", sa.String(length=512), nullable=False),
+        sa.Column("context_limit_tokens", sa.Integer(), nullable=True),
+        sa.Column("compaction_threshold_tokens_override", sa.Integer(), nullable=True),
+        sa.CheckConstraint(
+            "context_limit_tokens IS NULL OR context_limit_tokens >= 1",
+            name="ck_llm_model_context_preferences_limit",
+        ),
+        sa.CheckConstraint(
+            "compaction_threshold_tokens_override IS NULL OR "
+            "(context_limit_tokens IS NOT NULL AND "
+            "compaction_threshold_tokens_override >= 1 AND "
+            "compaction_threshold_tokens_override <= context_limit_tokens)",
+            name="ck_llm_model_context_preferences_override",
+        ),
+        sa.ForeignKeyConstraint(
+            ["provider_slug"], ["llm_providers.slug"], ondelete="CASCADE"
+        ),
+        sa.PrimaryKeyConstraint("provider_slug", "remote_model_id"),
+    )
+    op.create_table(
         "projects",
         sa.Column("name", sa.String(length=255), nullable=False),
         sa.Column(
@@ -1029,6 +1051,7 @@ def downgrade() -> None:
     op.drop_table("chat_threads")
     op.drop_table("arxiv_document_sources")
     op.drop_table("projects")
+    op.drop_table("llm_model_context_preferences")
     op.drop_table("llm_task_selections")
     op.drop_table("llm_providers")
     op.drop_table("external_source_sync_states")

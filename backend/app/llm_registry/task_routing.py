@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 
 from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
+from app.llm_registry.model_context import CompactionThresholdSource
 from doc_processing.llm_io.reasoning import ReasoningControlKind, ReasoningEffort
 
 
@@ -24,6 +25,9 @@ class ResolvedLlmRoute:
     api_key_secret: ApiKeySecret = field(repr=False)
     reasoning_effort: ReasoningEffort | None = None
     reasoning_control_kind: ReasoningControlKind | None = None
+    context_limit_tokens: int | None = None
+    effective_compaction_threshold_tokens: int | None = None
+    compaction_threshold_source: CompactionThresholdSource | None = None
 
     @property
     def api_key(self) -> str:

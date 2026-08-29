@@ -61,6 +61,16 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "display_name",
         "editable",
         "reasoning_control",
+        "context",
+    }
+    assert set(schemas["ModelContextRead"]["properties"]) == {
+        "status",
+        "provider_slug",
+        "remote_model_id",
+        "context_limit_tokens",
+        "effective_compaction_threshold_tokens",
+        "compaction_threshold_tokens_override",
+        "compaction_threshold_source",
     }
     assert set(schemas["TaskSelectionUpdate"]["properties"]) == {
         "providerSlug",
@@ -159,3 +169,61 @@ async def test_manual_model_routes_use_remote_model_id_as_symbolic_key(client) -
 async def test_unknown_provider_slug_is_not_found(client) -> None:
     response = await client.get("/api/v1/llm/providers/not-a-provider/models")
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_model_context_routes_update_reset_and_never_return_secrets(
+    client,
+) -> None:
+    path = "/api/v1/llm/providers/openai/model-context/custom/model"
+    unavailable = await client.get(path)
+    assert unavailable.status_code == 200
+    assert unavailable.json() == {
+        "status": "unavailable",
+        "provider_slug": "openai",
+        "remote_model_id": "custom/model",
+        "context_limit_tokens": None,
+        "effective_compaction_threshold_tokens": None,
+        "compaction_threshold_tokens_override": None,
+        "compaction_threshold_source": None,
+    }
+
+    updated = await client.patch(
+        path,
+        json={
+            "context_limit_tokens": 258_000,
+            "compaction_threshold_tokens_override": 200_000,
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["effective_compaction_threshold_tokens"] == 200_000
+    assert updated.json()["compaction_threshold_source"] == "override"
+    assert "secret" not in updated.text.lower()
+
+    reset = await client.patch(
+        path,
+        json={"compaction_threshold_tokens_override": None},
+    )
+    assert reset.status_code == 200
+    assert reset.json()["effective_compaction_threshold_tokens"] == 232_200
+    assert reset.json()["compaction_threshold_source"] == "default"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"context_limit_tokens": 0},
+        {"context_limit_tokens": -1},
+        {"context_limit_tokens": True},
+        {"compaction_threshold_tokens_override": 0},
+        {"context_limit_tokens": 100, "compaction_threshold_tokens_override": 101},
+    ],
+)
+async def test_model_context_routes_reject_invalid_updates(client, payload) -> None:
+    response = await client.patch(
+        "/api/v1/llm/providers/openai/model-context/invalid-model",
+        json=payload,
+    )
+    assert response.status_code == 422

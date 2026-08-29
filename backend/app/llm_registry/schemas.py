@@ -119,6 +119,39 @@ class ReasoningControlRead(BaseModel):
     default: ReasoningEffort
 
 
+class ModelContextRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["available", "unavailable"]
+    provider_slug: str
+    remote_model_id: str
+    context_limit_tokens: int | None
+    effective_compaction_threshold_tokens: int | None
+    compaction_threshold_tokens_override: int | None
+    compaction_threshold_source: Literal["default", "override"] | None
+
+
+class ModelContextUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    context_limit_tokens: int | None = Field(default=None, strict=True, ge=1)
+    compaction_threshold_tokens_override: int | None = Field(
+        default=None, strict=True, ge=1
+    )
+
+    @model_validator(mode="after")
+    def require_update(self) -> "ModelContextUpdate":
+        if not self.model_fields_set:
+            raise ValueError("model context update must contain a field")
+        if (
+            self.context_limit_tokens is not None
+            and self.compaction_threshold_tokens_override is not None
+            and self.compaction_threshold_tokens_override > self.context_limit_tokens
+        ):
+            raise ValueError("compaction threshold must not exceed the context limit")
+        return self
+
+
 class ModelRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -126,6 +159,7 @@ class ModelRead(BaseModel):
     display_name: str
     editable: bool
     reasoning_control: ReasoningControlRead | None
+    context: ModelContextRead
 
 
 class CatalogRead(BaseModel):
