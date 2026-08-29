@@ -180,7 +180,19 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
 
     assert result["messages"] == source_before_fork
     assert sum(is_compaction_memory(message) for message in source_before_fork) == 1
-    assert all("old one" not in message.text for message in source_before_fork)
+    assert all(
+        not message.text.startswith(("answer one", "answer two", "answer three"))
+        for message in source_before_fork
+    )
+    current_index = next(
+        index
+        for index, message in enumerate(source_before_fork)
+        if message.id == str(current_human_id)
+    )
+    assert all(
+        isinstance(message, HumanMessage)
+        for message in source_before_fork[2:current_index]
+    )
     assert source_after_fork == source_before_fork
     assert sum(is_compaction_memory(message) for message in copied) == 1
     assert copied[-2].id == str(target_human_id)

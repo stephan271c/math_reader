@@ -203,19 +203,11 @@ export type ChatContextCompactionFacts = {
     /**
      * After Tokens
      */
-    after_tokens: number | null;
+    after_tokens: number;
     /**
      * Before Tokens
      */
-    before_tokens: number | null;
-    /**
-     * Generation
-     */
-    generation: number;
-    /**
-     * Status
-     */
-    status: 'compacting' | 'succeeded' | 'failed';
+    before_tokens: number;
     /**
      * Updated At
      */

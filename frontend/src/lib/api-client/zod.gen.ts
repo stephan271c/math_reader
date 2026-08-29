@@ -58,14 +58,8 @@ export const zChatContextBreakdown = z.strictObject({
  * ChatContextCompactionFacts
  */
 export const zChatContextCompactionFacts = z.strictObject({
-    after_tokens: z.int().gte(0).nullable(),
-    before_tokens: z.int().gte(0).nullable(),
-    generation: z.int().gte(0),
-    status: z.enum([
-        'compacting',
-        'succeeded',
-        'failed'
-    ]),
+    after_tokens: z.int().gte(0),
+    before_tokens: z.int().gte(0),
     updated_at: z.iso.datetime()
 });
 

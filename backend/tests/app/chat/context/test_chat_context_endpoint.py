@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chat.context.snapshot import (
     ChatContextBreakdown,
+    ChatContextCompactionFacts,
     ChatContextSnapshot,
 )
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -138,6 +139,11 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
         ),
         accounting_provenance="authoritative",
         updated_at=datetime.now(timezone.utc),
+        last_compaction=ChatContextCompactionFacts(
+            before_tokens=80,
+            after_tokens=25,
+            updated_at=datetime.now(timezone.utc),
+        ),
     )
     async with session_factory() as session:
         repository = ChatRepository(session)
@@ -198,6 +204,9 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
     assert projected["accounting_provenance"] == "estimated"
     assert projected["used_tokens"] != snapshot.used_tokens
     assert "tool_contract_fingerprint" not in projected
+    assert projected["last_compaction"] == snapshot.model_dump(mode="json")[
+        "last_compaction"
+    ]
 
     tool_description = "expanded schema " * 100
     changed_tools = await client.get(_query(thread_id, 1))

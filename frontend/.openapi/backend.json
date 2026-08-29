@@ -341,42 +341,14 @@
         "additionalProperties": false,
         "properties": {
           "after_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "After Tokens"
-          },
-          "before_tokens": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Before Tokens"
-          },
-          "generation": {
             "minimum": 0.0,
-            "title": "Generation",
+            "title": "After Tokens",
             "type": "integer"
           },
-          "status": {
-            "enum": [
-              "compacting",
-              "succeeded",
-              "failed"
-            ],
-            "title": "Status",
-            "type": "string"
+          "before_tokens": {
+            "minimum": 0.0,
+            "title": "Before Tokens",
+            "type": "integer"
           },
           "updated_at": {
             "format": "date-time",
@@ -385,10 +357,8 @@
           }
         },
         "required": [
-          "status",
           "before_tokens",
           "after_tokens",
-          "generation",
           "updated_at"
         ],
         "title": "ChatContextCompactionFacts",

@@ -428,20 +428,14 @@ function CompactionFacts({ snapshot }: { snapshot: ChatContextSnapshot }) {
       <div className="rounded-xl border border-border p-4 text-sm">
         {facts ? (
           <div className="space-y-1">
-            <p className="font-medium capitalize">{facts.status}</p>
+            <p className="font-medium">Last successful compaction</p>
             <p className="text-muted-foreground">
-              Generation {facts.generation} · Last updated{" "}
-              {new Date(facts.updated_at).toLocaleString()}
+              Last updated {new Date(facts.updated_at).toLocaleString()}
             </p>
-            {facts.before_tokens !== null || facts.after_tokens !== null ? (
-              <p className="tabular-nums">
-                {facts.before_tokens?.toLocaleString() ?? "Unknown"} before ·{" "}
-                {facts.after_tokens?.toLocaleString() ?? "Unknown"} after
-              </p>
-            ) : null}
-            {facts.status === "failed" ? (
-              <p>Compaction failed. Existing context was retained.</p>
-            ) : null}
+            <p className="tabular-nums">
+              {facts.before_tokens.toLocaleString()} before ·{" "}
+              {facts.after_tokens.toLocaleString()} after
+            </p>
           </div>
         ) : (
           <p className="text-muted-foreground">No compaction recorded.</p>
@@ -538,12 +532,9 @@ function ThresholdControls({
       });
     },
   });
-  const compactionOwnsThread =
-    snapshot.last_compaction?.status === "compacting";
   const disabled =
     presentation.modelSelection.isLocked ||
     presentation.activity === "running" ||
-    compactionOwnsThread ||
     mutation.isPending ||
     modelContextQuery.isPending ||
     contextLimit === null;

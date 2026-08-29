@@ -25,6 +25,7 @@ from app.chat.context.snapshot import (
     ChatContextUnavailable,
     estimated_snapshot_from_messages,
 )
+from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.chat.agent.model_history_lowering import lower_model_history
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
@@ -409,6 +410,19 @@ async def get_chat_thread_context(
         thread_id=thread_id,
         ref=checkpoint_ref,
     )
+    stored_snapshot = assistant_metadata_from_storage(
+        canonical_tail.metadata_json,
+        message_id=canonical_tail.id,
+    ).context_snapshot
+    last_compaction = None
+    if (
+        stored_snapshot is not None
+        and stored_snapshot.thread_id == thread_id
+        and stored_snapshot.canonical_revision == canonical_revision
+        and stored_snapshot.provider_slug == provider_slug
+        and stored_snapshot.remote_model_id == remote_model_id
+    ):
+        last_compaction = stored_snapshot.last_compaction
     lowered = lower_model_history(
         cast(Sequence[AnyMessage], messages),
         target=model_execution_ref_from_route(
@@ -422,6 +436,7 @@ async def get_chat_thread_context(
         route=route,
         messages=lowered,
         tools=context_tools,
+        last_compaction=last_compaction,
     )
     if snapshot is None:
         return ChatContextReadRoot(

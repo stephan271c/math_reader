@@ -292,8 +292,6 @@ test("successful compaction replaces ring usage and exposes bounded before/after
     last_compaction: {
       after_tokens: 30_000,
       before_tokens: 69_000,
-      generation: 1,
-      status: "succeeded",
       updated_at: "2026-08-29T13:00:00Z",
     },
     remaining_tokens: 228_000,
@@ -323,7 +321,7 @@ test("successful compaction replaces ring usage and exposes bounded before/after
       />
     </QueryClientProvider>,
   );
-  assert.ok(details.getByText(/succeeded/i));
+  assert.ok(details.getByText(/Last successful compaction/i));
   assert.ok(details.getByText("69,000 before · 30,000 after"));
 });
 

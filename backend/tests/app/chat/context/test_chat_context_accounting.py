@@ -214,11 +214,10 @@ def test_changed_tool_contract_resets_provider_anchor_without_a_fingerprint() ->
     assert accumulator.known_delta_tokens == 0
 
 
-def test_snapshot_carries_bounded_compaction_lifecycle() -> None:
+def test_snapshot_carries_only_terminal_successful_compaction_facts() -> None:
     accumulator = ChatContextRunAccumulator()
     accumulator.begin_compaction(before_tokens=120)
-    assert accumulator.last_compaction is not None
-    assert accumulator.last_compaction.status == "compacting"
+    assert accumulator.last_compaction is None
     accumulator.succeed_compaction(after_tokens=45)
     accumulator.record_request(_request([HumanMessage("compacted question")]))
     accumulator.record_response(_response(AIMessage("answer")))
@@ -231,10 +230,50 @@ def test_snapshot_carries_bounded_compaction_lifecycle() -> None:
 
     assert snapshot is not None
     assert snapshot.last_compaction is not None
-    assert snapshot.last_compaction.status == "succeeded"
     assert snapshot.last_compaction.before_tokens == 120
     assert snapshot.last_compaction.after_tokens == 45
-    assert snapshot.last_compaction.generation == 1
+
+    accumulator.begin_compaction(before_tokens=60)
+    accumulator.fail_compaction()
+    assert accumulator.last_compaction == snapshot.last_compaction
+
+
+def test_legacy_compaction_lifecycle_hydrates_only_terminal_success() -> None:
+    accumulator = ChatContextRunAccumulator()
+    accumulator.record_request(_request([HumanMessage("question")]))
+    accumulator.record_response(_response(AIMessage("answer")))
+    snapshot = accumulator.snapshot(
+        thread_id=uuid4(),
+        canonical_revision=2,
+        route=_route(),
+    )
+    assert snapshot is not None
+    raw = snapshot.model_dump(mode="json")
+    raw["last_compaction"] = {
+        "status": "succeeded",
+        "before_tokens": 100,
+        "after_tokens": 40,
+        "generation": 3,
+        "updated_at": "2026-08-29T12:00:00Z",
+    }
+
+    hydrated = snapshot_module.ChatContextSnapshot.model_validate(raw)
+
+    assert hydrated.last_compaction is not None
+    assert hydrated.last_compaction.before_tokens == 100
+    assert hydrated.last_compaction.after_tokens == 40
+
+    raw["last_compaction"] = {
+        "status": "failed",
+        "before_tokens": 100,
+        "after_tokens": None,
+        "generation": 4,
+        "updated_at": "2026-08-29T12:00:00Z",
+    }
+    assert (
+        snapshot_module.ChatContextSnapshot.model_validate(raw).last_compaction
+        is None
+    )
 
 
 def test_hidden_reasoning_count_informs_total_without_exposing_content() -> None:

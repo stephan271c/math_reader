@@ -12,7 +12,14 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from app.llm_registry.provenance import MODEL_EXECUTION_REF_METADATA_KEY
 from app.llm_registry.task_routing import ResolvedLlmRoute
@@ -48,10 +55,8 @@ class ChatContextBreakdown(_ContextModel):
 
 
 class ChatContextCompactionFacts(_ContextModel):
-    status: Literal["compacting", "succeeded", "failed"]
-    before_tokens: NonNegativeInt | None = None
-    after_tokens: NonNegativeInt | None = None
-    generation: NonNegativeInt
+    before_tokens: NonNegativeInt
+    after_tokens: NonNegativeInt
     updated_at: datetime
 
 
@@ -92,6 +97,19 @@ class ChatContextSnapshot(_ContextModel):
     cached_input_tokens: NonNegativeInt | None = None
     updated_at: datetime
     last_compaction: ChatContextCompactionFacts | None = None
+
+    @field_validator("last_compaction", mode="before")
+    @classmethod
+    def hydrate_terminal_legacy_compaction_facts(cls, value: object) -> object:
+        if not isinstance(value, Mapping) or "status" not in value:
+            return value
+        if value.get("status") != "succeeded":
+            return None
+        return {
+            key: value[key]
+            for key in ("before_tokens", "after_tokens", "updated_at")
+            if key in value
+        }
 
     @model_validator(mode="after")
     def validate_accounting_partition(self) -> "ChatContextSnapshot":
@@ -230,7 +248,7 @@ class ChatContextRunAccumulator:
             | None
         ) = None
         self._last_compaction: ChatContextCompactionFacts | None = None
-        self._compaction_generation = 0
+        self._pending_compaction_before_tokens: int | None = None
 
     def configure(
         self,
@@ -350,15 +368,12 @@ class ChatContextRunAccumulator:
         before_tokens: int,
         updated_at: datetime | None = None,
     ) -> None:
-        """Publish the start of one bounded compaction attempt."""
+        """Remember one private attempt without publishing lifecycle state."""
 
-        self._compaction_generation += 1
-        self._last_compaction = ChatContextCompactionFacts(
-            status="compacting",
-            before_tokens=before_tokens,
-            generation=self._compaction_generation,
-            updated_at=updated_at or datetime.now(timezone.utc),
-        )
+        del updated_at
+        if self._pending_compaction_before_tokens is not None:
+            raise RuntimeError("context accounting already has an active compaction")
+        self._pending_compaction_before_tokens = before_tokens
 
     def succeed_compaction(
         self,
@@ -366,38 +381,32 @@ class ChatContextRunAccumulator:
         after_tokens: int,
         updated_at: datetime | None = None,
     ) -> None:
-        """Publish successful replacement for the active attempt."""
+        """Publish only the terminal facts for a successful replacement."""
 
-        current = self._require_active_compaction()
-        self._last_compaction = current.model_copy(
-            update={
-                "status": "succeeded",
-                "after_tokens": after_tokens,
-                "updated_at": updated_at or datetime.now(timezone.utc),
-            }
+        before_tokens = self._require_active_compaction()
+        self._last_compaction = ChatContextCompactionFacts(
+            before_tokens=before_tokens,
+            after_tokens=after_tokens,
+            updated_at=updated_at or datetime.now(timezone.utc),
         )
+        self._pending_compaction_before_tokens = None
 
     def fail_compaction(self, *, updated_at: datetime | None = None) -> None:
-        """Publish failure without manufacturing an after-count."""
+        """Clear a private failed attempt without publishing lifecycle state."""
 
-        current = self._require_active_compaction()
-        self._last_compaction = current.model_copy(
-            update={
-                "status": "failed",
-                "after_tokens": None,
-                "updated_at": updated_at or datetime.now(timezone.utc),
-            }
-        )
+        del updated_at
+        self._require_active_compaction()
+        self._pending_compaction_before_tokens = None
 
     @property
     def last_compaction(self) -> ChatContextCompactionFacts | None:
         return self._last_compaction
 
-    def _require_active_compaction(self) -> ChatContextCompactionFacts:
-        current = self._last_compaction
-        if current is None or current.status != "compacting":
+    def _require_active_compaction(self) -> int:
+        before_tokens = self._pending_compaction_before_tokens
+        if before_tokens is None:
             raise RuntimeError("context accounting has no active compaction")
-        return current
+        return before_tokens
 
     def snapshot(
         self,
@@ -474,6 +483,7 @@ def estimated_snapshot_from_messages(
     messages: Sequence[BaseMessage],
     tools: Sequence[object] = (),
     updated_at: datetime | None = None,
+    last_compaction: ChatContextCompactionFacts | None = None,
 ) -> ChatContextSnapshot | None:
     """Reproject retained checkpoint context for a different concrete model."""
 
@@ -502,6 +512,7 @@ def estimated_snapshot_from_messages(
         breakdown=breakdown,
         accounting_provenance="estimated",
         updated_at=updated_at or datetime.now(timezone.utc),
+        last_compaction=last_compaction,
     )
 
 
