@@ -41,7 +41,7 @@ class MineruRuntimeTimeoutError(MineruRuntimeError):
     """A MinerU child exceeded its application-owned execution timeout."""
 
 
-type MineruDiscoverySource = Literal["configured", "path"]
+type MineruDiscoverySource = Literal["configured", "path", "host_agent"]
 
 
 @dataclass(frozen=True, slots=True)

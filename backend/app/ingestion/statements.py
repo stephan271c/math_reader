@@ -46,6 +46,7 @@ from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.reconciliation import ReconciliationPolicy
+from doc_processing.tex_source.compiler_execution import TexExecutionBackend
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +57,11 @@ class StatementExtractionService:
         session_factory: async_sessionmaker[AsyncSession],
         *,
         settings: Settings,
+        tex_execution_backend: TexExecutionBackend | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
+        self.tex_execution_backend = tex_execution_backend
 
     async def run_statement_extraction(
         self,
@@ -111,6 +114,11 @@ class StatementExtractionService:
         )
         optional_tex_failure = False
         try:
+            execution_options = (
+                {}
+                if self.tex_execution_backend is None
+                else {"execution_backend": self.tex_execution_backend}
+            )
             tex_result = await load_document_tex_result(
                 self.session_factory,
                 document_id=document_id,
@@ -122,6 +130,7 @@ class StatementExtractionService:
                 ),
                 aux_compilation_enabled=self.settings.tex_aux_compilation_enabled,
                 aux_timeout_seconds=self.settings.tex_aux_timeout_seconds,
+                **execution_options,
             )
         except OptionalTexSourceFailure as exc:
             if not diagnostics_enabled:

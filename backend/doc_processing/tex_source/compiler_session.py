@@ -32,6 +32,10 @@ from .aux_compiler import (
     _source_input_snapshot,
 )
 from .contracts import TexCompilationArtifacts
+from .compiler_execution import (
+    TexExecutionBackend,
+    TexExecutionQuery,
+)
 from .synctex import (
     SynctexLimits,
     SynctexPageHints,
@@ -83,6 +87,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         aux_limits: AuxCompilationLimits,
         synctex_limits: SynctexLimits,
         runner: AuxProcessRunner | SynctexProcessRunner | None,
+        execution_backend: TexExecutionBackend | None,
     ) -> None:
         self._source_root = source_root
         self._timeout_seconds = timeout_seconds
@@ -93,6 +98,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             runner or _default_runner
         )
         self._uses_default_runner = runner is None
+        self._execution_backend = execution_backend
         self._temporary_directory: tempfile.TemporaryDirectory[str] | None = None
         self._workspace: Path | None = None
         self._source_workspace: Path | None = None
@@ -236,23 +242,34 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                 except OSError:
                     trace_cleanup_failed = True
                     warn("latex_trace_unusable")
-                outcome = self._runner(
-                    args=(
-                        engine,
-                        "-interaction=nonstopmode",
-                        "-file-line-error",
-                        "-draftmode",
-                        "-recorder",
-                        "-no-shell-escape",
-                        target.name,
-                    ),
-                    cwd=target.parent,
-                    environment=self._environment,
-                    timeout_seconds=self._timeout_seconds,
-                    termination_grace_seconds=self._aux_limits.termination_grace_seconds,
-                    max_output_bytes=self._aux_limits.max_process_output_bytes,
-                    cancellation_event=self._cancellation_event,
-                )
+                if self._execution_backend is None:
+                    outcome = self._runner(
+                        args=(
+                            engine,
+                            "-interaction=nonstopmode",
+                            "-file-line-error",
+                            "-draftmode",
+                            "-recorder",
+                            "-no-shell-escape",
+                            target.name,
+                        ),
+                        cwd=target.parent,
+                        environment=self._environment,
+                        timeout_seconds=self._timeout_seconds,
+                        termination_grace_seconds=(
+                            self._aux_limits.termination_grace_seconds
+                        ),
+                        max_output_bytes=self._aux_limits.max_process_output_bytes,
+                        cancellation_event=self._cancellation_event,
+                    )
+                else:
+                    outcome = self._execution_backend.run_aux(
+                        source_workspace=self._source_workspace,
+                        target_member=target_key,
+                        engine=engine,
+                        timeout_seconds=self._timeout_seconds,
+                        cancellation_event=self._cancellation_event,
+                    )
                 self._raise_if_cancelled(outcome)
                 try:
                     current_fingerprints = _aux_compiler_module._aux_file_fingerprints(
@@ -371,6 +388,14 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         target = self._source_workspace / selected_relative
         if not target.is_file():
             return SynctexPageHints.empty()
+
+        if self._execution_backend is not None:
+            return self._query_page_hints_with_execution_backend(
+                target=target,
+                selected_root=selected_root,
+                statement_queries=statement_queries,
+                proof_queries=proof_queries,
+            )
 
         limits = self._synctex_limits
         statements = tuple(statement_queries[: limits.max_objects])
@@ -495,6 +520,115 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             deadline=deadline,
         )
 
+    def _query_page_hints_with_execution_backend(
+        self,
+        *,
+        target: Path,
+        selected_root: str,
+        statement_queries: Sequence[SynctexSourceQuery],
+        proof_queries: Sequence[SynctexSourceQuery],
+    ) -> SynctexPageHints:
+        """Execute one typed final job per engine and parse its raw query output."""
+
+        assert self._execution_backend is not None
+        assert self._source_workspace is not None
+        limits = self._synctex_limits
+        statements = tuple(statement_queries[: limits.max_objects])
+        proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
+        transport_queries: list[TexExecutionQuery] = []
+        query_owners: dict[str, tuple[Literal["statement", "proof"], str]] = {}
+        query_groups: tuple[
+            tuple[Literal["statement", "proof"], tuple[SynctexSourceQuery, ...]],
+            ...,
+        ] = (("statement", statements), ("proof", proofs))
+        for kind, queries in query_groups:
+            for object_index, query in enumerate(queries):
+                source_relative = _safe_relative_path(query.span.source_file)
+                if source_relative is None:
+                    continue
+                for line in _query_lines(query.span):
+                    if len(transport_queries) >= limits.max_queries:
+                        break
+                    query_id = f"{kind[0]}{object_index}-{line}"
+                    transport_queries.append(
+                        TexExecutionQuery(
+                            query_id=query_id,
+                            source_member=source_relative.as_posix(),
+                            line=line,
+                        )
+                    )
+                    query_owners[query_id] = (kind, query.object_id)
+
+        if not transport_queries:
+            return SynctexPageHints.empty()
+        deadline = time.monotonic() + min(self._timeout_seconds, 20.0)
+        engines = list(_HISTORICAL_ENGINES)
+        preferred = self._preferred_engines.get(selected_root)
+        if preferred is not None:
+            engines.remove(preferred)
+            engines.insert(0, preferred)
+        partial: SynctexPageHints | None = None
+        for engine in engines:
+            self._raise_if_cancelled()
+            remaining_seconds = deadline - time.monotonic()
+            if remaining_seconds <= 0:
+                break
+            try:
+                for artifact in (
+                    target.with_suffix(".pdf"),
+                    target.with_suffix(".synctex"),
+                    target.with_suffix(".synctex.gz"),
+                    target.with_suffix(".fls"),
+                ):
+                    artifact.unlink(missing_ok=True)
+            except OSError:
+                continue
+            outcome = self._execution_backend.run_synctex(
+                source_workspace=self._source_workspace,
+                target_member=selected_root,
+                engine=engine,
+                queries=transport_queries,
+                timeout_seconds=min(self._timeout_seconds, remaining_seconds),
+                cancellation_event=self._cancellation_event,
+            )
+            self._raise_if_cancelled(outcome.process)
+            pdf_path = target.with_suffix(".pdf")
+            produced_synctex = (
+                target.with_suffix(".synctex.gz")
+                if target.with_suffix(".synctex.gz").exists()
+                else target.with_suffix(".synctex")
+            )
+            if (
+                outcome.process.timed_out
+                or outcome.process.runtime_unavailable
+                or outcome.process.resource_limit is not None
+                or outcome.process.return_code is None
+                or not _bounded_artifact(pdf_path, limits.max_pdf_bytes)
+                or not _bounded_artifact(produced_synctex, limits.max_synctex_bytes)
+            ):
+                continue
+            statement_pages: dict[str, set[int]] = {}
+            proof_pages: dict[str, set[int]] = {}
+            for query_id, raw_output in outcome.query_output.items():
+                owner = query_owners.get(query_id)
+                if owner is None:
+                    continue
+                page_indices = _parse_page_indices(raw_output, limits)
+                if not page_indices:
+                    continue
+                kind, object_id = owner
+                destination = statement_pages if kind == "statement" else proof_pages
+                destination.setdefault(object_id, set()).update(page_indices)
+            hints = SynctexPageHints(
+                _freeze_page_mapping(statement_pages),
+                _freeze_page_mapping(proof_pages),
+            )
+            if outcome.process.return_code == 0:
+                return hints
+            if partial is None:
+                partial = hints
+        return partial or SynctexPageHints.empty()
+
     def _final_recorder(
         self, recorder_path: Path, target: Path, selected_root: str
     ) -> _RecorderTrace:
@@ -610,6 +744,7 @@ def open_tex_compiler_session(
     aux_limits: AuxCompilationLimits | None = None,
     synctex_limits: SynctexLimits | None = None,
     runner: AuxProcessRunner | SynctexProcessRunner | None = None,
+    execution_backend: TexExecutionBackend | None = None,
 ) -> _TexCompilerSession:
     """Construct the package-private compiler session context manager."""
 
@@ -620,6 +755,7 @@ def open_tex_compiler_session(
         aux_limits=aux_limits or AuxCompilationLimits(),
         synctex_limits=synctex_limits or SynctexLimits(),
         runner=runner,
+        execution_backend=execution_backend,
     )
 
 

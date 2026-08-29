@@ -29,6 +29,11 @@ from app.external_sources.task_names import (
     EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
     EXTERNAL_SOURCE_SYNC_TASK_NAME,
 )
+from app.host_tools.runtime import (
+    HostToolProcessState,
+    UnavailableHostToolRuntime,
+    capture_host_tool_runtime,
+)
 from app.ingestion.ocr_providers.mineru_runtime import (
     MineruExecutableResolver,
     MineruProcessState,
@@ -44,6 +49,7 @@ validate_production_embedding_dimensions(settings.pgvector_dimensions)
 logger = logging.getLogger(__name__)
 mineru_process_state = MineruProcessState()
 mineru_executable_resolver = MineruExecutableResolver()
+host_tool_process_state = HostToolProcessState()
 embedding_runtime = EmbeddingModelCache(settings)
 _late_ack_visibility_timeout_seconds = (
     max(
@@ -97,14 +103,23 @@ class _CaptureWorkerBootOcrPreference(bootsteps.Step):
 
     def __init__(self, parent: object, **_: object) -> None:
         preference = get_process_boot_ocr_preference()
-        if mineru_process_state.captured:
+        if mineru_process_state.captured and host_tool_process_state.captured:
             return
+        host_runtime = host_tool_process_state.capture(
+            asyncio.run(capture_host_tool_runtime(settings))
+        )
         readiness = (
             None
             if preference.provider != "mineru"
+            or settings.host_tool_execution_mode == "agent"
             else asyncio.run(mineru_executable_resolver.resolve(preference))
         )
         mineru_process_state.capture(readiness)
+        if isinstance(host_runtime, UnavailableHostToolRuntime):
+            logger.warning(
+                "Optional host-tool execution is unavailable: %s.",
+                host_runtime.reason,
+            )
         if isinstance(readiness, UnavailableMineruRuntime):
             logger.warning(
                 "MinerU OCR is unavailable for this worker: %s",

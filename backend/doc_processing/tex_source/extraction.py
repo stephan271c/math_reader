@@ -28,6 +28,7 @@ from doc_processing.latex_utils.references.policy import ReferencePolicy
 from doc_processing.latex_utils.statements.types import CANONICAL_STATEMENT_TYPES
 from .archive import materialize_source_archive
 from .compiler_session import open_tex_compiler_session
+from .compiler_execution import TexExecutionBackend
 from .contracts import (
     ArchiveLimits,
     AuxCompiler,
@@ -1699,6 +1700,7 @@ def _extract_with_compiler_session(
     timeout_seconds: float,
     cancellation_event: Event | None,
     reference_policy: ReferencePolicy | None,
+    execution_backend: TexExecutionBackend | None,
 ) -> TexExtractionResult:
     """Run one structural extraction inside the private compiler lifetime."""
 
@@ -1706,6 +1708,7 @@ def _extract_with_compiler_session(
         source_root,
         timeout_seconds=timeout_seconds,
         cancellation_event=cancellation_event,
+        execution_backend=execution_backend,
     ) as compiled:
         compilation = compiled.compilation_artifacts
         prepared = prepare_tex_directory(
@@ -1756,6 +1759,7 @@ def extract_tex_directory(
     compiler_session_enabled: bool = False,
     compiler_timeout_seconds: float = 45.0,
     cancellation_event: Event | None = None,
+    execution_backend: TexExecutionBackend | None = None,
 ) -> TexExtractionResult:
     """Prepare and AUX-enrich one explicit source tree."""
 
@@ -1765,6 +1769,7 @@ def extract_tex_directory(
             timeout_seconds=compiler_timeout_seconds,
             cancellation_event=cancellation_event,
             reference_policy=reference_policy,
+            execution_backend=execution_backend,
         )
 
     compilation = _run_optional_aux_compiler(source_root, aux_compiler)
@@ -1802,6 +1807,7 @@ def extract_tex_source(
     compiler_session_enabled: bool = False,
     compiler_timeout_seconds: float = 45.0,
     cancellation_event: Event | None = None,
+    execution_backend: TexExecutionBackend | None = None,
 ) -> TexExtractionResult:
     """Materialize, prepare, and AUX-enrich one source payload."""
 
@@ -1819,6 +1825,7 @@ def extract_tex_source(
             timeout_seconds=compiler_timeout_seconds,
             cancellation_event=cancellation_event,
             reference_policy=reference_policy,
+            execution_backend=execution_backend,
         )
     compilation = _run_optional_aux_compiler(
         materialized.source_root,

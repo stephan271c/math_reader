@@ -3,6 +3,11 @@
 from __future__ import annotations
 
 from app.core.config import Settings
+from app.host_tools.client import AvailableHostToolSnapshot
+from app.host_tools.runtime import (
+    HostToolProcessState,
+    UnavailableHostToolRuntime,
+)
 from app.ingestion.ocr_providers.contracts import (
     OcrProvider,
 )
@@ -14,6 +19,7 @@ def build_boot_ocr_provider(
     settings: Settings,
     *,
     mineru_process_state: MineruProcessState,
+    host_tool_process_state: HostToolProcessState | None = None,
 ) -> OcrProvider:
     """Build the provider selected by the immutable process boot preference."""
 
@@ -38,6 +44,29 @@ def build_boot_ocr_provider(
         MineruRawRunner,
         UnavailableMineruRuntime,
     )
+
+    if settings.host_tool_execution_mode == "agent":
+        if host_tool_process_state is None:
+            raise RuntimeError("Host-tool boot state is required in agent mode.")
+        host_runtime = host_tool_process_state.runtime()
+        if isinstance(host_runtime, AvailableHostToolSnapshot):
+            if host_runtime.capabilities.mineru.available:
+                from app.ingestion.ocr_providers.mineru_host_runtime import (
+                    HostMineruRawRunner,
+                )
+
+                return MineruProvider(HostMineruRawRunner(settings=settings))
+            reason = "Host-tool agent reports MinerU unavailable."
+        elif isinstance(host_runtime, UnavailableHostToolRuntime):
+            reason = f"Host-tool agent is {host_runtime.reason}."
+        else:
+            raise RuntimeError("Agent mode captured a direct host-tool runtime.")
+        return UnavailableMineruProvider(
+            UnavailableMineruRuntime(
+                reason=reason,
+                discovery_source="host_agent",
+            )
+        )
 
     readiness = mineru_process_state.readiness()
     if readiness is None:

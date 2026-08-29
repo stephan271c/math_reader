@@ -16,7 +16,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.celery_app import celery_app, embedding_runtime, mineru_process_state
+from app.celery_app import (
+    celery_app,
+    embedding_runtime,
+    host_tool_process_state,
+    mineru_process_state,
+)
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
@@ -42,6 +47,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReferencePayload,
     ExtractionConfigResolver,
 )
+from app.host_tools.tex_execution import build_boot_tex_execution_backend
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
@@ -68,6 +74,7 @@ from doc_processing.extraction.contracts import (
     ExtractionConfig,
     StatementPipelineConfig as StatementPipelineContractConfig,
 )
+from doc_processing.tex_source.compiler_execution import TexExecutionBackend
 
 
 settings = get_settings()
@@ -165,6 +172,7 @@ async def _run_document_ocr_task(
             provider=build_boot_ocr_provider(
                 settings,
                 mineru_process_state=mineru_process_state,
+                host_tool_process_state=host_tool_process_state,
             ),
         )
         outcome = await service.process_document(
@@ -255,6 +263,7 @@ async def process_document_statements(
     expected_generation_id: UUID,
     settings: Settings,
     session_factory: async_sessionmaker[AsyncSession],
+    tex_execution_backend: TexExecutionBackend | None = None,
 ) -> PipelineTaskOutcome:
     """Run statement extraction from app code or Celery task runners.
 
@@ -348,6 +357,7 @@ async def process_document_statements(
         statement_service = StatementExtractionService(
             session_factory,
             settings=settings,
+            tex_execution_backend=tex_execution_backend,
         )
         await statement_service.run_statement_extraction(
             document_id=document_id,
@@ -474,6 +484,10 @@ async def _run_document_statements_task(
             correlation=correlation,
             settings=settings,
             session_factory=session_factory,
+            tex_execution_backend=build_boot_tex_execution_backend(
+                settings,
+                process_state=host_tool_process_state,
+            ),
         )
 
 

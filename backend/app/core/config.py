@@ -87,6 +87,15 @@ class Settings(BaseSettings):
     # Independent emergency kill switch for trusted-local AUX execution.
     tex_aux_compilation_enabled: bool = True
     tex_aux_timeout_seconds: float = Field(default=45.0, gt=0.0)
+    # Development executes optional document tools directly. Installed production
+    # selects ``agent`` explicitly so an absent bridge never falls back to binaries
+    # that happen to exist in the application container.
+    host_tool_execution_mode: Literal["direct", "agent"] = "direct"
+    host_tool_base_url: str | None = None
+    host_tool_token: SecretStr | None = None
+    host_tool_spool_root: Path = Field(
+        default_factory=lambda: _REPOSITORY_ROOT / ".runtime" / "host-tool-jobs"
+    )
     app_extraction_llm_api_key: str | None = None
     app_extraction_llm_model: str | None = None
     app_extraction_llm_provider: str | None = "openai"

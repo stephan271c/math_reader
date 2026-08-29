@@ -33,6 +33,7 @@ from doc_processing.tex_source import (
     TexExtractionResult,
     extract_tex_source,
 )
+from doc_processing.tex_source.compiler_execution import TexExecutionBackend
 
 
 class PersistedTexSourceInvariantError(RuntimeError):
@@ -143,6 +144,7 @@ def _extract_source_archive(
     aux_compilation_enabled: bool,
     aux_timeout_seconds: float,
     cancellation_event: Event | None = None,
+    execution_backend: TexExecutionBackend | None = None,
 ) -> TexExtractionResult:
     try:
         with tempfile.TemporaryDirectory(prefix="math-reader-tex-") as raw_workspace:
@@ -156,6 +158,7 @@ def _extract_source_archive(
                     compiler_session_enabled=aux_compilation_enabled,
                     compiler_timeout_seconds=aux_timeout_seconds,
                     cancellation_event=cancellation_event,
+                    execution_backend=execution_backend,
                 )
             )
     except OSError as exc:
@@ -270,6 +273,7 @@ async def load_document_tex_result(
     checkpoint_retention: timedelta | None = None,
     aux_compilation_enabled: bool = True,
     aux_timeout_seconds: float = 45.0,
+    execution_backend: TexExecutionBackend | None = None,
 ) -> TexExtractionResult | None:
     """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
 
@@ -344,6 +348,7 @@ async def load_document_tex_result(
             aux_compilation_enabled=aux_compilation_enabled,
             aux_timeout_seconds=aux_timeout_seconds,
             cancellation_event=cancellation_event,
+            execution_backend=execution_backend,
         )
     )
     try:
