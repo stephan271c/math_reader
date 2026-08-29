@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 import pytest
 from pydantic import ValidationError
+import host_tool_wire
 
 from app.host_tools.contracts import (
+    HOST_TOOL_CANCEL_PATH,
+    HOST_TOOL_PROTOCOL_VERSION,
     HostToolJobResponse,
     TexArtifactReference,
     TexJobRequest,
@@ -13,6 +17,32 @@ from app.host_tools.contracts import (
 
 
 JOB_ID = "a" * 32
+
+
+def test_pydantic_adapter_uses_the_dependency_free_wire_authority() -> None:
+    assert HOST_TOOL_PROTOCOL_VERSION == host_tool_wire.PROTOCOL_VERSION
+    assert HOST_TOOL_CANCEL_PATH == host_tool_wire.CANCEL_PATH
+    valid = {
+        "protocol_version": 1,
+        "job_id": JOB_ID,
+        "phase": "aux",
+        "engine": "pdflatex",
+        "target_member": "main.tex",
+        "timeout_seconds": 1.0,
+        "queries": [],
+        "artifact_job_id": None,
+        "artifact_id": None,
+    }
+    assert TexJobRequest.model_validate_json(json.dumps(valid)).model_dump(
+        mode="json"
+    ) == valid
+    assert host_tool_wire.decode_tex_request(dict(valid)) == valid
+    for invalid_timeout in (True, "1"):
+        invalid = {**valid, "timeout_seconds": invalid_timeout}
+        with pytest.raises(ValidationError):
+            TexJobRequest.model_validate_json(json.dumps(invalid))
+        with pytest.raises(host_tool_wire.WireError):
+            host_tool_wire.decode_tex_request(invalid)
 
 
 def test_capability_requires_version_only_when_available() -> None:

@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+import host_tool_wire
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -32,6 +33,15 @@ def _load_agent() -> ModuleType:
 
 agent = _load_agent()
 pytestmark = pytest.mark.loopback
+
+
+def test_agent_imports_shared_wire_limits_and_paths() -> None:
+    assert agent.PROTOCOL_VERSION == host_tool_wire.PROTOCOL_VERSION
+    assert agent.MAX_REQUEST_BYTES == host_tool_wire.MAX_HTTP_BYTES
+    assert (
+        agent.MAX_SYNCTEX_QUERY_OUTPUT_BYTES
+        == host_tool_wire.MAX_SYNCTEX_QUERY_OUTPUT_BYTES
+    )
 
 
 def _executable(path: Path, source: str) -> Path:

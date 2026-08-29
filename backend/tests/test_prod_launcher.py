@@ -31,6 +31,10 @@ def launcher(tmp_path: Path):
         REPOSITORY_ROOT / "scripts" / "host_tool_process_ownership.py",
         scripts / "host_tool_process_ownership.py",
     )
+    shutil.copytree(
+        REPOSITORY_ROOT / "backend" / "host_tool_wire",
+        backend / "host_tool_wire",
+    )
     compose = root / "deploy" / "compose"
     compose.mkdir(parents=True)
     (compose / "prod.yaml").write_text("services: {}\n", encoding="utf-8")
@@ -320,7 +324,9 @@ while True:
     return int(pid_path.read_text(encoding="utf-8"))
 
 
-def _agent_ownership_record(root: Path, process: subprocess.Popen[bytes]) -> dict[str, object]:
+def _agent_ownership_record(
+    root: Path, process: subprocess.Popen[bytes]
+) -> dict[str, object]:
     stat_line = (Path("/proc") / str(process.pid) / "stat").read_text(encoding="ascii")
     fields_after_command = stat_line[stat_line.rfind(")") + 2 :].split()
     return {

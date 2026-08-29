@@ -812,3 +812,22 @@ Promise.all([
             check=False,
             text=True,
         )
+
+
+def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() -> None:
+    dockerfile = (REPOSITORY_ROOT / "backend" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    assert "COPY host_tool_wire ./host_tool_wire" in dockerfile
+    assert "/src/host_tool_wire /app/host_tool_wire" in dockerfile
+    entry = REPOSITORY_ROOT / "scripts" / "host_tool_agent.py"
+    assert len(entry.read_text(encoding="utf-8").splitlines()) < 2000
+    completed = subprocess.run(
+        ["python3", "-S", str(entry), "--help"],
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert completed.returncode == 0
+    assert "optional host-tool agent" in completed.stdout

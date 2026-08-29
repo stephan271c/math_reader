@@ -34,6 +34,7 @@ COPY pyproject.toml ./
 COPY app ./app
 COPY core ./core
 COPY doc_processing ./doc_processing
+COPY host_tool_wire ./host_tool_wire
 COPY alembic ./alembic
 COPY alembic.ini ./
 
@@ -70,6 +71,7 @@ COPY --from=builder --chown=mathreader:mathreader /app/.venv /app/.venv
 COPY --from=builder --chown=mathreader:mathreader /src/app /app/app
 COPY --from=builder --chown=mathreader:mathreader /src/core /app/core
 COPY --from=builder --chown=mathreader:mathreader /src/doc_processing /app/doc_processing
+COPY --from=builder --chown=mathreader:mathreader /src/host_tool_wire /app/host_tool_wire
 COPY --from=builder --chown=mathreader:mathreader /src/alembic /app/alembic
 COPY --from=builder --chown=mathreader:mathreader /src/alembic.ini /app/alembic.ini
 

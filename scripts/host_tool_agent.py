@@ -10,16 +10,15 @@ exchanged through one private spool root.
 from __future__ import annotations
 
 from collections import deque
+import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import math
 import os
 from pathlib import Path, PurePosixPath
-import re
 import selectors
 import secrets
 import shutil
@@ -30,70 +29,64 @@ import tempfile
 import threading
 import time
 from typing import Literal
+import sys
 
 
-PROTOCOL_VERSION = 1
+_BACKEND_ROOT = Path(__file__).resolve().parents[1] / "backend"
+if str(_BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(_BACKEND_ROOT))
+
+from host_tool_wire import (  # noqa: E402
+    CAPABILITIES_PATH,
+    CANCEL_PATH_RE as _CANCEL_PATH_RE,
+    HEALTH_PATH,
+    JOB_ID_RE as _JOB_ID_RE,
+    MAX_HTTP_BYTES as MAX_REQUEST_BYTES,
+    MAX_MINERU_CONTENT_LIST_BYTES,
+    MAX_MINERU_MARKDOWN_BYTES,
+    MAX_MINERU_PDF_BYTES,
+    MAX_RESULT_BYTES as MAX_TEX_RESULT_BYTES,
+    MAX_RESULT_MEMBERS as MAX_TEX_RESULT_MEMBERS,
+    MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
+    MAX_TEX_MEMBER_BYTES,
+    MAX_TEX_MEMBERS,
+    MAX_TEX_TOTAL_BYTES,
+    MAX_VERSION_OUTPUT_BYTES,
+    MINERU_PATH,
+    PROTOCOL_VERSION,
+    STAGING_JOB_RE as _STAGING_JOB_RE,
+    STALE_JOB_SECONDS,
+    TEX_PATH,
+    WireError,
+    decode_cancel_request as _parse_cancel_request,
+    decode_mineru_request as _parse_mineru_request,
+    decode_tex_request as _parse_tex_request,
+    loads_strict as _loads_strict,
+    require_exact_object as _require_exact_object,
+    validate_source_member as _validate_wire_member,
+    version_from_output as _version_from_output,
+)
+from host_tool_wire.agent_types import (  # noqa: E402
+    Configuration,
+    ConfigurationError,
+    ToolCapability,
+)
+
+
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 8765
-MAX_REQUEST_BYTES = 64 * 1024
-MAX_MINERU_PDF_BYTES = 50 * 1024 * 1024
-MAX_TEX_MEMBER_BYTES = 25 * 1024 * 1024
-MAX_TEX_TOTAL_BYTES = 100 * 1024 * 1024
-MAX_TEX_MEMBERS = 4096
-MAX_MINERU_MARKDOWN_BYTES = 32 * 1024 * 1024
-MAX_MINERU_CONTENT_LIST_BYTES = 64 * 1024 * 1024
-MAX_TEX_RESULT_BYTES = 128 * 1024 * 1024
-MAX_TEX_RESULT_MEMBERS = 4096
-MAX_SYNCTEX_QUERY_OUTPUT_BYTES = 16 * 1024
-MAX_VERSION_OUTPUT_BYTES = 4096
 MINERU_TERMINATION_GRACE_SECONDS = 30.0
 MINERU_KILL_GRACE_SECONDS = 5.0
 TEX_TERMINATION_GRACE_SECONDS = 1.0
 TEX_KILL_GRACE_SECONDS = 5.0
-STALE_JOB_SECONDS = 24 * 60 * 60
-
-_JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-_OBJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_VERSION_RE = re.compile(
-    r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
-    re.IGNORECASE,
-)
-_CANCEL_PATH_RE = re.compile(r"^/v1/jobs/([0-9a-f]{32})/cancel$")
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
-_STAGING_JOB_RE = re.compile(r"^\.(?:incoming|result|work)-([0-9a-f]{32})(?:-|$)")
 
 
-class ConfigurationError(RuntimeError):
-    """The host agent's process-boot configuration is invalid."""
-
-
-class RequestRejected(ValueError):
-    """A request or its spool job violates the admitted contract."""
+RequestRejected = WireError
 
 
 class ProcessReapError(RuntimeError):
     """An owned subprocess group did not settle inside its hard cleanup bound."""
-
-
-@dataclass(frozen=True, slots=True)
-class ToolCapability:
-    executable: str | None
-    version: str | None
-
-    def response(self) -> dict[str, object]:
-        return {"available": self.executable is not None, "version": self.version}
-
-
-@dataclass(frozen=True, slots=True)
-class Configuration:
-    bind: str
-    port: int
-    token: str
-    spool_root: Path
-    mineru: ToolCapability
-    pdflatex: ToolCapability
-    lualatex: ToolCapability
-    synctex: ToolCapability
 
 
 @dataclass(slots=True)
@@ -412,7 +405,7 @@ def _read_regular_at(directory_fd: int, name: str, *, max_bytes: int) -> bytes:
 
 
 def _read_member_at(directory_fd: int, member: str, *, max_bytes: int) -> bytes:
-    parts = PurePosixPath(_validate_member(member)).parts
+    parts = PurePosixPath(_validate_wire_member(member)).parts
     current_fd = os.dup(directory_fd)
     try:
         for part in parts[:-1]:
@@ -478,7 +471,7 @@ def _copy_tex_tree_from_fd(
 ) -> None:
     for name in sorted(os.listdir(source_fd)):
         relative = prefix / name
-        member = _validate_member(relative.as_posix())
+        member = _validate_wire_member(relative.as_posix())
         info = os.stat(name, dir_fd=source_fd, follow_symlinks=False)
         target = destination.joinpath(*PurePosixPath(member).parts)
         if stat.S_ISDIR(info.st_mode):
@@ -508,158 +501,6 @@ def _copy_tex_tree_from_fd(
             raise RequestRejected("source_tree_too_large")
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         _write_private_file(target, payload)
-
-
-def _validate_member(value: object, *, tex_only: bool = False) -> str:
-    if not isinstance(value, str) or not value or "\\" in value or "\x00" in value:
-        raise RequestRejected("invalid_member")
-    if len(value.encode("utf-8")) > 512:
-        raise RequestRejected("invalid_member")
-    path = PurePosixPath(value)
-    if path.is_absolute() or path.as_posix() != value:
-        raise RequestRejected("invalid_member")
-    if any(part in {"", ".", ".."} for part in path.parts):
-        raise RequestRejected("invalid_member")
-    if tex_only and not value.lower().endswith(".tex"):
-        raise RequestRejected("invalid_tex_target")
-    return value
-
-
-def _require_exact_object(
-    value: object,
-    *,
-    required: set[str],
-    optional: set[str] = frozenset(),
-) -> dict[str, object]:
-    if not isinstance(value, dict) or set(value) - required - optional:
-        raise RequestRejected("invalid_request")
-    if not required.issubset(value):
-        raise RequestRejected("invalid_request")
-    return value
-
-
-def _require_protocol(value: object) -> None:
-    if type(value) is not int or value != PROTOCOL_VERSION:
-        raise RequestRejected("incompatible_protocol")
-
-
-def _require_job_id(value: object) -> str:
-    if not isinstance(value, str) or _JOB_ID_RE.fullmatch(value) is None:
-        raise RequestRejected("invalid_job_id")
-    return value
-
-
-def _require_timeout(value: object, *, maximum: float) -> float:
-    if type(value) not in {int, float}:
-        raise RequestRejected("invalid_timeout")
-    selected = float(value)
-    if not math.isfinite(selected) or selected <= 0 or selected > maximum:
-        raise RequestRejected("invalid_timeout")
-    return selected
-
-
-def _parse_mineru_request(value: object) -> dict[str, object]:
-    request = _require_exact_object(
-        value,
-        required={
-            "protocol_version",
-            "job_id",
-            "method",
-            "backend",
-            "effort",
-            "timeout_seconds",
-        },
-    )
-    _require_protocol(request["protocol_version"])
-    request["job_id"] = _require_job_id(request["job_id"])
-    if request["method"] != "auto":
-        raise RequestRejected("invalid_method")
-    if request["backend"] != "hybrid-engine":
-        raise RequestRejected("invalid_backend")
-    if request["effort"] != "medium":
-        raise RequestRejected("invalid_effort")
-    request["timeout_seconds"] = _require_timeout(
-        request["timeout_seconds"], maximum=21_600.0
-    )
-    return request
-
-
-def _parse_tex_request(value: object) -> dict[str, object]:
-    request = _require_exact_object(
-        value,
-        required={
-            "protocol_version",
-            "job_id",
-            "phase",
-            "engine",
-            "target_member",
-            "timeout_seconds",
-            "queries",
-            "artifact_job_id",
-            "artifact_id",
-        },
-    )
-    _require_protocol(request["protocol_version"])
-    request["job_id"] = _require_job_id(request["job_id"])
-    if request["phase"] not in {"aux", "synctex_compile", "synctex_query"}:
-        raise RequestRejected("invalid_phase")
-    if request["engine"] not in {"pdflatex", "lualatex"}:
-        raise RequestRejected("invalid_engine")
-    request["target_member"] = _validate_member(request["target_member"], tex_only=True)
-    request["timeout_seconds"] = _require_timeout(
-        request["timeout_seconds"], maximum=300.0
-    )
-    queries = request["queries"]
-    if not isinstance(queries, list) or len(queries) > 512:
-        raise RequestRejected("invalid_queries")
-    admitted_queries: list[dict[str, object]] = []
-    for raw_query in queries:
-        query = _require_exact_object(
-            raw_query,
-            required={"object_id", "source_member", "recorder_spelling", "line"},
-        )
-        object_id = query["object_id"]
-        if not isinstance(object_id, str) or _OBJECT_ID_RE.fullmatch(object_id) is None:
-            raise RequestRejected("invalid_query")
-        source_member = _validate_member(query["source_member"])
-        recorder_spelling = query["recorder_spelling"]
-        if (
-            not isinstance(recorder_spelling, str)
-            or not recorder_spelling
-            or "\x00" in recorder_spelling
-            or "\\" in recorder_spelling
-            or ":" in recorder_spelling
-            or len(recorder_spelling.encode("utf-8")) > 1024
-            or any(ord(character) < 32 for character in recorder_spelling)
-        ):
-            raise RequestRejected("invalid_query")
-        line = query["line"]
-        if type(line) is not int or not 1 <= line <= 10_000_000:
-            raise RequestRejected("invalid_query")
-        admitted_queries.append(
-            {
-                "object_id": object_id,
-                "source_member": source_member,
-                "recorder_spelling": recorder_spelling,
-                "line": line,
-            }
-        )
-    artifact_job_id = request["artifact_job_id"]
-    artifact_id = request["artifact_id"]
-    if request["phase"] == "synctex_query":
-        request["artifact_job_id"] = _require_job_id(artifact_job_id)
-        request["artifact_id"] = _require_job_id(artifact_id)
-        if not admitted_queries:
-            raise RequestRejected("invalid_queries")
-    elif admitted_queries or artifact_job_id is not None or artifact_id is not None:
-        raise RequestRejected("invalid_queries")
-    request["queries"] = admitted_queries
-    return request
-
-
-def _parse_cancel_request(value: object) -> None:
-    request = _require_exact_object(value, required={"protocol_version"})
-    _require_protocol(request["protocol_version"])
 
 
 def _materialize_mineru_input(
@@ -1101,7 +942,7 @@ def _atomic_write_at(
 
 
 def _open_result_parent(root_fd: int, member: str) -> tuple[int, str]:
-    parts = PurePosixPath(_validate_member(member)).parts
+    parts = PurePosixPath(_validate_wire_member(member)).parts
     current_fd = os.dup(root_fd)
     try:
         for part in parts[:-1]:
@@ -1406,8 +1247,8 @@ def _copy_retained_synctex_artifacts(
         kind = reference["kind"]
         if kind not in {"pdf", "synctex"}:
             continue
-        source_member = _validate_member(reference["source_member"])
-        result_member = _validate_member(reference["result_member"])
+        source_member = _validate_wire_member(reference["source_member"])
+        result_member = _validate_wire_member(reference["result_member"])
         if not result_member.startswith("result/artifacts/"):
             raise RequestRejected("artifact_mismatch")
         if kind == "pdf" and source_member != expected["pdf"]:
@@ -1739,34 +1580,6 @@ def _run_tex(
     return "succeeded", "tex_succeeded", "result/manifest.json"
 
 
-def _loads_strict(payload: bytes) -> object:
-    def object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
-        value: dict[str, object] = {}
-        for key, item in pairs:
-            if key in value:
-                raise RequestRejected("duplicate_json_member")
-            value[key] = item
-        return value
-
-    def reject_constant(_value: str) -> object:
-        raise RequestRejected("malformed_json")
-
-    try:
-        return json.loads(
-            payload.decode("utf-8"),
-            object_pairs_hook=object_pairs,
-            parse_constant=reject_constant,
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
-        raise RequestRejected("malformed_json") from exc
-
-
-def _version_from_output(output: bytes) -> str | None:
-    text = output.decode("utf-8", errors="replace").replace("\r", "\n")
-    match = _VERSION_RE.search(text)
-    return match.group(1)[:128] if match is not None else None
-
-
 def _probe_tool(
     executable: str | None, *, environment: dict[str, str]
 ) -> ToolCapability:
@@ -1989,13 +1802,13 @@ class HostToolRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if not self._authenticate():
             return
-        if self.path == "/v1/health":
+        if self.path == HEALTH_PATH:
             self._send(
                 HTTPStatus.OK,
                 {"protocol_version": PROTOCOL_VERSION, "status": "ok"},
             )
             return
-        if self.path == "/v1/capabilities":
+        if self.path == CAPABILITIES_PATH:
             configuration = self.server.configuration
             self._send(
                 HTTPStatus.OK,
@@ -2018,11 +1831,11 @@ class HostToolRequestHandler(BaseHTTPRequestHandler):
             return
         try:
             value = self._read_json()
-            if self.path == "/v1/jobs/mineru":
+            if self.path == MINERU_PATH:
                 request = _parse_mineru_request(value)
                 self._handle_job(request, "mineru")
                 return
-            if self.path == "/v1/jobs/tex":
+            if self.path == TEX_PATH:
                 request = _parse_tex_request(value)
                 self._handle_job(request, "tex")
                 return
@@ -2135,6 +1948,9 @@ class HostToolServer(ThreadingHTTPServer):
 
 
 def main() -> int:
+    argparse.ArgumentParser(
+        description="Run the narrow Math Reader optional host-tool agent."
+    ).parse_args()
     try:
         configuration = load_configuration()
         server = HostToolServer(configuration)

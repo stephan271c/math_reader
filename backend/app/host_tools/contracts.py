@@ -18,15 +18,20 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from host_tool_wire import (
+    AUTH_HEADER as HOST_TOOL_AUTH_HEADER,  # noqa: F401
+    CANCEL_PATH as HOST_TOOL_CANCEL_PATH,  # noqa: F401
+    CAPABILITIES_PATH as HOST_TOOL_CAPABILITIES_PATH,  # noqa: F401
+    HEALTH_PATH as HOST_TOOL_HEALTH_PATH,  # noqa: F401
+    MINERU_PATH as HOST_TOOL_MINERU_PATH,  # noqa: F401
+    OBJECT_ID_RE as _OBJECT_ID_RE,
+    PROTOCOL_VERSION as HOST_TOOL_PROTOCOL_VERSION,
+    TEX_PATH as HOST_TOOL_TEX_PATH,  # noqa: F401
+    WireError,
+    validate_recorder_spelling,
+    validate_source_member as _validate_wire_source_member,
+)
 
-
-HOST_TOOL_PROTOCOL_VERSION = 1
-HOST_TOOL_AUTH_HEADER = "Authorization"
-HOST_TOOL_CAPABILITIES_PATH = "/v1/capabilities"
-HOST_TOOL_HEALTH_PATH = "/v1/health"
-HOST_TOOL_MINERU_PATH = "/v1/jobs/mineru"
-HOST_TOOL_TEX_PATH = "/v1/jobs/tex"
-HOST_TOOL_CANCEL_PATH = "/v1/jobs/{job_id}/cancel"
 
 HostToolJobId = Annotated[
     str,
@@ -36,23 +41,16 @@ DiagnosticCode = Annotated[
     str,
     StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$"),
 ]
-_OBJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _EXECUTION_ROOT_RE = re.compile(r"^.*/\.work-([0-9a-f]{32})-[A-Za-z0-9_-]+/source$")
 
 
 def validate_source_member(value: str) -> str:
     """Admit one normalized TeX source-tree member, never a host path."""
 
-    if not value or "\\" in value or "\x00" in value:
-        raise ValueError("source member must be a nonblank POSIX relative path")
-    path = PurePosixPath(value)
-    if path.is_absolute() or path.as_posix() != value:
-        raise ValueError("source member must be a normalized relative path")
-    if any(part in {"", ".", ".."} for part in path.parts):
-        raise ValueError("source member contains an unsafe path component")
-    if len(value.encode("utf-8")) > 512:
-        raise ValueError("source member is too long")
-    return value
+    try:
+        return _validate_wire_source_member(value)
+    except WireError as exc:
+        raise ValueError("source member is not an admitted relative path") from exc
 
 
 def validate_result_member(value: str) -> str:
@@ -72,7 +70,7 @@ def validate_execution_source_root(job_id: str, value: str) -> str:
 
 
 class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class ToolCapability(_StrictModel):
@@ -141,16 +139,10 @@ class TexQuery(_StrictModel):
     @field_validator("recorder_spelling")
     @classmethod
     def _validate_recorder_spelling(cls, value: str) -> str:
-        if (
-            not value
-            or "\x00" in value
-            or "\\" in value
-            or ":" in value
-            or len(value.encode("utf-8")) > 1024
-            or any(ord(character) < 32 for character in value)
-        ):
-            raise ValueError("recorder spelling is not an admitted TeX path")
-        return value
+        try:
+            return validate_recorder_spelling(value)
+        except WireError as exc:
+            raise ValueError("recorder spelling is not an admitted TeX path") from exc
 
 
 class TexJobRequest(_StrictModel):

@@ -13,6 +13,7 @@ from typing import TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
+from host_tool_wire import MAX_HTTP_BYTES
 
 from .contracts import (
     CancelJobRequest,
@@ -32,7 +33,7 @@ from .contracts import (
 
 
 _ResponseModel = TypeVar("_ResponseModel", bound=BaseModel)
-_MAX_HTTP_RESPONSE_BYTES = 64 * 1024
+_MAX_HTTP_RESPONSE_BYTES = MAX_HTTP_BYTES
 _JOB_REAP_AND_PUBLICATION_MARGIN_SECONDS = 45.0
 logger = logging.getLogger(__name__)
 

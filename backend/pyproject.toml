@@ -121,6 +121,7 @@ markers = [
 include = [
     "app",
     "doc_processing",
+    "host_tool_wire",
 ]
 exclude = [
     "**/__pycache__",

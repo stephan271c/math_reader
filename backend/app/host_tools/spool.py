@@ -12,34 +12,34 @@ import shutil
 import stat
 import time
 from typing import Literal
+from host_tool_wire import (
+    FIXED_MANIFEST as _FIXED_MANIFEST,
+    FIXED_MINERU_CONTENT_LIST as _FIXED_MINERU_CONTENT_LIST,
+    FIXED_MINERU_INPUT as _FIXED_MINERU_INPUT,
+    FIXED_MINERU_MARKDOWN as _FIXED_MINERU_MARKDOWN,
+    JOB_ID_LENGTH as _JOB_ID_LENGTH,
+    MAX_MINERU_CONTENT_LIST_BYTES,
+    MAX_MINERU_MARKDOWN_BYTES,
+    MAX_MINERU_PDF_BYTES,
+    MAX_RESULT_BYTES as MAX_RESULT_TOTAL_BYTES,
+    MAX_RESULT_MEMBERS,
+    MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
+    MAX_TEX_AUX_BYTES,
+    MAX_TEX_FLS_BYTES,
+    MAX_TEX_MEMBER_BYTES as MAX_TEX_SOURCE_MEMBER_BYTES,
+    MAX_TEX_MEMBERS as MAX_TEX_SOURCE_MEMBERS,
+    MAX_TEX_PDF_BYTES,
+    MAX_TEX_SYNCTEX_BYTES,
+    MAX_TEX_TOTAL_BYTES as MAX_TEX_SOURCE_TOTAL_BYTES,
+    STALE_JOB_SECONDS as DEFAULT_STALE_AFTER_SECONDS,  # noqa: F401
+    is_job_id,
+)
 
 from .contracts import (
     TexResultManifest,
     validate_execution_source_root,
     validate_source_member,
 )
-
-
-MAX_MINERU_PDF_BYTES = 50 * 1024 * 1024
-MAX_TEX_SOURCE_MEMBER_BYTES = 25 * 1024 * 1024
-MAX_TEX_SOURCE_TOTAL_BYTES = 100 * 1024 * 1024
-MAX_TEX_SOURCE_MEMBERS = 4096
-MAX_MINERU_MARKDOWN_BYTES = 32 * 1024 * 1024
-MAX_MINERU_CONTENT_LIST_BYTES = 64 * 1024 * 1024
-MAX_RESULT_TOTAL_BYTES = 128 * 1024 * 1024
-MAX_RESULT_MEMBERS = 4096
-MAX_TEX_AUX_BYTES = 8 * 1024 * 1024
-MAX_TEX_FLS_BYTES = 8 * 1024 * 1024
-MAX_TEX_PDF_BYTES = 64 * 1024 * 1024
-MAX_TEX_SYNCTEX_BYTES = 16 * 1024 * 1024
-MAX_SYNCTEX_QUERY_OUTPUT_BYTES = 256 * 1024
-DEFAULT_STALE_AFTER_SECONDS = 24 * 60 * 60
-
-_JOB_ID_LENGTH = 32
-_FIXED_MINERU_INPUT = PurePosixPath("input/source.pdf")
-_FIXED_MANIFEST = PurePosixPath("result/manifest.json")
-_FIXED_MINERU_MARKDOWN = PurePosixPath("result/source.md")
-_FIXED_MINERU_CONTENT_LIST = PurePosixPath("result/source_content_list_v2.json")
 
 
 class HostToolSpoolError(RuntimeError):
@@ -78,9 +78,7 @@ class TexSpoolResult:
 
 
 def is_opaque_job_id(value: str) -> bool:
-    return len(value) == _JOB_ID_LENGTH and all(
-        character in "0123456789abcdef" for character in value
-    )
+    return is_job_id(value)
 
 
 def _staging_job_id(name: str) -> str | None:
