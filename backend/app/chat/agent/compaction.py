@@ -101,10 +101,11 @@ class DynamicPdfChatCompactionMiddleware(
         route = context["agentRuntimeOverride"].resolved_route
         if route is None:
             return await handler(request)
-        threshold = route.effective_compaction_threshold_tokens
-        context_limit = route.context_limit_tokens
-        if threshold is None or context_limit is None:
+        model_context = route.model_context
+        if model_context is None:
             return await handler(request)
+        threshold = model_context.effective_compaction_threshold_tokens
+        context_limit = model_context.context_limit_tokens
 
         accumulator = _require_accumulator(context)
         before_tokens = accumulator.estimate_request_tokens(request)

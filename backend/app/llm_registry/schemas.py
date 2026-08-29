@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -17,6 +17,10 @@ from app.llm_registry.contracts import (
     admit_http_base_url,
     admit_provider_slug,
     admit_remote_model_id,
+)
+from app.llm_registry.model_context import (
+    MIN_CONTEXT_LIMIT_TOKENS,
+    default_compaction_threshold_tokens,
 )
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
@@ -119,22 +123,54 @@ class ReasoningControlRead(BaseModel):
     default: ReasoningEffort
 
 
-class ModelContextRead(BaseModel):
+class _ModelContextReadBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["available", "unavailable"]
     provider_slug: str
     remote_model_id: str
-    context_limit_tokens: int | None
-    effective_compaction_threshold_tokens: int | None
+
+
+class ModelContextAvailableRead(_ModelContextReadBase):
+    status: Literal["available"]
+    context_limit_tokens: int = Field(ge=MIN_CONTEXT_LIMIT_TOKENS)
+    effective_compaction_threshold_tokens: int = Field(ge=1)
     compaction_threshold_tokens_override: int | None
-    compaction_threshold_source: Literal["default", "override"] | None
+    compaction_threshold_source: Literal["default", "override"]
+
+    @model_validator(mode="after")
+    def validate_threshold(self) -> "ModelContextAvailableRead":
+        override = self.compaction_threshold_tokens_override
+        if self.compaction_threshold_source == "default":
+            if override is not None:
+                raise ValueError("a default threshold cannot carry an override")
+            expected = default_compaction_threshold_tokens(self.context_limit_tokens)
+        else:
+            if override is None:
+                raise ValueError("an override threshold requires an override value")
+            expected = override
+        if not 1 <= expected <= self.context_limit_tokens:
+            raise ValueError("compaction threshold must be within the context limit")
+        if self.effective_compaction_threshold_tokens != expected:
+            raise ValueError("effective compaction threshold is inconsistent")
+        return self
+
+
+class ModelContextUnavailableRead(_ModelContextReadBase):
+    status: Literal["unavailable"]
+
+
+type ModelContextRead = Annotated[
+    ModelContextAvailableRead | ModelContextUnavailableRead,
+    Field(discriminator="status"),
+]
 
 
 class ModelContextUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    context_limit_tokens: int | None = Field(default=None, strict=True, ge=1)
+    context_limit_tokens: int | None = Field(
+        default=None, strict=True, ge=MIN_CONTEXT_LIMIT_TOKENS
+    )
     compaction_threshold_tokens_override: int | None = Field(
         default=None, strict=True, ge=1
     )

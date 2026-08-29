@@ -379,7 +379,7 @@ async def get_chat_thread_context(
         task_kind=LlmTaskKind.AGENT_CHAT,
         settings=request.app.state.settings,
     )
-    if route.context_limit_tokens is None:
+    if route.model_context is None:
         return ChatContextReadRoot(
             root=_context_unavailable(
                 thread_id=thread_id,

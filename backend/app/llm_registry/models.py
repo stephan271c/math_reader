@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.llm_registry.reasoning_capabilities import ModelExecutionFactsV1
+from app.llm_registry.model_context import validate_context_limit_tokens
 from doc_processing.llm_io.reasoning import ReasoningEffort
 
 
@@ -77,7 +78,7 @@ class LlmModelContextPreference(Base):
     __tablename__ = "llm_model_context_preferences"
     __table_args__ = (
         CheckConstraint(
-            "context_limit_tokens IS NULL OR context_limit_tokens >= 1",
+            "context_limit_tokens IS NULL OR context_limit_tokens >= 2",
             name="ck_llm_model_context_preferences_limit",
         ),
         CheckConstraint(
@@ -100,6 +101,10 @@ class LlmModelContextPreference(Base):
     provider: Mapped[LlmProvider] = relationship(
         back_populates="model_context_preferences"
     )
+
+    @validates("context_limit_tokens")
+    def validate_context_limit_tokens(self, _key: str, value: int | None) -> int | None:
+        return None if value is None else validate_context_limit_tokens(value)
 
 
 class LlmTaskSelection(Base):

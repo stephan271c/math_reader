@@ -513,20 +513,23 @@ function ThresholdControls({
     snapshot.effective_compaction_threshold_tokens,
   );
   const controlId = useId();
+  const responseContext = modelContextQuery.data;
+  const savedContext =
+    responseContext && responseContext.status === "available"
+      ? responseContext
+      : undefined;
   const savedThreshold =
-    modelContextQuery.data?.effective_compaction_threshold_tokens ??
+    savedContext?.effective_compaction_threshold_tokens ??
     snapshot.effective_compaction_threshold_tokens;
   const contextLimit =
-    modelContextQuery.data?.context_limit_tokens ??
-    snapshot.context_limit_tokens;
+    savedContext?.context_limit_tokens ?? snapshot.context_limit_tokens;
   const savedOverride =
-    modelContextQuery.data?.compaction_threshold_tokens_override ??
+    savedContext?.compaction_threshold_tokens_override ??
     (snapshot.compaction_threshold_source === "override"
       ? snapshot.effective_compaction_threshold_tokens
       : null);
 
   useEffect(() => {
-    if (savedThreshold === null) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- server state replaces a model-scoped draft after save/refetch.
     setDraftThreshold(savedThreshold);
   }, [savedThreshold]);
@@ -539,10 +542,9 @@ function ThresholdControls({
     onSuccess: (updated) => {
       queryClient.setQueryData<ModelContextRead>(modelContextKey, updated);
       if (
+        updated.status === "available" &&
         presentation.canonicalThreadId &&
-        presentation.canonicalRevision !== null &&
-        updated.effective_compaction_threshold_tokens !== null &&
-        updated.compaction_threshold_source
+        presentation.canonicalRevision !== null
       ) {
         queryClient.setQueryData<ChatContextReadRoot>(
           queryKeys.threadContext(
@@ -556,9 +558,9 @@ function ThresholdControls({
               ? {
                   ...current,
                   compaction_threshold_source:
-                    updated.compaction_threshold_source!,
+                    updated.compaction_threshold_source,
                   effective_compaction_threshold_tokens:
-                    updated.effective_compaction_threshold_tokens!,
+                    updated.effective_compaction_threshold_tokens,
                 }
               : current,
         );

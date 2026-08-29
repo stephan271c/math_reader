@@ -1,24 +1,32 @@
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
-from sqlalchemy import inspect
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import event, func, inspect, select
 
+from app.core.config import Settings
 from app.core.exceptions import ConflictError, ServiceUnavailableError
 from app.llm_registry.contracts import ApiKeySecret, DiscoveryCredential
 from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
 from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
 from app.llm_registry.model_context import (
+    ResolvedModelContext,
     default_compaction_threshold_tokens,
+    litellm_context_limit_tokens,
     resolve_model_context,
 )
 from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
     ManualModelCreate,
+    ModelContextRead,
     ModelContextUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmTaskKind
 
 
 class _SequencedTransport(httpx.AsyncBaseTransport):
@@ -35,7 +43,7 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
 
 @pytest.mark.parametrize(
     ("context_limit", "expected"),
-    [(11, 9), (100_000, 90_000), (258_000, 232_200), (400_000, 300_000)],
+    [(2, 1), (11, 9), (100_000, 90_000), (258_000, 232_200), (400_000, 300_000)],
 )
 def test_default_compaction_threshold_is_bounded(
     context_limit: int, expected: int
@@ -49,10 +57,69 @@ def test_unknown_context_is_typed_unavailable_not_zero() -> None:
         compaction_threshold_tokens_override=None,
     )
 
-    assert result.available is False
-    assert result.context_limit_tokens is None
-    assert result.effective_compaction_threshold_tokens is None
-    assert result.compaction_threshold_source is None
+    assert result is None
+
+
+def test_context_limit_one_is_rejected_by_domain_construction() -> None:
+    with pytest.raises(ValueError, match="at least 2"):
+        default_compaction_threshold_tokens(1)
+    with pytest.raises(ValueError, match="at least 2"):
+        ResolvedModelContext(1, 1, "default")
+    with pytest.raises(ValueError, match="at least 2"):
+        LlmModelContextPreference(
+            provider_slug="openai",
+            remote_model_id="invalid",
+            context_limit_tokens=1,
+            compaction_threshold_tokens_override=None,
+        )
+
+
+@pytest.mark.parametrize("reported_limit", [0, 1])
+def test_nonpositive_default_provider_context_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, reported_limit: int
+) -> None:
+    monkeypatch.setitem(
+        __import__("litellm").model_cost,
+        "openai/todo-2005-metadata",
+        {
+            "litellm_provider": "openai",
+            "max_input_tokens": reported_limit,
+        },
+    )
+
+    assert (
+        litellm_context_limit_tokens(
+            provider_slug="openai", remote_model_id="todo-2005-metadata"
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {
+            "status": "unavailable",
+            "provider_slug": "openai",
+            "remote_model_id": "model",
+            "context_limit_tokens": None,
+        },
+        {
+            "status": "available",
+            "provider_slug": "openai",
+            "remote_model_id": "model",
+            "context_limit_tokens": 100_000,
+            "effective_compaction_threshold_tokens": 90_000,
+            "compaction_threshold_tokens_override": None,
+            "compaction_threshold_source": "override",
+        },
+    ],
+)
+def test_model_context_read_variants_reject_contradictory_fields(
+    payload: dict[str, object],
+) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(ModelContextRead).validate_python(payload)
 
 
 @pytest.mark.asyncio
@@ -116,6 +183,83 @@ async def test_reducing_context_limit_clears_an_invalid_override(
 
     assert reduced.compaction_threshold_tokens_override is None
     assert reduced.effective_compaction_threshold_tokens == 81_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.postgres_concurrency
+async def test_concurrent_first_lazy_context_access_converges_on_one_row(
+    session_factory,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        llm_model="concurrent-environment-model",
+        llm_api_key="environment-secret",
+        llm_provider="openai",
+        llm_base_url="https://environment.example/v1",
+    )
+
+    async def resolve_once():
+        async with session_factory() as session:
+            return await LlmRegistryService(session).resolve_route(
+                LlmTaskKind.AGENT_CHAT,
+                settings=settings,
+            )
+
+    first, second = await asyncio.gather(resolve_once(), resolve_once())
+    async with session_factory() as session:
+        row_count = await session.scalar(
+            select(func.count())
+            .select_from(LlmModelContextPreference)
+            .where(
+                LlmModelContextPreference.provider_slug == "openai",
+                LlmModelContextPreference.remote_model_id
+                == "concurrent-environment-model",
+            )
+        )
+
+    assert first.model_context is None
+    assert second.model_context is None
+    assert row_count == 1
+
+
+@pytest.mark.asyncio
+async def test_catalog_listing_bulk_loads_model_context_preferences(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        for model_id in ("bulk/one", "bulk/two", "bulk/three"):
+            await service.create_manual_model(
+                "openai-compatible",
+                ManualModelCreate(remote_model_id=model_id),
+            )
+
+        preference_selects: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _many):
+            normalized = statement.lower()
+            if (
+                normalized.lstrip().startswith("select")
+                and "llm_model_context_preferences" in normalized
+            ):
+                preference_selects.append(statement)
+
+        assert session.bind is not None
+        event.listen(session.bind.sync_engine, "before_cursor_execute", capture_sql)
+        try:
+            catalog = await service.list_models("openai-compatible")
+        finally:
+            event.remove(session.bind.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert len(catalog.models) == 3
+    assert len(preference_selects) == 1
 
 
 async def _discover_payload(payload: object):
@@ -239,9 +383,19 @@ async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation
             ("new", "New"),
         }
         preserved_context = await service.get_model_context("openai", "first")
+        preference_ids = set(
+            (
+                await session.scalars(
+                    select(LlmModelContextPreference.remote_model_id).where(
+                        LlmModelContextPreference.provider_slug == "openai"
+                    )
+                )
+            ).all()
+        )
 
     assert preserved_context.effective_compaction_threshold_tokens == 77_000
     assert preserved_context.compaction_threshold_source == "override"
+    assert preference_ids == {"first", "removed", "new"}
 
 
 @pytest.mark.asyncio

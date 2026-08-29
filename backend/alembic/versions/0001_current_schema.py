@@ -239,7 +239,7 @@ def upgrade() -> None:
         sa.Column("context_limit_tokens", sa.Integer(), nullable=True),
         sa.Column("compaction_threshold_tokens_override", sa.Integer(), nullable=True),
         sa.CheckConstraint(
-            "context_limit_tokens IS NULL OR context_limit_tokens >= 1",
+            "context_limit_tokens IS NULL OR context_limit_tokens >= 2",
             name="ck_llm_model_context_preferences_limit",
         ),
         sa.CheckConstraint(

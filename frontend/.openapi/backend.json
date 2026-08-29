@@ -1616,23 +1616,16 @@
         "title": "MineruOcrPreference",
         "type": "object"
       },
-      "ModelContextRead": {
+      "ModelContextAvailableRead": {
         "additionalProperties": false,
         "properties": {
           "compaction_threshold_source": {
-            "anyOf": [
-              {
-                "enum": [
-                  "default",
-                  "override"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "enum": [
+              "default",
+              "override"
             ],
-            "title": "Compaction Threshold Source"
+            "title": "Compaction Threshold Source",
+            "type": "string"
           },
           "compaction_threshold_tokens_override": {
             "anyOf": [
@@ -1646,26 +1639,14 @@
             "title": "Compaction Threshold Tokens Override"
           },
           "context_limit_tokens": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Context Limit Tokens"
+            "minimum": 2.0,
+            "title": "Context Limit Tokens",
+            "type": "integer"
           },
           "effective_compaction_threshold_tokens": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Effective Compaction Threshold Tokens"
+            "minimum": 1.0,
+            "title": "Effective Compaction Threshold Tokens",
+            "type": "integer"
           },
           "provider_slug": {
             "title": "Provider Slug",
@@ -1676,24 +1657,63 @@
             "type": "string"
           },
           "status": {
-            "enum": [
-              "available",
-              "unavailable"
-            ],
+            "const": "available",
             "title": "Status",
             "type": "string"
           }
         },
         "required": [
-          "status",
           "provider_slug",
           "remote_model_id",
+          "status",
           "context_limit_tokens",
           "effective_compaction_threshold_tokens",
           "compaction_threshold_tokens_override",
           "compaction_threshold_source"
         ],
-        "title": "ModelContextRead",
+        "title": "ModelContextAvailableRead",
+        "type": "object"
+      },
+      "ModelContextRead": {
+        "discriminator": {
+          "mapping": {
+            "available": "#/components/schemas/ModelContextAvailableRead",
+            "unavailable": "#/components/schemas/ModelContextUnavailableRead"
+          },
+          "propertyName": "status"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ModelContextAvailableRead"
+          },
+          {
+            "$ref": "#/components/schemas/ModelContextUnavailableRead"
+          }
+        ]
+      },
+      "ModelContextUnavailableRead": {
+        "additionalProperties": false,
+        "properties": {
+          "provider_slug": {
+            "title": "Provider Slug",
+            "type": "string"
+          },
+          "remote_model_id": {
+            "title": "Remote Model Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_slug",
+          "remote_model_id",
+          "status"
+        ],
+        "title": "ModelContextUnavailableRead",
         "type": "object"
       },
       "ModelContextUpdate": {
@@ -1714,7 +1734,7 @@
           "context_limit_tokens": {
             "anyOf": [
               {
-                "minimum": 1.0,
+                "minimum": 2.0,
                 "type": "integer"
               },
               {

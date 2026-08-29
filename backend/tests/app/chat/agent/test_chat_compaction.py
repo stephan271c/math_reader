@@ -39,6 +39,7 @@ from app.chat.context.snapshot import (
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.provenance import environment_model_execution_ref
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
@@ -118,9 +119,7 @@ def _route(*, threshold: int, limit: int = 1_000_000) -> ResolvedLlmRoute:
         remote_model_id="same-model",
         base_url="https://example.test/v1",
         api_key_secret=ApiKeySecret("secret"),
-        context_limit_tokens=limit,
-        effective_compaction_threshold_tokens=threshold,
-        compaction_threshold_source="override",
+        model_context=ResolvedModelContext(limit, threshold, "override"),
     )
 
 
@@ -389,7 +388,7 @@ async def test_threshold_equality_compacts_before_answer_and_preserves_required_
     assert accumulator.last_compaction.after_tokens < (
         request.runtime.context[
             "agentRuntimeOverride"
-        ].resolved_route.context_limit_tokens
+        ].resolved_route.model_context.context_limit_tokens
     )
 
 

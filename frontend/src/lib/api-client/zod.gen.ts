@@ -390,24 +390,38 @@ export const zMineruOcrPreference = z.strictObject({
 });
 
 /**
- * ModelContextRead
+ * ModelContextAvailableRead
  */
-export const zModelContextRead = z.strictObject({
-    compaction_threshold_source: z.enum(['default', 'override']).nullable(),
+export const zModelContextAvailableRead = z.strictObject({
+    compaction_threshold_source: z.enum(['default', 'override']),
     compaction_threshold_tokens_override: z.int().nullable(),
-    context_limit_tokens: z.int().nullable(),
-    effective_compaction_threshold_tokens: z.int().nullable(),
+    context_limit_tokens: z.int().gte(2),
+    effective_compaction_threshold_tokens: z.int().gte(1),
     provider_slug: z.string(),
     remote_model_id: z.string(),
-    status: z.enum(['available', 'unavailable'])
+    status: z.literal('available')
 });
+
+/**
+ * ModelContextUnavailableRead
+ */
+export const zModelContextUnavailableRead = z.strictObject({
+    provider_slug: z.string(),
+    remote_model_id: z.string(),
+    status: z.literal('unavailable')
+});
+
+export const zModelContextRead = z.discriminatedUnion('status', [
+    zModelContextAvailableRead,
+    zModelContextUnavailableRead
+]);
 
 /**
  * ModelContextUpdate
  */
 export const zModelContextUpdate = z.strictObject({
     compaction_threshold_tokens_override: z.int().gte(1).nullish(),
-    context_limit_tokens: z.int().gte(1).nullish()
+    context_limit_tokens: z.int().gte(2).nullish()
 });
 
 /**

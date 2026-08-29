@@ -22,6 +22,7 @@ from app.chat.context.snapshot import ChatContextRunAccumulator
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.provenance import environment_model_execution_ref
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.app.chat.agent.checkpoint_test_support import _checkpoint_messages
@@ -84,11 +85,11 @@ def _context(
         remote_model_id="checkpoint-model",
         base_url="https://example.test/v1",
         api_key_secret=ApiKeySecret("secret"),
-        context_limit_tokens=1_000_000,
-        effective_compaction_threshold_tokens=(
-            projected if threshold is None else threshold
+        model_context=ResolvedModelContext(
+            1_000_000,
+            projected if threshold is None else threshold,
+            "override",
         ),
-        compaction_threshold_source="override",
     )
     execution_ref = environment_model_execution_ref(
         provider="test",

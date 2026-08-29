@@ -63,7 +63,8 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "reasoning_control",
         "context",
     }
-    assert set(schemas["ModelContextRead"]["properties"]) == {
+    assert schemas["ModelContextRead"]["discriminator"]["propertyName"] == "status"
+    assert set(schemas["ModelContextAvailableRead"]["properties"]) == {
         "status",
         "provider_slug",
         "remote_model_id",
@@ -71,6 +72,11 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "effective_compaction_threshold_tokens",
         "compaction_threshold_tokens_override",
         "compaction_threshold_source",
+    }
+    assert set(schemas["ModelContextUnavailableRead"]["properties"]) == {
+        "status",
+        "provider_slug",
+        "remote_model_id",
     }
     assert set(schemas["TaskSelectionUpdate"]["properties"]) == {
         "providerSlug",
@@ -182,10 +188,6 @@ async def test_model_context_routes_update_reset_and_never_return_secrets(
         "status": "unavailable",
         "provider_slug": "openai",
         "remote_model_id": "custom/model",
-        "context_limit_tokens": None,
-        "effective_compaction_threshold_tokens": None,
-        "compaction_threshold_tokens_override": None,
-        "compaction_threshold_source": None,
     }
 
     updated = await client.patch(
@@ -214,6 +216,7 @@ async def test_model_context_routes_update_reset_and_never_return_secrets(
     "payload",
     [
         {},
+        {"context_limit_tokens": 1},
         {"context_limit_tokens": 0},
         {"context_limit_tokens": -1},
         {"context_limit_tokens": True},

@@ -2717,7 +2717,7 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "CHECK (context_limit_tokens IS NULL OR context_limit_tokens >= 1)",
+      "definition": "CHECK (context_limit_tokens IS NULL OR context_limit_tokens >= 2)",
       "kind": "c",
       "name": "ck_llm_model_context_preferences_limit",
       "table": "llm_model_context_preferences",

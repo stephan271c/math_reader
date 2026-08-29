@@ -902,13 +902,13 @@ export type MineruOcrPreference = {
 };
 
 /**
- * ModelContextRead
+ * ModelContextAvailableRead
  */
-export type ModelContextRead = {
+export type ModelContextAvailableRead = {
     /**
      * Compaction Threshold Source
      */
-    compaction_threshold_source: 'default' | 'override' | null;
+    compaction_threshold_source: 'default' | 'override';
     /**
      * Compaction Threshold Tokens Override
      */
@@ -916,11 +916,11 @@ export type ModelContextRead = {
     /**
      * Context Limit Tokens
      */
-    context_limit_tokens: number | null;
+    context_limit_tokens: number;
     /**
      * Effective Compaction Threshold Tokens
      */
-    effective_compaction_threshold_tokens: number | null;
+    effective_compaction_threshold_tokens: number;
     /**
      * Provider Slug
      */
@@ -932,7 +932,31 @@ export type ModelContextRead = {
     /**
      * Status
      */
-    status: 'available' | 'unavailable';
+    status: 'available';
+};
+
+export type ModelContextRead = ({
+    status: 'available';
+} & ModelContextAvailableRead) | ({
+    status: 'unavailable';
+} & ModelContextUnavailableRead);
+
+/**
+ * ModelContextUnavailableRead
+ */
+export type ModelContextUnavailableRead = {
+    /**
+     * Provider Slug
+     */
+    provider_slug: string;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+    /**
+     * Status
+     */
+    status: 'unavailable';
 };
 
 /**

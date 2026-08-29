@@ -16,6 +16,7 @@ from app.chat.context.snapshot import (
     reconcile_token_breakdown,
 )
 from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
 
@@ -26,9 +27,7 @@ def _route() -> ResolvedLlmRoute:
         remote_model_id="model",
         base_url="https://example.test/v1",
         api_key_secret=ApiKeySecret("must-not-serialize"),
-        context_limit_tokens=100_000,
-        effective_compaction_threshold_tokens=90_000,
-        compaction_threshold_source="default",
+        model_context=ResolvedModelContext(100_000, 90_000, "default"),
     )
 
 

@@ -7,6 +7,7 @@ from typing import cast
 
 import httpx
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -50,7 +51,9 @@ from app.llm_registry.schemas import (
     ConnectionUpsert,
     ManualModelCreate,
     ManualModelUpdate,
+    ModelContextAvailableRead,
     ModelContextRead,
+    ModelContextUnavailableRead,
     ModelContextUpdate,
     ModelRead,
     ReasoningControlRead,
@@ -174,20 +177,32 @@ class LlmRegistryService:
                 )
             )
         ).all()
-        contexts: dict[str, ModelContextRead] = {}
-        created = False
-        for model in rows:
-            preference, was_created = await self._model_context_preference(
+        model_ids = tuple(model.remote_model_id for model in rows)
+        preferences = await self._model_context_preferences(
+            provider_slug=provider_slug,
+            remote_model_ids=model_ids,
+        )
+        missing_ids = tuple(
+            model_id for model_id in model_ids if model_id not in preferences
+        )
+        if missing_ids:
+            await self._insert_missing_model_context_preferences(
                 provider_slug=provider_slug,
-                remote_model_id=model.remote_model_id,
+                remote_model_ids=missing_ids,
             )
-            contexts[model.remote_model_id] = self._model_context_read(preference)
-            created = created or was_created
-        if created:
+            preferences = await self._model_context_preferences(
+                provider_slug=provider_slug,
+                remote_model_ids=model_ids,
+            )
             await self.session.commit()
         return CatalogRead(
             models=[
-                self._model_read(model, context=contexts[model.remote_model_id])
+                self._model_read(
+                    model,
+                    context=self._model_context_read(
+                        preferences[model.remote_model_id]
+                    ),
+                )
                 for model in rows
             ]
         )
@@ -219,9 +234,12 @@ class LlmRegistryService:
             self.session.add(model)
         model.display_name = payload.display_name or payload.remote_model_id
         model.discovery_source = "manual"
-        preference, _ = await self._model_context_preference(
+        await self._insert_missing_model_context_preferences(
             provider_slug=provider_slug,
-            remote_model_id=payload.remote_model_id,
+            remote_model_ids=(payload.remote_model_id,),
+        )
+        preference = await self._required_model_context_preference(
+            provider_slug, payload.remote_model_id
         )
         try:
             await self.session.commit()
@@ -595,11 +613,7 @@ class LlmRegistryService:
             reasoning_control_kind=(
                 None if reasoning_control is None else reasoning_control.kind
             ),
-            context_limit_tokens=model_context.context_limit_tokens,
-            effective_compaction_threshold_tokens=(
-                model_context.effective_compaction_threshold_tokens
-            ),
-            compaction_threshold_source=model_context.compaction_threshold_source,
+            model_context=model_context,
         )
 
     async def resolve_context_model_ref(
@@ -649,9 +663,11 @@ class LlmRegistryService:
             ),
             execution_options={"synchronize_session": False},
         )
+        remote_model_ids: list[str] = []
         for item, execution_facts in prepared:
             if item.remote_model_id in manual_ids:
                 continue
+            remote_model_ids.append(item.remote_model_id)
             self.session.add(
                 LlmProviderModel(
                     provider_slug=provider_slug,
@@ -661,10 +677,10 @@ class LlmRegistryService:
                     discovery_source="remote",
                 )
             )
-            await self._model_context_preference(
-                provider_slug=provider_slug,
-                remote_model_id=item.remote_model_id,
-            )
+        await self._insert_missing_model_context_preferences(
+            provider_slug=provider_slug,
+            remote_model_ids=tuple(remote_model_ids),
+        )
         try:
             await self.session.commit()
         except IntegrityError as exc:
@@ -911,21 +927,105 @@ class LlmRegistryService:
         persist: bool = True,
     ) -> tuple[LlmModelContextPreference, bool]:
         key = (provider_slug, remote_model_id)
-        preference = await self.session.get(LlmModelContextPreference, key)
-        if preference is not None:
-            return preference, False
-        preference = LlmModelContextPreference(
-            provider_slug=provider_slug,
-            remote_model_id=remote_model_id,
-            context_limit_tokens=litellm_context_limit_tokens(
+        if not persist:
+            preference = await self.session.get(LlmModelContextPreference, key)
+            if preference is not None:
+                return preference, False
+            return self._new_model_context_preference(
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+            ), True
+        result = await self.session.execute(
+            postgres_insert(LlmModelContextPreference)
+            .values(
+                self._model_context_preference_values(
+                    provider_slug=provider_slug,
+                    remote_model_id=remote_model_id,
+                )
+            )
+            .on_conflict_do_nothing(index_elements=["provider_slug", "remote_model_id"])
+        )
+        preference = await self._required_model_context_preference(
+            provider_slug, remote_model_id
+        )
+        return preference, result.rowcount == 1
+
+    async def _model_context_preferences(
+        self,
+        *,
+        provider_slug: str,
+        remote_model_ids: tuple[str, ...],
+    ) -> dict[str, LlmModelContextPreference]:
+        if not remote_model_ids:
+            return {}
+        rows = (
+            await self.session.scalars(
+                select(LlmModelContextPreference).where(
+                    LlmModelContextPreference.provider_slug == provider_slug,
+                    LlmModelContextPreference.remote_model_id.in_(remote_model_ids),
+                )
+            )
+        ).all()
+        return {row.remote_model_id: row for row in rows}
+
+    async def _insert_missing_model_context_preferences(
+        self,
+        *,
+        provider_slug: str,
+        remote_model_ids: tuple[str, ...],
+    ) -> None:
+        if not remote_model_ids:
+            return
+        await self.session.execute(
+            postgres_insert(LlmModelContextPreference)
+            .values(
+                [
+                    self._model_context_preference_values(
+                        provider_slug=provider_slug,
+                        remote_model_id=remote_model_id,
+                    )
+                    for remote_model_id in remote_model_ids
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["provider_slug", "remote_model_id"])
+        )
+
+    async def _required_model_context_preference(
+        self, provider_slug: str, remote_model_id: str
+    ) -> LlmModelContextPreference:
+        preference = await self.session.get(
+            LlmModelContextPreference, (provider_slug, remote_model_id)
+        )
+        if preference is None:
+            raise RuntimeError(
+                "model context preference insertion did not produce a row"
+            )
+        return preference
+
+    @staticmethod
+    def _model_context_preference_values(
+        *, provider_slug: str, remote_model_id: str
+    ) -> dict[str, object]:
+        return {
+            "provider_slug": provider_slug,
+            "remote_model_id": remote_model_id,
+            "context_limit_tokens": litellm_context_limit_tokens(
                 provider_slug=provider_slug,
                 remote_model_id=remote_model_id,
             ),
-            compaction_threshold_tokens_override=None,
+            "compaction_threshold_tokens_override": None,
+        }
+
+    @classmethod
+    def _new_model_context_preference(
+        cls, *, provider_slug: str, remote_model_id: str
+    ) -> LlmModelContextPreference:
+        return LlmModelContextPreference(
+            **cls._model_context_preference_values(
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+            )
         )
-        if persist:
-            self.session.add(preference)
-        return preference, True
 
     @staticmethod
     def _model_context_read(
@@ -937,8 +1037,14 @@ class LlmRegistryService:
                 preference.compaction_threshold_tokens_override
             ),
         )
-        return ModelContextRead(
-            status="available" if resolved.available else "unavailable",
+        if resolved is None:
+            return ModelContextUnavailableRead(
+                status="unavailable",
+                provider_slug=preference.provider_slug,
+                remote_model_id=preference.remote_model_id,
+            )
+        return ModelContextAvailableRead(
+            status="available",
             provider_slug=preference.provider_slug,
             remote_model_id=preference.remote_model_id,
             context_limit_tokens=resolved.context_limit_tokens,

@@ -13,6 +13,7 @@ from app.llm_registry.schemas import (
     ModelContextUpdate,
     TaskSelectionUpdate,
 )
+from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmTaskKind
 
@@ -54,9 +55,7 @@ async def test_environment_route_is_default_without_persisted_selection(
     assert route.base_url == "https://environment.example/v1"
     assert route.api_key == "environment-secret"
     assert route.reasoning_effort == "high"
-    assert route.context_limit_tokens is None
-    assert route.effective_compaction_threshold_tokens is None
-    assert route.compaction_threshold_source is None
+    assert route.model_context is None
     assert "environment-secret" not in repr(route)
 
 
@@ -81,9 +80,7 @@ async def test_task_default_captures_concrete_model_context_preference(
         )
 
     assert route.model_ref == ProviderModelRef("openai", "environment-model")
-    assert route.context_limit_tokens == 100_000
-    assert route.effective_compaction_threshold_tokens == 88_000
-    assert route.compaction_threshold_source == "override"
+    assert route.model_context == ResolvedModelContext(100_000, 88_000, "override")
 
 
 @pytest.mark.asyncio

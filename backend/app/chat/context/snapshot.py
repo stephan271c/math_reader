@@ -375,11 +375,12 @@ class ChatContextRunAccumulator:
         updated_at: datetime | None = None,
         last_compaction: ChatContextCompactionFacts | None = None,
     ) -> ChatContextSnapshot | None:
-        limit = route.context_limit_tokens
-        threshold = route.effective_compaction_threshold_tokens
-        source = route.compaction_threshold_source
-        if limit is None or threshold is None or source is None or self._basis is None:
+        model_context = route.model_context
+        if model_context is None or self._basis is None:
             return None
+        limit = model_context.context_limit_tokens
+        threshold = model_context.effective_compaction_threshold_tokens
+        source = model_context.compaction_threshold_source
         reasoning_detail_required = (
             self._reasoning_detail_required
             or route.reasoning_effort is not None
@@ -443,11 +444,8 @@ def estimated_snapshot_from_messages(
 ) -> ChatContextSnapshot | None:
     """Reproject retained checkpoint context for a different concrete model."""
 
-    if (
-        route.context_limit_tokens is None
-        or route.effective_compaction_threshold_tokens is None
-        or route.compaction_threshold_source is None
-    ):
+    model_context = route.model_context
+    if model_context is None:
         return None
     weights = _weights_for_request(
         messages=messages,
@@ -459,13 +457,15 @@ def estimated_snapshot_from_messages(
         canonical_revision=canonical_revision,
         provider_slug=route.provider_slug,
         remote_model_id=route.remote_model_id,
-        context_limit_tokens=route.context_limit_tokens,
+        context_limit_tokens=model_context.context_limit_tokens,
         used_tokens=breakdown.total_tokens,
-        remaining_tokens=max(route.context_limit_tokens - breakdown.total_tokens, 0),
-        effective_compaction_threshold_tokens=(
-            route.effective_compaction_threshold_tokens
+        remaining_tokens=max(
+            model_context.context_limit_tokens - breakdown.total_tokens, 0
         ),
-        compaction_threshold_source=route.compaction_threshold_source,
+        effective_compaction_threshold_tokens=(
+            model_context.effective_compaction_threshold_tokens
+        ),
+        compaction_threshold_source=model_context.compaction_threshold_source,
         breakdown=breakdown,
         accounting_provenance="estimated",
         updated_at=updated_at or datetime.now(timezone.utc),
