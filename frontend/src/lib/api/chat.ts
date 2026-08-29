@@ -66,6 +66,41 @@ export type ProjectThreadListRequestOptions = Pick<
 
 export type ChatThreadRequestOptions = Pick<RequestInit, "cache" | "signal">;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) >= 0;
+}
+
+function validateChatContextBoundary(value: unknown): ChatContextReadRoot {
+  if (!isRecord(value)) {
+    throw new ApiError("Chat context response was malformed.");
+  }
+  if (value.status === "unavailable") {
+    return value as ChatContextReadRoot;
+  }
+  if (value.status !== "available" || !isRecord(value.breakdown)) {
+    throw new ApiError("Chat context response variant was malformed.");
+  }
+
+  const partition = [
+    value.breakdown.input_tokens,
+    value.breakdown.reasoning_tokens,
+    value.breakdown.tool_call_tokens,
+    value.breakdown.output_tokens,
+  ];
+  if (
+    !isNonNegativeInteger(value.used_tokens) ||
+    !partition.every(isNonNegativeInteger) ||
+    partition.reduce((sum, tokens) => sum + tokens, 0) !== value.used_tokens
+  ) {
+    throw new ApiError("Chat context accounting partition was malformed.");
+  }
+  return value as ChatContextReadRoot;
+}
+
 function projectThreadListQuery(
   requestOptions: ProjectThreadListRequestOptions,
 ): ProjectThreadListPagination {
@@ -180,16 +215,20 @@ export async function getChatThreadContextForApi(
   requestOptions: ChatThreadRequestOptions = {},
 ): Promise<ChatContextReadRoot> {
   try {
-    const context = await getChatThreadContext({
-      client: backendClient(apiUrl),
-      path: { thread_id: threadId } satisfies GetChatThreadContextData["path"],
-      query: {
-        canonicalRevision,
-        providerSlug,
-        remoteModelId,
-      } satisfies GetChatThreadContextData["query"],
-      ...requestOptions,
-    });
+    const context = validateChatContextBoundary(
+      await getChatThreadContext({
+        client: backendClient(apiUrl),
+        path: {
+          thread_id: threadId,
+        } satisfies GetChatThreadContextData["path"],
+        query: {
+          canonicalRevision,
+          providerSlug,
+          remoteModelId,
+        } satisfies GetChatThreadContextData["query"],
+        ...requestOptions,
+      }),
+    );
     if (
       context.thread_id !== threadId ||
       context.canonical_revision !== canonicalRevision ||

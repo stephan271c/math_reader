@@ -340,7 +340,7 @@ function modelContext(
   };
 }
 
-test("details trust breakdown and save, warn, roll back, and reset model-scoped thresholds", async () => {
+test("details render the backend partition and save, warn, roll back, and reset model-scoped thresholds", async () => {
   const requests: Array<{ body: unknown; method: string; url: string }> = [];
   let failNextPatch = false;
   let current = modelContext();
@@ -369,10 +369,10 @@ test("details trust breakdown and save, warn, roll back, and reset model-scoped 
   const estimated = snapshot({
     accounting_provenance: "estimated",
     breakdown: {
-      input_tokens: 1,
-      reasoning_tokens: 2,
-      tool_call_tokens: 3,
-      output_tokens: 4,
+      input_tokens: 50_000,
+      reasoning_tokens: 10_000,
+      tool_call_tokens: 5_000,
+      output_tokens: 4_000,
     },
   });
   const view = render(
@@ -401,7 +401,7 @@ test("details trust breakdown and save, warn, roll back, and reset model-scoped 
   );
   assert.equal(
     displayed.reduce((sum, value) => sum + value, 0),
-    10,
+    69_000,
   );
 
   const numeric = await view.findByRole("spinbutton", {
@@ -522,6 +522,40 @@ test("context query retires stale model data when concrete identity switches", a
   await waitFor(() => assert.ok(releaseSecond));
   releaseSecond!();
   await view.findByText("1000000");
+});
+
+test("context query rejects a malformed accounting partition", async (t) => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json(
+      snapshot({
+        breakdown: {
+          input_tokens: 1,
+          reasoning_tokens: 2,
+          tool_call_tokens: 3,
+          output_tokens: 4,
+        },
+      }),
+    );
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  function Harness() {
+    const query = useChatContextQuery(apiUrl, presentation());
+    return (
+      <output>
+        {query.error ? "error" : (query.data?.status ?? "loading")}
+      </output>
+    );
+  }
+  const view = render(
+    <QueryClientProvider client={queryClient()}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+
+  await view.findByText("error");
+  assert.equal(view.queryByText("available"), null);
 });
 
 test("running context query does not poll the full checkpoint", async (t) => {

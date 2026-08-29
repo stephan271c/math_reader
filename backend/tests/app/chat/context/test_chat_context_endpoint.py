@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chat.context.snapshot import (
@@ -66,12 +67,14 @@ async def test_first_canonical_human_is_accounting_unavailable_not_empty(
     assert response.json()["reason"] == "accounting_unavailable"
 
 
+@pytest.mark.parametrize("unanswered_state", ["running", "failed", "cancelled"])
 async def test_new_human_tail_cannot_relabel_preceding_assistant_checkpoint(
     client,
     app,
     app_factory,
     session_factory,
     monkeypatch,
+    unanswered_state: str,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     await app_factory.seed_messages(
@@ -98,7 +101,7 @@ async def test_new_human_tail_cannot_relabel_preceding_assistant_checkpoint(
     response = await client.get(_query(thread_id, 1))
 
     assert response.status_code == 200
-    assert response.json()["reason"] == "accounting_unavailable"
+    assert response.json()["reason"] == "accounting_unavailable", unanswered_state
 
 
 async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snapshot(
@@ -204,9 +207,10 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
     assert projected["accounting_provenance"] == "estimated"
     assert projected["used_tokens"] != snapshot.used_tokens
     assert "tool_contract_fingerprint" not in projected
-    assert projected["last_compaction"] == snapshot.model_dump(mode="json")[
-        "last_compaction"
-    ]
+    assert (
+        projected["last_compaction"]
+        == snapshot.model_dump(mode="json")["last_compaction"]
+    )
 
     tool_description = "expanded schema " * 100
     changed_tools = await client.get(_query(thread_id, 1))

@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.chat.context.checkpoint_context import CHECKPOINT_CONTEXT_FACTS_KEY
 from app.llm_registry.provenance import MODEL_EXECUTION_REF_METADATA_KEY
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from doc_processing.llm_io.usage import NormalizedLlmUsage, normalize_llm_usage
@@ -205,10 +206,10 @@ class _CategorizedPayload:
 
     def weights(self) -> _TokenWeights:
         direct = _TokenWeights(
-            input_tokens=_serialized_character_count(self.input_parts),
-            reasoning_tokens=_serialized_character_count(self.reasoning_parts),
-            tool_call_tokens=_serialized_character_count(self.tool_call_parts),
-            output_tokens=_serialized_character_count(self.output_parts),
+            input_tokens=_serialized_parts_character_count(self.input_parts),
+            reasoning_tokens=_serialized_parts_character_count(self.reasoning_parts),
+            tool_call_tokens=_serialized_parts_character_count(self.tool_call_parts),
+            output_tokens=_serialized_parts_character_count(self.output_parts),
         )
         protocol_residual = max(
             _serialized_character_count(self.value) - direct.total_tokens,
@@ -730,11 +731,7 @@ def _message_payload(message: object) -> _CategorizedPayload:
         "name": message.name,
         "id": message.id,
     }
-    provider_metadata = {
-        key: deepcopy(value)
-        for key, value in message.response_metadata.items()
-        if key != MODEL_EXECUTION_REF_METADATA_KEY
-    }
+    provider_metadata = _model_visible_provider_metadata(message.response_metadata)
     additional_kwargs = deepcopy(message.additional_kwargs)
     payload = dict(envelope)
     input_parts: list[object] = [envelope]
@@ -774,7 +771,9 @@ def _message_payload(message: object) -> _CategorizedPayload:
         for key in ("function_call", "tool_calls")
         if key in additional_kwargs
     ]
-    if additional_reasoning is not None and not reasoning:
+    if additional_reasoning is not None and not any(
+        _reasoning_payloads_match(native, additional_reasoning) for native in reasoning
+    ):
         reasoning.append(additional_reasoning)
         payload["reasoning_content"] = deepcopy(additional_reasoning)
     canonical_tool_calls = _deduplicated_tool_payloads(
@@ -787,7 +786,16 @@ def _message_payload(message: object) -> _CategorizedPayload:
         payload["tool_calls"] = canonical_tool_calls
     if additional_kwargs:
         payload["additional_kwargs"] = additional_kwargs
-        input_parts.append(additional_kwargs)
+        input_kwargs = {
+            key: value
+            for key, value in additional_kwargs.items()
+            if key != "encrypted_content"
+        }
+        if input_kwargs:
+            input_parts.append(input_kwargs)
+    encrypted_reasoning = additional_kwargs.get("encrypted_content")
+    if encrypted_reasoning not in (None, "", [], {}, ()):
+        reasoning.append(encrypted_reasoning)
     return _CategorizedPayload(
         value=payload,
         input_parts=tuple(input_parts),
@@ -872,7 +880,7 @@ def _deduplicated_tool_payloads(*groups: object) -> list[object]:
         for value in values:
             if value in (None, "", [], {}, ()):
                 continue
-            copied = deepcopy(value)
+            copied = _unwrap_non_standard_payload(deepcopy(value))
             identity = _tool_payload_identity(copied)
             key = identity if identity is not None else _payload_digest(copied)
             if key in seen:
@@ -880,6 +888,45 @@ def _deduplicated_tool_payloads(*groups: object) -> list[object]:
             seen.add(key)
             result.append(copied)
     return result
+
+
+def _unwrap_non_standard_payload(value: object) -> object:
+    if not isinstance(value, Mapping) or value.get("type") != "non_standard":
+        return value
+    nested = value.get("value")
+    return nested if isinstance(nested, Mapping) else value
+
+
+def _reasoning_payloads_match(left: object, right: object) -> bool:
+    return _payload_digest(_reasoning_payload_body(left)) == _payload_digest(
+        _reasoning_payload_body(right)
+    )
+
+
+def _reasoning_payload_body(value: object) -> object:
+    value = _unwrap_non_standard_payload(value)
+    if not isinstance(value, Mapping):
+        return value
+    for key in ("reasoning", "reasoning_content", "thinking", "text", "content"):
+        if key in value:
+            return value[key]
+    return value
+
+
+def _model_visible_provider_metadata(
+    metadata: Mapping[str, object],
+) -> dict[str, object]:
+    """Exclude only application-owned metadata absent from provider requests."""
+
+    return {
+        key: deepcopy(value)
+        for key, value in metadata.items()
+        if key
+        not in {
+            CHECKPOINT_CONTEXT_FACTS_KEY,
+            MODEL_EXECUTION_REF_METADATA_KEY,
+        }
+    }
 
 
 def _tool_payload_identity(value: object) -> str | None:
@@ -913,9 +960,7 @@ def _tool_payload_identity(value: object) -> str | None:
             pass
     if call_id is None and not isinstance(name, str) and arguments is None:
         return None
-    return _payload_digest(
-        {"id": call_id, "name": name, "arguments": arguments}
-    )
+    return _payload_digest({"id": call_id, "name": name, "arguments": arguments})
 
 
 def _tool_payload_body(value: object) -> object | None:
@@ -975,6 +1020,12 @@ def _serialized_character_count(value: object) -> int:
             default=str,
         )
     )
+
+
+def _serialized_parts_character_count(parts: Sequence[object]) -> int:
+    """Count semantic bodies without charging category-local collection framing."""
+
+    return sum(_serialized_character_count(part) for part in parts)
 
 
 def _payload_digest(value: object) -> str:

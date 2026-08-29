@@ -38,6 +38,13 @@ from app.chat.runs.retained import (
     RetainedChatRunLimits,
     RetainedChatRunManager,
 )
+from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.runs.replacement import (
+    AnsweredRegenerationReplacementPlan,
+    ChatMessageUpdatePlan,
+    EditReplacementPlan,
+    UnansweredRegenerationReplacementPlan,
+)
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.protocol import (
     ErrorChunk,
@@ -52,6 +59,7 @@ from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
 )
+from app.llm_registry.provenance import environment_model_execution_ref
 from tests.app.observability.recording import (
     CapturedUsage,
     diagnostic_events,
@@ -532,6 +540,11 @@ class _RecordingAgent:
         return self.stream
 
 
+class _ReplacementAnchorGuardAgent(_ManagedAgent):
+    def context_anchor_for_checkpoint(self, **_kwargs: object) -> object:
+        raise AssertionError("structural replacement must reconstruct its context")
+
+
 class _CheckpointHistoryRecorder:
     async def canonical_ref_for_completed_assistant(
         self,
@@ -582,6 +595,77 @@ async def test_stream_timing_is_attempted_without_affecting_settlement(
     assert recorder.records[0].status == "completed"
     assert execution.delivery_terminal is not None
     assert execution.delivery_terminal.outcome is RetainedChatRunOutcome.COMPLETED
+
+
+@pytest.mark.parametrize("replacement_kind", ["edit", "answered", "unanswered"])
+async def test_structural_replacement_never_seeds_a_provider_anchor(
+    monkeypatch: pytest.MonkeyPatch,
+    replacement_kind: str,
+) -> None:
+    human_message_id = uuid4()
+    turn_id = uuid4()
+    if replacement_kind == "edit":
+        replacement_plan = EditReplacementPlan(
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            delete_message_ids=(uuid4(),),
+            human_message_update=ChatMessageUpdatePlan(
+                content="edited question",
+                selections=(),
+            ),
+        )
+    elif replacement_kind == "answered":
+        replacement_plan = AnsweredRegenerationReplacementPlan(
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+            expected_assistant_message_id=uuid4(),
+        )
+    else:
+        replacement_plan = UnansweredRegenerationReplacementPlan(
+            human_message_id=human_message_id,
+            turn_id=turn_id,
+        )
+    prior_checkpoint = CanonicalCheckpointRef(
+        checkpoint_id="prior-checkpoint",
+        turn_id=uuid4(),
+        producer_assistant_run_id=uuid4(),
+    )
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=human_message_id,
+        turn_id=turn_id,
+        agent_input={"messages": []},
+        context=_prepared_pdf_chat_context(
+            project_id=uuid4(),
+            agent_runtime_override=AgentRuntimeOverride(
+                execution_ref=environment_model_execution_ref(
+                    provider="test",
+                    model="replacement-model",
+                    adapter_family="test",
+                )
+            ),
+        ),
+        canonical_base=CanonicalRunBase.checkpoint(prior_checkpoint),
+        replacement_plan=replacement_plan,
+    )
+
+    async def persist_assistant(**_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    chunks = [
+        chunk
+        async for chunk in stream_chat_run(
+            agent=_ReplacementAnchorGuardAgent(_CompletedAgentStream()),
+            diagnostic_recorder=_TimingRecorder(),
+            request_id=f"req-anchor-{replacement_kind}",
+            prepared=prepared,
+            checkpoint_history=_CheckpointHistoryRecorder(),
+            execution=RetainedChatRunExecution(),
+        )
+    ]
+
+    assert chunks[-1] == FinishChunk(finishReason="stop")
 
 
 class _TimingRecorder:

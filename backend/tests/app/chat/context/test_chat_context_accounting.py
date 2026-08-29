@@ -9,7 +9,9 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 import app.chat.context.snapshot as snapshot_module
+from app.chat.agent.model_history_lowering import lower_model_history
 from app.chat.agent.pdf_chat import MAX_CONTEXT_ANCHORS, _PdfChatAgentAdapter
+from app.chat.context.checkpoint_context import CHECKPOINT_CONTEXT_FACTS_KEY
 from app.chat.context.snapshot import (
     ChatContextBreakdown,
     ChatContextProviderAnchor,
@@ -20,7 +22,10 @@ from app.chat.context.snapshot import (
     reconcile_token_breakdown,
 )
 from app.llm_registry.contracts import ApiKeySecret
-from app.llm_registry.provenance import environment_model_execution_ref
+from app.llm_registry.provenance import (
+    MODEL_EXECUTION_REF_METADATA_KEY,
+    environment_model_execution_ref,
+)
 from app.llm_registry.model_context import ResolvedModelContext
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
@@ -88,7 +93,10 @@ def test_repeated_model_rounds_replace_instead_of_sum_prompt_usage() -> None:
         _request(
             [
                 HumanMessage("first"),
-                AIMessage("", tool_calls=[{"name": "read", "args": {}, "id": "1"}]),
+                AIMessage(
+                    "",
+                    tool_calls=[{"name": "read", "args": {"page": 1}, "id": "1"}],
+                ),
                 ToolMessage('{"answer": 42}', tool_call_id="1"),
             ]
         )
@@ -271,8 +279,7 @@ def test_legacy_compaction_lifecycle_hydrates_only_terminal_success() -> None:
         "updated_at": "2026-08-29T12:00:00Z",
     }
     assert (
-        snapshot_module.ChatContextSnapshot.model_validate(raw).last_compaction
-        is None
+        snapshot_module.ChatContextSnapshot.model_validate(raw).last_compaction is None
     )
 
 
@@ -371,15 +378,146 @@ def test_characters_per_four_rounding_is_defined_once() -> None:
     assert estimated_serialized_tokens("") == 0
 
 
-def test_fallback_estimate_includes_replayable_provider_metadata() -> None:
+def test_fallback_estimate_includes_all_lowered_provider_metadata() -> None:
     portable = AIMessage(content="answer")
     provider_native = AIMessage(
         content="answer",
-        response_metadata={"provider_continuation": "n" * 400},
+        response_metadata={
+            MODEL_EXECUTION_REF_METADATA_KEY: environment_model_execution_ref(
+                provider="origin",
+                model="source-model",
+                adapter_family="openai",
+            ).model_dump(mode="json"),
+            "opaque": {"nested_value_without_a_replayable_name": "n" * 400},
+        },
+    )
+    [lowered] = lower_model_history(
+        [provider_native],
+        target=environment_model_execution_ref(
+            provider="target",
+            model="target-model",
+            adapter_family="openai",
+        ),
     )
 
-    assert estimated_tokens_for_messages([provider_native]) > (
+    assert (
+        lowered.response_metadata["opaque"]
+        == (provider_native.response_metadata["opaque"])
+    )
+    assert snapshot_module._message_payload(lowered).value["response_metadata"] == {
+        "opaque": provider_native.response_metadata["opaque"]
+    }
+    assert estimated_tokens_for_messages([lowered]) > (
         estimated_tokens_for_messages([portable])
+    )
+
+
+def test_fallback_estimate_excludes_only_application_execution_provenance() -> None:
+    portable = AIMessage(content="answer")
+    with_execution_provenance = AIMessage(
+        content="answer",
+        response_metadata={
+            MODEL_EXECUTION_REF_METADATA_KEY: environment_model_execution_ref(
+                provider="test",
+                model="same-model",
+                adapter_family="test",
+            ).model_dump(mode="json"),
+            CHECKPOINT_CONTEXT_FACTS_KEY: {"large": "application state " * 100},
+        },
+    )
+
+    assert estimated_tokens_for_messages([with_execution_provenance]) == (
+        estimated_tokens_for_messages([portable])
+    )
+
+
+def test_encrypted_reasoning_changes_category_without_changing_aggregate() -> None:
+    encrypted = "opaque-encrypted-reasoning-" + "x" * 400
+    native = AIMessage(
+        content="answer",
+        additional_kwargs={"encrypted_content": encrypted},
+    )
+    accounted = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[native],
+    )
+    input_classified = native.model_copy(
+        update={"additional_kwargs": {"ordinary__content": encrypted}}
+    )
+    baseline = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[input_classified],
+    )
+
+    assert accounted is not None and baseline is not None
+    assert snapshot_module._message_payload(native).value["additional_kwargs"] == {
+        "encrypted_content": encrypted
+    }
+    assert accounted.used_tokens == baseline.used_tokens
+    assert accounted.breakdown.reasoning_tokens > 0
+    assert accounted.breakdown.reasoning_tokens > baseline.breakdown.reasoning_tokens
+    assert accounted.breakdown.input_tokens < baseline.breakdown.input_tokens
+
+
+def test_incompatible_lowering_removes_encrypted_continuation_from_accounting() -> None:
+    origin = environment_model_execution_ref(
+        provider="origin",
+        model="source-model",
+        adapter_family="openai",
+    )
+    message = AIMessage(
+        content="portable answer",
+        additional_kwargs={"encrypted_content": "secret-ciphertext-" + "x" * 400},
+        response_metadata={
+            MODEL_EXECUTION_REF_METADATA_KEY: origin.model_dump(mode="json"),
+            "opaque_native_state": {"continuation": "y" * 400},
+        },
+    )
+    [lowered] = lower_model_history(
+        [message],
+        target=environment_model_execution_ref(
+            provider="target",
+            model="target-model",
+            adapter_family="anthropic",
+        ),
+    )
+
+    projection = snapshot_module._message_payload(lowered)
+    snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[lowered],
+    )
+
+    assert snapshot is not None
+    assert "encrypted_content" not in projection.value.get("additional_kwargs", {})
+    assert "opaque_native_state" not in projection.value.get("response_metadata", {})
+    assert snapshot.breakdown.reasoning_tokens == 0
+
+
+def test_category_collection_framing_is_input_residual() -> None:
+    payload = snapshot_module._CategorizedPayload(
+        value={"content": ["reason", "answer"]},
+        reasoning_parts=("reason",),
+        output_parts=("answer",),
+    )
+
+    weights = payload.weights()
+
+    assert weights.reasoning_tokens == snapshot_module._serialized_character_count(
+        "reason"
+    )
+    assert weights.output_tokens == snapshot_module._serialized_character_count(
+        "answer"
+    )
+    assert weights.input_tokens > 0
+    assert weights.total_tokens == snapshot_module._serialized_character_count(
+        payload.value
     )
 
 
@@ -436,6 +574,40 @@ def test_native_and_normalized_tool_call_duplicates_are_counted_once() -> None:
     }
     duplicated = AIMessage([native_call], tool_calls=[normalized_call])
     native_only = AIMessage([native_call])
+
+    duplicated_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[duplicated],
+    )
+    native_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[native_only],
+    )
+
+    assert duplicated_snapshot is not None and native_snapshot is not None
+    assert duplicated_snapshot.used_tokens == native_snapshot.used_tokens
+    assert duplicated_snapshot.breakdown == native_snapshot.breakdown
+
+
+def test_wrapped_native_and_normalized_tool_call_duplicates_are_counted_once() -> None:
+    native_call = {
+        "type": "tool_use",
+        "id": "call-1",
+        "name": "lookup",
+        "input": {"query": "same"},
+    }
+    wrapped_call = {"type": "non_standard", "value": native_call}
+    normalized_call = {
+        "id": "call-1",
+        "name": "lookup",
+        "args": {"query": "same"},
+    }
+    duplicated = AIMessage([wrapped_call], tool_calls=[normalized_call])
+    native_only = AIMessage([wrapped_call])
 
     duplicated_snapshot = estimated_snapshot_from_messages(
         thread_id=uuid4(),
@@ -562,6 +734,39 @@ def test_native_reasoning_is_not_counted_twice_and_content_tool_calls_are_tools(
     assert with_native.breakdown == without_duplicate.breakdown
     assert with_native.breakdown.reasoning_tokens > 0
     assert with_native.breakdown.tool_call_tokens > 0
+
+
+def test_distinct_additional_reasoning_is_retained_with_native_reasoning() -> None:
+    native_only = AIMessage(
+        [{"type": "reasoning", "reasoning": "native retained reasoning"}]
+    )
+    with_distinct_additional = native_only.model_copy(
+        update={
+            "additional_kwargs": {
+                "reasoning_content": "distinct provider reasoning " * 40
+            }
+        }
+    )
+
+    native_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[native_only],
+    )
+    combined_snapshot = estimated_snapshot_from_messages(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+        messages=[with_distinct_additional],
+    )
+
+    assert native_snapshot is not None and combined_snapshot is not None
+    assert combined_snapshot.used_tokens > native_snapshot.used_tokens
+    assert (
+        combined_snapshot.breakdown.reasoning_tokens
+        > native_snapshot.breakdown.reasoning_tokens
+    )
 
 
 def test_invalid_provider_usage_degrades_to_estimate_without_false_zero() -> None:
