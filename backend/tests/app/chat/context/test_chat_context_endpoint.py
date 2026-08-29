@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from uuid import uuid4
+
+from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chat.context.snapshot import (
     ChatContextBreakdown,
     ChatContextSnapshot,
-    tool_contract_fingerprint,
 )
+from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.enums import ChatMessageRole
 from app.chat.repository import ChatRepository
 
@@ -42,11 +45,12 @@ async def test_empty_and_stale_context_reads_are_typed_not_false_zero(
     assert "used_tokens" not in stale.json()
 
 
-async def test_matching_persisted_snapshot_is_the_context_endpoint_authority(
+async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snapshot(
     client,
     app,
     app_factory,
     session_factory,
+    monkeypatch,
 ) -> None:
     configured = await client.patch(
         "/api/v1/llm/providers/openai/model-context/test-chat-model",
@@ -78,9 +82,6 @@ async def test_matching_persisted_snapshot_is_the_context_endpoint_authority(
             output_tokens=5,
         ),
         accounting_provenance="authoritative",
-        tool_contract_fingerprint=tool_contract_fingerprint(
-            await app.state.pdf_chat_agent.context_tools()
-        ),
         updated_at=datetime.now(timezone.utc),
     )
     async with session_factory() as session:
@@ -95,10 +96,61 @@ async def test_matching_persisted_snapshot_is_the_context_endpoint_authority(
         assert await repository.advance_canonical_revision(thread_id) == 1
         await session.commit()
 
+    checkpoint_ref = CanonicalCheckpointRef(
+        checkpoint_id="canonical-checkpoint",
+        turn_id=uuid4(),
+        producer_assistant_run_id=assistant_id,
+    )
+    canonical_messages = (
+        HumanMessage("canonical question " * 20),
+        AIMessage("canonical answer " * 20),
+    )
+
+    async def resolve_canonical_head(**_kwargs):
+        return checkpoint_ref
+
+    async def messages_for_checkpoint(**_kwargs):
+        return canonical_messages
+
+    checkpoint_history = app.state.pdf_chat_checkpoint_history
+    monkeypatch.setattr(
+        checkpoint_history,
+        "resolve_canonical_head",
+        resolve_canonical_head,
+    )
+    monkeypatch.setattr(
+        checkpoint_history,
+        "messages_for_checkpoint",
+        messages_for_checkpoint,
+    )
+    tool_description = "short schema"
+
+    async def context_tools():
+        return [
+            {
+                "name": "external_source_search",
+                "description": tool_description,
+                "input_schema": {"type": "object"},
+            }
+        ]
+
+    monkeypatch.setattr(app.state.pdf_chat_agent, "context_tools", context_tools)
+
     response = await client.get(_query(thread_id, 1))
 
     assert response.status_code == 200
-    assert response.json() == snapshot.model_dump(mode="json")
+    projected = response.json()
+    assert projected["accounting_provenance"] == "estimated"
+    assert projected["used_tokens"] != snapshot.used_tokens
+    assert "tool_contract_fingerprint" not in projected
+
+    tool_description = "expanded schema " * 100
+    changed_tools = await client.get(_query(thread_id, 1))
+
+    assert changed_tools.status_code == 200
+    changed_projection = changed_tools.json()
+    assert changed_projection["canonical_revision"] == projected["canonical_revision"]
+    assert changed_projection["used_tokens"] > projected["used_tokens"]
 
     updated_context = await client.patch(
         "/api/v1/llm/providers/openai/model-context/test-chat-model",
@@ -109,8 +161,7 @@ async def test_matching_persisted_snapshot_is_the_context_endpoint_authority(
     refreshed = await client.get(_query(thread_id, 1))
 
     assert refreshed.status_code == 200
-    assert refreshed.json() == {
-        **snapshot.model_dump(mode="json"),
-        "effective_compaction_threshold_tokens": 80_000,
-        "compaction_threshold_source": "override",
-    }
+    refreshed_projection = refreshed.json()
+    assert refreshed_projection["used_tokens"] == changed_projection["used_tokens"]
+    assert refreshed_projection["effective_compaction_threshold_tokens"] == 80_000
+    assert refreshed_projection["compaction_threshold_source"] == "override"

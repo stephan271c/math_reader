@@ -16,7 +16,7 @@ from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
 from app.llm_registry.provenance import ModelExecutionRef
-from app.chat.context.snapshot import ChatContextRunAccumulator
+from app.chat.context.snapshot import ChatContextRetrySafety, ChatContextRunAccumulator
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
 )
@@ -54,6 +54,7 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     externalSourceCitationRefs: NotRequired[ExternalSourceCitationRefAllocator]
     readFileSources: NotRequired[ReadFileSourceRegistry]
     contextAccumulator: NotRequired[ChatContextRunAccumulator]
+    contextRetrySafety: NotRequired[ChatContextRetrySafety]
 
 
 @dataclass(frozen=True, slots=True)

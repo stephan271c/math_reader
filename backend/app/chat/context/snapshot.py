@@ -2,28 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
-import tiktoken
 
+from app.llm_registry.provenance import MODEL_EXECUTION_REF_METADATA_KEY
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from doc_processing.llm_io.usage import NormalizedLlmUsage, normalize_llm_usage
 
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 PositiveInt = Annotated[StrictInt, Field(ge=1)]
-TokenCounter = Callable[[str], int]
-EMPTY_TOOL_CONTRACT_FINGERPRINT = (
-    "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
-)
 
 
 class _ContextModel(BaseModel):
@@ -58,6 +54,24 @@ class ChatContextCompactionFacts(_ContextModel):
     updated_at: datetime
 
 
+@dataclass(slots=True)
+class ChatContextRetrySafety:
+    """Run-owned evidence that closes ordinary overflow retry eligibility."""
+
+    assistant_output_accepted: bool = False
+    tool_executed: bool = False
+
+    @property
+    def can_retry(self) -> bool:
+        return not self.assistant_output_accepted and not self.tool_executed
+
+    def accept_assistant_output(self) -> None:
+        self.assistant_output_accepted = True
+
+    def record_tool_execution(self) -> None:
+        self.tool_executed = True
+
+
 class ChatContextSnapshot(_ContextModel):
     """Secret-free active model-visible context at one canonical revision."""
 
@@ -74,10 +88,6 @@ class ChatContextSnapshot(_ContextModel):
     breakdown: ChatContextBreakdown
     accounting_provenance: Literal["authoritative", "estimated"]
     breakdown_provenance: Literal["estimated"] = "estimated"
-    tool_contract_fingerprint: str = Field(
-        default=EMPTY_TOOL_CONTRACT_FINGERPRINT,
-        pattern=r"^[0-9a-f]{64}$",
-    )
     cached_input_tokens: NonNegativeInt | None = None
     updated_at: datetime
     last_compaction: ChatContextCompactionFacts | None = None
@@ -141,88 +151,165 @@ class _TokenWeights:
 
 @dataclass(frozen=True, slots=True)
 class _AccountingBasis:
-    request_weights: _TokenWeights
-    response_weights: _TokenWeights
+    request_messages: tuple[object, ...]
+    tools: tuple[object, ...]
+    response_messages: tuple[object, ...]
     usage: NormalizedLlmUsage
-    tool_contract_fingerprint: str
+
+
+@dataclass(frozen=True, slots=True)
+class _RequestProjection:
+    message_payloads: tuple[object, ...]
+    tool_payloads: tuple[object, ...]
+    estimated_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class ChatContextProviderAnchor:
+    """Process-local provider usage anchored to an exact model-visible prefix."""
+
+    message_payloads: tuple[object, ...]
+    tool_payloads: tuple[object, ...]
+    used_tokens: int
 
 
 class ChatContextRunAccumulator:
-    """Process-owned final-call basis; repeated model rounds replace prior data."""
+    """Provider anchor plus cheap additions for one admitted graph invocation."""
 
     def __init__(
         self,
         *,
-        token_counter: TokenCounter | None = None,
         reasoning_detail_required: bool = False,
     ) -> None:
-        self._token_counter = token_counter
-        self._active_token_counter = token_counter
         self._reasoning_detail_required = reasoning_detail_required
-        self._request_weights: _TokenWeights | None = None
-        self._tool_contract_fingerprint: str | None = None
+        self._provider_anchor: ChatContextProviderAnchor | None = None
+        self._known_delta_tokens = 0
+        self._request_projection: _RequestProjection | None = None
+        self._request_object: Any | None = None
+        self._request_messages: tuple[object, ...] | None = None
+        self._request_tools: tuple[object, ...] | None = None
         self._basis: _AccountingBasis | None = None
+        self._resolved_basis: (
+            tuple[
+                bool,
+                ChatContextBreakdown,
+                Literal["authoritative", "estimated"],
+                int | None,
+            ]
+            | None
+        ) = None
         self._last_compaction: ChatContextCompactionFacts | None = None
         self._compaction_generation = 0
 
     def configure(
         self,
         *,
-        token_counter: TokenCounter | None,
         reasoning_detail_required: bool,
     ) -> None:
         """Install admitted-run accounting facts before the first model call."""
 
-        if self._request_weights is not None:
+        if self._request_messages is not None:
             raise RuntimeError("context accounting cannot change after a model call")
-        self._token_counter = token_counter
-        self._active_token_counter = token_counter
         self._reasoning_detail_required = reasoning_detail_required
 
+    def seed_provider_anchor(self, anchor: ChatContextProviderAnchor) -> None:
+        """Reuse a comparable provider anchor before this run's first model call."""
+
+        if self._request_messages is not None or self._request_projection is not None:
+            raise RuntimeError("provider anchor must be seeded before a model call")
+        self._provider_anchor = deepcopy(anchor)
+        self._known_delta_tokens = 0
+
+    def export_provider_anchor(self) -> ChatContextProviderAnchor | None:
+        """Return the latest exact anchor for process-local continuation reuse."""
+
+        return deepcopy(self._provider_anchor)
+
     def record_request(self, request: Any) -> None:
-        messages = list(getattr(request, "messages", ()) or ())
-        system_message = getattr(request, "system_message", None)
-        if system_message is not None:
-            messages.insert(0, system_message)
-        token_counter = self._token_counter
-        self._active_token_counter = token_counter
-        tools = list(getattr(request, "tools", ()) or ())
-        self._request_weights = _weights_for_request(
-            messages=messages,
-            tools=tools,
-            token_counter=token_counter,
-        )
-        self._tool_contract_fingerprint = tool_contract_fingerprint(tools)
+        projection = self._projection_for_request(request)
+        messages, tools = _request_values(request)
+        self._request_projection = projection
+        self._request_object = request
+        self._request_messages = tuple(deepcopy(messages))
+        self._request_tools = tuple(deepcopy(projection.tool_payloads))
         self._basis = None
+        self._resolved_basis = None
 
     def record_response(self, response: Any) -> None:
-        if self._request_weights is None or self._tool_contract_fingerprint is None:
+        if (
+            self._request_messages is None
+            or self._request_tools is None
+            or self._request_projection is None
+        ):
             raise RuntimeError("context accounting response has no request basis")
         result = list(getattr(response, "result", ()) or ())
-        response_weights = _weights_for_messages(
-            result,
-            token_counter=self._active_token_counter,
-        )
+        usage = _normalized_response_usage(result)
         self._basis = _AccountingBasis(
-            request_weights=self._request_weights,
-            response_weights=response_weights,
-            usage=_normalized_response_usage(result),
-            tool_contract_fingerprint=self._tool_contract_fingerprint,
+            request_messages=self._request_messages,
+            tools=self._request_tools,
+            response_messages=tuple(deepcopy(result)),
+            usage=usage,
         )
+        self._resolved_basis = None
+        anchor_tokens = _provider_anchor_tokens(
+            usage,
+            request_has_content=self._request_projection.estimated_tokens > 0,
+            response_messages=result,
+        )
+        if anchor_tokens is None:
+            self._provider_anchor = None
+            self._known_delta_tokens = 0
+            return
+        self._provider_anchor = ChatContextProviderAnchor(
+            message_payloads=(
+                *self._request_projection.message_payloads,
+                *(_model_visible_message(message) for message in result),
+            ),
+            tool_payloads=self._request_projection.tool_payloads,
+            used_tokens=anchor_tokens,
+        )
+        self._known_delta_tokens = 0
 
     def estimate_request_tokens(self, request: Any) -> int:
-        """Estimate one fully assembled request without changing final-call state."""
+        """Project the next request from an anchor or one complete reconstruction."""
 
-        messages = list(getattr(request, "messages", ()) or ())
-        system_message = getattr(request, "system_message", None)
-        if system_message is not None:
-            messages.insert(0, system_message)
-        tools = list(getattr(request, "tools", ()) or ())
-        return _weights_for_request(
-            messages=messages,
-            tools=tools,
-            token_counter=self._token_counter,
-        ).total_tokens
+        projection = self._projection_for_request(request)
+        self._request_projection = projection
+        self._request_object = request
+        return projection.estimated_tokens
+
+    def _projection_for_request(self, request: Any) -> _RequestProjection:
+        if self._request_object is request and self._request_projection is not None:
+            return self._request_projection
+        messages, tools = _request_values(request)
+        message_payloads = tuple(
+            _model_visible_message(message) for message in messages
+        )
+        tool_payloads = tuple(_tool_schema(tool) for tool in tools)
+        anchor = self._provider_anchor
+        if (
+            anchor is not None
+            and tool_payloads == anchor.tool_payloads
+            and len(message_payloads) >= len(anchor.message_payloads)
+            and message_payloads[: len(anchor.message_payloads)]
+            == anchor.message_payloads
+        ):
+            additions = message_payloads[len(anchor.message_payloads) :]
+            self._known_delta_tokens = estimated_serialized_tokens(additions)
+            return _RequestProjection(
+                message_payloads=message_payloads,
+                tool_payloads=tool_payloads,
+                estimated_tokens=anchor.used_tokens + self._known_delta_tokens,
+            )
+        self._provider_anchor = None
+        self._known_delta_tokens = 0
+        return _RequestProjection(
+            message_payloads=message_payloads,
+            tool_payloads=tool_payloads,
+            estimated_tokens=estimated_serialized_tokens(
+                {"messages": message_payloads, "tools": tool_payloads}
+            ),
+        )
 
     def begin_compaction(
         self,
@@ -293,14 +380,25 @@ class ChatContextRunAccumulator:
         source = route.compaction_threshold_source
         if limit is None or threshold is None or source is None or self._basis is None:
             return None
-        breakdown, provenance, cached_input_tokens = _resolve_breakdown(
-            self._basis,
-            reasoning_detail_required=(
-                self._reasoning_detail_required
-                or route.reasoning_effort is not None
-                or route.reasoning_control_kind is not None
-            ),
+        reasoning_detail_required = (
+            self._reasoning_detail_required
+            or route.reasoning_effort is not None
+            or route.reasoning_control_kind is not None
         )
+        resolved = self._resolved_basis
+        if resolved is None or resolved[0] != reasoning_detail_required:
+            breakdown, provenance, cached_input_tokens = _resolve_breakdown(
+                self._basis,
+                reasoning_detail_required=reasoning_detail_required,
+            )
+            self._resolved_basis = (
+                reasoning_detail_required,
+                breakdown,
+                provenance,
+                cached_input_tokens,
+            )
+        else:
+            _, breakdown, provenance, cached_input_tokens = resolved
         return ChatContextSnapshot(
             thread_id=thread_id,
             canonical_revision=canonical_revision,
@@ -313,7 +411,6 @@ class ChatContextRunAccumulator:
             compaction_threshold_source=source,
             breakdown=breakdown,
             accounting_provenance=provenance,
-            tool_contract_fingerprint=self._basis.tool_contract_fingerprint,
             cached_input_tokens=cached_input_tokens,
             updated_at=updated_at or datetime.now(timezone.utc),
             last_compaction=(
@@ -325,6 +422,15 @@ class ChatContextRunAccumulator:
     def has_basis(self) -> bool:
         return self._basis is not None
 
+    @property
+    def provider_anchor_tokens(self) -> int | None:
+        anchor = self._provider_anchor
+        return None if anchor is None else anchor.used_tokens
+
+    @property
+    def known_delta_tokens(self) -> int:
+        return self._known_delta_tokens
+
 
 def estimated_snapshot_from_messages(
     *,
@@ -334,7 +440,6 @@ def estimated_snapshot_from_messages(
     messages: Sequence[BaseMessage],
     tools: Sequence[object] = (),
     updated_at: datetime | None = None,
-    token_counter: TokenCounter | None = None,
 ) -> ChatContextSnapshot | None:
     """Reproject retained checkpoint context for a different concrete model."""
 
@@ -347,7 +452,6 @@ def estimated_snapshot_from_messages(
     weights = _weights_for_request(
         messages=messages,
         tools=tools,
-        token_counter=token_counter,
     )
     breakdown = _breakdown_from_weights(weights)
     return ChatContextSnapshot(
@@ -364,33 +468,31 @@ def estimated_snapshot_from_messages(
         compaction_threshold_source=route.compaction_threshold_source,
         breakdown=breakdown,
         accounting_provenance="estimated",
-        tool_contract_fingerprint=tool_contract_fingerprint(tools),
         updated_at=updated_at or datetime.now(timezone.utc),
     )
 
 
-def token_counter_for_route(route: ResolvedLlmRoute) -> TokenCounter | None:
-    """Return a deterministic local tokenizer only for supported model IDs."""
+def estimated_serialized_tokens(value: object) -> int:
+    """Estimate canonical serialized content using one characters/4 policy."""
 
-    if route.adapter_family not in {"openai", "openai_compatible"}:
-        return None
-    model_id = route.remote_model_id.rsplit("/", 1)[-1]
-    try:
-        encoding = tiktoken.encoding_for_model(model_id)
-    except KeyError:
-        return None
-    return lambda value: len(encoding.encode(value, disallowed_special=()))
-
-
-def tool_contract_fingerprint(tools: Sequence[object]) -> str:
+    if value in (None, "", [], {}, ()):
+        return 0
     serialized = json.dumps(
-        [_tool_schema(tool) for tool in tools],
+        value,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
         default=str,
     )
-    return sha256(serialized.encode("utf-8")).hexdigest()
+    return max(1, (len(serialized) + 3) // 4)
+
+
+def estimated_tokens_for_messages(messages: Sequence[object]) -> int:
+    """Estimate a complete model-visible message sequence as one value."""
+
+    return estimated_serialized_tokens(
+        tuple(_model_visible_message(message) for message in messages)
+    )
 
 
 def reconcile_token_breakdown(
@@ -433,18 +535,23 @@ def _resolve_breakdown(
     reasoning_detail_required: bool,
 ) -> tuple[ChatContextBreakdown, Literal["authoritative", "estimated"], int | None]:
     usage = basis.usage
+    request_weights = _weights_for_request(
+        messages=basis.request_messages,
+        tools=basis.tools,
+    )
+    response_weights = _weights_for_messages(basis.response_messages)
     input_tokens = _valid_usage_count(usage.input_tokens)
     output_tokens = _valid_usage_count(usage.output_tokens)
     reasoning_tokens = _valid_usage_count(usage.reasoning_tokens)
-    request_has_content = basis.request_weights.total_tokens > 0
-    response_has_content = basis.response_weights.total_tokens > 0
+    request_has_content = request_weights.total_tokens > 0
+    response_has_content = response_weights.total_tokens > 0
     if (
         input_tokens is None
         or output_tokens is None
         or (request_has_content and input_tokens == 0)
         or (response_has_content and output_tokens == 0)
     ):
-        combined = basis.request_weights + basis.response_weights
+        combined = request_weights + response_weights
         return (
             _breakdown_from_weights(combined),
             "estimated",
@@ -452,16 +559,16 @@ def _resolve_breakdown(
         )
 
     request = reconcile_token_breakdown(
-        _breakdown_from_weights(basis.request_weights), input_tokens
+        _breakdown_from_weights(request_weights), input_tokens
     )
     if reasoning_tokens is None and reasoning_detail_required:
-        response = _breakdown_from_weights(basis.response_weights)
+        response = _breakdown_from_weights(response_weights)
         return (
             _combine_breakdowns(request, response),
             "estimated",
             _valid_usage_count(usage.cached_input_tokens),
         )
-    retained_reasoning = basis.response_weights.reasoning_tokens > 0
+    retained_reasoning = response_weights.reasoning_tokens > 0
     nonretained_reasoning = (
         0
         if retained_reasoning or reasoning_tokens is None
@@ -469,7 +576,7 @@ def _resolve_breakdown(
     )
     retained_output_total = output_tokens - nonretained_reasoning
     response = reconcile_token_breakdown(
-        _breakdown_from_weights(basis.response_weights), retained_output_total
+        _breakdown_from_weights(response_weights), retained_output_total
     )
     return (
         _combine_breakdowns(request, response),
@@ -496,69 +603,126 @@ def _valid_usage_count(value: object) -> int | None:
     return value
 
 
+def _provider_anchor_tokens(
+    usage: NormalizedLlmUsage,
+    *,
+    request_has_content: bool,
+    response_messages: Sequence[object],
+) -> int | None:
+    input_tokens = _valid_usage_count(usage.input_tokens)
+    output_tokens = _valid_usage_count(usage.output_tokens)
+    if input_tokens is None or output_tokens is None:
+        return None
+    if request_has_content and input_tokens == 0:
+        return None
+    response_has_content = any(
+        estimated_serialized_tokens(_model_visible_message(message)) > 0
+        for message in response_messages
+    )
+    if response_has_content and output_tokens == 0:
+        return None
+    reasoning_tokens = _valid_usage_count(usage.reasoning_tokens)
+    retained_reasoning = any(
+        isinstance(message, AIMessage) and bool(_partition_ai_content(message)[0])
+        for message in response_messages
+    )
+    hidden_reasoning = (
+        0
+        if retained_reasoning or reasoning_tokens is None
+        else min(reasoning_tokens, output_tokens)
+    )
+    return input_tokens + output_tokens - hidden_reasoning
+
+
+def _request_values(request: Any) -> tuple[list[object], list[object]]:
+    messages: list[object] = list(getattr(request, "messages", ()) or ())
+    system_message = getattr(request, "system_message", None)
+    if system_message is not None:
+        messages.insert(0, system_message)
+    tools: list[object] = list(getattr(request, "tools", ()) or ())
+    return messages, tools
+
+
+def _model_visible_message(message: object) -> object:
+    if not isinstance(message, BaseMessage):
+        return deepcopy(message)
+    payload: dict[str, object] = {
+        "type": message.type,
+        "name": message.name,
+        "id": message.id,
+        "content": deepcopy(message.content),
+    }
+    if message.additional_kwargs:
+        payload["additional_kwargs"] = deepcopy(message.additional_kwargs)
+    provider_metadata = {
+        key: value
+        for key, value in message.response_metadata.items()
+        if key != MODEL_EXECUTION_REF_METADATA_KEY
+    }
+    if provider_metadata:
+        payload["response_metadata"] = deepcopy(provider_metadata)
+    if isinstance(message, ToolMessage):
+        payload["tool_call_id"] = message.tool_call_id
+        if message.status is not None:
+            payload["status"] = message.status
+    elif isinstance(message, AIMessage):
+        if message.tool_calls:
+            payload["tool_calls"] = deepcopy(message.tool_calls)
+        if message.invalid_tool_calls:
+            payload["invalid_tool_calls"] = deepcopy(message.invalid_tool_calls)
+    return payload
+
+
 def _weights_for_request(
     *,
     messages: Sequence[object],
     tools: Sequence[object],
-    token_counter: TokenCounter | None,
 ) -> _TokenWeights:
-    message_weights = _weights_for_messages(messages, token_counter=token_counter)
-    tool_weight = sum(
-        _serialized_weight(_tool_schema(tool), token_counter=token_counter)
-        for tool in tools
-    )
+    message_weights = _weights_for_messages(messages)
+    tool_weight = _serialized_weight(tuple(_tool_schema(tool) for tool in tools))
     return message_weights + _TokenWeights(input_tokens=tool_weight)
 
 
-def _weights_for_messages(
-    messages: Sequence[object], *, token_counter: TokenCounter | None
-) -> _TokenWeights:
+def _weights_for_messages(messages: Sequence[object]) -> _TokenWeights:
     weights = _TokenWeights()
     for message in messages:
-        weights += _weights_for_message(message, token_counter=token_counter)
+        weights += _weights_for_message(message)
     return weights
 
 
-def _weights_for_message(
-    message: object, *, token_counter: TokenCounter | None
-) -> _TokenWeights:
+def _weights_for_message(message: object) -> _TokenWeights:
     if not isinstance(message, BaseMessage):
-        return _TokenWeights(
-            input_tokens=_serialized_weight(message, token_counter=token_counter)
-        )
+        return _TokenWeights(input_tokens=_serialized_weight(message))
     envelope = {
         "type": message.type,
         "name": message.name,
         "id": message.id,
     }
-    envelope_weight = _serialized_weight(envelope, token_counter=token_counter)
+    envelope_weight = _serialized_weight(envelope)
     if isinstance(message, ToolMessage):
         return _TokenWeights(
             tool_call_tokens=envelope_weight
-            + _serialized_weight(message.content, token_counter=token_counter)
+            + _serialized_weight(
+                {"tool_call_id": message.tool_call_id, "content": message.content}
+            )
         )
     if isinstance(message, AIMessage):
         reasoning_content, content_tool_calls, visible_content = _partition_ai_content(
             message
         )
         return _TokenWeights(
-            reasoning_tokens=_serialized_weight(
-                reasoning_content, token_counter=token_counter
-            ),
+            reasoning_tokens=_serialized_weight(reasoning_content),
             tool_call_tokens=_serialized_weight(
                 [
                     *content_tool_calls,
                     *message.tool_calls,
                     *message.invalid_tool_calls,
-                ],
-                token_counter=token_counter,
+                ]
             ),
-            output_tokens=envelope_weight
-            + _serialized_weight(visible_content, token_counter=token_counter),
+            output_tokens=envelope_weight + _serialized_weight(visible_content),
         )
     return _TokenWeights(
-        input_tokens=envelope_weight
-        + _serialized_weight(message.content, token_counter=token_counter)
+        input_tokens=envelope_weight + _serialized_weight(message.content)
     )
 
 
@@ -630,24 +794,8 @@ def _tool_schema(tool: object) -> object:
     return {"name": name, "description": description, "input_schema": schema}
 
 
-def _serialized_weight(value: object, *, token_counter: TokenCounter | None) -> int:
-    if value in (None, "", [], {}, ()):
-        return 0
-    serialized = json.dumps(
-        value,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    if token_counter is not None:
-        try:
-            count = token_counter(serialized)
-        except Exception:
-            count = None
-        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
-            return count
-    return max(1, (len(serialized) + 3) // 4)
+def _serialized_weight(value: object) -> int:
+    return estimated_serialized_tokens(value)
 
 
 def _normalized_response_usage(messages: Sequence[object]) -> NormalizedLlmUsage:

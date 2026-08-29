@@ -74,14 +74,6 @@ export function useChatContextQuery(
     enabled: queryIsEnabled,
     placeholderData: undefined,
     retry: false,
-    refetchInterval: (current) => {
-      const data = current.state.data;
-      return presentation.activity === "running" ||
-        (data?.status === "available" &&
-          data.last_compaction?.status === "compacting")
-        ? 1_000
-        : false;
-    },
   });
   return {
     data: query.data,

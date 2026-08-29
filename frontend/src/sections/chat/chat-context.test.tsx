@@ -48,7 +48,6 @@ function snapshot(
     remote_model_id: "gpt-context",
     status: "available",
     thread_id: "11111111-1111-4111-8111-111111111111",
-    tool_contract_fingerprint: "tools-v1",
     updated_at: "2026-08-29T12:00:00Z",
     used_tokens: 69_000,
     ...overrides,
@@ -526,6 +525,34 @@ test("context query retires stale model data when concrete identity switches", a
   await waitFor(() => assert.ok(releaseSecond));
   releaseSecond!();
   await view.findByText("1000000");
+});
+
+test("running context query does not poll the full checkpoint", async (t) => {
+  const originalFetch = globalThis.fetch;
+  let requestCount = 0;
+  globalThis.fetch = async () => {
+    requestCount += 1;
+    return Response.json(snapshot());
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  function Harness() {
+    const query = useChatContextQuery(
+      apiUrl,
+      presentation({ activity: "running" }),
+    );
+    return <output>{query.data?.status ?? "loading"}</output>;
+  }
+  const view = render(
+    <QueryClientProvider client={queryClient()}>
+      <Harness />
+    </QueryClientProvider>,
+  );
+
+  await view.findByText("available");
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.equal(requestCount, 1);
 });
 
 test("breakdown reconciliation always returns four nonnegative rows summing to usage", () => {

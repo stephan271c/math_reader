@@ -57,6 +57,7 @@ export const queryKeys = {
     ["backend", "threads", threadId] as const,
   threadMessages: (threadId: CanonicalThreadId) =>
     ["backend", "threads", threadId, "messages"] as const,
+  threadContexts: () => ["backend", "threads", "context"] as const,
   threadContext: (
     threadId: CanonicalThreadId,
     canonicalRevision: number,
@@ -64,10 +65,8 @@ export const queryKeys = {
     remoteModelId: string,
   ) =>
     [
-      "backend",
-      "threads",
+      ...queryKeys.threadContexts(),
       threadId,
-      "context",
       canonicalRevision,
       providerSlug,
       remoteModelId,

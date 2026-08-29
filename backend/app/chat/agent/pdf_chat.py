@@ -8,6 +8,7 @@ checkpointing, and model-call observability.
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from time import perf_counter
@@ -49,8 +50,8 @@ from app.arxiv.research import ArxivResearchService
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.context.snapshot import (
+    ChatContextProviderAnchor,
     ChatContextRunAccumulator,
-    token_counter_for_route,
 )
 from app.chat.observability import (
     ChatObservabilityRecorder,
@@ -107,6 +108,23 @@ class PdfChatAgent(Protocol):
     async def context_tools(self) -> Sequence[BaseTool | dict[str, Any]]:
         """Return the exact currently authorized model-facing tool contracts."""
         ...
+
+    def context_anchor_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        checkpoint_id: str,
+        execution_ref: ModelExecutionRef,
+    ) -> ChatContextProviderAnchor | None: ...
+
+    def store_context_anchor(
+        self,
+        *,
+        thread_id: UUID,
+        checkpoint_id: str,
+        execution_ref: ModelExecutionRef,
+        anchor: ChatContextProviderAnchor,
+    ) -> None: ...
 
 
 class PdfChatModelResolver(Protocol):
@@ -239,6 +257,9 @@ class _PdfChatAgentAdapter:
         self._model_resolver = model_resolver
         self._registered_tools = tuple(registered_tools)
         self._session_factory = session_factory
+        self._context_anchors: OrderedDict[
+            tuple[UUID, str, ModelExecutionRef], ChatContextProviderAnchor
+        ] = OrderedDict()
 
     def astream(
         self,
@@ -288,6 +309,33 @@ class _PdfChatAgentAdapter:
             session_factory=self._session_factory,
         )
 
+    def context_anchor_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        checkpoint_id: str,
+        execution_ref: ModelExecutionRef,
+    ) -> ChatContextProviderAnchor | None:
+        key = (thread_id, checkpoint_id, execution_ref)
+        anchor = self._context_anchors.get(key)
+        if anchor is not None:
+            self._context_anchors.move_to_end(key)
+        return anchor
+
+    def store_context_anchor(
+        self,
+        *,
+        thread_id: UUID,
+        checkpoint_id: str,
+        execution_ref: ModelExecutionRef,
+        anchor: ChatContextProviderAnchor,
+    ) -> None:
+        key = (thread_id, checkpoint_id, execution_ref)
+        self._context_anchors[key] = anchor
+        self._context_anchors.move_to_end(key)
+        while len(self._context_anchors) > 256:
+            self._context_anchors.popitem(last=False)
+
     def _context_with_run_model(
         self,
         context: PdfChatModelCallContext,
@@ -298,9 +346,7 @@ class _PdfChatAgentAdapter:
         accumulator = admitted_context.get("contextAccumulator")
         if not isinstance(accumulator, ChatContextRunAccumulator):
             accumulator = ChatContextRunAccumulator()
-        route = admitted_context["agentRuntimeOverride"].resolved_route
         accumulator.configure(
-            token_counter=(None if route is None else token_counter_for_route(route)),
             reasoning_detail_required=(
                 execution_ref.compatibility.preserve_thinking
                 or execution_ref.compatibility.thinking_mode == "enabled"

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from langchain.agents import create_agent
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -13,6 +14,7 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.compaction import (
     DynamicPdfChatCompactionMiddleware,
+    PdfChatCompactionLimitError,
     is_compaction_memory,
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -66,8 +68,9 @@ def _context(
     turn_id: UUID,
     assistant_id: UUID,
     messages: list[BaseMessage],
+    threshold: int | None = None,
 ) -> PdfChatModelCallContext:
-    accumulator = ChatContextRunAccumulator(token_counter=lambda value: len(value))
+    accumulator = ChatContextRunAccumulator()
     projected = accumulator.estimate_request_tokens(
         type(
             "RequestProjection",
@@ -82,7 +85,9 @@ def _context(
         base_url="https://example.test/v1",
         api_key_secret=ApiKeySecret("secret"),
         context_limit_tokens=1_000_000,
-        effective_compaction_threshold_tokens=projected,
+        effective_compaction_threshold_tokens=(
+            projected if threshold is None else threshold
+        ),
         compaction_threshold_source="override",
     )
     execution_ref = environment_model_execution_ref(
@@ -179,3 +184,98 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
     assert sum(is_compaction_memory(message) for message in copied) == 1
     assert copied[-2].id == str(target_human_id)
     assert copied[-1].id == str(target_assistant_id)
+
+
+async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() -> None:
+    checkpointer = create_memory_checkpointer()
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    thread_id = uuid4()
+    first_turn_id = uuid4()
+    first_assistant_id = uuid4()
+    model = _CheckpointCompactionModel(assistant_id=str(first_assistant_id))
+    agent = create_agent(
+        model=model,
+        tools=[],
+        middleware=[DynamicPdfChatCompactionMiddleware()],
+        context_schema=PdfChatModelCallContext,
+        checkpointer=checkpointer,
+    )
+    initial_messages = [
+        SystemMessage(content="base instructions"),
+        HumanMessage(content="first request", id=str(uuid4())),
+    ]
+    await agent.ainvoke(
+        {"messages": initial_messages},
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            turn_id=str(first_turn_id),
+            assistant_run_id=str(first_assistant_id),
+        ),
+        context=_context(
+            thread_id=thread_id,
+            turn_id=first_turn_id,
+            assistant_id=first_assistant_id,
+            messages=initial_messages,
+            threshold=1_000_000,
+        ),
+    )
+    canonical_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=first_turn_id,
+        assistant_run_id=first_assistant_id,
+    )
+    canonical_before = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(thread_id),
+        checkpoint_id=canonical_ref.checkpoint_id,
+    )
+    oversized_current = HumanMessage(
+        content="oversized current request " + "x" * 40_000,
+        id=str(uuid4()),
+    )
+    second_turn_id = uuid4()
+    second_assistant_id = uuid4()
+
+    with pytest.raises(PdfChatCompactionLimitError):
+        await agent.ainvoke(
+            {"messages": [oversized_current]},
+            config=pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=canonical_ref.checkpoint_id,
+                turn_id=str(second_turn_id),
+                assistant_run_id=str(second_assistant_id),
+            ),
+            context=_context(
+                thread_id=thread_id,
+                turn_id=second_turn_id,
+                assistant_id=second_assistant_id,
+                messages=[*canonical_before, oversized_current],
+                threshold=100,
+            ),
+        )
+
+    canonical_after = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(thread_id),
+        checkpoint_id=canonical_ref.checkpoint_id,
+    )
+    assert (
+        await history.canonical_ref_for_completed_assistant(
+            thread_id=thread_id,
+            turn_id=first_turn_id,
+            assistant_run_id=first_assistant_id,
+        )
+        == canonical_ref
+    )
+    failed_run_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=thread_id,
+        turn_id=second_turn_id,
+        assistant_run_id=second_assistant_id,
+    )
+    failed_run_messages = await _checkpoint_messages(
+        checkpointer,
+        thread_id=str(thread_id),
+        checkpoint_id=failed_run_ref.checkpoint_id,
+    )
+    assert failed_run_messages == canonical_before
+    assert canonical_after == canonical_before

@@ -31,7 +31,11 @@ from app.chat.agent.compaction import (
     PdfChatCompactionResponseError,
     is_compaction_memory,
 )
-from app.chat.context.snapshot import ChatContextRunAccumulator
+from app.chat.context.snapshot import (
+    ChatContextRetrySafety,
+    ChatContextRunAccumulator,
+    estimated_tokens_for_messages,
+)
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.llm_registry.contracts import ApiKeySecret
@@ -134,7 +138,7 @@ def _request(
         model="same-model",
         adapter_family="test",
     )
-    accumulator = ChatContextRunAccumulator(token_counter=lambda value: len(value))
+    accumulator = ChatContextRunAccumulator()
     context: PdfChatModelCallContext = {
         "project_id": str(uuid4()),
         "currentPdf": {},
@@ -192,6 +196,157 @@ async def _answer_handler(
     return ModelResponse(result=[AIMessage(content="answer", id=str(uuid4()))])
 
 
+def test_recent_tail_retains_more_than_four_short_semantic_units() -> None:
+    historical = [AIMessage(content=f"short unit {index}") for index in range(7)]
+    current = HumanMessage(content="current request")
+
+    partition = compaction_module._partition_history(
+        [SystemMessage(content="base"), *historical, current]
+    )
+
+    assert partition.summary_messages == (historical[0],)
+    assert partition.compacted_messages[1:-1] == tuple(historical[1:])
+    assert len(partition.compacted_messages[1:-1]) == 6
+
+
+def test_tail_boundary_summarizes_crossing_unit_and_leaves_slack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oldest = AIMessage(content="oldest")
+    crossing = AIMessage(content="crossing unit")
+    newest = AIMessage(content="newest unit")
+    newest_tokens = estimated_tokens_for_messages([newest])
+    crossing_tokens = estimated_tokens_for_messages([crossing])
+    budget = newest_tokens + crossing_tokens - 1
+    monkeypatch.setattr(
+        compaction_module,
+        "COMPACTION_RECENT_TAIL_TOKENS",
+        budget,
+    )
+
+    partition = compaction_module._partition_history(
+        [
+            SystemMessage(content="base"),
+            oldest,
+            crossing,
+            newest,
+            HumanMessage(content="current"),
+        ]
+    )
+
+    assert partition.summary_messages == (oldest, crossing)
+    assert partition.compacted_messages[1] is newest
+    unused_tokens = budget - newest_tokens
+    assert 0 < unused_tokens < crossing_tokens
+
+
+def test_lowered_projection_selects_cutoff_reused_by_lossless_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oldest = AIMessage(content="oldest")
+    raw_candidate = AIMessage(
+        content="candidate",
+        response_metadata={"provider_continuation": "n" * 40_000},
+    )
+    lowered_candidate = raw_candidate.model_copy(
+        deep=True,
+        update={"response_metadata": {}},
+    )
+    newest = AIMessage(content="newest")
+    budget = estimated_tokens_for_messages([lowered_candidate]) + (
+        estimated_tokens_for_messages([newest])
+    )
+    monkeypatch.setattr(
+        compaction_module,
+        "COMPACTION_RECENT_TAIL_TOKENS",
+        budget,
+    )
+    current = HumanMessage(content="current")
+    lowered = [
+        SystemMessage(content="base"),
+        oldest,
+        lowered_candidate,
+        newest,
+        current,
+    ]
+    raw = [lowered[0], oldest, raw_candidate, newest, current]
+
+    lowered_partition = compaction_module._partition_history(lowered)
+    raw_partition = compaction_module._partition_history(
+        raw,
+        cutoff_index=lowered_partition.cutoff_index,
+    )
+
+    assert lowered_partition.summary_messages == (oldest,)
+    assert raw_partition.summary_messages == (oldest,)
+    assert raw_partition.compacted_messages[1] is raw_candidate
+
+
+@pytest.mark.parametrize("result_count", [1, 2])
+def test_tool_exchange_is_retained_only_as_one_complete_unit(
+    monkeypatch: pytest.MonkeyPatch,
+    result_count: int,
+) -> None:
+    calls = [
+        {"name": "read", "args": {"page": index}, "id": f"call-{index}"}
+        for index in range(result_count)
+    ]
+    tool_call = AIMessage(content="", tool_calls=calls)
+    results = [
+        ToolMessage(content=f"result {index}", tool_call_id=f"call-{index}")
+        for index in range(result_count)
+    ]
+    exchange = [tool_call, *results]
+    exchange_tokens = estimated_tokens_for_messages(exchange)
+    messages = [
+        SystemMessage(content="base"),
+        AIMessage(content="older history"),
+        *exchange,
+        HumanMessage(content="current"),
+    ]
+
+    monkeypatch.setattr(
+        compaction_module,
+        "COMPACTION_RECENT_TAIL_TOKENS",
+        exchange_tokens,
+    )
+    retained = compaction_module._partition_history(messages)
+    assert retained.compacted_messages[1:-1] == tuple(exchange)
+
+    monkeypatch.setattr(
+        compaction_module,
+        "COMPACTION_RECENT_TAIL_TOKENS",
+        exchange_tokens - 1,
+    )
+    summarized = compaction_module._partition_history(messages)
+    assert summarized.summary_messages == tuple(messages[1:-1])
+    assert summarized.compacted_messages == (messages[0], messages[-1])
+
+
+def test_complete_current_tool_round_is_outside_historical_tail_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(compaction_module, "COMPACTION_RECENT_TAIL_TOKENS", 0)
+    current_turn = [
+        HumanMessage(content="current"),
+        AIMessage(
+            content="",
+            tool_calls=[{"name": "read", "args": {}, "id": "current-call"}],
+        ),
+        ToolMessage(content="current result", tool_call_id="current-call"),
+    ]
+    messages = [
+        SystemMessage(content="base"),
+        AIMessage(content="older history"),
+        *current_turn,
+    ]
+
+    partition = compaction_module._partition_history(messages)
+
+    assert partition.summary_messages == (messages[1],)
+    assert partition.compacted_messages[-3:] == tuple(current_turn)
+
+
 async def test_threshold_equality_compacts_before_answer_and_preserves_required_tail() -> (
     None
 ):
@@ -231,6 +386,11 @@ async def test_threshold_equality_compacts_before_answer_and_preserves_required_
     assert accumulator.last_compaction.before_tokens == before
     assert accumulator.last_compaction.after_tokens is not None
     assert accumulator.last_compaction.after_tokens < before
+    assert accumulator.last_compaction.after_tokens < (
+        request.runtime.context[
+            "agentRuntimeOverride"
+        ].resolved_route.context_limit_tokens
+    )
 
 
 async def test_large_tool_result_triggers_next_round_compaction_and_tools_are_counted() -> (
@@ -272,7 +432,7 @@ async def test_large_tool_result_triggers_next_round_compaction_and_tools_are_co
 async def test_repeated_compaction_replaces_prior_memory() -> None:
     model = _SummaryModel(summaries=[AIMessage(content="new memory")])
     previous_memory = SystemMessage(
-        content="old memory",
+        content="old memory " + "m" * 500,
         additional_kwargs={"lc_source": "pdf_chat_compaction_memory_v1"},
     )
     messages = [
@@ -304,6 +464,19 @@ async def test_repeated_compaction_replaces_prior_memory() -> None:
     assert len(memories) == 1
     assert "new memory" in memories[0].text
     assert "old memory" not in memories[0].text
+    current_index = next(
+        index
+        for index, message in enumerate(captured[0].messages)
+        if isinstance(message, HumanMessage) and message.content == "current"
+    )
+    retained_tail = [
+        message
+        for message in captured[0].messages[1:current_index]
+        if not is_compaction_memory(message)
+    ]
+    assert estimated_tokens_for_messages(retained_tail) <= (
+        compaction_module.COMPACTION_RECENT_TAIL_TOKENS
+    )
 
 
 @pytest.mark.parametrize(
@@ -338,7 +511,10 @@ async def test_invalid_summary_leaves_history_unchanged(summary: AIMessage) -> N
     assert accumulator.last_compaction.status == "failed"
 
 
-async def test_summary_overflow_retries_once_with_bounded_trim() -> None:
+async def test_summary_overflow_retries_once_with_bounded_trim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(compaction_module, "COMPACTION_RECENT_TAIL_TOKENS", 1)
     model = _SummaryModel(
         summaries=[AIMessage(content="trimmed summary")],
         failures=[ValueError("maximum context length exceeded")],
@@ -368,6 +544,128 @@ async def test_summary_overflow_retries_once_with_bounded_trim() -> None:
     assert isinstance(result, ExtendedModelResponse)
     assert len(model.calls) == 2
     assert "Earlier compactable history omitted" in model.calls[1][-1].text
+
+
+async def test_ordinary_provider_overflow_compacts_and_retries_once() -> None:
+    model = _SummaryModel()
+    request, accumulator = _request(
+        messages=_long_history(),
+        model=model,
+        threshold=10_000_000,
+    )
+    calls = 0
+
+    async def overflow_then_answer(
+        value: ModelRequest[PdfChatModelCallContext | None],
+    ) -> ModelResponse[Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ValueError("maximum context length exceeded")
+        return await _answer_handler([], value)
+
+    result = await DynamicPdfChatCompactionMiddleware().awrap_model_call(
+        request,
+        overflow_then_answer,
+    )
+
+    assert isinstance(result, ExtendedModelResponse)
+    assert calls == 2
+    assert len(model.calls) == 1
+    assert accumulator.last_compaction is not None
+    assert accumulator.last_compaction.status == "succeeded"
+
+
+async def test_second_ordinary_overflow_is_not_retried_again() -> None:
+    model = _SummaryModel()
+    request, accumulator = _request(
+        messages=_long_history(),
+        model=model,
+        threshold=10_000_000,
+    )
+    calls = 0
+
+    async def always_overflow(
+        _value: ModelRequest[PdfChatModelCallContext | None],
+    ) -> ModelResponse[Any]:
+        nonlocal calls
+        calls += 1
+        raise ValueError("maximum context length exceeded")
+
+    with pytest.raises(ValueError, match="maximum context length"):
+        await DynamicPdfChatCompactionMiddleware().awrap_model_call(
+            request,
+            always_overflow,
+        )
+
+    assert calls == 2
+    assert accumulator.last_compaction is not None
+    assert accumulator.last_compaction.status == "failed"
+
+
+async def test_overflow_after_partial_output_never_retries() -> None:
+    model = _SummaryModel()
+    request, _ = _request(
+        messages=_long_history(),
+        model=model,
+        threshold=10_000_000,
+    )
+    retry_safety = ChatContextRetrySafety()
+    retry_safety.accept_assistant_output()
+    request.runtime.context["contextRetrySafety"] = retry_safety
+    calls = 0
+
+    async def overflow(
+        _value: ModelRequest[PdfChatModelCallContext | None],
+    ) -> ModelResponse[Any]:
+        nonlocal calls
+        calls += 1
+        raise ValueError("maximum context length exceeded")
+
+    with pytest.raises(ValueError, match="maximum context length"):
+        await DynamicPdfChatCompactionMiddleware().awrap_model_call(
+            request,
+            overflow,
+        )
+
+    assert calls == 1
+    assert model.calls == []
+
+
+async def test_overflow_after_current_turn_tool_execution_never_retries() -> None:
+    model = _SummaryModel()
+    messages = _long_history()
+    messages.extend(
+        [
+            AIMessage(
+                "",
+                tool_calls=[{"name": "read", "args": {}, "id": "current-call"}],
+            ),
+            ToolMessage("current result", tool_call_id="current-call"),
+        ]
+    )
+    request, _ = _request(
+        messages=messages,
+        model=model,
+        threshold=10_000_000,
+    )
+    calls = 0
+
+    async def overflow(
+        _value: ModelRequest[PdfChatModelCallContext | None],
+    ) -> ModelResponse[Any]:
+        nonlocal calls
+        calls += 1
+        raise ValueError("maximum context length exceeded")
+
+    with pytest.raises(ValueError, match="maximum context length"):
+        await DynamicPdfChatCompactionMiddleware().awrap_model_call(
+            request,
+            overflow,
+        )
+
+    assert calls == 1
+    assert model.calls == []
 
 
 async def test_required_context_over_threshold_returns_typed_failure() -> None:

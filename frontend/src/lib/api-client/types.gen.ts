@@ -288,10 +288,6 @@ export type ChatContextSnapshot = {
      */
     thread_id: string;
     /**
-     * Tool Contract Fingerprint
-     */
-    tool_contract_fingerprint: string;
-    /**
      * Updated At
      */
     updated_at: string;

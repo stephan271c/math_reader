@@ -21,12 +21,9 @@ from app.chat.models import ChatThread
 from app.chat.public_metadata import (
     project_public_chat_message_metadata,
 )
-from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.chat.context.snapshot import (
     ChatContextUnavailable,
     estimated_snapshot_from_messages,
-    token_counter_for_route,
-    tool_contract_fingerprint,
 )
 from app.chat.agent.model_history_lowering import lower_model_history
 from app.chat.repository import ChatRepository
@@ -377,10 +374,6 @@ async def get_chat_thread_context(
             )
         )
     latest_assistant = assistants[-1]
-    metadata = assistant_metadata_from_storage(
-        latest_assistant.metadata_json,
-        message_id=latest_assistant.id,
-    )
     route = await LlmRegistryService(session).resolve_context_model_ref(
         ProviderModelRef(provider_slug, remote_model_id),
         task_kind=LlmTaskKind.AGENT_CHAT,
@@ -398,38 +391,6 @@ async def get_chat_thread_context(
         )
     agent = await get_pdf_chat_agent(request)
     context_tools = await agent.context_tools()
-    stored = metadata.context_snapshot
-    if (
-        stored is not None
-        and stored.thread_id == thread_id
-        and stored.canonical_revision == canonical_revision
-        and stored.provider_slug == provider_slug
-        and stored.remote_model_id == remote_model_id
-        and stored.tool_contract_fingerprint == tool_contract_fingerprint(context_tools)
-        and route.effective_compaction_threshold_tokens is not None
-        and route.compaction_threshold_source is not None
-    ):
-        refreshed = stored.model_dump(
-            exclude={
-                "context_limit_tokens",
-                "remaining_tokens",
-                "effective_compaction_threshold_tokens",
-                "compaction_threshold_source",
-            }
-        )
-        return ChatContextReadRoot(
-            root=type(stored)(
-                **refreshed,
-                context_limit_tokens=route.context_limit_tokens,
-                remaining_tokens=max(
-                    route.context_limit_tokens - stored.used_tokens, 0
-                ),
-                effective_compaction_threshold_tokens=(
-                    route.effective_compaction_threshold_tokens
-                ),
-                compaction_threshold_source=route.compaction_threshold_source,
-            )
-        )
     checkpoint_history = await get_pdf_chat_checkpoint_history(request)
     checkpoint_ref = await checkpoint_history.resolve_canonical_head(
         thread_id=thread_id,
@@ -452,7 +413,6 @@ async def get_chat_thread_context(
         route=route,
         messages=lowered,
         tools=context_tools,
-        token_counter=token_counter_for_route(route),
     )
     if snapshot is None:
         return ChatContextReadRoot(

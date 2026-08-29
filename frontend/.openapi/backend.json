@@ -506,12 +506,6 @@
             "title": "Thread Id",
             "type": "string"
           },
-          "tool_contract_fingerprint": {
-            "default": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Tool Contract Fingerprint",
-            "type": "string"
-          },
           "updated_at": {
             "format": "date-time",
             "title": "Updated At",
@@ -537,7 +531,6 @@
           "breakdown",
           "accounting_provenance",
           "breakdown_provenance",
-          "tool_contract_fingerprint",
           "cached_input_tokens",
           "updated_at",
           "last_compaction"

@@ -1530,7 +1530,6 @@ dependencies = [
     { name = "requests" },
     { name = "sentence-transformers" },
     { name = "sqlalchemy" },
-    { name = "tiktoken" },
     { name = "uvicorn" },
 ]
 
@@ -1594,7 +1593,6 @@ requires-dist = [
     { name = "requests", specifier = ">=2.32.0" },
     { name = "sentence-transformers", specifier = ">=4.0.0" },
     { name = "sqlalchemy", specifier = ">=2.0.49" },
-    { name = "tiktoken", specifier = ">=0.12,<0.13" },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'cpu'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "math-reader", extra = "cpu" } },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'cu128'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "math-reader", extra = "cu128" } },
     { name = "torch", marker = "sys_platform == 'linux' and extra == 'rocm72'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/rocm7.2", conflict = { package = "math-reader", extra = "rocm72" } },

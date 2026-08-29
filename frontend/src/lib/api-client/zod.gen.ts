@@ -89,7 +89,6 @@ export const zChatContextSnapshot = z.strictObject({
     remote_model_id: z.string().min(1).max(512),
     status: z.literal('available').default('available'),
     thread_id: z.uuid(),
-    tool_contract_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).default('4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
     updated_at: z.iso.datetime(),
     used_tokens: z.int().gte(0)
 });

@@ -88,6 +88,10 @@ function ExternalSourceCard({
         queryKey,
         (current) => replaceSetting(current, committed),
       );
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.threadContexts(),
+        refetchType: "active",
+      });
     },
     retry: false,
   });

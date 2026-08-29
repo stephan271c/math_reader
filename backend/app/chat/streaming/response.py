@@ -19,6 +19,8 @@ from app.chat.context.types import (
     project_pdf_chat_context,
 )
 from app.chat.context.snapshot import (
+    ChatContextProviderAnchor,
+    ChatContextRetrySafety,
     ChatContextRunAccumulator,
     ChatContextSnapshot,
 )
@@ -222,6 +224,7 @@ async def stream_chat_run(
         )
         mapper = StreamEventMapper(state)
         context_accumulator = ChatContextRunAccumulator()
+        context_retry_safety = ChatContextRetrySafety()
         message_metadata = stream_message_metadata(
             citation_context=citation_context,
         )
@@ -245,6 +248,20 @@ async def stream_chat_run(
                         "Prepared canonical checkpoint reference is missing."
                     )
                 checkpoint_id = checkpoint_ref.checkpoint_id
+            execution_ref = prepared.context.agent_runtime_override.execution_ref
+            anchor_reader = getattr(agent, "context_anchor_for_checkpoint", None)
+            if (
+                checkpoint_id is not None
+                and execution_ref is not None
+                and callable(anchor_reader)
+            ):
+                prior_anchor = anchor_reader(
+                    thread_id=thread_id,
+                    checkpoint_id=checkpoint_id,
+                    execution_ref=execution_ref,
+                )
+                if isinstance(prior_anchor, ChatContextProviderAnchor):
+                    context_accumulator.seed_provider_anchor(prior_anchor)
         except Exception as exc:
             execution.record_failure(
                 failure_stage="checkpoint_resolution",
@@ -258,6 +275,7 @@ async def stream_chat_run(
                 correlation=correlation,
             )
             agent_context["contextAccumulator"] = context_accumulator
+            agent_context["contextRetrySafety"] = context_retry_safety
             stream = agent.astream(
                 prepared.agent_input,
                 config=pdf_chat_agent_config(
@@ -292,6 +310,19 @@ async def stream_chat_run(
                     )
                     raise
                 for event_chunk in mapped_chunks:
+                    if event_chunk.type in {
+                        "reasoning-start",
+                        "reasoning-delta",
+                        "text-start",
+                        "text-delta",
+                        "tool-input-available",
+                    }:
+                        context_retry_safety.accept_assistant_output()
+                    if event_chunk.type in {
+                        "tool-output-available",
+                        "tool-output-error",
+                    }:
+                        context_retry_safety.record_tool_execution()
                     yield event_chunk
         except Exception as exc:
             if execution.failure is None:
@@ -394,6 +425,21 @@ async def stream_chat_run(
         # bytes are still pending; the run-owned execution lets the retained manager
         # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
+
+        execution_ref = prepared.context.agent_runtime_override.execution_ref
+        anchor_writer = getattr(agent, "store_context_anchor", None)
+        provider_anchor = context_accumulator.export_provider_anchor()
+        if (
+            execution_ref is not None
+            and provider_anchor is not None
+            and callable(anchor_writer)
+        ):
+            anchor_writer(
+                thread_id=thread_id,
+                checkpoint_id=canonical_checkpoint.checkpoint_id,
+                execution_ref=execution_ref,
+                anchor=provider_anchor,
+            )
 
         terminal_metadata: dict[str, object] = {}
         if completed_assistant.activity_duration_ms is not None:

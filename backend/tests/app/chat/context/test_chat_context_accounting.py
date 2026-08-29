@@ -6,10 +6,13 @@ from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
+import app.chat.context.snapshot as snapshot_module
 from app.chat.context.snapshot import (
     ChatContextBreakdown,
     ChatContextRunAccumulator,
+    estimated_serialized_tokens,
     estimated_snapshot_from_messages,
+    estimated_tokens_for_messages,
     reconcile_token_breakdown,
 )
 from app.llm_registry.contracts import ApiKeySecret
@@ -110,6 +113,93 @@ def test_repeated_model_rounds_replace_instead_of_sum_prompt_usage() -> None:
     assert snapshot.breakdown.total_tokens == snapshot.used_tokens
     assert snapshot.breakdown.tool_call_tokens > 0
     assert snapshot.accounting_provenance == "authoritative"
+    assert accumulator.provider_anchor_tokens == 21
+
+
+def test_completed_tool_results_are_the_only_delta_after_provider_anchor() -> None:
+    accumulator = ChatContextRunAccumulator()
+    question = HumanMessage("question")
+    tool_call = AIMessage(
+        "",
+        tool_calls=[{"name": "read", "args": {"page": 2}, "id": "call-1"}],
+        usage_metadata={
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "total_tokens": 120,
+        },
+    )
+    first = _request([question], tools=[{"name": "read"}])
+    accumulator.record_request(first)
+    accumulator.record_response(_response(tool_call))
+    result = ToolMessage("result" * 40, tool_call_id="call-1")
+
+    projected = accumulator.estimate_request_tokens(
+        _request([question, tool_call, result], tools=[{"name": "read"}])
+    )
+
+    expected_delta = estimated_tokens_for_messages([result])
+    assert accumulator.provider_anchor_tokens == 120
+    assert accumulator.known_delta_tokens == expected_delta
+    assert projected == 120 + expected_delta
+
+
+def test_next_turn_reuses_process_local_anchor_for_only_new_messages() -> None:
+    first_turn = ChatContextRunAccumulator()
+    question = HumanMessage("first question")
+    answer = AIMessage(
+        "first answer",
+        usage_metadata={
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "total_tokens": 120,
+        },
+    )
+    tools = [{"name": "lookup", "description": "current contract"}]
+    first_turn.record_request(_request([question], tools=tools))
+    first_turn.record_response(_response(answer))
+    anchor = first_turn.export_provider_anchor()
+    assert anchor is not None
+
+    next_turn = ChatContextRunAccumulator()
+    next_turn.seed_provider_anchor(anchor)
+    generated_context = SystemMessage("current workspace context")
+    follow_up = HumanMessage("follow-up question")
+
+    projected = next_turn.estimate_request_tokens(
+        _request([question, answer, generated_context, follow_up], tools=tools)
+    )
+
+    expected_delta = estimated_tokens_for_messages([generated_context, follow_up])
+    assert projected == 120 + expected_delta
+    assert next_turn.known_delta_tokens == expected_delta
+
+
+def test_changed_tool_contract_resets_provider_anchor_without_a_fingerprint() -> None:
+    accumulator = ChatContextRunAccumulator()
+    question = HumanMessage("question")
+    answer = AIMessage(
+        "answer",
+        usage_metadata={
+            "input_tokens": 10,
+            "output_tokens": 2,
+            "total_tokens": 12,
+        },
+    )
+    accumulator.record_request(
+        _request([question], tools=[{"name": "lookup", "description": "old"}])
+    )
+    accumulator.record_response(_response(answer))
+
+    projected = accumulator.estimate_request_tokens(
+        _request(
+            [question, answer],
+            tools=[{"name": "lookup", "description": "new"}],
+        )
+    )
+
+    assert projected > 0
+    assert accumulator.provider_anchor_tokens is None
+    assert accumulator.known_delta_tokens == 0
 
 
 def test_snapshot_carries_bounded_compaction_lifecycle() -> None:
@@ -197,7 +287,7 @@ def test_fallback_estimate_is_deterministic_for_math_code_and_tool_json() -> Non
     assert first.accounting_provenance == "estimated"
 
 
-def test_tokenizer_and_fallback_keep_the_same_four_category_semantics() -> None:
+def test_characters_per_four_estimator_keeps_four_category_semantics() -> None:
     messages = [
         HumanMessage("question"),
         AIMessage(
@@ -209,27 +299,37 @@ def test_tokenizer_and_fallback_keep_the_same_four_category_semantics() -> None:
         ),
         ToolMessage("result", tool_call_id="1"),
     ]
-    fallback = estimated_snapshot_from_messages(
+    snapshot = estimated_snapshot_from_messages(
         thread_id=uuid4(),
         canonical_revision=1,
         route=_route(),
         messages=messages,
-    )
-    tokenized = estimated_snapshot_from_messages(
-        thread_id=uuid4(),
-        canonical_revision=1,
-        route=_route(),
-        messages=messages,
-        token_counter=lambda value: max(1, len(value.split())),
     )
 
-    assert fallback is not None and tokenized is not None
-    for breakdown in (fallback.breakdown, tokenized.breakdown):
-        assert breakdown.input_tokens > 0
-        assert breakdown.reasoning_tokens > 0
-        assert breakdown.tool_call_tokens > 0
-        assert breakdown.output_tokens > 0
-        assert breakdown.total_tokens > 0
+    assert snapshot is not None
+    assert snapshot.breakdown.input_tokens > 0
+    assert snapshot.breakdown.reasoning_tokens > 0
+    assert snapshot.breakdown.tool_call_tokens > 0
+    assert snapshot.breakdown.output_tokens > 0
+    assert snapshot.breakdown.total_tokens > 0
+
+
+def test_characters_per_four_rounding_is_defined_once() -> None:
+    assert estimated_serialized_tokens("ab") == 1
+    assert estimated_serialized_tokens("abc") == 2
+    assert estimated_serialized_tokens("") == 0
+
+
+def test_fallback_estimate_includes_replayable_provider_metadata() -> None:
+    portable = AIMessage(content="answer")
+    provider_native = AIMessage(
+        content="answer",
+        response_metadata={"provider_continuation": "n" * 400},
+    )
+
+    assert estimated_tokens_for_messages([provider_native]) > (
+        estimated_tokens_for_messages([portable])
+    )
 
 
 def test_native_reasoning_is_not_counted_twice_and_content_tool_calls_are_tools() -> (
@@ -248,14 +348,12 @@ def test_native_reasoning_is_not_counted_twice_and_content_tool_calls_are_tools(
         canonical_revision=1,
         route=_route(),
         messages=[message],
-        token_counter=lambda value: len(value),
     )
     without_duplicate = estimated_snapshot_from_messages(
         thread_id=uuid4(),
         canonical_revision=1,
         route=_route(),
         messages=[message.model_copy(update={"additional_kwargs": {}})],
-        token_counter=lambda value: len(value),
     )
 
     assert with_native is not None and without_duplicate is not None
@@ -287,6 +385,7 @@ def test_invalid_provider_usage_degrades_to_estimate_without_false_zero() -> Non
     assert snapshot is not None
     assert snapshot.accounting_provenance == "estimated"
     assert snapshot.used_tokens > 0
+    assert accumulator.provider_anchor_tokens is None
 
 
 def test_reasoning_route_without_provider_detail_is_marked_estimated() -> None:
@@ -318,3 +417,43 @@ def test_reasoning_route_without_provider_detail_is_marked_estimated() -> None:
 
     assert snapshot is not None
     assert snapshot.accounting_provenance == "estimated"
+
+
+def test_detailed_projection_is_cached_at_terminal_settlement(monkeypatch) -> None:
+    accumulator = ChatContextRunAccumulator()
+    accumulator.record_request(_request([HumanMessage("question")]))
+    accumulator.record_response(
+        _response(
+            AIMessage(
+                "answer",
+                usage_metadata={
+                    "input_tokens": 10,
+                    "output_tokens": 2,
+                    "total_tokens": 12,
+                },
+            )
+        )
+    )
+    calls = 0
+    original = snapshot_module._weights_for_request
+
+    def counted(**kwargs):
+        nonlocal calls
+        calls += 1
+        return original(**kwargs)
+
+    monkeypatch.setattr(snapshot_module, "_weights_for_request", counted)
+
+    first = accumulator.snapshot(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+    )
+    second = accumulator.snapshot(
+        thread_id=uuid4(),
+        canonical_revision=1,
+        route=_route(),
+    )
+
+    assert first is not None and second is not None
+    assert calls == 1

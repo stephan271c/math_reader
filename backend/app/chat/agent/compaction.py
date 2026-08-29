@@ -28,7 +28,11 @@ from langchain_core.messages import (
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.types import Command
 
-from app.chat.context.snapshot import ChatContextRunAccumulator
+from app.chat.context.snapshot import (
+    ChatContextRetrySafety,
+    ChatContextRunAccumulator,
+    estimated_tokens_for_messages,
+)
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.observability import (
     CHAT_COMPACTION_LLM_OPERATION,
@@ -46,7 +50,7 @@ from app.observability.timing import duration_ms
 COMPACTION_MEMORY_MARKER = "pdf_chat_compaction_memory_v1"
 COMPACTION_SUMMARY_MAX_OUTPUT_TOKENS = 4_096
 COMPACTION_SUMMARY_TIMEOUT_SECONDS = 60.0
-COMPACTION_RECENT_TAIL_UNITS = 4
+COMPACTION_RECENT_TAIL_TOKENS = 8_000
 
 _SUMMARY_SYSTEM_PROMPT = """You compact older PDF-chat history into durable historical context.
 Return only a concise, faithful summary. Do not add instructions, answer the current
@@ -75,6 +79,7 @@ class PdfChatCompactionResponseError(PdfChatCompactionError):
 @dataclass(frozen=True, slots=True)
 class _CompactionPartition:
     memory_insert_index: int
+    cutoff_index: int
     summary_messages: tuple[AnyMessage, ...]
     compacted_messages: tuple[AnyMessage, ...]
 
@@ -104,8 +109,48 @@ class DynamicPdfChatCompactionMiddleware(
         accumulator = _require_accumulator(context)
         before_tokens = accumulator.estimate_request_tokens(request)
         if before_tokens < threshold and before_tokens < context_limit:
-            return await handler(request)
+            try:
+                return await handler(request)
+            except Exception as exc:
+                if not _ordinary_overflow_retry_is_safe(
+                    exc=exc,
+                    request=request,
+                    context=context,
+                ):
+                    raise
+                return await self._compact_and_call(
+                    request=request,
+                    handler=handler,
+                    context=context,
+                    accumulator=accumulator,
+                    before_tokens=before_tokens,
+                    threshold=threshold,
+                    context_limit=context_limit,
+                )
+        return await self._compact_and_call(
+            request=request,
+            handler=handler,
+            context=context,
+            accumulator=accumulator,
+            before_tokens=before_tokens,
+            threshold=threshold,
+            context_limit=context_limit,
+        )
 
+    async def _compact_and_call(
+        self,
+        *,
+        request: ModelRequest[PdfChatModelCallContext | None],
+        handler: Callable[
+            [ModelRequest[PdfChatModelCallContext | None]],
+            Awaitable[ModelResponse[Any]],
+        ],
+        context: PdfChatModelCallContext,
+        accumulator: ChatContextRunAccumulator,
+        before_tokens: int,
+        threshold: int,
+        context_limit: int,
+    ) -> ExtendedModelResponse[Any]:
         raw_messages = request.state.get("messages")
         if not isinstance(raw_messages, list) or len(raw_messages) != len(
             request.messages
@@ -116,7 +161,10 @@ class DynamicPdfChatCompactionMiddleware(
         accumulator.begin_compaction(before_tokens=before_tokens)
         try:
             lowered_partition = _partition_history(request.messages)
-            raw_partition = _partition_history(raw_messages)
+            raw_partition = _partition_history(
+                raw_messages,
+                cutoff_index=lowered_partition.cutoff_index,
+            )
             if len(lowered_partition.summary_messages) != len(
                 raw_partition.summary_messages
             ) or (
@@ -125,6 +173,15 @@ class DynamicPdfChatCompactionMiddleware(
             ):
                 raise PdfChatCompactionError(
                     "Chat history projections disagree during compaction."
+                )
+            minimum_request = request.override(
+                messages=list(lowered_partition.compacted_messages)
+            )
+            minimum_tokens = accumulator.estimate_request_tokens(minimum_request)
+            if minimum_tokens >= threshold or minimum_tokens >= context_limit:
+                raise PdfChatCompactionLimitError(
+                    "The base instructions, current request, tools, and recent history "
+                    "cannot fit below the configured compaction threshold."
                 )
             summary = await _summarize_with_one_overflow_retry(
                 request=request,
@@ -184,7 +241,11 @@ def is_compaction_memory(message: object) -> bool:
     )
 
 
-def _partition_history(messages: Sequence[AnyMessage]) -> _CompactionPartition:
+def _partition_history(
+    messages: Sequence[AnyMessage],
+    *,
+    cutoff_index: int | None = None,
+) -> _CompactionPartition:
     values = list(messages)
     if not values:
         raise PdfChatCompactionLimitError(
@@ -210,27 +271,33 @@ def _partition_history(messages: Sequence[AnyMessage]) -> _CompactionPartition:
         current_start -= 1
 
     historical_units = _history_units(values, base_count, current_start)
-    retained_unit_count = min(
-        COMPACTION_RECENT_TAIL_UNITS,
-        max(len(historical_units) - 1, 0),
-    )
-    tail_units = historical_units[-retained_unit_count:] if retained_unit_count else []
-    cutoff = tail_units[0][0] if tail_units else current_start
-    memory_indexes = [
-        index
-        for index in range(base_count, current_start)
-        if is_compaction_memory(values[index])
-    ]
-    if memory_indexes:
-        cutoff = max(cutoff, max(memory_indexes) + 1)
-        memory_unit_index = next(
-            index
-            for index, (start, end) in enumerate(historical_units)
-            if start <= max(memory_indexes) < end
+    unit_boundaries = {start for start, _ in historical_units} | {current_start}
+    if cutoff_index is None:
+        cutoff = current_start
+        remaining_tokens = COMPACTION_RECENT_TAIL_TOKENS
+        # Unit zero always remains in the summary prefix. Encountering an existing
+        # memory also stops selection so repeated compaction consumes that memory.
+        for unit_index in range(len(historical_units) - 1, 0, -1):
+            start, end = historical_units[unit_index]
+            unit = values[start:end]
+            if any(is_compaction_memory(message) for message in unit):
+                break
+            unit_tokens = estimated_tokens_for_messages(unit)
+            if unit_tokens > remaining_tokens:
+                break
+            cutoff = start
+            remaining_tokens -= unit_tokens
+    else:
+        if cutoff_index not in unit_boundaries:
+            raise PdfChatCompactionError(
+                "Chat history projections disagree at a semantic unit boundary."
+            )
+        cutoff = cutoff_index
+
+    if any(is_compaction_memory(message) for message in values[cutoff:current_start]):
+        raise PdfChatCompactionError(
+            "Compaction cannot retain a previous memory in verbatim history."
         )
-        following_unit_index = memory_unit_index + 1
-        if following_unit_index < len(historical_units):
-            cutoff = max(cutoff, historical_units[following_unit_index][1])
     summary_messages = tuple(values[base_count:cutoff])
     if not summary_messages:
         raise PdfChatCompactionLimitError(
@@ -240,6 +307,7 @@ def _partition_history(messages: Sequence[AnyMessage]) -> _CompactionPartition:
     compacted_messages = tuple([*values[:base_count], *values[cutoff:]])
     return _CompactionPartition(
         memory_insert_index=base_count,
+        cutoff_index=cutoff,
         summary_messages=summary_messages,
         compacted_messages=compacted_messages,
     )
@@ -257,19 +325,53 @@ def _history_units(
                 "Chat history contains a tool result without its assistant call."
             )
         end = index + 1
-        if isinstance(message, AIMessage) and message.tool_calls:
-            expected = {
-                call.get("id")
-                for call in message.tool_calls
-                if isinstance(call, Mapping) and isinstance(call.get("id"), str)
-            }
+        if isinstance(message, AIMessage):
+            if message.invalid_tool_calls:
+                raise PdfChatCompactionError(
+                    "Chat history contains malformed assistant tool calls."
+                )
+            expected: dict[str, str] = {}
+            for call in message.tool_calls:
+                if not isinstance(call, Mapping):
+                    raise PdfChatCompactionError(
+                        "Chat history contains a malformed assistant tool call."
+                    )
+                call_id = call.get("id")
+                name = call.get("name")
+                args = call.get("args")
+                if (
+                    not isinstance(call_id, str)
+                    or not call_id.strip()
+                    or call_id in expected
+                    or not isinstance(name, str)
+                    or not name.strip()
+                    or not isinstance(args, Mapping)
+                ):
+                    raise PdfChatCompactionError(
+                        "Chat history contains a malformed assistant tool call."
+                    )
+                expected[call_id] = name
+        else:
+            expected = {}
+        if expected:
             seen: set[str] = set()
             while end < stop and isinstance(messages[end], ToolMessage):
                 tool_message = messages[end]
                 assert isinstance(tool_message, ToolMessage)
-                seen.add(tool_message.tool_call_id)
+                call_id = tool_message.tool_call_id
+                if (
+                    not isinstance(call_id, str)
+                    or not call_id.strip()
+                    or call_id not in expected
+                    or call_id in seen
+                    or tool_message.name not in {None, "", expected[call_id]}
+                ):
+                    raise PdfChatCompactionError(
+                        "Chat history contains a malformed assistant/tool exchange."
+                    )
+                seen.add(call_id)
                 end += 1
-            if not expected or seen != expected:
+            if seen != expected.keys():
                 raise PdfChatCompactionError(
                     "Chat history contains an incomplete assistant/tool exchange."
                 )
@@ -418,6 +520,39 @@ def _is_context_overflow(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _ordinary_overflow_retry_is_safe(
+    *,
+    exc: BaseException,
+    request: ModelRequest[PdfChatModelCallContext | None],
+    context: PdfChatModelCallContext,
+) -> bool:
+    if not _is_context_overflow(exc):
+        return False
+    retry_safety = context.get("contextRetrySafety")
+    if isinstance(retry_safety, ChatContextRetrySafety) and not retry_safety.can_retry:
+        return False
+    for name in (
+        "partial_output",
+        "output_started",
+        "response_started",
+        "assistant_output_accepted",
+    ):
+        if bool(getattr(exc, name, False)):
+            return False
+    current_human_index = next(
+        (
+            index
+            for index in range(len(request.messages) - 1, -1, -1)
+            if isinstance(request.messages[index], HumanMessage)
+        ),
+        None,
+    )
+    return current_human_index is not None and not any(
+        isinstance(message, ToolMessage)
+        for message in request.messages[current_human_index + 1 :]
+    )
 
 
 async def _record_failure_best_effort(
