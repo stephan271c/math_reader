@@ -513,21 +513,20 @@ function ThresholdControls({
     snapshot.effective_compaction_threshold_tokens,
   );
   const controlId = useId();
-  const responseContext = modelContextQuery.data;
-  const savedContext =
-    responseContext && responseContext.status === "available"
-      ? responseContext
-      : undefined;
   const savedThreshold =
-    savedContext?.effective_compaction_threshold_tokens ??
-    snapshot.effective_compaction_threshold_tokens;
+    modelContextQuery.data?.status === "available"
+      ? modelContextQuery.data.effective_compaction_threshold_tokens
+      : snapshot.effective_compaction_threshold_tokens;
   const contextLimit =
-    savedContext?.context_limit_tokens ?? snapshot.context_limit_tokens;
+    modelContextQuery.data?.status === "available"
+      ? modelContextQuery.data.context_limit_tokens
+      : snapshot.context_limit_tokens;
   const savedOverride =
-    savedContext?.compaction_threshold_tokens_override ??
-    (snapshot.compaction_threshold_source === "override"
-      ? snapshot.effective_compaction_threshold_tokens
-      : null);
+    modelContextQuery.data?.status === "available"
+      ? modelContextQuery.data.compaction_threshold_tokens_override
+      : snapshot.compaction_threshold_source === "override"
+        ? snapshot.effective_compaction_threshold_tokens
+        : null;
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- server state replaces a model-scoped draft after save/refetch.
