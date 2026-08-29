@@ -46,9 +46,12 @@ Document processing runs as a background pipeline:
 ### Prerequisites
 
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine with Compose on Linux), installed and running
-- `uv` for the host document worker, plus one supported OCR runtime: an NVIDIA
-  GPU configured for Docker (GLM-OCR, the default), or `mineru` installed on the
-  host (MinerU)
+- For the default GLM-OCR pipeline, an NVIDIA GPU configured for Docker and the
+  NVIDIA Container Toolkit. The document worker, database, broker, embedding
+  runtime, and OCR service all run in Compose; host Python, `uv`, and a backend
+  virtual environment are not required.
+- Optional: Python 3 plus `mineru` on the host to use the MinerU provider.
+  Host `pdflatex` or `lualatex` plus `synctex` enable best-effort TeX enrichment.
 - On Windows, WSL2 with Docker Desktop integration enabled; native Windows is not supported
 
 Linux or macOS:
@@ -78,6 +81,24 @@ and falls back to CPU when no supported accelerator is available. Advanced users
 can override package detection with
 `MATH_READER_PYTORCH_VARIANT=cpu`, `cu128`, or `rocm72` when invoking
 `scripts/prod.sh up`.
+
+Production has exactly one document worker, the `document-worker` Compose
+service consuming `math_reader.ocr` with concurrency one. It uses private
+Compose-network addresses for PostgreSQL, Redis, and GLM-OCR. Changing the OCR
+provider or concrete embedding runtime in Settings still requires a complete
+`scripts/prod.sh restart`; the worker does not select hardware or executables
+independently for each task.
+
+MinerU and optional TeX compilation are different from the default GLM path.
+When either capability is requested and the standalone host-tool agent is
+available, the launcher starts it with a fresh authentication token and the
+private `.runtime/host-tool-jobs` spool. The container exchanges only admitted
+job artifacts through that spool and typed local HTTP operations through
+`host.docker.internal`. If the agent, MinerU, or TeX tools are unavailable,
+GLM-OCR and static TeX extraction continue; selecting MinerU reports the normal
+unavailable-provider result, and AUX/SyncTeX enrichment is skipped. The agent is
+an intentionally narrow execution bridge, not a security sandbox: admitted
+tools still run with the installing user's host permissions.
 
 Open <http://localhost:3000>, then add your model provider and credentials under **Settings → Language models**.
 

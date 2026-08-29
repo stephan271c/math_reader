@@ -1,6 +1,5 @@
 # Applied automatically when scripts/prod.sh detects an NVIDIA GPU runtime.
-# The API embeds search queries; the corpus worker embeds index chunks. The
-# document worker runs on the host and receives its device selection from prod.sh.
+# The API embeds search queries; both Celery workers embed their owned chunks.
 services:
   backend:
     deploy:
@@ -12,6 +11,15 @@ services:
               capabilities: [gpu]
 
   external-source-worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  document-worker:
     deploy:
       resources:
         reservations:

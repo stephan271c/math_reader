@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Start the local production stack.
 #
-# Document orchestration runs in one host Celery worker for both OCR providers.
-# GLM-OCR remains a Docker HTTP service; MinerU is expected on the host and is
-# invoked by the worker once per PDF.
+# Document orchestration runs in one Compose Celery worker for both OCR providers.
+# Optional host-installed MinerU and TeX tools are reached through the narrow
+# authenticated host-tool agent; the default GLM-OCR path is fully containerized.
 #
 # Usage: scripts/prod.sh {up|down|restart|logs|ps}
 #
@@ -23,8 +23,11 @@ EMBEDDING_ROCM_COMPOSE_FILE="$COMPOSE_DIR/embedding-rocm.yaml"
 EMBEDDING_ROCM_SINGLE_GROUP_COMPOSE_FILE="$COMPOSE_DIR/embedding-rocm-single-group.yaml"
 BACKEND_IMAGE="math-reader-backend:local"
 RUNTIME_DIR="$ROOT/.runtime"
-WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
-WORKER_LOG_FILE="$RUNTIME_DIR/prod-worker.log"
+LEGACY_WORKER_PID_FILE="$RUNTIME_DIR/prod-worker.pid"
+HOST_TOOL_AGENT="$ROOT/scripts/host_tool_agent.py"
+HOST_TOOL_SPOOL_DIR="$RUNTIME_DIR/host-tool-jobs"
+HOST_TOOL_AGENT_PID_FILE="$RUNTIME_DIR/host-tool-agent.pid"
+HOST_TOOL_AGENT_LOG_FILE="$RUNTIME_DIR/host-tool-agent.log"
 PROD_PREFIX="[prod]"
 
 # These are ordinary process-environment overrides, not a required .env file.
@@ -38,6 +41,10 @@ export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
 export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE='{"device":"gpu"}'
 export EMBEDDING_DEVICE="cpu"
 export PYTORCH_VARIANT="cpu"
+export MATH_READER_HOST_TOOL_BASE_URL=""
+export MATH_READER_HOST_TOOL_TOKEN=""
+export MATH_READER_HOST_TOOL_SPOOL_ROOT="/var/lib/math-reader-host-tools"
+export MATH_READER_HOST_TOOL_SPOOL_DIR="$HOST_TOOL_SPOOL_DIR"
 
 configure_embedding_runtime() {
   local requested="${MATH_READER_PYTORCH_VARIANT:-auto}"
@@ -236,6 +243,26 @@ ensure_host_huggingface_cache() {
   export MATH_READER_HF_CACHE_DIR="$cache_dir"
 }
 
+ensure_host_tool_spool() {
+  if [[ -L "$RUNTIME_DIR" || (-e "$RUNTIME_DIR" && ! -d "$RUNTIME_DIR") ]]; then
+    printf '%s Runtime path must be a private directory owned by this installation.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  fi
+  (umask 077 && mkdir -p -- "$RUNTIME_DIR")
+  if [[ "$(cd "$RUNTIME_DIR" && pwd -P)" != "$RUNTIME_DIR" \
+    || -L "$HOST_TOOL_SPOOL_DIR" \
+    || (-e "$HOST_TOOL_SPOOL_DIR" && ! -d "$HOST_TOOL_SPOOL_DIR") ]]; then
+    printf '%s Host-tool spool must be a private directory beneath .runtime.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  fi
+  (umask 077 && mkdir -p -- "$HOST_TOOL_SPOOL_DIR")
+  chmod 0700 "$HOST_TOOL_SPOOL_DIR"
+  MATH_READER_HOST_TOOL_SPOOL_DIR="$(cd "$HOST_TOOL_SPOOL_DIR" && pwd -P)"
+  export MATH_READER_HOST_TOOL_SPOOL_DIR
+}
+
 read_config() {
   [[ -e "$CONFIG_PATH" ]] || return 3
   [[ -f "$CONFIG_PATH" && -r "$CONFIG_PATH" ]] || return 13
@@ -283,6 +310,28 @@ load_preferences() {
   export MATH_READER_OCR_BOOT_PREFERENCE="$boot_preference"
   export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE="$embedding_boot_preference"
   printf '%s OCR mode: %s\n' "$PROD_PREFIX" "$provider"
+}
+
+configure_host_tool_mineru_executable() {
+  host_tool_mineru_executable=""
+  [[ "$provider" == "mineru" ]] || return 0
+
+  local configured_executable
+  if ! configured_executable="$(printf '%s' "$boot_preference" \
+    | docker run --rm --interactive "$BACKEND_IMAGE" python -c \
+      'import json, sys; print(json.load(sys.stdin).get("mineru_executable") or "")')"; then
+    printf '%s Could not resolve the validated MinerU startup policy.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  fi
+  [[ -n "$configured_executable" ]] || return 0
+  if [[ "$configured_executable" != /* \
+    || ! -f "$configured_executable" || ! -x "$configured_executable" ]]; then
+    printf '%s Configured MinerU executable is unavailable on the host; the optional agent will try PATH discovery.\n' \
+      "$PROD_PREFIX" >&2
+    return 0
+  fi
+  host_tool_mineru_executable="$configured_executable"
 }
 
 apply_embedding_preference() {
@@ -363,7 +412,8 @@ remove_obsolete_worker_container() {
 }
 
 build_backend_image() {
-  printf '%s Building API and external-source worker images.\n' "$PROD_PREFIX"
+  printf '%s Building API, document-worker, and external-source worker images.\n' \
+    "$PROD_PREFIX"
   compose_all build backend external-source-worker
 }
 
@@ -375,88 +425,163 @@ build_supporting_images() {
   compose build "${services[@]}"
 }
 
-stop_host_worker() {
-  [[ -f "$WORKER_PID_FILE" ]] || return 0
+transition_legacy_host_worker() {
+  # TODO 1995 migration fence: this PID record belonged to the former host
+  # math_reader.ocr consumer. Never overlap it with the Compose worker.
+  [[ -f "$LEGACY_WORKER_PID_FILE" ]] || return 0
 
-  local pid
-  pid="$(<"$WORKER_PID_FILE")"
+  local pid waited=0
+  local timeout_deciseconds="${MATH_READER_LEGACY_WORKER_STOP_TIMEOUT_DECISECONDS:-300}"
+  pid="$(<"$LEGACY_WORKER_PID_FILE")"
+  if [[ ! "$pid" =~ ^[1-9][0-9]*$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+    rm -f -- "$LEGACY_WORKER_PID_FILE"
+    return 0
+  fi
+  [[ "$timeout_deciseconds" =~ ^[1-9][0-9]*$ ]] || {
+    printf '%s Legacy worker stop timeout must be a positive integer.\n' \
+      "$PROD_PREFIX" >&2
+    return 1
+  }
+
+  printf '%s Waiting for legacy host Celery worker (PID %s) to stop.\n' \
+    "$PROD_PREFIX" "$pid"
+  kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt "$timeout_deciseconds" ]]; do
+    sleep 0.1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    printf '%s Legacy host worker is still running; startup aborted. PID record retained at %s.\n' \
+      "$PROD_PREFIX" "$LEGACY_WORKER_PID_FILE" >&2
+    return 1
+  fi
+  rm -f -- "$LEGACY_WORKER_PID_FILE"
+}
+
+stop_host_tool_agent() {
+  [[ -f "$HOST_TOOL_AGENT_PID_FILE" ]] || return 0
+
+  local pid waited=0
+  pid="$(<"$HOST_TOOL_AGENT_PID_FILE")"
   if [[ "$pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$pid" 2>/dev/null; then
-    printf '%s Stopping host Celery worker (PID %s).\n' "$PROD_PREFIX" "$pid"
-    # Tolerate a race where the worker exits between kill -0 and kill; without
-    # `|| true`, set -e would abort down() before it reaches compose down.
-    kill "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    while kill -0 "$pid" 2>/dev/null && [[ "$waited" -lt 50 ]]; do
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      printf '%s Optional host-tool agent is still running; PID record retained at %s.\n' \
+        "$PROD_PREFIX" "$HOST_TOOL_AGENT_PID_FILE" >&2
+      return 1
+    fi
   fi
-  rm -f -- "$WORKER_PID_FILE"
+  rm -f -- "$HOST_TOOL_AGENT_PID_FILE"
 }
 
-start_host_worker() {
-  mkdir -p -- "$RUNTIME_DIR"
-  printf '%s Starting host Celery worker.\n' "$PROD_PREFIX"
-  (
-    cd "$ROOT/backend"
-    # shellcheck disable=SC1091 # only present on hosts that use MinerU
-    [[ ! -f .venv/bin/activate ]] || source .venv/bin/activate
-    exec env \
-      "DATABASE_URL=postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@localhost:5433/${DB_NAME}" \
-      "SYNC_DATABASE_URL=postgresql+psycopg://${DB_USER}:${DB_PASSWORD}@localhost:5433/${DB_NAME}" \
-      "REDIS_URL=redis://localhost:6380/0" \
-      "CELERY_BROKER_URL=redis://localhost:6380/0" \
-      "MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}" \
-      "MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE=${embedding_boot_preference}" \
-      "EMBEDDING_DEVICE=${embedding_device}" \
-      "OCR_ENABLED=true" \
-      "OCR_MANAGE_CONTAINER=false" \
-      "OCR_API_HOST=127.0.0.1" \
-      "OCR_API_PORT=${OCR_API_PORT}" \
-      "STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000" \
-      "STATEMENT_TASK_TIME_LIMIT_SECONDS=18300" \
-      "APP_EXTRACTION_CONCURRENCY=2" \
-      "APP_EXTRACTION_DELAY_SECONDS=15" \
-      "APP_EXTRACTION_DELAY_AFTER_REQUEST=5" \
-      uv run --extra "$PYTORCH_VARIANT" celery -A app.celery_app worker \
-        --loglevel=info --queues=math_reader.ocr --concurrency=1
-  ) >"$WORKER_LOG_FILE" 2>&1 &
-  local worker_pid=$!
-  printf '%s\n' "$worker_pid" >"$WORKER_PID_FILE"
-
-  # Forking proves the process started, not that it stayed up. Give Celery a
-  # brief window to crash on a missing dependency or bad config and surface it
-  # here rather than printing "Started" over a dead worker.
-  sleep 0.5
-  if ! kill -0 "$worker_pid" 2>/dev/null; then
-    printf '%s Host Celery worker exited during startup.\n' "$PROD_PREFIX" >&2
-    [[ -f "$WORKER_LOG_FILE" ]] && tail -n 50 "$WORKER_LOG_FILE" >&2
-    rm -f -- "$WORKER_PID_FILE"
-    return 1
-  fi
-  printf '%s Worker log: %s\n' "$PROD_PREFIX" "$WORKER_LOG_FILE"
+host_tools_requested() {
+  [[ "$provider" == "mineru" ]] \
+    || command -v pdflatex >/dev/null 2>&1 \
+    || command -v lualatex >/dev/null 2>&1
 }
 
-preflight_host_worker() {
-  # uv launches the host worker, so check it before disturbing a running stack.
-  # MinerU executable readiness belongs to the worker: a bad saved path must not
-  # prevent the application from starting so the user can correct the setting.
-  command -v uv >/dev/null 2>&1 || {
-    printf '%s Document processing requires uv on the host.\n' "$PROD_PREFIX" >&2
-    return 1
+wait_for_host_tool_agent() {
+  # The capability token stays in the environment: never place it in argv or
+  # readiness diagnostics. Accept only the exact protocol-v1 health response.
+  python3 -c '
+import json
+import os
+import time
+import urllib.request
+
+try:
+    timeout = float(os.environ.get("MATH_READER_HOST_TOOL_READY_TIMEOUT_SECONDS", "5"))
+except ValueError:
+    raise SystemExit(1)
+if not 0 < timeout <= 30:
+    raise SystemExit(1)
+deadline = time.monotonic() + timeout
+request = urllib.request.Request(
+    "http://127.0.0.1:8765/v1/health",
+    headers={"Authorization": "Bearer " + os.environ["MATH_READER_HOST_TOOL_TOKEN"]},
+)
+while True:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise SystemExit(1)
+    try:
+        with urllib.request.urlopen(request, timeout=min(0.25, remaining)) as response:
+            payload = response.read(4097)
+            if (
+                response.status == 200
+                and len(payload) <= 4096
+                and json.loads(payload) == {"protocol_version": 1, "status": "ok"}
+            ):
+                raise SystemExit(0)
+    except (OSError, TimeoutError, ValueError, json.JSONDecodeError):
+        pass
+    time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+'
+}
+
+start_optional_host_tool_agent() {
+  export MATH_READER_HOST_TOOL_BASE_URL=""
+  export MATH_READER_HOST_TOOL_TOKEN=""
+  host_tools_requested || return 0
+
+  if [[ ! -f "$HOST_TOOL_AGENT" ]] || ! command -v python3 >/dev/null 2>&1; then
+    printf '%s Optional host-tool agent is unavailable; continuing without MinerU/TeX execution.\n' \
+      "$PROD_PREFIX" >&2
+    return 0
+  fi
+
+  if ! stop_host_tool_agent; then
+    printf '%s Continuing without optional host tools.\n' "$PROD_PREFIX" >&2
+    MATH_READER_HOST_TOOL_TOKEN=""
+    return 0
+  fi
+  # A new capability is issued for each supported startup and is shared only
+  # with the agent process and the document-worker container.
+  MATH_READER_HOST_TOOL_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  export MATH_READER_HOST_TOOL_TOKEN
+  [[ "${#MATH_READER_HOST_TOOL_TOKEN}" -eq 64 ]] || {
+    printf '%s Could not generate the optional host-tool capability; continuing without it.\n' \
+      "$PROD_PREFIX" >&2
+    MATH_READER_HOST_TOOL_TOKEN=""
+    return 0
   }
-  [[ -f "$ROOT/backend/pyproject.toml" ]] || {
-    printf '%s The backend Python environment is unavailable.\n' "$PROD_PREFIX" >&2
-    return 1
-  }
+
+  env \
+    MATH_READER_HOST_TOOL_BIND=0.0.0.0 \
+    MATH_READER_HOST_TOOL_PORT=8765 \
+    MATH_READER_HOST_TOOL_TOKEN="$MATH_READER_HOST_TOOL_TOKEN" \
+    MATH_READER_HOST_TOOL_SPOOL_ROOT="$HOST_TOOL_SPOOL_DIR" \
+    MATH_READER_HOST_TOOL_MINERU_EXECUTABLE="$host_tool_mineru_executable" \
+    python3 "$HOST_TOOL_AGENT" >"$HOST_TOOL_AGENT_LOG_FILE" 2>&1 &
+  local agent_pid=$!
+  printf '%s\n' "$agent_pid" >"$HOST_TOOL_AGENT_PID_FILE"
+  if ! wait_for_host_tool_agent; then
+    printf '%s Optional host-tool agent failed its readiness check; continuing without MinerU/TeX execution. See %s.\n' \
+      "$PROD_PREFIX" "$HOST_TOOL_AGENT_LOG_FILE" >&2
+    stop_host_tool_agent || true
+    MATH_READER_HOST_TOOL_TOKEN=""
+    return 0
+  fi
+  export MATH_READER_HOST_TOOL_BASE_URL="http://host.docker.internal:8765"
+  printf '%s Optional host-tool agent log: %s\n' \
+    "$PROD_PREFIX" "$HOST_TOOL_AGENT_LOG_FILE"
 }
 
 up() {
   configure_embedding_runtime
   build_backend_image
   load_preferences
+  configure_host_tool_mineru_executable
   apply_embedding_preference
-
-  preflight_host_worker
 
   ensure_host_config_dir
   ensure_host_huggingface_cache
-  stop_host_worker
+  ensure_host_tool_spool
+  transition_legacy_host_worker
 
   remove_obsolete_worker_container
   if [[ "$provider" == "mineru" ]]; then
@@ -464,18 +589,24 @@ up() {
   fi
 
   build_supporting_images
-  compose up --no-build -d
-
-  start_host_worker
+  start_optional_host_tool_agent
+  local compose_status
+  if compose up --no-build -d; then
+    compose_status=0
+  else
+    compose_status=$?
+    stop_host_tool_agent || true
+    return "$compose_status"
+  fi
 
   printf '%s Started: http://localhost:%s (API: http://localhost:%s/docs). Services may still be initializing; GLM-OCR can continue warming in the background. Use scripts/prod.sh status or scripts/prod.sh logs if needed.\n' \
     "$PROD_PREFIX" "$FRONTEND_PORT" "$BACKEND_PORT"
 }
 
 down() {
-  stop_host_worker
   remove_obsolete_worker_container
   compose_all down
+  stop_host_tool_agent
 }
 
 command_name="${1:-up}"
@@ -488,14 +619,16 @@ case "$command_name" in
   down) down ;;
   restart) down; up ;;
   logs)
-    [[ ! -f "$WORKER_LOG_FILE" ]] \
-      || printf '%s Host worker log: %s\n' "$PROD_PREFIX" "$WORKER_LOG_FILE"
+    [[ ! -f "$HOST_TOOL_AGENT_PID_FILE" ]] \
+      || printf '%s Optional host-tool agent log: %s\n' \
+        "$PROD_PREFIX" "$HOST_TOOL_AGENT_LOG_FILE"
     compose_all logs -f "$@"
     ;;
   ps|status)
     compose_all ps "$@"
-    if [[ -f "$WORKER_PID_FILE" ]]; then
-      printf '%s Host worker PID: %s\n' "$PROD_PREFIX" "$(<"$WORKER_PID_FILE")"
+    if [[ -f "$HOST_TOOL_AGENT_PID_FILE" ]]; then
+      printf '%s Optional host-tool agent PID: %s\n' \
+        "$PROD_PREFIX" "$(<"$HOST_TOOL_AGENT_PID_FILE")"
     fi
     ;;
   *) compose_all "$command_name" "$@" ;;

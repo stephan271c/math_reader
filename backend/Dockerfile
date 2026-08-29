@@ -2,9 +2,9 @@
 #
 # Used by the `backend` service in deploy/compose/prod.yaml. The build selects
 # exactly one CPU, CUDA, or ROCm PyTorch profile. It serves the FastAPI app and
-# (in glmocr mode) connects to the separate `ocr` container over HTTP. In MinerU
-# mode the worker runs on the host so it can use the host-installed MinerU
-# executable and matching embedding environment.
+# (in glmocr mode) connects to the separate `ocr` container over HTTP. The same
+# image also runs the canonical document worker; optional MinerU and TeX process
+# execution is delegated through the narrow authenticated host-tool bridge.
 
 # ---------- builder ----------
 # uv ships as a static binary; we copy it in rather than depending on the host.

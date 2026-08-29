@@ -22,7 +22,7 @@ _DOCKER_EXECUTION_ENVIRONMENT = (
     "XDG_RUNTIME_DIR",
 )
 _DOCKER_BUILD_TIMEOUT_SECONDS = 480
-_EMBEDDING_CONSUMERS = ("backend", "external-source-worker")
+_EMBEDDING_CONSUMERS = ("backend", "document-worker", "external-source-worker")
 _PRODUCTION_COMPOSE_ROOT = REPOSITORY_ROOT / "deploy" / "compose"
 
 
@@ -76,6 +76,7 @@ def _render_compose(
             "MATH_READER_CONFIG_DIR": "/tmp/math-reader-config-contract",
             "MATH_READER_CONFIG_BASENAME": "config.json",
             "MATH_READER_HF_CACHE_DIR": "/tmp/math-reader-huggingface-contract",
+            "MATH_READER_HOST_TOOL_SPOOL_DIR": "/tmp/math-reader-host-tools-contract",
             "MATH_READER_HOST_UID": str(os.getuid()),
             "MATH_READER_HOST_GID": str(os.getgid()),
             "MATH_READER_HOST_USERNAME": "math-reader-host",
@@ -299,8 +300,51 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert default_services["migrate"]["image"] == "math-reader-backend:local"
     assert "build" not in default_services["migrate"]
     assert "worker" not in default_services
+    document_worker = default_services["document-worker"]
+    assert document_worker["image"] == default_services["backend"]["image"]
+    assert "build" not in document_worker
+    assert document_worker["command"] == [
+        "celery",
+        "-A",
+        "app.celery_app",
+        "worker",
+        "--loglevel=info",
+        "--queues=math_reader.ocr",
+        "--concurrency=1",
+    ]
+    assert document_worker["environment"]["DATABASE_URL"].endswith(
+        "@postgres:5432/math_reader"
+    )
+    assert document_worker["environment"]["SYNC_DATABASE_URL"].endswith(
+        "@postgres:5432/math_reader"
+    )
+    assert document_worker["environment"]["REDIS_URL"] == "redis://redis:6379/0"
+    assert document_worker["environment"]["CELERY_BROKER_URL"] == (
+        "redis://redis:6379/0"
+    )
+    assert document_worker["environment"]["OCR_API_HOST"] == "ocr"
+    assert document_worker["environment"]["OCR_API_PORT"] == "8080"
+    assert document_worker["environment"]["MATH_READER_HOST_TOOL_EXECUTION_MODE"] == (
+        "agent"
+    )
     assert default_services["frontend"]["build"]["context"] == frontend_context
     assert default_services["frontend"]["build"]["dockerfile"] == "Dockerfile"
+
+    celery_services = {
+        name: service
+        for name, service in default_services.items()
+        if "celery" in (service.get("command") or [])
+    }
+    assert set(celery_services) == {"document-worker", "external-source-worker"}
+    assert all(
+        service["environment"]["MATH_READER_HOST_TOOL_EXECUTION_MODE"] == "agent"
+        for service in celery_services.values()
+    )
+    assert all(
+        "MATH_READER_HOST_TOOL_BASE_URL" not in service["environment"]
+        for name, service in celery_services.items()
+        if name != "document-worker"
+    )
 
 
 def test_frontend_deployment_requires_explicit_urls_without_prefetch_allowlist() -> (
@@ -327,7 +371,7 @@ def test_frontend_deployment_requires_explicit_urls_without_prefetch_allowlist()
 def test_production_backend_has_no_deployment_llm_credentials() -> None:
     services = _render_compose()["services"]
 
-    for service_name in ("backend", "external-source-worker"):
+    for service_name in ("backend", "document-worker", "external-source-worker"):
         environment = services[service_name]["environment"]
         assert "LLM_API_KEY" not in environment
         assert "LLM_MODEL" not in environment
@@ -472,26 +516,57 @@ def test_ocr_warmup_does_not_block_the_application_startup() -> None:
     assert "ocr" not in services["frontend"]["depends_on"]
 
 
-def test_prod_launcher_owns_one_host_document_worker_for_both_providers() -> None:
+def test_prod_launcher_owns_one_compose_document_worker_for_both_providers() -> None:
     source = (REPOSITORY_ROOT / "scripts" / "prod.sh").read_text(encoding="utf-8")
 
-    assert '"OCR_API_HOST=127.0.0.1"' in source
-    assert '"OCR_API_PORT=${OCR_API_PORT}"' in source
-    assert '"MATH_READER_OCR_BOOT_PREFERENCE=${boot_preference}"' in source
-    assert (
-        '"MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE=${embedding_boot_preference}"'
-        in source
-    )
-    assert '"EMBEDDING_DEVICE=${embedding_device}"' in source
-    assert '"STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS=18000"' in source
-    assert '"STATEMENT_TASK_TIME_LIMIT_SECONDS=18300"' in source
-    assert "--queues=math_reader.ocr --concurrency=1" in source
-    assert "preflight_host_worker\n" in source
+    assert "uv run" not in source
+    assert "backend/.venv" not in source
+    assert "start_host_worker" not in source
+    assert "transition_legacy_host_worker\n" in source
+    assert "MATH_READER_HOST_TOOL_BASE_URL" in source
+    assert "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE" in source
+    assert "host.docker.internal:8765" in source
     assert 'if [[ "$provider" == "mineru" ]]; then\n    compose_all stop ocr' in source
-    assert source.index("compose up --no-build -d") < source.index(
-        "  start_host_worker\n"
+
+    services = _render_compose()["services"]
+    assert (
+        "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE"
+        not in services["document-worker"]["environment"]
     )
-    assert 'if [[ "$provider" == "mineru" ]]; then\n    start_host_worker' not in source
+    consumers = [
+        name
+        for name, service in services.items()
+        if any(
+            argument == "math_reader.ocr" or argument.endswith("=math_reader.ocr")
+            for argument in (service.get("command") or [])
+        )
+    ]
+    assert consumers == ["document-worker"]
+
+
+@pytest.mark.toolchain
+def test_document_worker_mounts_only_private_host_tool_spool_and_cache() -> None:
+    worker = _render_compose(
+        MATH_READER_HOST_TOOL_BASE_URL="http://host.docker.internal:8765",
+        MATH_READER_HOST_TOOL_TOKEN="test-capability",
+    )["services"]["document-worker"]
+
+    assert worker["environment"]["MATH_READER_HOST_TOOL_BASE_URL"] == (
+        "http://host.docker.internal:8765"
+    )
+    assert worker["environment"]["MATH_READER_HOST_TOOL_TOKEN"] == "test-capability"
+    assert worker["environment"]["MATH_READER_HOST_TOOL_SPOOL_ROOT"] == (
+        "/var/lib/math-reader-host-tools"
+    )
+    assert worker["extra_hosts"] == ["host.docker.internal=host-gateway"]
+    mounts = {volume["target"]: volume["source"] for volume in worker["volumes"]}
+    assert mounts == {
+        "/tmp/math-reader/.cache/huggingface": (
+            "/tmp/math-reader-huggingface-contract"
+        ),
+        "/var/lib/math-reader": "/tmp/math-reader-config-contract",
+        "/var/lib/math-reader-host-tools": "/tmp/math-reader-host-tools-contract",
+    }
 
 
 def test_prod_launcher_removes_only_the_obsolete_project_worker() -> None:

@@ -9,20 +9,19 @@
 # scripts/prod.sh selects OCR and vector-embedding preferences from config.json,
 # sets the Compose profile, and injects their boot snapshots.
 #
-# The document worker runs on the host for both providers. glmocr adds the GPU
-# OCR HTTP service; mineru uses the configured host executable. PostgreSQL,
-# Redis, and GLM-OCR use loopback ports so the host worker can reach them.
+# The document worker runs in Compose for both providers and reaches PostgreSQL,
+# Redis, and GLM-OCR over the private Compose network. Optional host MinerU/TeX
+# execution crosses only the authenticated host-tool bridge and private spool.
 #
 # Usage
 #   scripts/prod.sh up       # Build and start the selected stack
 #   scripts/prod.sh down     # Stop containers and keep volumes
-#   scripts/prod.sh logs     # Tail logs and show the host-worker log path
+#   scripts/prod.sh logs     # Tail Compose and optional host-tool-agent logs
 #   scripts/prod.sh ps       # Show status
 #
 # Prerequisites
 #   - Docker; glmocr also requires NVIDIA Container Toolkit
-#   - uv and the backend Python environment on the host
-#   - mineru on the host PATH when configured (see ocr_how_to.md)
+#   - optional: Python 3 plus MinerU and/or TeX tools for the host-tool agent
 #   - LLM credentials configured in Settings
 # =============================================================================
 
@@ -30,7 +29,8 @@ name: math-reader-prod
 
 services:
   # ---------------------------------------------------------------------------
-  # Infrastructure. Loopback ports support the host document worker.
+  # Infrastructure. Published loopback ports remain useful for diagnostics;
+  # application services use the private Compose network.
   # ---------------------------------------------------------------------------
   postgres:
     image: math-reader-postgres:18-pgvector-pg-textsearch-1.3.1
@@ -118,6 +118,9 @@ services:
       MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE: ${MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE:?Run this Compose file through scripts/prod.sh}
       # In-container Settings path.
       MATH_READER_CONFIG_PATH: /var/lib/math-reader/${MATH_READER_CONFIG_BASENAME:?Run this Compose file through scripts/prod.sh}
+      # Production processes never probe or execute optional host tools directly.
+      # Only document-worker receives bridge transport credentials below.
+      MATH_READER_HOST_TOOL_EXECUTION_MODE: agent
       # Use writable temporary caches for the host-mapped runtime user.
       # USER and LOGNAME support libraries that cannot resolve the numeric UID.
       HOME: /tmp/math-reader
@@ -156,6 +159,62 @@ services:
       timeout: 5s
       retries: 30
       start_period: 60s
+
+  # Canonical document consumer. It shares the API's exact reviewed image and
+  # owns all application/domain work for both OCR providers. Only optional host
+  # binary execution crosses the narrow host-tool bridge below.
+  document-worker:
+    image: math-reader-backend:local
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      OCR_API_HOST: ocr
+      OCR_API_PORT: "8080"
+      STATEMENT_TASK_SOFT_TIME_LIMIT_SECONDS: "18000"
+      STATEMENT_TASK_TIME_LIMIT_SECONDS: "18300"
+      APP_EXTRACTION_CONCURRENCY: "2"
+      APP_EXTRACTION_DELAY_SECONDS: "15"
+      APP_EXTRACTION_DELAY_AFTER_REQUEST: "5"
+      MATH_READER_HOST_TOOL_BASE_URL: ${MATH_READER_HOST_TOOL_BASE_URL:-}
+      MATH_READER_HOST_TOOL_TOKEN: ${MATH_READER_HOST_TOOL_TOKEN:-}
+      MATH_READER_HOST_TOOL_SPOOL_ROOT: /var/lib/math-reader-host-tools
+    user: "${MATH_READER_HOST_UID:?Run this Compose file through scripts/prod.sh}:${MATH_READER_HOST_GID:?Run this Compose file through scripts/prod.sh}"
+    volumes:
+      - type: bind
+        source: ${MATH_READER_CONFIG_DIR:?Run this Compose file through scripts/prod.sh}
+        target: /var/lib/math-reader
+      - type: bind
+        source: ${MATH_READER_HOST_TOOL_SPOOL_DIR:?Run this Compose file through scripts/prod.sh}
+        target: /var/lib/math-reader-host-tools
+      - type: bind
+        source: ${MATH_READER_HF_CACHE_DIR:?Run this Compose file through scripts/prod.sh}
+        target: /tmp/math-reader/.cache/huggingface
+        bind:
+          create_host_path: false
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2g,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 1024
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    command:
+      - celery
+      - -A
+      - app.celery_app
+      - worker
+      - --loglevel=info
+      - --queues=math_reader.ocr
+      - --concurrency=1
 
   # Corpus synchronization and its singleton periodic dispatcher are isolated
   # from latency-sensitive document processing.

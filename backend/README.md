@@ -96,13 +96,20 @@ The `model_text` backfill is only a schema-safe bridge. After the repair, run
 the display projection from the authoritative raw mirrors.
 
 In production, document orchestration and the `math_reader.ocr` Celery queue belong
-to one host worker for both OCR providers. GLM-OCR remains a GPU-backed Docker HTTP
-service exposed only on host loopback; MinerU runs from its configured host
-executable. If `pdflatex`, `lualatex`, and `synctex` are installed on the host, the
-worker can use them for optional AUX and SyncTeX enrichment of trusted local arXiv
-imports. Missing tools or compilation failures preserve the static TeX graph and
-OCR/LLM processing. The bounded `-no-shell-escape` compiler session is not a sandbox
-for hostile TeX.
+to one concurrency-one `document-worker` Compose service for both OCR providers.
+It shares the API image revision and reaches PostgreSQL, Redis, and GLM-OCR through
+Compose DNS; default GLM operation does not require host `uv`, a backend virtual
+environment, MinerU, or TeX tools. The launcher-selected CPU, CUDA, or ROCm image
+and concrete embedding device apply to the API and both Celery workers.
+
+Optional host-installed MinerU and TeX execution is delegated to the standalone
+host-tool agent through typed authenticated HTTP requests and the private
+`.runtime/host-tool-jobs` spool mounted only into the document worker. The agent
+is an execution bridge, not a sandbox, and admitted tools retain the installing
+user's host permissions. If it or a tool is absent, GLM remains available,
+MinerU uses its unavailable-provider contract, and failed or skipped AUX/SyncTeX
+enrichment preserves static TeX extraction and ordinary OCR/LLM processing. The
+bounded `-no-shell-escape` compiler policy likewise does not make hostile TeX safe.
 
 Old preview artifacts are no longer read. The optional local directories
 `.runtime/external_source_document_cache`,
