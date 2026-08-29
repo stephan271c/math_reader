@@ -48,8 +48,12 @@ from host_tool_wire import (  # noqa: E402
     MAX_RESULT_BYTES as MAX_TEX_RESULT_BYTES,
     MAX_RESULT_MEMBERS as MAX_TEX_RESULT_MEMBERS,
     MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
+    MAX_TEX_AUX_BYTES,
+    MAX_TEX_FLS_BYTES,
     MAX_TEX_MEMBER_BYTES,
     MAX_TEX_MEMBERS,
+    MAX_TEX_PDF_BYTES,
+    MAX_TEX_SYNCTEX_BYTES,
     MAX_TEX_TOTAL_BYTES,
     MAX_VERSION_OUTPUT_BYTES,
     MINERU_PATH,
@@ -71,6 +75,7 @@ from host_tool_wire.agent_types import (  # noqa: E402
     ConfigurationError,
     ToolCapability,
 )
+from host_tool_wire.retained_spool import retained_result_members  # noqa: E402
 
 
 DEFAULT_BIND = "127.0.0.1"
@@ -1217,6 +1222,52 @@ def _load_compile_manifest(
     ):
         raise RequestRejected("artifact_mismatch")
     if not isinstance(manifest["artifacts"], list):
+        raise RequestRejected("artifact_mismatch")
+    expected_members = {"result/manifest.json"}
+    seen_sources: set[tuple[object, object]] = set()
+    retained_bytes = 0
+    kind_limits = {
+        "aux": MAX_TEX_AUX_BYTES,
+        "fls": MAX_TEX_FLS_BYTES,
+        "pdf": MAX_TEX_PDF_BYTES,
+        "synctex": MAX_TEX_SYNCTEX_BYTES,
+    }
+    for raw_reference in manifest["artifacts"]:
+        reference = _require_exact_object(
+            raw_reference, required={"kind", "source_member", "result_member"}
+        )
+        kind = reference["kind"]
+        if kind not in kind_limits:
+            raise RequestRejected("artifact_mismatch")
+        source_member = _validate_wire_member(reference["source_member"])
+        result_member = _validate_wire_member(reference["result_member"])
+        if result_member != f"result/artifacts/{source_member}":
+            raise RequestRejected("artifact_mismatch")
+        valid_suffix = {
+            "aux": source_member.endswith(".aux"),
+            "fls": source_member.endswith(".fls"),
+            "pdf": source_member.endswith(".pdf"),
+            "synctex": source_member.endswith((".synctex", ".synctex.gz")),
+        }[kind]
+        if not valid_suffix:
+            raise RequestRejected("artifact_mismatch")
+        source_key = (kind, source_member)
+        if source_key in seen_sources or result_member in expected_members:
+            raise RequestRejected("artifact_mismatch")
+        seen_sources.add(source_key)
+        expected_members.add(result_member)
+        try:
+            payload = _read_member_at(
+                artifact_job.job_fd,
+                result_member,
+                max_bytes=kind_limits[kind],
+            )
+        except OSError as exc:
+            raise RequestRejected("artifact_mismatch") from exc
+        retained_bytes += len(payload)
+        if retained_bytes > MAX_TEX_RESULT_BYTES:
+            raise RequestRejected("artifact_mismatch")
+    if retained_result_members(artifact_job.job_fd) != expected_members:
         raise RequestRejected("artifact_mismatch")
     return manifest
 

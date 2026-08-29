@@ -31,15 +31,32 @@ class ProcessGone(RuntimeError):
     """The recorded PID no longer names a live process."""
 
 
-def _linux_identity(pid: int) -> tuple[str, str, tuple[str, ...], str]:
-    proc = Path("/proc") / str(pid)
+def _linux_start_token(proc: Path) -> str:
     try:
         stat_line = (proc / "stat").read_text(encoding="ascii")
+    except FileNotFoundError as exc:
+        raise ProcessGone from exc
+    except OSError as exc:
+        raise OwnershipError from exc
+    try:
         closing_parenthesis = stat_line.rfind(")")
+        if closing_parenthesis < 0:
+            raise ValueError
         fields_after_command = stat_line[closing_parenthesis + 2 :].split()
-        if closing_parenthesis < 0 or len(fields_after_command) < 20:
+        if len(fields_after_command) < 20:
             raise ValueError
         start_token = fields_after_command[19]
+        if not start_token.isdigit():
+            raise ValueError
+    except ValueError as exc:
+        raise OwnershipError from exc
+    return start_token
+
+
+def _linux_identity(pid: int) -> tuple[str, str, tuple[str, ...], str]:
+    proc = Path("/proc") / str(pid)
+    start_token = _linux_start_token(proc)
+    try:
         executable = str((proc / "exe").resolve(strict=True))
         command = tuple(
             item.decode("utf-8", "surrogateescape")
@@ -47,11 +64,9 @@ def _linux_identity(pid: int) -> tuple[str, str, tuple[str, ...], str]:
             if item
         )
         cwd = str((proc / "cwd").resolve(strict=True))
-    except FileNotFoundError as exc:
-        raise ProcessGone from exc
-    except (OSError, ValueError) as exc:
+    except OSError as exc:
         raise OwnershipError from exc
-    if not start_token.isdigit() or not command:
+    if not command or _linux_start_token(proc) != start_token:
         raise OwnershipError
     return start_token, executable, command, cwd
 
@@ -129,11 +144,10 @@ def _sample_agent(pid: int, script: Path, checkout: Path) -> dict[str, object]:
                 raise
         else:
             current = (start_token, executable, command, cwd)
-            if (
-                str(script) in command[1:]
-                and cwd == str(checkout)
-                and current == previous
-            ):
+            cwd_matches = cwd == str(checkout) or (
+                not sys.platform.startswith("linux") and not cwd
+            )
+            if str(script) in command[1:] and cwd_matches and current == previous:
                 return {
                     "version": _RECORD_VERSION,
                     "pid": pid,
@@ -169,7 +183,9 @@ def _atomic_write(path: Path, value: dict[str, object]) -> None:
 
 
 def write_agent_record(path: Path, pid: int, script: Path, checkout: Path) -> None:
-    record = _sample_agent(pid, script.resolve(strict=True), checkout.resolve(strict=True))
+    record = _sample_agent(
+        pid, script.resolve(strict=True), checkout.resolve(strict=True)
+    )
     _atomic_write(path, record)
 
 
@@ -199,7 +215,7 @@ def _matching_agent_pid(
         if (
             start_token != record["start_token"]
             or executable != record["executable"]
-            or cwd != expected_checkout
+            or (sys.platform.startswith("linux") and cwd != expected_checkout)
             or expected_script not in command[1:]
         ):
             raise OwnershipError
@@ -222,9 +238,7 @@ def _wait_for_exit(pid: int, pidfd: int | None, timeout_seconds: float) -> bool:
     return not _pid_is_alive(pid)
 
 
-def _signal_and_wait(
-    pid: int, pidfd: int | None, timeout_seconds: float
-) -> bool:
+def _signal_and_wait(pid: int, pidfd: int | None, timeout_seconds: float) -> bool:
     try:
         if pidfd is not None and hasattr(signal, "pidfd_send_signal"):
             signal.pidfd_send_signal(pidfd, signal.SIGTERM)
@@ -262,25 +276,33 @@ def _owns_legacy_worker(pid: int, backend: Path) -> bool:
     _start_token, _executable, command, cwd = _identity(pid)
     if cwd != str(backend.resolve(strict=True)):
         return False
-    celery_positions = [
-        index for index, value in enumerate(command) if Path(value).name == "celery"
-    ]
-    if not celery_positions or "worker" not in command:
+    canonical_celery = (
+        Path(command[0]).name == "celery"
+        or (
+            len(command) > 1
+            and Path(command[0]).name.startswith("python")
+            and Path(command[1]).name == "celery"
+        )
+        or (
+            len(command) > 2
+            and Path(command[0]).name == "uv"
+            and command[1] == "run"
+            and command[2] == "celery"
+        )
+    )
+    if not canonical_celery or "worker" not in command:
         return False
-    return (
-        any(
-            command[index] == "-A" and command[index + 1] == "app.celery_app"
-            for index in range(len(command) - 1)
+    return any(
+        command[index] == "-A" and command[index + 1] == "app.celery_app"
+        for index in range(len(command) - 1)
+    ) and any(
+        value in {"--queues=math_reader.ocr", "-Q=math_reader.ocr"}
+        or (
+            value in {"--queues", "-Q"}
+            and index + 1 < len(command)
+            and command[index + 1] == "math_reader.ocr"
         )
-        and any(
-            value in {"--queues=math_reader.ocr", "-Q=math_reader.ocr"}
-            or (
-                value in {"--queues", "-Q"}
-                and index + 1 < len(command)
-                and command[index + 1] == "math_reader.ocr"
-            )
-            for index, value in enumerate(command)
-        )
+        for index, value in enumerate(command)
     )
 
 
@@ -299,9 +321,35 @@ def stop_legacy(path: Path, backend: Path, timeout_seconds: float) -> bool:
     return _signal_and_wait(pid, pidfd, timeout_seconds)
 
 
+def stop_launched_agent(
+    pid: int, script: Path, checkout: Path, timeout_seconds: float
+) -> bool:
+    pidfd = _open_pidfd(pid)
+    try:
+        record = _sample_agent(
+            pid, script.resolve(strict=True), checkout.resolve(strict=True)
+        )
+        if int(record["pid"]) != pid:
+            raise OwnershipError
+    except BaseException:
+        if pidfd is not None:
+            os.close(pidfd)
+        raise
+    return _signal_and_wait(pid, pidfd, timeout_seconds)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("action", choices=("write-agent", "stop-agent", "stop-legacy", "show-agent-pid"))
+    parser.add_argument(
+        "action",
+        choices=(
+            "write-agent",
+            "stop-agent",
+            "stop-launched-agent",
+            "stop-legacy",
+            "show-agent-pid",
+        ),
+    )
     parser.add_argument("record", type=Path)
     parser.add_argument("--pid", type=int)
     parser.add_argument("--script", type=Path)
@@ -311,7 +359,11 @@ def main() -> int:
     arguments = parser.parse_args()
     try:
         if arguments.action == "write-agent":
-            if arguments.pid is None or arguments.script is None or arguments.checkout is None:
+            if (
+                arguments.pid is None
+                or arguments.script is None
+                or arguments.checkout is None
+            ):
                 raise OwnershipError
             write_agent_record(
                 arguments.record, arguments.pid, arguments.script, arguments.checkout
@@ -321,6 +373,20 @@ def main() -> int:
                 raise OwnershipError
             if not stop_agent(
                 arguments.record,
+                arguments.script,
+                arguments.checkout,
+                arguments.timeout,
+            ):
+                return 5
+        elif arguments.action == "stop-launched-agent":
+            if (
+                arguments.pid is None
+                or arguments.script is None
+                or arguments.checkout is None
+            ):
+                raise OwnershipError
+            if not stop_launched_agent(
+                arguments.pid,
                 arguments.script,
                 arguments.checkout,
                 arguments.timeout,

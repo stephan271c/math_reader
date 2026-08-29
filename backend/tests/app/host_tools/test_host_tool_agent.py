@@ -321,6 +321,54 @@ print('Page: 3')
         "result/manifest.json",
     )
     compile_manifest = json.loads((job_root / "result" / "manifest.json").read_bytes())
+    rogue = job_root / "result" / "unexpected.bin"
+    rogue.write_bytes(b"not referenced")
+    inspection_source = tmp_path / "inspection-source"
+    inspection_source.mkdir()
+    with agent._materialize_tex_input(
+        configuration,
+        job_id,
+        inspection_source,
+        target_member="main.tex",
+        allow_result=True,
+    ) as admitted:
+        with pytest.raises(agent.RequestRejected, match="artifact_mismatch"):
+            agent._load_compile_manifest(
+                admitted,
+                artifact_job_id=job_id,
+                artifact_id=compile_manifest["artifact_id"],
+                target_member="main.tex",
+            )
+    rogue.unlink()
+
+    manifest_path = job_root / "result" / "manifest.json"
+    compile_manifest["artifacts"].append(
+        {
+            "kind": "fls",
+            "source_member": "missing.fls",
+            "result_member": "result/artifacts/missing.fls",
+        }
+    )
+    manifest_path.write_text(json.dumps(compile_manifest), encoding="utf-8")
+    second_inspection = tmp_path / "second-inspection-source"
+    second_inspection.mkdir()
+    with agent._materialize_tex_input(
+        configuration,
+        job_id,
+        second_inspection,
+        target_member="main.tex",
+        allow_result=True,
+    ) as admitted:
+        with pytest.raises(agent.RequestRejected, match="artifact_mismatch"):
+            agent._load_compile_manifest(
+                admitted,
+                artifact_job_id=job_id,
+                artifact_id=compile_manifest["artifact_id"],
+                target_member="main.tex",
+            )
+    compile_manifest["artifacts"].pop()
+    manifest_path.write_text(json.dumps(compile_manifest), encoding="utf-8")
+
     query_job_id = "2" * 32
     query_root = _publish_tex_query_job(configuration.spool_root, query_job_id)
     query_active = agent.ActiveJob(query_job_id)
@@ -459,6 +507,7 @@ def test_cancel_before_registration_consumes_one_bounded_tombstone() -> None:
     first = "1" * 32
     second = "2" * 32
     third = "3" * 32
+    fourth = "4" * 32
 
     assert registry.cancel(first) == "cancelled"
     assert registry.cancel(first) == "cancelled"
@@ -467,15 +516,44 @@ def test_cancel_before_registration_consumes_one_bounded_tombstone() -> None:
 
     assert registry.cancel(second) == "cancelled"
     assert registry.cancel(third) == "cancelled"
-    assert registry.begin(second).status == "pre_cancelled"
+    assert registry.cancel(fourth) == "cancelled"
+    evicted = registry.begin(second)
+    assert evicted.status == "admitted"
+    assert evicted.job is not None
+    registry.finish(evicted.job)
+    assert registry.begin(third).status == "pre_cancelled"
+    assert registry.begin(fourth).status == "pre_cancelled"
 
-    expired = "4" * 32
+    expired = "5" * 32
     assert registry.cancel(expired) == "cancelled"
     now[0] += 6.0
     admission = registry.begin(expired)
     assert admission.status == "admitted"
     assert admission.job is not None
     registry.finish(admission.job)
+
+
+def test_http_pre_cancel_prevents_process_and_result_creation(running_server) -> None:
+    server, base_url = running_server
+    job_id = "9" * 32
+
+    status, response = _request(
+        base_url,
+        f"/v1/jobs/{job_id}/cancel",
+        payload={"protocol_version": 1},
+    )
+    assert status == 200
+    assert response["status"] == "cancelled"
+    job = _publish_mineru_job(server.configuration.spool_root, job_id)
+
+    status, response = _request(
+        base_url, "/v1/jobs/mineru", payload=_mineru_request(job_id)
+    )
+
+    assert status == 200
+    assert response["status"] == "cancelled"
+    assert response["result_member"] is None
+    assert not (job / "result").exists()
 
 
 def test_cancel_and_begin_linearize_to_one_job_owner() -> None:

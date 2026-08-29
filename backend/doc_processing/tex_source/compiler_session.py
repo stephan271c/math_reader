@@ -22,6 +22,7 @@ from .aux_compiler import (
     _HISTORICAL_ENGINES,
     AuxCompilationLimits,
     AuxOutputError,
+    AuxProcessOutcome,
     AuxProcessRunner,
     _RecorderTrace,
     _default_runner,
@@ -33,12 +34,15 @@ from .aux_compiler import (
 )
 from .contracts import TexCompilationArtifacts
 from .compiler_execution import (
+    TexEngine,
     TexExecutionBackend,
     TexExecutionQuery,
+    TexSynctexArtifact,
 )
 from .synctex import (
     SynctexLimits,
     SynctexPageHints,
+    SynctexProcessOutcome,
     SynctexProcessRunner,
     SynctexSourceQuery,
     _bounded_artifact,
@@ -60,6 +64,53 @@ class _PartialFinalArtifacts:
     pdf_path: Path
     synctex_path: Path
     query_spellings: Mapping[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _FinalPassPlan:
+    statements: tuple[SynctexSourceQuery, ...]
+    proofs: tuple[SynctexSourceQuery, ...]
+    engines: tuple[TexEngine, ...]
+    deadline: float
+
+
+@dataclass(frozen=True, slots=True)
+class _RetainedExecutionAttempt:
+    artifact: TexSynctexArtifact
+    queries: tuple[TexExecutionQuery, ...]
+    query_owners: Mapping[str, tuple[Literal["statement", "proof"], str]]
+
+
+type _FinalAttemptDisposition = Literal["success", "partial", "discard"]
+
+
+def _final_attempt_disposition(
+    return_code: int,
+    *,
+    has_partial: bool,
+) -> _FinalAttemptDisposition:
+    if return_code == 0:
+        return "success"
+    if not has_partial:
+        return "partial"
+    return "discard"
+
+
+def _usable_final_attempt(
+    outcome: AuxProcessOutcome | SynctexProcessOutcome,
+    *,
+    pdf_path: Path,
+    synctex_path: Path,
+    limits: SynctexLimits,
+) -> bool:
+    return (
+        not outcome.timed_out
+        and not outcome.runtime_unavailable
+        and outcome.resource_limit is None
+        and outcome.return_code is not None
+        and _bounded_artifact(pdf_path, limits.max_pdf_bytes)
+        and _bounded_artifact(synctex_path, limits.max_synctex_bytes)
+    )
 
 
 def _group_query_spellings(
@@ -389,30 +440,26 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         if not target.is_file():
             return SynctexPageHints.empty()
 
+        plan = self._final_pass_plan(
+            selected_root=selected_root,
+            statement_queries=statement_queries,
+            proof_queries=proof_queries,
+        )
+
         if self._execution_backend is not None:
             return self._query_page_hints_with_execution_backend(
                 target=target,
                 selected_root=selected_root,
-                statement_queries=statement_queries,
-                proof_queries=proof_queries,
+                plan=plan,
             )
 
         limits = self._synctex_limits
-        statements = tuple(statement_queries[: limits.max_objects])
-        proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
-        deadline = time.monotonic() + min(self._timeout_seconds, 20.0)
-        engines = list(_HISTORICAL_ENGINES)
-        preferred = self._preferred_engines.get(selected_root)
-        if preferred is not None:
-            engines.remove(preferred)
-            engines.insert(0, preferred)
-
         partial_artifacts: _PartialFinalArtifacts | None = None
-        for engine in engines:
+        for engine in plan.engines:
             self._raise_if_cancelled()
-            remaining_seconds = deadline - time.monotonic()
+            remaining_seconds = plan.deadline - time.monotonic()
             if remaining_seconds <= 0:
-                return SynctexPageHints.empty()
+                break
             pdf_path = target.with_suffix(".pdf")
             synctex_gz_path = target.with_suffix(".synctex.gz")
             synctex_path = target.with_suffix(".synctex")
@@ -460,29 +507,30 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             produced_synctex = (
                 synctex_gz_path if synctex_gz_path.exists() else synctex_path
             )
-            usable_artifacts = _bounded_artifact(
-                pdf_path, limits.max_pdf_bytes
-            ) and _bounded_artifact(produced_synctex, limits.max_synctex_bytes)
-            if (
-                outcome.timed_out
-                or outcome.runtime_unavailable
-                or outcome.resource_limit is not None
-                or outcome.return_code is None
-                or not usable_artifacts
+            if not _usable_final_attempt(
+                outcome,
+                pdf_path=pdf_path,
+                synctex_path=produced_synctex,
+                limits=limits,
             ):
                 continue
+            assert outcome.return_code is not None
             recorder = self._final_recorder(recorder_path, target, selected_root)
             query_spellings = _group_query_spellings(recorder.query_spellings)
-            if outcome.return_code == 0:
+            disposition = _final_attempt_disposition(
+                outcome.return_code,
+                has_partial=partial_artifacts is not None,
+            )
+            if disposition == "success":
                 return self._query_compiled_artifacts(
                     target=target,
                     pdf_path=pdf_path,
                     query_spellings=query_spellings,
-                    statement_queries=statements,
-                    proof_queries=proofs,
-                    deadline=deadline,
+                    statement_queries=plan.statements,
+                    proof_queries=plan.proofs,
+                    deadline=plan.deadline,
                 )
-            if partial_artifacts is None:
+            if disposition == "partial":
                 partial_dir = self._workspace / "partial-final"
                 retained_pdf = partial_dir / pdf_path.name
                 retained_synctex = partial_dir / produced_synctex.name
@@ -515,9 +563,31 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             target=target,
             pdf_path=pdf_path,
             query_spellings=partial_artifacts.query_spellings,
-            statement_queries=statements,
-            proof_queries=proofs,
-            deadline=deadline,
+            statement_queries=plan.statements,
+            proof_queries=plan.proofs,
+            deadline=plan.deadline,
+        )
+
+    def _final_pass_plan(
+        self,
+        *,
+        selected_root: str,
+        statement_queries: Sequence[SynctexSourceQuery],
+        proof_queries: Sequence[SynctexSourceQuery],
+    ) -> _FinalPassPlan:
+        limits = self._synctex_limits
+        statements = tuple(statement_queries[: limits.max_objects])
+        proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
+        engines = list(_HISTORICAL_ENGINES)
+        preferred = self._preferred_engines.get(selected_root)
+        if preferred is not None:
+            engines.remove(preferred)
+            engines.insert(0, preferred)
+        return _FinalPassPlan(
+            statements=statements,
+            proofs=proofs,
+            engines=tuple(engines),
+            deadline=time.monotonic() + min(self._timeout_seconds, 20.0),
         )
 
     def _query_page_hints_with_execution_backend(
@@ -525,114 +595,134 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         *,
         target: Path,
         selected_root: str,
-        statement_queries: Sequence[SynctexSourceQuery],
-        proof_queries: Sequence[SynctexSourceQuery],
+        plan: _FinalPassPlan,
     ) -> SynctexPageHints:
         """Compile first, select final recorder spellings here, then query them."""
 
         assert self._execution_backend is not None
         assert self._source_workspace is not None
         limits = self._synctex_limits
-        statements = tuple(statement_queries[: limits.max_objects])
-        proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
-        deadline = time.monotonic() + min(self._timeout_seconds, 20.0)
-        engines = list(_HISTORICAL_ENGINES)
-        preferred = self._preferred_engines.get(selected_root)
-        if preferred is not None:
-            engines.remove(preferred)
-            engines.insert(0, preferred)
-        partial: SynctexPageHints | None = None
-        for engine in engines:
-            self._raise_if_cancelled()
-            remaining_seconds = deadline - time.monotonic()
-            if remaining_seconds <= 0:
-                break
-            try:
-                for artifact in (
-                    target.with_suffix(".pdf"),
-                    target.with_suffix(".synctex"),
-                    target.with_suffix(".synctex.gz"),
-                    target.with_suffix(".fls"),
-                ):
-                    artifact.unlink(missing_ok=True)
-            except OSError:
-                continue
-            compilation = self._execution_backend.compile_synctex(
-                source_workspace=self._source_workspace,
-                target_member=selected_root,
-                engine=engine,
-                timeout_seconds=min(self._timeout_seconds, remaining_seconds),
-                cancellation_event=self._cancellation_event,
-            )
-            self._raise_if_cancelled(compilation.process)
-            pdf_path = target.with_suffix(".pdf")
-            produced_synctex = (
-                target.with_suffix(".synctex.gz")
-                if target.with_suffix(".synctex.gz").exists()
-                else target.with_suffix(".synctex")
-            )
-            if (
-                compilation.process.timed_out
-                or compilation.process.runtime_unavailable
-                or compilation.process.resource_limit is not None
-                or compilation.process.return_code is None
-                or compilation.artifact is None
-                or not _bounded_artifact(pdf_path, limits.max_pdf_bytes)
-                or not _bounded_artifact(produced_synctex, limits.max_synctex_bytes)
-            ):
-                if compilation.artifact is not None:
-                    self._execution_backend.release_synctex(compilation.artifact)
-                continue
-            artifact = compilation.artifact
-            try:
-                recorder = self._final_recorder(
-                    target.with_suffix(".fls"),
-                    target,
-                    selected_root,
-                    recorded_source_root=Path(artifact.execution_source_root),
+        partial: _RetainedExecutionAttempt | None = None
+        try:
+            for engine in plan.engines:
+                self._raise_if_cancelled()
+                remaining_seconds = plan.deadline - time.monotonic()
+                if remaining_seconds <= 0:
+                    break
+                try:
+                    for local_artifact in (
+                        target.with_suffix(".pdf"),
+                        target.with_suffix(".synctex"),
+                        target.with_suffix(".synctex.gz"),
+                        target.with_suffix(".fls"),
+                    ):
+                        local_artifact.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                compilation = self._execution_backend.compile_synctex(
+                    source_workspace=self._source_workspace,
+                    target_member=selected_root,
+                    engine=engine,
+                    timeout_seconds=min(self._timeout_seconds, remaining_seconds),
+                    cancellation_event=self._cancellation_event,
                 )
-                transport_queries, query_owners = self._build_execution_queries(
-                    _group_query_spellings(recorder.query_spellings),
-                    statements,
-                    proofs,
-                )
-                if not transport_queries:
-                    hints = SynctexPageHints.empty()
-                else:
-                    remaining_seconds = deadline - time.monotonic()
-                    if remaining_seconds <= 0:
-                        return SynctexPageHints.empty()
-                    query_output = self._execution_backend.query_synctex(
+                artifact = compilation.artifact
+                if artifact is None:
+                    self._raise_if_cancelled(compilation.process)
+                    continue
+                retain_artifact = False
+                try:
+                    self._raise_if_cancelled(compilation.process)
+                    pdf_path = target.with_suffix(".pdf")
+                    produced_synctex = (
+                        target.with_suffix(".synctex.gz")
+                        if target.with_suffix(".synctex.gz").exists()
+                        else target.with_suffix(".synctex")
+                    )
+                    if not _usable_final_attempt(
+                        compilation.process,
+                        pdf_path=pdf_path,
+                        synctex_path=produced_synctex,
+                        limits=limits,
+                    ):
+                        continue
+                    assert compilation.process.return_code is not None
+                    recorder = self._final_recorder(
+                        target.with_suffix(".fls"),
+                        target,
+                        selected_root,
+                        recorded_source_root=Path(artifact.execution_source_root),
+                    )
+                    transport_queries, query_owners = self._build_execution_queries(
+                        _group_query_spellings(recorder.query_spellings),
+                        plan.statements,
+                        plan.proofs,
+                    )
+                    attempt = _RetainedExecutionAttempt(
                         artifact=artifact,
                         queries=transport_queries,
-                        timeout_seconds=min(self._timeout_seconds, remaining_seconds),
-                        cancellation_event=self._cancellation_event,
+                        query_owners=query_owners,
                     )
-                    statement_pages: dict[str, set[int]] = {}
-                    proof_pages: dict[str, set[int]] = {}
-                    for query_id, raw_output in query_output.items():
-                        owner = query_owners.get(query_id)
-                        if owner is None:
-                            continue
-                        page_indices = _parse_page_indices(raw_output, limits)
-                        if not page_indices:
-                            continue
-                        kind, object_id = owner
-                        destination = (
-                            statement_pages if kind == "statement" else proof_pages
+                    disposition = _final_attempt_disposition(
+                        compilation.process.return_code,
+                        has_partial=partial is not None,
+                    )
+                    if disposition == "success":
+                        return self._query_execution_attempt(
+                            attempt=attempt,
+                            deadline=plan.deadline,
                         )
-                        destination.setdefault(object_id, set()).update(page_indices)
-                    hints = SynctexPageHints(
-                        _freeze_page_mapping(statement_pages),
-                        _freeze_page_mapping(proof_pages),
-                    )
-                if compilation.process.return_code == 0:
-                    return hints
-                if partial is None:
-                    partial = hints
-            finally:
-                self._execution_backend.release_synctex(artifact)
-        return partial or SynctexPageHints.empty()
+                    if disposition == "partial":
+                        partial = attempt
+                        retain_artifact = True
+                finally:
+                    if not retain_artifact:
+                        self._execution_backend.release_synctex(artifact)
+            if partial is None:
+                return SynctexPageHints.empty()
+            return self._query_execution_attempt(
+                attempt=partial,
+                deadline=plan.deadline,
+            )
+        finally:
+            if partial is not None:
+                self._execution_backend.release_synctex(partial.artifact)
+
+    def _query_execution_attempt(
+        self,
+        *,
+        attempt: _RetainedExecutionAttempt,
+        deadline: float,
+    ) -> SynctexPageHints:
+        assert self._execution_backend is not None
+        if not attempt.queries:
+            return SynctexPageHints.empty()
+        remaining_seconds = deadline - time.monotonic()
+        if remaining_seconds <= 0:
+            return SynctexPageHints.empty()
+        query_output = self._execution_backend.query_synctex(
+            artifact=attempt.artifact,
+            queries=attempt.queries,
+            timeout_seconds=min(self._timeout_seconds, remaining_seconds),
+            cancellation_event=self._cancellation_event,
+        )
+        self._raise_if_cancelled()
+        statement_pages: dict[str, set[int]] = {}
+        proof_pages: dict[str, set[int]] = {}
+        for query_id, raw_output in query_output.items():
+            owner = attempt.query_owners.get(query_id)
+            if owner is None:
+                continue
+            page_indices = _parse_page_indices(raw_output, self._synctex_limits)
+            if not page_indices:
+                continue
+            kind, object_id = owner
+            destination = statement_pages if kind == "statement" else proof_pages
+            destination.setdefault(object_id, set()).update(page_indices)
+        return SynctexPageHints(
+            _freeze_page_mapping(statement_pages),
+            _freeze_page_mapping(proof_pages),
+        )
 
     def _build_execution_queries(
         self,

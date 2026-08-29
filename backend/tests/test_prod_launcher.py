@@ -289,7 +289,10 @@ def _wait_for_path(path: Path) -> None:
 
 def _start_orphaned_legacy_worker(pid_path: Path, *, ignore_term: bool) -> int:
     handler = "signal.SIG_IGN" if ignore_term else "lambda *_: sys.exit(0)"
-    program = f"""
+    celery = pid_path.parents[1] / "backend" / ".venv" / "bin" / "celery"
+    celery.parent.mkdir(parents=True, exist_ok=True)
+    celery.write_text(
+        f"""#!{sys.executable}
 import os
 from pathlib import Path
 import signal
@@ -299,18 +302,17 @@ import time
 if os.fork():
     raise SystemExit(0)
 os.setsid()
-Path(sys.argv[1]).write_text(str(os.getpid()), encoding="utf-8")
+Path(os.environ["LEGACY_PID_PATH"]).write_text(str(os.getpid()), encoding="utf-8")
 signal.signal(signal.SIGTERM, {handler})
 while True:
     time.sleep(0.05)
-"""
+""",
+        encoding="utf-8",
+    )
+    celery.chmod(0o755)
     subprocess.run(
         [
-            sys.executable,
-            "-c",
-            program,
-            str(pid_path),
-            "celery",
+            str(celery),
             "-A",
             "app.celery_app",
             "worker",
@@ -319,9 +321,28 @@ while True:
         check=True,
         start_new_session=True,
         cwd=pid_path.parents[1] / "backend",
+        env={**os.environ, "LEGACY_PID_PATH": str(pid_path)},
     )
     _wait_for_path(pid_path)
     return int(pid_path.read_text(encoding="utf-8"))
+
+
+def _start_legacy_shaped_process(
+    backend: Path, *, executable: Path | None = None
+) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [
+            "celery",
+            "-c",
+            "import time; time.sleep(30)",
+            "-A",
+            "app.celery_app",
+            "worker",
+            "--queues=math_reader.ocr",
+        ],
+        executable=executable or sys.executable,
+        cwd=backend,
+    )
 
 
 def _agent_ownership_record(
@@ -880,7 +901,17 @@ def test_up_rejects_ambiguous_legacy_process_without_signalling(launcher) -> Non
     pid_file = root / ".runtime" / "prod-worker.pid"
     pid_file.parent.mkdir(parents=True)
     sleeper = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(30)"], cwd=root
+        [
+            sys.executable,
+            "-c",
+            "import time; time.sleep(30)",
+            "celery",
+            "-A",
+            "app.celery_app",
+            "worker",
+            "--queues=math_reader.ocr",
+        ],
+        cwd=root / "backend",
     )
     pid_file.write_text(f"{sleeper.pid}\n", encoding="ascii")
     try:
@@ -894,6 +925,57 @@ def test_up_rejects_ambiguous_legacy_process_without_signalling(launcher) -> Non
     finally:
         sleeper.terminate()
         sleeper.wait(timeout=5)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux /proc")
+@pytest.mark.parametrize("unreadable_attribute", ["cwd", "executable"])
+def test_up_preserves_live_legacy_record_when_identity_target_is_deleted(
+    launcher, unreadable_attribute: str
+) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    backend = root / "backend"
+    pid_file = root / ".runtime" / "prod-worker.pid"
+    pid_file.parent.mkdir(parents=True)
+    copied_executable = root / "deleted-python"
+    executable = None
+    if unreadable_attribute == "executable":
+        shutil.copy2(sys.executable, copied_executable)
+        executable = copied_executable
+    sleeper = _start_legacy_shaped_process(backend, executable=executable)
+    pid_file.write_text(f"{sleeper.pid}\n", encoding="ascii")
+    if unreadable_attribute == "cwd":
+        shutil.rmtree(backend)
+        backend.mkdir()
+    else:
+        copied_executable.unlink()
+
+    try:
+        result = _run(root, environment, "up")
+
+        assert result.returncode != 0
+        assert "ownership is ambiguous" in result.stderr
+        assert sleeper.poll() is None
+        assert pid_file.read_text(encoding="ascii") == f"{sleeper.pid}\n"
+        assert not any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
+    finally:
+        sleeper.terminate()
+        sleeper.wait(timeout=5)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux /proc")
+def test_up_removes_record_for_genuinely_exited_legacy_pid(launcher) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    pid_file = root / ".runtime" / "prod-worker.pid"
+    pid_file.parent.mkdir(parents=True)
+    exited = subprocess.Popen([sys.executable, "-c", "pass"])
+    assert exited.wait(timeout=5) == 0
+    pid_file.write_text(f"{exited.pid}\n", encoding="ascii")
+
+    result = _run(root, environment, "up")
+
+    assert result.returncode == 0, result.stderr
+    assert not pid_file.exists()
+    assert any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux /proc")

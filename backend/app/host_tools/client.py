@@ -244,11 +244,8 @@ class HostToolClient:
         except asyncio.CancelledError:
             cancel_task = asyncio.create_task(self.cancel(request.job_id))
             while not cancel_task.done():
-                with suppress(asyncio.CancelledError):
+                with suppress(BaseException):
                     await asyncio.shield(cancel_task)
-            while not request_task.done():
-                with suppress(asyncio.CancelledError):
-                    await asyncio.shield(request_task)
             try:
                 cancel_task.result()
             except BaseException:
@@ -257,6 +254,9 @@ class HostToolClient:
                     "awaited through settlement.",
                     exc_info=True,
                 )
+            while not request_task.done():
+                with suppress(asyncio.CancelledError):
+                    await asyncio.shield(request_task)
             with suppress(BaseException):
                 request_task.result()
             raise
@@ -440,7 +440,14 @@ class HostToolSyncClient:
                         and not cancel_sent
                     ):
                         cancel_sent = True
-                        self.cancel(request.job_id)
+                        try:
+                            self.cancel(request.job_id)
+                        except HostToolClientError:
+                            logger.warning(
+                                "Host-tool cancellation transport failed; owned "
+                                "request is still awaiting settlement.",
+                                exc_info=True,
+                            )
         if result.job_id != request.job_id:
             raise HostToolProtocolError(
                 "host-tool response did not match the requested job"

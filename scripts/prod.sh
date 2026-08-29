@@ -574,8 +574,12 @@ start_optional_host_tool_agent() {
     --script "$HOST_TOOL_AGENT" --checkout "$ROOT"; then
     printf '%s Optional host-tool agent identity could not be recorded; continuing without it.\n' \
       "$PROD_PREFIX" >&2
-    kill -TERM "$agent_pid" 2>/dev/null || true
-    wait "$agent_pid" 2>/dev/null || true
+    if ! python3 "$HOST_TOOL_PROCESS_OWNERSHIP" stop-launched-agent \
+      "$HOST_TOOL_AGENT_PID_FILE" --pid "$agent_pid" \
+      --script "$HOST_TOOL_AGENT" --checkout "$ROOT" --timeout 5; then
+      printf '%s Optional host-tool agent cleanup could not prove process ownership; inspect PID %s.\n' \
+        "$PROD_PREFIX" "$agent_pid" >&2
+    fi
     MATH_READER_HOST_TOOL_TOKEN=""
     return 0
   fi
