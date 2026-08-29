@@ -94,9 +94,22 @@ class ExternalSourceToolAuthorizationMiddleware(
         request: ModelRequest[Any],
         handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
-        authorization = await load_external_source_authorization(self._session_factory)
-        tools = _authorized_model_tools(request.tools, authorization)
+        tools = await authorized_model_tools(
+            request.tools,
+            session_factory=self._session_factory,
+        )
         return await handler(request.override(tools=tools))
+
+
+async def authorized_model_tools(
+    tools: Sequence[BaseTool | dict[str, Any]],
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> list[BaseTool | dict[str, Any]]:
+    """Project registered tools through the same durable request authorization."""
+
+    authorization = await load_external_source_authorization(session_factory)
+    return _authorized_model_tools(tools, authorization)
 
 
 def _authorized_model_tools(
@@ -280,6 +293,7 @@ __all__ = [
     "LOCAL_EXTERNAL_SOURCE_TOOL_NAMES",
     "ExternalSourceAuthorizationSnapshot",
     "ExternalSourceToolAuthorizationMiddleware",
+    "authorized_model_tools",
     "authorize_local_search_sources",
     "load_external_source_authorization",
     "require_arxiv_authorized",

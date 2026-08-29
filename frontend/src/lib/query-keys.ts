@@ -50,6 +50,21 @@ export const queryKeys = {
     ["backend", "threads", threadId] as const,
   threadMessages: (threadId: CanonicalThreadId) =>
     ["backend", "threads", threadId, "messages"] as const,
+  threadContext: (
+    threadId: CanonicalThreadId,
+    canonicalRevision: number,
+    providerSlug: string,
+    remoteModelId: string,
+  ) =>
+    [
+      "backend",
+      "threads",
+      threadId,
+      "context",
+      canonicalRevision,
+      providerSlug,
+      remoteModelId,
+    ] as const,
   documentChatAnchorsRoot: () => ["backend", "document-chat-anchors"] as const,
   documentChatAnchorsForDocument: (documentId: string) =>
     [...queryKeys.documentChatAnchorsRoot(), documentId] as const,

@@ -8,6 +8,7 @@ import type {
   PublicReadFileDisplayData,
   PublicChatSelection,
   PublicCitationContext,
+  ChatContextSnapshot,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type {
@@ -33,6 +34,7 @@ export interface PdfChatMetadata {
   local_submission_id?: string;
   selections?: ChatMessageSelection[];
   citation_context?: PublicCitationContext;
+  context_snapshot?: ChatContextSnapshot;
 }
 
 export type StatementSearchSourceData = output<

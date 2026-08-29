@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
@@ -165,6 +166,11 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         await client.post("/api/v1/projects", json={"name": "Chat observability"})
     ).json()
     thread = await _create_chat_thread(client, project["id"])
+    configured_context = await client.patch(
+        "/api/v1/llm/providers/openai/model-context/test-chat-model",
+        json={"context_limit_tokens": 100_000},
+    )
+    assert configured_context.status_code == 200
 
     streamed = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
@@ -182,12 +188,41 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
     )
 
     assert streamed.status_code == 200
-    messages = (
-        await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
-    ).json()["messages"]
+    history_response = await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
+    history_page = history_response.json()
+    messages = history_page["messages"]
     assert [message["role"] for message in messages] == ["human", "ai"]
     UUID(messages[0]["id"])
     assistant = messages[1]
+    context_snapshot = assistant["context_snapshot"]
+    assert context_snapshot["used_tokens"] == 12
+    assert context_snapshot["cached_input_tokens"] == 3
+    assert context_snapshot["accounting_provenance"] == "authoritative"
+    assert sum(context_snapshot["breakdown"].values()) == 12
+
+    streamed_chunks = [
+        json.loads(line.removeprefix("data: "))
+        for line in streamed.text.splitlines()
+        if line.startswith("data: {")
+    ]
+    terminal_context = next(
+        chunk["messageMetadata"]["context_snapshot"]
+        for chunk in streamed_chunks
+        if chunk.get("type") == "message-metadata"
+        and "context_snapshot" in chunk["messageMetadata"]
+    )
+    assert terminal_context == context_snapshot
+
+    context_response = await client.get(
+        f"/api/v1/chat/threads/{thread['id']}/context",
+        params={
+            "canonicalRevision": history_page["canonical_revision"],
+            "providerSlug": "openai",
+            "remoteModelId": "test-chat-model",
+        },
+    )
+    assert context_response.status_code == 200
+    assert context_response.json() == context_snapshot
 
     async with session_factory() as session:
         assistant_row = await session.get(ChatMessage, UUID(assistant["id"]))

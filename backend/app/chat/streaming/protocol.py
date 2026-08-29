@@ -294,7 +294,10 @@ def encode_ui_sse_chunk(chunk: StreamChunk) -> str:
     # lifecycle protocol. Other chunks retain the protocol's null-omission rule.
     payload = chunk.model_dump_json(
         by_alias=True,
-        exclude_none=not isinstance(chunk, ToolOutputAvailableChunk),
+        exclude_none=not isinstance(
+            chunk,
+            ToolOutputAvailableChunk | MessageMetadataChunk,
+        ),
     )
     return f"data: {payload}\n\n"
 

@@ -25,6 +25,11 @@ from app.chat.context.selection_types import (
     ChatSelectionRect,
     validate_selection_collection_limits,
 )
+from app.chat.context.snapshot import (
+    ChatContextRead,
+    ChatContextSnapshot,
+    ChatContextUnavailable,
+)
 from app.chat.public_metadata import (
     BoundedAssistantDurationMs,
     PublicChatSelection,
@@ -119,6 +124,14 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     parts: list[PublicUiPart]
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
+    context_snapshot: ChatContextSnapshot | MISSING = MISSING
+
+
+class ChatContextReadRoot(RootModel[ChatContextRead]):
+    root: Annotated[
+        ChatContextSnapshot | ChatContextUnavailable,
+        Field(discriminator="status"),
+    ]
 
 
 ChatHistoryMessageRead = Annotated[

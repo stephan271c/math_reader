@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from http import HTTPStatus
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from langchain_core.messages import AnyMessage
 from starlette.responses import StreamingResponse
 
 from app.api.dependencies import get_session
@@ -20,6 +21,14 @@ from app.chat.models import ChatThread
 from app.chat.public_metadata import (
     project_public_chat_message_metadata,
 )
+from app.chat.context.assistant_metadata import assistant_metadata_from_storage
+from app.chat.context.snapshot import (
+    ChatContextUnavailable,
+    estimated_snapshot_from_messages,
+    token_counter_for_route,
+    tool_contract_fingerprint,
+)
+from app.chat.agent.model_history_lowering import lower_model_history
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
     ChatCheckpointHistory,
@@ -59,6 +68,7 @@ from app.chat.schemas import (
     ChatThreadRenameRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
+    ChatContextReadRoot,
 )
 from app.chat.streaming.response import (
     ReaderStreamingResponse,
@@ -73,6 +83,10 @@ from app.chat.thread_workspace_state import (
 )
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
+from app.llm_registry.contracts import ProviderModelRef
+from app.llm_registry.provenance import model_execution_ref_from_route
+from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.task_routing import LlmTaskKind
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -322,6 +336,156 @@ async def list_chat_thread_messages(
         messages=[_serialize_public_message(message) for message in page.messages],
         has_more=page.has_more,
         next_cursor=page.next_cursor,
+    )
+
+
+@router.get(
+    "/chat/threads/{thread_id}/context",
+    response_model=ChatContextReadRoot,
+    operation_id="getChatThreadContext",
+)
+async def get_chat_thread_context(
+    thread_id: UUID,
+    request: Request,
+    canonical_revision: int = Query(alias="canonicalRevision", ge=0),
+    provider_slug: str = Query(alias="providerSlug", min_length=1, max_length=64),
+    remote_model_id: str = Query(alias="remoteModelId", min_length=1, max_length=512),
+    session: AsyncSession = Depends(get_session),
+) -> ChatContextReadRoot:
+    history = await ChatRepository(session).read_canonical_history(thread_id)
+    if history is None:
+        raise ThreadNotFoundError()
+    if canonical_revision != history.canonical_revision:
+        return ChatContextReadRoot(
+            root=_context_unavailable(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                reason="stale_revision",
+            )
+        )
+    assistants = [message for message in history.messages if message.role.value == "ai"]
+    if not assistants:
+        return ChatContextReadRoot(
+            root=_context_unavailable(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                reason="empty_thread",
+            )
+        )
+    latest_assistant = assistants[-1]
+    metadata = assistant_metadata_from_storage(
+        latest_assistant.metadata_json,
+        message_id=latest_assistant.id,
+    )
+    route = await LlmRegistryService(session).resolve_context_model_ref(
+        ProviderModelRef(provider_slug, remote_model_id),
+        task_kind=LlmTaskKind.AGENT_CHAT,
+        settings=request.app.state.settings,
+    )
+    if route.context_limit_tokens is None:
+        return ChatContextReadRoot(
+            root=_context_unavailable(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                reason="context_limit_unavailable",
+            )
+        )
+    agent = await get_pdf_chat_agent(request)
+    context_tools = await agent.context_tools()
+    stored = metadata.context_snapshot
+    if (
+        stored is not None
+        and stored.thread_id == thread_id
+        and stored.canonical_revision == canonical_revision
+        and stored.provider_slug == provider_slug
+        and stored.remote_model_id == remote_model_id
+        and stored.tool_contract_fingerprint == tool_contract_fingerprint(context_tools)
+        and route.effective_compaction_threshold_tokens is not None
+        and route.compaction_threshold_source is not None
+    ):
+        refreshed = stored.model_dump(
+            exclude={
+                "context_limit_tokens",
+                "remaining_tokens",
+                "effective_compaction_threshold_tokens",
+                "compaction_threshold_source",
+            }
+        )
+        return ChatContextReadRoot(
+            root=type(stored)(
+                **refreshed,
+                context_limit_tokens=route.context_limit_tokens,
+                remaining_tokens=max(
+                    route.context_limit_tokens - stored.used_tokens, 0
+                ),
+                effective_compaction_threshold_tokens=(
+                    route.effective_compaction_threshold_tokens
+                ),
+                compaction_threshold_source=route.compaction_threshold_source,
+            )
+        )
+    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
+    checkpoint_ref = await checkpoint_history.resolve_canonical_head(
+        thread_id=thread_id,
+        assistant_message=latest_assistant,
+    )
+    messages = await checkpoint_history.messages_for_checkpoint(
+        thread_id=thread_id,
+        ref=checkpoint_ref,
+    )
+    lowered = lower_model_history(
+        cast(Sequence[AnyMessage], messages),
+        target=model_execution_ref_from_route(
+            route,
+            thinking_enabled=request.app.state.settings.llm_thinking_enabled,
+        ),
+    )
+    snapshot = estimated_snapshot_from_messages(
+        thread_id=thread_id,
+        canonical_revision=canonical_revision,
+        route=route,
+        messages=lowered,
+        tools=context_tools,
+        token_counter=token_counter_for_route(route),
+    )
+    if snapshot is None:
+        return ChatContextReadRoot(
+            root=_context_unavailable(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                reason="accounting_unavailable",
+            )
+        )
+    return ChatContextReadRoot(root=snapshot)
+
+
+def _context_unavailable(
+    *,
+    thread_id: UUID,
+    canonical_revision: int,
+    provider_slug: str,
+    remote_model_id: str,
+    reason: Literal[
+        "empty_thread",
+        "context_limit_unavailable",
+        "accounting_unavailable",
+        "stale_revision",
+    ],
+) -> ChatContextUnavailable:
+    return ChatContextUnavailable(
+        thread_id=thread_id,
+        canonical_revision=canonical_revision,
+        provider_slug=provider_slug,
+        remote_model_id=remote_model_id,
+        reason=reason,
     )
 
 
@@ -708,4 +872,6 @@ def _serialize_public_message(
         values["citation_context"] = metadata.citation_context
     if metadata is not None and "activity_duration_ms" in metadata.model_fields_set:
         values["activity_duration_ms"] = metadata.activity_duration_ms
+    if metadata is not None and "context_snapshot" in metadata.model_fields_set:
+        values["context_snapshot"] = metadata.context_snapshot
     return ChatAssistantHistoryMessageRead.model_construct(**values)

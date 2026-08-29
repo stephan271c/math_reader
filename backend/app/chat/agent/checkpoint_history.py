@@ -137,6 +137,25 @@ class PdfChatCheckpointHistory:
         except ModelExecutionRefDecodeError as exc:
             raise CanonicalCheckpointError(str(exc)) from exc
 
+    async def messages_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> tuple[BaseMessage, ...]:
+        """Return the exact detached canonical model-visible message state."""
+
+        checkpoint = await self._load_canonical_head(thread_id=thread_id, ref=ref)
+        channel_values = checkpoint.value.checkpoint.get("channel_values")
+        if not isinstance(channel_values, Mapping):
+            raise CanonicalCheckpointError("Checkpoint channel values are invalid.")
+        messages = channel_values.get("messages")
+        if not isinstance(messages, list) or not all(
+            isinstance(message, BaseMessage) for message in messages
+        ):
+            raise CanonicalCheckpointError("Checkpoint messages are invalid.")
+        return tuple(message.model_copy(deep=True) for message in messages)
+
     async def latest_turn_replay_base(
         self,
         *,

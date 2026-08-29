@@ -7,6 +7,7 @@ from typing import Annotated, NotRequired, TypedDict, cast
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
+from app.chat.context.snapshot import ChatContextSnapshot
 
 from app.chat.context.selection_types import (
     ChatSelection,
@@ -31,6 +32,7 @@ class StreamMessageMetadata(TypedDict, total=False):
             Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
         ]
     ]
+    context_snapshot: NotRequired[ChatContextSnapshot]
 
 
 class HumanChatMessageMetadata(BaseModel):

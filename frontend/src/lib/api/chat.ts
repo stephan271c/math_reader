@@ -3,6 +3,7 @@ import {
   deleteProjectChatThread,
   forkChatThreadAtMessage,
   getChatThread,
+  getChatThreadContext,
   listChatThreadMessages,
   listProjectChatThreads,
   updateChatThread,
@@ -16,6 +17,8 @@ import type {
   ChatThreadWorkspaceStateUpdate,
   CreateProjectChatThreadData,
   GetChatThreadData,
+  GetChatThreadContextData,
+  ChatContextReadRoot,
   ForkChatThreadAtMessageData,
   ListChatThreadMessagesData,
   ListProjectChatThreadsData,
@@ -100,6 +103,9 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }
         : {}),
+      ...(message.context_snapshot
+        ? { context_snapshot: message.context_snapshot }
+        : {}),
     },
     parts: validatedAssistantHistoryToPdfChatParts(message),
   };
@@ -162,6 +168,41 @@ export async function getChatThreadForApi(
     return normalizeChatThread(thread);
   } catch (error) {
     throw toApiError(error, "Failed to load thread");
+  }
+}
+
+export async function getChatThreadContextForApi(
+  apiUrl: string,
+  threadId: CanonicalThreadId,
+  canonicalRevision: number,
+  providerSlug: string,
+  remoteModelId: string,
+  requestOptions: ChatThreadRequestOptions = {},
+): Promise<ChatContextReadRoot> {
+  try {
+    const context = await getChatThreadContext({
+      client: backendClient(apiUrl),
+      path: { thread_id: threadId } satisfies GetChatThreadContextData["path"],
+      query: {
+        canonicalRevision,
+        providerSlug,
+        remoteModelId,
+      } satisfies GetChatThreadContextData["query"],
+      ...requestOptions,
+    });
+    if (
+      context.thread_id !== threadId ||
+      context.canonical_revision !== canonicalRevision ||
+      context.provider_slug !== providerSlug ||
+      context.remote_model_id !== remoteModelId
+    ) {
+      throw new ApiError(
+        "Chat context response identity did not match the request.",
+      );
+    }
+    return context;
+  } catch (error) {
+    throw toApiError(error, "Failed to load chat context");
   }
 }
 

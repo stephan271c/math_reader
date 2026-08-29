@@ -969,7 +969,7 @@ class ChatRepository:
     async def advance_canonical_revision(
         self,
         thread_id: UUID,
-    ) -> None:
+    ) -> int:
         """Advance visible transcript authority inside the caller transaction."""
 
         revision = await self.session.scalar(
@@ -981,6 +981,7 @@ class ChatRepository:
         if revision is None:
             raise ThreadNotFoundError()
         await self.session.flush()
+        return revision
 
     async def touch_thread(self, thread_id: UUID) -> None:
         """Advance aggregate recency once after staging one logical mutation."""
@@ -1060,7 +1061,11 @@ def _forked_message_metadata(
         raise CanonicalCheckpointError(
             f"Cannot fork canonical assistant {message.id}: checkpoint reference is missing."
         )
-    return assistant_metadata_to_storage(assistant_metadata)
+    storage = assistant_metadata_to_storage(assistant_metadata)
+    # A snapshot is keyed to the source thread and revision. The fork keeps the
+    # checkpoint and visible UI metadata, then reprojects context for its own key.
+    storage.pop("context_snapshot", None)
+    return storage
 
 
 def _human_messages_select(thread_id: UUID):

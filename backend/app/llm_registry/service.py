@@ -538,6 +538,7 @@ class LlmRegistryService:
         task_kind: LlmTaskKind,
         settings: Settings,
         reasoning_effort: ReasoningEffort | None = None,
+        persist_missing_context: bool = True,
     ) -> ResolvedLlmRoute:
         """Resolve a captured symbolic reference using current provider state."""
 
@@ -564,8 +565,9 @@ class LlmRegistryService:
         context_preference, context_created = await self._model_context_preference(
             provider_slug=model_ref.provider_slug,
             remote_model_id=model_ref.remote_model_id,
+            persist=persist_missing_context,
         )
-        if context_created:
+        if context_created and persist_missing_context:
             await self.session.commit()
         model_context = resolve_model_context(
             context_limit_tokens=context_preference.context_limit_tokens,
@@ -598,6 +600,31 @@ class LlmRegistryService:
                 model_context.effective_compaction_threshold_tokens
             ),
             compaction_threshold_source=model_context.compaction_threshold_source,
+        )
+
+    async def resolve_context_model_ref(
+        self,
+        model_ref: ProviderModelRef,
+        *,
+        task_kind: LlmTaskKind,
+        settings: Settings,
+    ) -> ResolvedLlmRoute:
+        """Resolve an admitted context identity without mutating registry state."""
+
+        catalog_model = await self.session.get(
+            LlmProviderModel,
+            (model_ref.provider_slug, model_ref.remote_model_id),
+        )
+        environment = self._environment_route_or_none(task_kind, settings=settings)
+        if catalog_model is None and (
+            environment is None or environment.model_ref != model_ref
+        ):
+            raise NotFoundError("LLM model was not found in the admitted catalog.")
+        return await self.resolve_model_ref(
+            model_ref,
+            task_kind=task_kind,
+            settings=settings,
+            persist_missing_context=False,
         )
 
     async def _replace_catalog(
@@ -881,6 +908,7 @@ class LlmRegistryService:
         *,
         provider_slug: str,
         remote_model_id: str,
+        persist: bool = True,
     ) -> tuple[LlmModelContextPreference, bool]:
         key = (provider_slug, remote_model_id)
         preference = await self.session.get(LlmModelContextPreference, key)
@@ -895,7 +923,8 @@ class LlmRegistryService:
             ),
             compaction_threshold_tokens_override=None,
         )
-        self.session.add(preference)
+        if persist:
+            self.session.add(preference)
         return preference, True
 
     @staticmethod

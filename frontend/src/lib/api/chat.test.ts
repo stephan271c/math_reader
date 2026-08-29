@@ -5,6 +5,7 @@ import {
   createProjectChatThreadForApi,
   forkChatThreadAtMessageForApi,
   getChatThreadHistoryPageForApi,
+  getChatThreadContextForApi,
   getChatThreadForApi,
   listProjectChatThreadsForApi,
 } from "@/lib/api/chat";
@@ -24,6 +25,48 @@ const workspaceState = {
   openDocumentIds: ["document-1"],
   pageByDocumentId: { "document-1": 4 },
 };
+
+test("context reads are keyed by revision and concrete model identity", async () => {
+  let request: Awaited<ReturnType<typeof captureFetchRequest>> | undefined;
+  const context = await withMockFetch(
+    async (input, init) => {
+      request = await captureFetchRequest(input, init);
+      return jsonResponse({
+        status: "unavailable",
+        thread_id: threadId,
+        canonical_revision: 2,
+        provider_slug: "openai",
+        remote_model_id: "model-a",
+        reason: "accounting_unavailable",
+      });
+    },
+    () => getChatThreadContextForApi(apiUrl, threadId, 2, "openai", "model-a"),
+  );
+
+  assert.equal(context.status, "unavailable");
+  assert.ok(request);
+  assert.equal(
+    request.url,
+    `${apiUrl}/api/v1/chat/threads/thread-1/context?canonicalRevision=2&providerSlug=openai&remoteModelId=model-a`,
+  );
+
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          status: "unavailable",
+          thread_id: threadId,
+          canonical_revision: 2,
+          provider_slug: "anthropic",
+          remote_model_id: "model-a",
+          reason: "accounting_unavailable",
+        }),
+      () =>
+        getChatThreadContextForApi(apiUrl, threadId, 2, "openai", "model-a"),
+    ),
+    /identity did not match/,
+  );
+});
 
 function threadResponse(threadId = "thread-1", projectId = "project-1") {
   return {

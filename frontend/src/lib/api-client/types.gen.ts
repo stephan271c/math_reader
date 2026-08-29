@@ -157,6 +157,10 @@ export type ChatAssistantHistoryMessageRead = {
      */
     citation_context?: PublicCitationContext;
     /**
+     * Context Snapshot
+     */
+    context_snapshot?: ChatContextSnapshot;
+    /**
      * Id
      */
     id: string;
@@ -168,6 +172,163 @@ export type ChatAssistantHistoryMessageRead = {
      * Role
      */
     role: 'ai';
+};
+
+/**
+ * ChatContextBreakdown
+ */
+export type ChatContextBreakdown = {
+    /**
+     * Input Tokens
+     */
+    input_tokens: number;
+    /**
+     * Output Tokens
+     */
+    output_tokens: number;
+    /**
+     * Reasoning Tokens
+     */
+    reasoning_tokens: number;
+    /**
+     * Tool Call Tokens
+     */
+    tool_call_tokens: number;
+};
+
+/**
+ * ChatContextCompactionFacts
+ */
+export type ChatContextCompactionFacts = {
+    /**
+     * After Tokens
+     */
+    after_tokens: number | null;
+    /**
+     * Before Tokens
+     */
+    before_tokens: number | null;
+    /**
+     * Generation
+     */
+    generation: number;
+    /**
+     * Status
+     */
+    status: 'compacting' | 'succeeded' | 'failed';
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ChatContextReadRoot
+ */
+export type ChatContextReadRoot = ({
+    status: 'available';
+} & ChatContextSnapshot) | ({
+    status: 'unavailable';
+} & ChatContextUnavailable);
+
+/**
+ * ChatContextSnapshot
+ *
+ * Secret-free active model-visible context at one canonical revision.
+ */
+export type ChatContextSnapshot = {
+    /**
+     * Accounting Provenance
+     */
+    accounting_provenance: 'authoritative' | 'estimated';
+    breakdown: ChatContextBreakdown;
+    /**
+     * Breakdown Provenance
+     */
+    breakdown_provenance: 'estimated';
+    /**
+     * Cached Input Tokens
+     */
+    cached_input_tokens: number | null;
+    /**
+     * Canonical Revision
+     */
+    canonical_revision: number;
+    /**
+     * Compaction Threshold Source
+     */
+    compaction_threshold_source: 'default' | 'override';
+    /**
+     * Context Limit Tokens
+     */
+    context_limit_tokens: number;
+    /**
+     * Effective Compaction Threshold Tokens
+     */
+    effective_compaction_threshold_tokens: number;
+    last_compaction: ChatContextCompactionFacts | null;
+    /**
+     * Provider Slug
+     */
+    provider_slug: string;
+    /**
+     * Remaining Tokens
+     */
+    remaining_tokens: number;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+    /**
+     * Status
+     */
+    status: 'available';
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+    /**
+     * Tool Contract Fingerprint
+     */
+    tool_contract_fingerprint: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Used Tokens
+     */
+    used_tokens: number;
+};
+
+/**
+ * ChatContextUnavailable
+ */
+export type ChatContextUnavailable = {
+    /**
+     * Canonical Revision
+     */
+    canonical_revision: number;
+    /**
+     * Provider Slug
+     */
+    provider_slug: string;
+    /**
+     * Reason
+     */
+    reason: 'empty_thread' | 'context_limit_unavailable' | 'accounting_unavailable' | 'stale_revision';
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+    /**
+     * Status
+     */
+    status: 'unavailable';
+    /**
+     * Thread Id
+     */
+    thread_id: string;
 };
 
 /**
@@ -745,9 +906,58 @@ export type MineruOcrPreference = {
 };
 
 /**
+ * ModelContextRead
+ */
+export type ModelContextRead = {
+    /**
+     * Compaction Threshold Source
+     */
+    compaction_threshold_source: 'default' | 'override' | null;
+    /**
+     * Compaction Threshold Tokens Override
+     */
+    compaction_threshold_tokens_override: number | null;
+    /**
+     * Context Limit Tokens
+     */
+    context_limit_tokens: number | null;
+    /**
+     * Effective Compaction Threshold Tokens
+     */
+    effective_compaction_threshold_tokens: number | null;
+    /**
+     * Provider Slug
+     */
+    provider_slug: string;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+    /**
+     * Status
+     */
+    status: 'available' | 'unavailable';
+};
+
+/**
+ * ModelContextUpdate
+ */
+export type ModelContextUpdate = {
+    /**
+     * Compaction Threshold Tokens Override
+     */
+    compaction_threshold_tokens_override?: number | null;
+    /**
+     * Context Limit Tokens
+     */
+    context_limit_tokens?: number | null;
+};
+
+/**
  * ModelRead
  */
 export type ModelRead = {
+    context: ModelContextRead;
     /**
      * Display Name
      */
@@ -1939,6 +2149,73 @@ export type StopActiveChatResponseStreamResponses = {
 
 export type StopActiveChatResponseStreamResponse = StopActiveChatResponseStreamResponses[keyof StopActiveChatResponseStreamResponses];
 
+export type GetChatThreadContextData = {
+    body?: never;
+    path: {
+        /**
+         * Thread Id
+         */
+        thread_id: string;
+    };
+    query: {
+        /**
+         * Canonicalrevision
+         */
+        canonicalRevision: number;
+        /**
+         * Providerslug
+         */
+        providerSlug: string;
+        /**
+         * Remotemodelid
+         */
+        remoteModelId: string;
+    };
+    url: '/api/v1/chat/threads/{thread_id}/context';
+};
+
+export type GetChatThreadContextErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetChatThreadContextError = GetChatThreadContextErrors[keyof GetChatThreadContextErrors];
+
+export type GetChatThreadContextResponses = {
+    /**
+     * Successful Response
+     */
+    200: ChatContextReadRoot;
+};
+
+export type GetChatThreadContextResponse = GetChatThreadContextResponses[keyof GetChatThreadContextResponses];
+
 export type ListChatThreadMessagesData = {
     body?: never;
     path: {
@@ -3088,6 +3365,122 @@ export type PutLlmProviderConnectionResponses = {
 
 export type PutLlmProviderConnectionResponse = PutLlmProviderConnectionResponses[keyof PutLlmProviderConnectionResponses];
 
+export type GetLlmModelContextData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Slug
+         */
+        provider_slug: string;
+        /**
+         * Remote Model Id
+         */
+        remote_model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}';
+};
+
+export type GetLlmModelContextErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetLlmModelContextError = GetLlmModelContextErrors[keyof GetLlmModelContextErrors];
+
+export type GetLlmModelContextResponses = {
+    /**
+     * Successful Response
+     */
+    200: ModelContextRead;
+};
+
+export type GetLlmModelContextResponse = GetLlmModelContextResponses[keyof GetLlmModelContextResponses];
+
+export type UpdateLlmModelContextData = {
+    body: ModelContextUpdate;
+    path: {
+        /**
+         * Provider Slug
+         */
+        provider_slug: string;
+        /**
+         * Remote Model Id
+         */
+        remote_model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}';
+};
+
+export type UpdateLlmModelContextErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type UpdateLlmModelContextError = UpdateLlmModelContextErrors[keyof UpdateLlmModelContextErrors];
+
+export type UpdateLlmModelContextResponses = {
+    /**
+     * Successful Response
+     */
+    200: ModelContextRead;
+};
+
+export type UpdateLlmModelContextResponse = UpdateLlmModelContextResponses[keyof UpdateLlmModelContextResponses];
+
 export type ListLlmModelsData = {
     body?: never;
     path: {
@@ -3303,6 +3696,64 @@ export type TryDiscoverLlmModelsResponses = {
 };
 
 export type TryDiscoverLlmModelsResponse = TryDiscoverLlmModelsResponses[keyof TryDiscoverLlmModelsResponses];
+
+export type DeleteManualLlmModelData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Slug
+         */
+        provider_slug: string;
+        /**
+         * Remote Model Id
+         */
+        remote_model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}';
+};
+
+export type DeleteManualLlmModelErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type DeleteManualLlmModelError = DeleteManualLlmModelErrors[keyof DeleteManualLlmModelErrors];
+
+export type DeleteManualLlmModelResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteManualLlmModelResponse = DeleteManualLlmModelResponses[keyof DeleteManualLlmModelResponses];
 
 export type UpdateManualLlmModelData = {
     body: ManualModelUpdate;

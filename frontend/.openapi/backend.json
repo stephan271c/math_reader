@@ -246,6 +246,10 @@
             "$ref": "#/components/schemas/PublicCitationContext",
             "title": "Citation Context"
           },
+          "context_snapshot": {
+            "$ref": "#/components/schemas/ChatContextSnapshot",
+            "title": "Context Snapshot"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -298,6 +302,300 @@
           "parts"
         ],
         "title": "ChatAssistantHistoryMessageRead",
+        "type": "object"
+      },
+      "ChatContextBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "input_tokens": {
+            "minimum": 0.0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "minimum": 0.0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "minimum": 0.0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "tool_call_tokens": {
+            "minimum": 0.0,
+            "title": "Tool Call Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "reasoning_tokens",
+          "tool_call_tokens",
+          "output_tokens"
+        ],
+        "title": "ChatContextBreakdown",
+        "type": "object"
+      },
+      "ChatContextCompactionFacts": {
+        "additionalProperties": false,
+        "properties": {
+          "after_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Tokens"
+          },
+          "before_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Tokens"
+          },
+          "generation": {
+            "minimum": 0.0,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "compacting",
+              "succeeded",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "before_tokens",
+          "after_tokens",
+          "generation",
+          "updated_at"
+        ],
+        "title": "ChatContextCompactionFacts",
+        "type": "object"
+      },
+      "ChatContextReadRoot": {
+        "discriminator": {
+          "mapping": {
+            "available": "#/components/schemas/ChatContextSnapshot",
+            "unavailable": "#/components/schemas/ChatContextUnavailable"
+          },
+          "propertyName": "status"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChatContextSnapshot"
+          },
+          {
+            "$ref": "#/components/schemas/ChatContextUnavailable"
+          }
+        ],
+        "title": "ChatContextReadRoot"
+      },
+      "ChatContextSnapshot": {
+        "additionalProperties": false,
+        "description": "Secret-free active model-visible context at one canonical revision.",
+        "properties": {
+          "accounting_provenance": {
+            "enum": [
+              "authoritative",
+              "estimated"
+            ],
+            "title": "Accounting Provenance",
+            "type": "string"
+          },
+          "breakdown": {
+            "$ref": "#/components/schemas/ChatContextBreakdown"
+          },
+          "breakdown_provenance": {
+            "const": "estimated",
+            "default": "estimated",
+            "title": "Breakdown Provenance",
+            "type": "string"
+          },
+          "cached_input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Input Tokens"
+          },
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
+          },
+          "compaction_threshold_source": {
+            "enum": [
+              "default",
+              "override"
+            ],
+            "title": "Compaction Threshold Source",
+            "type": "string"
+          },
+          "context_limit_tokens": {
+            "minimum": 1.0,
+            "title": "Context Limit Tokens",
+            "type": "integer"
+          },
+          "effective_compaction_threshold_tokens": {
+            "minimum": 1.0,
+            "title": "Effective Compaction Threshold Tokens",
+            "type": "integer"
+          },
+          "last_compaction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChatContextCompactionFacts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "provider_slug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Provider Slug",
+            "type": "string"
+          },
+          "remaining_tokens": {
+            "minimum": 0.0,
+            "title": "Remaining Tokens",
+            "type": "integer"
+          },
+          "remote_model_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Remote Model Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "available",
+            "default": "available",
+            "title": "Status",
+            "type": "string"
+          },
+          "thread_id": {
+            "format": "uuid",
+            "title": "Thread Id",
+            "type": "string"
+          },
+          "tool_contract_fingerprint": {
+            "default": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Tool Contract Fingerprint",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "used_tokens": {
+            "minimum": 0.0,
+            "title": "Used Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "thread_id",
+          "canonical_revision",
+          "provider_slug",
+          "remote_model_id",
+          "context_limit_tokens",
+          "used_tokens",
+          "remaining_tokens",
+          "effective_compaction_threshold_tokens",
+          "compaction_threshold_source",
+          "breakdown",
+          "accounting_provenance",
+          "breakdown_provenance",
+          "tool_contract_fingerprint",
+          "cached_input_tokens",
+          "updated_at",
+          "last_compaction"
+        ],
+        "title": "ChatContextSnapshot",
+        "type": "object"
+      },
+      "ChatContextUnavailable": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_revision": {
+            "minimum": 0.0,
+            "title": "Canonical Revision",
+            "type": "integer"
+          },
+          "provider_slug": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Provider Slug",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "empty_thread",
+              "context_limit_unavailable",
+              "accounting_unavailable",
+              "stale_revision"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "remote_model_id": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Remote Model Id",
+            "type": "string"
+          },
+          "status": {
+            "const": "unavailable",
+            "default": "unavailable",
+            "title": "Status",
+            "type": "string"
+          },
+          "thread_id": {
+            "format": "uuid",
+            "title": "Thread Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "thread_id",
+          "canonical_revision",
+          "provider_slug",
+          "remote_model_id",
+          "reason"
+        ],
+        "title": "ChatContextUnavailable",
         "type": "object"
       },
       "ChatForkRequest": {
@@ -1325,9 +1623,123 @@
         "title": "MineruOcrPreference",
         "type": "object"
       },
+      "ModelContextRead": {
+        "additionalProperties": false,
+        "properties": {
+          "compaction_threshold_source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "default",
+                  "override"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compaction Threshold Source"
+          },
+          "compaction_threshold_tokens_override": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compaction Threshold Tokens Override"
+          },
+          "context_limit_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Limit Tokens"
+          },
+          "effective_compaction_threshold_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Compaction Threshold Tokens"
+          },
+          "provider_slug": {
+            "title": "Provider Slug",
+            "type": "string"
+          },
+          "remote_model_id": {
+            "title": "Remote Model Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "available",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "provider_slug",
+          "remote_model_id",
+          "context_limit_tokens",
+          "effective_compaction_threshold_tokens",
+          "compaction_threshold_tokens_override",
+          "compaction_threshold_source"
+        ],
+        "title": "ModelContextRead",
+        "type": "object"
+      },
+      "ModelContextUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "compaction_threshold_tokens_override": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compaction Threshold Tokens Override"
+          },
+          "context_limit_tokens": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context Limit Tokens"
+          }
+        },
+        "title": "ModelContextUpdate",
+        "type": "object"
+      },
       "ModelRead": {
         "additionalProperties": false,
         "properties": {
+          "context": {
+            "$ref": "#/components/schemas/ModelContextRead"
+          },
           "display_name": {
             "title": "Display Name",
             "type": "string"
@@ -1355,7 +1767,8 @@
           "remote_model_id",
           "display_name",
           "editable",
-          "reasoning_control"
+          "reasoning_control",
+          "context"
         ],
         "title": "ModelRead",
         "type": "object"
@@ -3417,6 +3830,141 @@
           }
         },
         "summary": "Stop Active Chat Response Stream",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/threads/{thread_id}/context": {
+      "get": {
+        "operationId": "getChatThreadContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "canonicalRevision",
+            "required": true,
+            "schema": {
+              "minimum": 0,
+              "title": "Canonicalrevision",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "providerSlug",
+            "required": true,
+            "schema": {
+              "maxLength": 64,
+              "minLength": 1,
+              "title": "Providerslug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "remoteModelId",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "title": "Remotemodelid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatContextReadRoot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Chat Thread Context",
         "tags": [
           "chat"
         ]
@@ -5757,6 +6305,236 @@
         ]
       }
     },
+    "/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}": {
+      "get": {
+        "operationId": "getLlmModelContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_slug",
+            "required": true,
+            "schema": {
+              "title": "Provider Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "remote_model_id",
+            "required": true,
+            "schema": {
+              "title": "Remote Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelContextRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Get Model Context",
+        "tags": [
+          "llm-registry"
+        ]
+      },
+      "patch": {
+        "operationId": "updateLlmModelContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_slug",
+            "required": true,
+            "schema": {
+              "title": "Provider Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "remote_model_id",
+            "required": true,
+            "schema": {
+              "title": "Remote Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelContextUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelContextRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Update Model Context",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
     "/api/v1/llm/providers/{provider_slug}/models": {
       "get": {
         "operationId": "listLlmModels",
@@ -6174,6 +6952,108 @@
       }
     },
     "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}": {
+      "delete": {
+        "operationId": "deleteManualLlmModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_slug",
+            "required": true,
+            "schema": {
+              "title": "Provider Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "remote_model_id",
+            "required": true,
+            "schema": {
+              "title": "Remote Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete Manual Model",
+        "tags": [
+          "llm-registry"
+        ]
+      },
       "patch": {
         "operationId": "updateManualLlmModel",
         "parameters": [

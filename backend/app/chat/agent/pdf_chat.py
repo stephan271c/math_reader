@@ -42,10 +42,15 @@ from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.chat.agent.external_source_authorization import (
     ExternalSourceToolAuthorizationMiddleware,
+    authorized_model_tools,
 )
 from app.arxiv.research import ArxivResearchService
 from app.chat.correlation import parse_optional_uuid_boundary
 from app.chat.context.types import PdfChatModelCallContext
+from app.chat.context.snapshot import (
+    ChatContextRunAccumulator,
+    token_counter_for_route,
+)
 from app.chat.observability import (
     ChatObservabilityRecorder,
     new_llm_call_id,
@@ -97,6 +102,10 @@ class PdfChatAgent(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+    async def context_tools(self) -> Sequence[BaseTool | dict[str, Any]]:
+        """Return the exact currently authorized model-facing tool contracts."""
+        ...
 
 
 class PdfChatModelResolver(Protocol):
@@ -222,9 +231,13 @@ class _PdfChatAgentAdapter:
         compiled_graph: _CompiledPdfChatGraph,
         *,
         model_resolver: PdfChatModelResolver,
+        registered_tools: Sequence[BaseTool],
+        session_factory: async_sessionmaker[AsyncSession],
     ) -> None:
         self._compiled_graph = compiled_graph
         self._model_resolver = model_resolver
+        self._registered_tools = tuple(registered_tools)
+        self._session_factory = session_factory
 
     def astream(
         self,
@@ -268,21 +281,38 @@ class _PdfChatAgentAdapter:
     ) -> StateSnapshot:
         return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
 
+    async def context_tools(self) -> Sequence[BaseTool | dict[str, Any]]:
+        return await authorized_model_tools(
+            self._registered_tools,
+            session_factory=self._session_factory,
+        )
+
     def _context_with_run_model(
         self,
         context: PdfChatModelCallContext,
     ) -> PdfChatModelCallContext:
         admitted_context = _require_model_call_context(context)
         model = self._model_resolver.resolve(admitted_context)
+        execution_ref = _execution_ref_for_run(admitted_context, model)
+        accumulator = admitted_context.get("contextAccumulator")
+        if not isinstance(accumulator, ChatContextRunAccumulator):
+            accumulator = ChatContextRunAccumulator()
+        route = admitted_context["agentRuntimeOverride"].resolved_route
+        accumulator.configure(
+            token_counter=(None if route is None else token_counter_for_route(route)),
+            reasoning_detail_required=(
+                execution_ref.compatibility.preserve_thinking
+                or execution_ref.compatibility.thinking_mode == "enabled"
+                or execution_ref.compatibility.reasoning_effort is not None
+            ),
+        )
         return {
             **admitted_context,
             "runModel": model,
+            "contextAccumulator": accumulator,
             "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
             "readFileSources": ReadFileSourceRegistry(),
-            "runModelExecutionRef": _execution_ref_for_run(
-                admitted_context,
-                model,
-            ),
+            "runModelExecutionRef": execution_ref,
         }
 
 
@@ -358,6 +388,8 @@ def _compile_pdf_chat_agent(
     return _PdfChatAgentAdapter(
         cast(_CompiledPdfChatGraph, agent),
         model_resolver=model_resolver,
+        registered_tools=application_tools,
+        session_factory=session_factory,
     )
 
 
@@ -410,6 +442,8 @@ class RecordPdfChatModelCallMiddleware(
         ],
     ) -> ModelResponse[Any]:
         context = _require_model_call_context(request.runtime.context)
+        accumulator = _require_context_accumulator(context)
+        accumulator.record_request(request)
         llm_call_id = new_llm_call_id()
         started_at = perf_counter()
         recorder = ChatObservabilityRecorder(
@@ -444,6 +478,7 @@ class RecordPdfChatModelCallMiddleware(
             llm_call_id=llm_call_id,
             duration_ms=duration_ms(started_at, perf_counter()),
         )
+        accumulator.record_response(response)
         return response
 
 
@@ -460,6 +495,15 @@ def _require_run_model(context: PdfChatModelCallContext) -> BaseChatModel:
     if not isinstance(model, BaseChatModel):
         raise RuntimeError("PDF chat run-owned model is required.")
     return model
+
+
+def _require_context_accumulator(
+    context: PdfChatModelCallContext,
+) -> ChatContextRunAccumulator:
+    accumulator = context.get("contextAccumulator")
+    if not isinstance(accumulator, ChatContextRunAccumulator):
+        raise RuntimeError("PDF chat context accumulator is required.")
+    return accumulator
 
 
 def _require_run_model_execution_ref(

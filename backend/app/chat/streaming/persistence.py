@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from uuid import UUID
 
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -17,6 +17,7 @@ from app.chat.context.assistant_metadata import (
 )
 from app.chat.context.message_metadata_types import StreamMessageMetadata
 from app.chat.context.types import PreparedPdfChatContext
+from app.chat.context.snapshot import ChatContextSnapshot
 from app.chat.runs.replacement import (
     ChatReplacementPlan,
     apply_replacement_plan,
@@ -44,6 +45,7 @@ async def persist_assistant_message(
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
+    context_snapshot_builder: Callable[[int], ChatContextSnapshot | None] | None = None,
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
@@ -91,6 +93,12 @@ async def persist_assistant_message(
                 document_id=UUID(citation_context.current_pdf_document_id),
                 ui_parts=finalized_ui_parts,
             )
+        canonical_revision = await repository.advance_canonical_revision(thread_id)
+        context_snapshot = (
+            None
+            if context_snapshot_builder is None
+            else context_snapshot_builder(canonical_revision)
+        )
         await repository.create_assistant_message(
             thread_id=thread_id,
             message_id=assistant_message_id,
@@ -99,10 +107,10 @@ async def persist_assistant_message(
                 citation_context=citation_context,
                 canonical_checkpoint=canonical_checkpoint,
                 activity_duration_ms=activity_duration_ms,
+                context_snapshot=context_snapshot,
             ),
             turn_id=turn_id,
         )
-        await repository.advance_canonical_revision(thread_id)
         await repository.touch_thread(thread_id)
         await session.commit()
         return annotation_part
@@ -114,6 +122,7 @@ def _assistant_metadata(
     citation_context: AssistantCitationContext | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
     activity_duration_ms: int | None = None,
+    context_snapshot: ChatContextSnapshot | None = None,
 ) -> AssistantMessageMetadata:
     """Build canonical metadata before the repository detaches it for the ORM."""
 
@@ -122,6 +131,7 @@ def _assistant_metadata(
         citation_context=citation_context,
         checkpoint_id=canonical_checkpoint.checkpoint_id,
         activity_duration_ms=activity_duration_ms,
+        context_snapshot=context_snapshot,
     )
 
 

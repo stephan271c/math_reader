@@ -2,7 +2,7 @@
 
 import { type Client, type ClientMeta, formDataBodySerializer, type Options as Options2, type RequestResult, type ServerSentEventsResult, type TDataShape } from './client';
 import { client } from './client.gen';
-import type { CreateManualLlmModelData, CreateManualLlmModelErrors, CreateManualLlmModelResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmProviderConnectionData, DeleteLlmProviderConnectionErrors, DeleteLlmProviderConnectionResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetExtractionSettingsData, GetExtractionSettingsErrors, GetExtractionSettingsResponses, GetLlmProviderConnectionData, GetLlmProviderConnectionErrors, GetLlmProviderConnectionResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, GetVectorEmbeddingSettingsData, GetVectorEmbeddingSettingsErrors, GetVectorEmbeddingSettingsResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListExternalSourceSettingsData, ListExternalSourceSettingsErrors, ListExternalSourceSettingsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, PutLlmProviderConnectionData, PutLlmProviderConnectionErrors, PutLlmProviderConnectionResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, TryDiscoverLlmModelsData, TryDiscoverLlmModelsErrors, TryDiscoverLlmModelsResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateExternalSourceSettingData, UpdateExternalSourceSettingErrors, UpdateExternalSourceSettingResponses, UpdateLlmProviderConnectionData, UpdateLlmProviderConnectionErrors, UpdateLlmProviderConnectionResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateManualLlmModelData, UpdateManualLlmModelErrors, UpdateManualLlmModelResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UpdateVectorEmbeddingSettingsData, UpdateVectorEmbeddingSettingsErrors, UpdateVectorEmbeddingSettingsResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
+import type { CreateManualLlmModelData, CreateManualLlmModelErrors, CreateManualLlmModelResponses, CreateProjectChatThreadData, CreateProjectChatThreadErrors, CreateProjectChatThreadResponses, CreateProjectData, CreateProjectErrors, CreateProjectResponses, DeleteLlmProviderConnectionData, DeleteLlmProviderConnectionErrors, DeleteLlmProviderConnectionResponses, DeleteManualLlmModelData, DeleteManualLlmModelErrors, DeleteManualLlmModelResponses, DeleteProjectChatThreadData, DeleteProjectChatThreadErrors, DeleteProjectChatThreadResponses, DeleteProjectData, DeleteProjectErrors, DeleteProjectResponses, ForkChatThreadAtMessageData, ForkChatThreadAtMessageErrors, ForkChatThreadAtMessageResponses, GetChatThreadContextData, GetChatThreadContextErrors, GetChatThreadContextResponses, GetChatThreadData, GetChatThreadErrors, GetChatThreadResponses, GetDocumentAnnotationsData, GetDocumentAnnotationsErrors, GetDocumentAnnotationsResponses, GetDocumentPdfData, GetDocumentPdfErrors, GetDocumentPdfResponses, GetDocumentStatementCitationTargetData, GetDocumentStatementCitationTargetErrors, GetDocumentStatementCitationTargetResponses, GetExtractionSettingsData, GetExtractionSettingsErrors, GetExtractionSettingsResponses, GetLlmModelContextData, GetLlmModelContextErrors, GetLlmModelContextResponses, GetLlmProviderConnectionData, GetLlmProviderConnectionErrors, GetLlmProviderConnectionResponses, GetOcrSettingsData, GetOcrSettingsErrors, GetOcrSettingsResponses, GetProjectDocumentStatusesData, GetProjectDocumentStatusesErrors, GetProjectDocumentStatusesResponses, GetProjectDocumentSummariesData, GetProjectDocumentSummariesErrors, GetProjectDocumentSummariesResponses, GetVectorEmbeddingSettingsData, GetVectorEmbeddingSettingsErrors, GetVectorEmbeddingSettingsResponses, HealthData, HealthResponses, ImportArxivProjectDocumentData, ImportArxivProjectDocumentErrors, ImportArxivProjectDocumentResponses, ListChatThreadMessagesData, ListChatThreadMessagesErrors, ListChatThreadMessagesResponses, ListDocumentChatAnchorsData, ListDocumentChatAnchorsErrors, ListDocumentChatAnchorsResponses, ListDocumentChatThreadSelectionHighlightsData, ListDocumentChatThreadSelectionHighlightsErrors, ListDocumentChatThreadSelectionHighlightsResponses, ListExternalSourceSettingsData, ListExternalSourceSettingsErrors, ListExternalSourceSettingsResponses, ListLlmModelsData, ListLlmModelsErrors, ListLlmModelsResponses, ListLlmProvidersData, ListLlmProvidersErrors, ListLlmProvidersResponses, ListLlmTaskSelectionsData, ListLlmTaskSelectionsErrors, ListLlmTaskSelectionsResponses, ListProjectChatThreadsData, ListProjectChatThreadsErrors, ListProjectChatThreadsResponses, ListProjectDocumentsData, ListProjectDocumentsErrors, ListProjectDocumentsResponses, ListProjectsData, ListProjectsErrors, ListProjectsResponses, ObserveChatThreadData, ObserveChatThreadErrors, ObserveChatThreadResponse, ObserveChatThreadResponses, PutLlmProviderConnectionData, PutLlmProviderConnectionErrors, PutLlmProviderConnectionResponses, RefreshLlmModelsData, RefreshLlmModelsErrors, RefreshLlmModelsResponses, RemoveProjectDocumentData, RemoveProjectDocumentErrors, RemoveProjectDocumentResponses, ResolveDocumentSelectionData, ResolveDocumentSelectionErrors, ResolveDocumentSelectionResponses, ResumeChatResponseStreamData, ResumeChatResponseStreamErrors, ResumeChatResponseStreamResponse, ResumeChatResponseStreamResponses, ResumeDocumentStatementsData, ResumeDocumentStatementsErrors, ResumeDocumentStatementsResponses, RetryDocumentOcrData, RetryDocumentOcrErrors, RetryDocumentOcrResponses, RetryDocumentRagData, RetryDocumentRagErrors, RetryDocumentRagResponses, SaveDocumentAnnotationsData, SaveDocumentAnnotationsErrors, SaveDocumentAnnotationsResponses, StopActiveChatResponseStreamData, StopActiveChatResponseStreamErrors, StopActiveChatResponseStreamResponses, StreamChatResponseData, StreamChatResponseErrors, StreamChatResponseResponses, TryDiscoverLlmModelsData, TryDiscoverLlmModelsErrors, TryDiscoverLlmModelsResponses, UpdateChatThreadData, UpdateChatThreadErrors, UpdateChatThreadResponses, UpdateExternalSourceSettingData, UpdateExternalSourceSettingErrors, UpdateExternalSourceSettingResponses, UpdateLlmModelContextData, UpdateLlmModelContextErrors, UpdateLlmModelContextResponses, UpdateLlmProviderConnectionData, UpdateLlmProviderConnectionErrors, UpdateLlmProviderConnectionResponses, UpdateLlmTaskSelectionData, UpdateLlmTaskSelectionErrors, UpdateLlmTaskSelectionResponses, UpdateManualLlmModelData, UpdateManualLlmModelErrors, UpdateManualLlmModelResponses, UpdateOcrSettingsData, UpdateOcrSettingsErrors, UpdateOcrSettingsResponses, UpdateProjectData, UpdateProjectErrors, UpdateProjectResponses, UpdateVectorEmbeddingSettingsData, UpdateVectorEmbeddingSettingsErrors, UpdateVectorEmbeddingSettingsResponses, UploadProjectDocumentData, UploadProjectDocumentErrors, UploadProjectDocumentResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -48,6 +48,15 @@ export const updateChatThread = <ThrowOnError extends boolean = true>(options: O
 export const stopActiveChatResponseStream = <ThrowOnError extends boolean = true>(options: Options<StopActiveChatResponseStreamData, ThrowOnError>): RequestResult<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<StopActiveChatResponseStreamResponses, StopActiveChatResponseStreamErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
     url: '/api/v1/chat/threads/{thread_id}/active-stream',
+    ...options
+});
+
+/**
+ * Get Chat Thread Context
+ */
+export const getChatThreadContext = <ThrowOnError extends boolean = true>(options: Options<GetChatThreadContextData, ThrowOnError>): RequestResult<GetChatThreadContextResponses, GetChatThreadContextErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetChatThreadContextResponses, GetChatThreadContextErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/chat/threads/{thread_id}/context',
     ...options
 });
 
@@ -305,6 +314,28 @@ export const putLlmProviderConnection = <ThrowOnError extends boolean = true>(op
 });
 
 /**
+ * Get Model Context
+ */
+export const getLlmModelContext = <ThrowOnError extends boolean = true>(options: Options<GetLlmModelContextData, ThrowOnError>): RequestResult<GetLlmModelContextResponses, GetLlmModelContextErrors, ThrowOnError, 'data'> => (options.client ?? client).get<GetLlmModelContextResponses, GetLlmModelContextErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}',
+    ...options
+});
+
+/**
+ * Update Model Context
+ */
+export const updateLlmModelContext = <ThrowOnError extends boolean = true>(options: Options<UpdateLlmModelContextData, ThrowOnError>): RequestResult<UpdateLlmModelContextResponses, UpdateLlmModelContextErrors, ThrowOnError, 'data'> => (options.client ?? client).patch<UpdateLlmModelContextResponses, UpdateLlmModelContextErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
  * List Models
  */
 export const listLlmModels = <ThrowOnError extends boolean = true>(options: Options<ListLlmModelsData, ThrowOnError>): RequestResult<ListLlmModelsResponses, ListLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).get<ListLlmModelsResponses, ListLlmModelsErrors, ThrowOnError, 'data'>({
@@ -341,6 +372,15 @@ export const refreshLlmModels = <ThrowOnError extends boolean = true>(options: O
 export const tryDiscoverLlmModels = <ThrowOnError extends boolean = true>(options: Options<TryDiscoverLlmModelsData, ThrowOnError>): RequestResult<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'> => (options.client ?? client).post<TryDiscoverLlmModelsResponses, TryDiscoverLlmModelsErrors, ThrowOnError, 'data'>({
     responseStyle: 'data',
     url: '/api/v1/llm/providers/{provider_slug}/models/try-discovery',
+    ...options
+});
+
+/**
+ * Delete Manual Model
+ */
+export const deleteManualLlmModel = <ThrowOnError extends boolean = true>(options: Options<DeleteManualLlmModelData, ThrowOnError>): RequestResult<DeleteManualLlmModelResponses, DeleteManualLlmModelErrors, ThrowOnError, 'data'> => (options.client ?? client).delete<DeleteManualLlmModelResponses, DeleteManualLlmModelErrors, ThrowOnError, 'data'>({
+    responseStyle: 'data',
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}',
     ...options
 });
 

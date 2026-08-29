@@ -18,6 +18,10 @@ from app.chat.context.types import (
     PdfChatModelCallContext,
     project_pdf_chat_context,
 )
+from app.chat.context.snapshot import (
+    ChatContextRunAccumulator,
+    ChatContextSnapshot,
+)
 from app.chat.context.assistant_metadata import (
     AssistantReasoningPart,
     AssistantStatementMentionAnnotationsPart,
@@ -217,6 +221,7 @@ async def stream_chat_run(
             assistant_message_id=state.assistant_message_id,
         )
         mapper = StreamEventMapper(state)
+        context_accumulator = ChatContextRunAccumulator()
         message_metadata = stream_message_metadata(
             citation_context=citation_context,
         )
@@ -248,6 +253,11 @@ async def stream_chat_run(
             raise
 
         try:
+            agent_context = _agent_context_with_correlation(
+                prepared=prepared,
+                correlation=correlation,
+            )
+            agent_context["contextAccumulator"] = context_accumulator
             stream = agent.astream(
                 prepared.agent_input,
                 config=pdf_chat_agent_config(
@@ -256,10 +266,7 @@ async def stream_chat_run(
                     turn_id=str(prepared.turn_id),
                     assistant_run_id=str(state.assistant_message_id),
                 ),
-                context=_agent_context_with_correlation(
-                    prepared=prepared,
-                    correlation=correlation,
-                ),
+                context=agent_context,
                 stream_mode=["updates", "messages"],
                 version="v2",
             )
@@ -342,6 +349,21 @@ async def stream_chat_run(
             )
             raise
         annotation_part: AssistantStatementMentionAnnotationsPart | None = None
+        persisted_context_snapshot: ChatContextSnapshot | None = None
+
+        def build_context_snapshot(
+            canonical_revision: int,
+        ) -> ChatContextSnapshot | None:
+            nonlocal persisted_context_snapshot
+            route = prepared.context.agent_runtime_override.resolved_route
+            if route is None:
+                return None
+            persisted_context_snapshot = context_accumulator.snapshot(
+                thread_id=thread_id,
+                canonical_revision=canonical_revision,
+                route=route,
+            )
+            return persisted_context_snapshot
 
         async def persist_canonical_assistant() -> None:
             nonlocal annotation_part
@@ -357,6 +379,7 @@ async def stream_chat_run(
                     citation_context=citation_context,
                     replacement_plan=prepared.replacement_plan,
                     canonical_checkpoint=canonical_checkpoint,
+                    context_snapshot_builder=build_context_snapshot,
                 )
             except Exception as exc:
                 execution.record_failure(
@@ -372,12 +395,18 @@ async def stream_chat_run(
         # settle that race as completed without taking persistence ownership.
         await _finish_before_propagating_cancellation(persist_canonical_assistant())
 
+        terminal_metadata: dict[str, object] = {}
         if completed_assistant.activity_duration_ms is not None:
-            yield MessageMetadataChunk(
-                messageMetadata={
-                    "activity_duration_ms": completed_assistant.activity_duration_ms
-                }
+            terminal_metadata["activity_duration_ms"] = (
+                completed_assistant.activity_duration_ms
             )
+        if persisted_context_snapshot is not None:
+            terminal_metadata["context_snapshot"] = persisted_context_snapshot
+        if terminal_metadata:
+            yield MessageMetadataChunk(
+                messageMetadata=terminal_metadata  # type: ignore[arg-type]
+            )
+        if completed_assistant.activity_duration_ms is not None:
             _log_completed_activity_timing(completed_assistant)
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)

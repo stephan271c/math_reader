@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any, cast
+from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
@@ -17,6 +18,7 @@ from app.chat.context.assistant_metadata import (
     AssistantToolOutputPart,
 )
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.snapshot import ChatContextBreakdown, ChatContextSnapshot
 from app.chat.enums import ChatMessageRole
 from app.chat.public_metadata import project_public_chat_message_metadata
 from app.chat.repository import ChatRepository
@@ -194,6 +196,78 @@ async def test_assistant_replacement_advances_canonical_revision_once(
     assert replacement.metadata_json["ui_parts"] == [
         {"type": "text", "text": "new answer", "state": "done"}
     ]
+
+
+async def test_context_snapshot_uses_and_persists_the_committed_revision(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None and human.turn_id is not None
+        turn_id = human.turn_id
+
+    assistant_id = uuid4()
+    built: list[ChatContextSnapshot] = []
+
+    def snapshot_for_revision(revision: int) -> ChatContextSnapshot:
+        snapshot = ChatContextSnapshot(
+            thread_id=thread_id,
+            canonical_revision=revision,
+            provider_slug="openai",
+            remote_model_id="model",
+            context_limit_tokens=100_000,
+            used_tokens=25,
+            remaining_tokens=99_975,
+            effective_compaction_threshold_tokens=90_000,
+            compaction_threshold_source="default",
+            breakdown=ChatContextBreakdown(
+                input_tokens=20,
+                reasoning_tokens=0,
+                tool_call_tokens=0,
+                output_tokens=5,
+            ),
+            accounting_provenance="authoritative",
+            updated_at=datetime.now(timezone.utc),
+        )
+        built.append(snapshot)
+        return snapshot
+
+    await persist_assistant_message(
+        thread_id=thread_id,
+        human_message_id=human_id,
+        assistant_message_id=assistant_id,
+        turn_id=turn_id,
+        emitted_text="answer",
+        persisted_ui_parts=[
+            AssistantTextPart(type="text", text="answer", state="done")
+        ],
+        canonical_checkpoint=CanonicalCheckpointRef(
+            checkpoint_id="context-checkpoint",
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_id,
+        ),
+        context_snapshot_builder=snapshot_for_revision,
+    )
+
+    async with session_factory() as session:
+        history = await ChatRepository(session).read_canonical_history(thread_id)
+    assert history is not None
+    assert len(built) == 1
+    assert built[0].canonical_revision == history.canonical_revision
+    stored = history.messages[-1]
+    public = project_public_chat_message_metadata(
+        message_id=stored.id,
+        role=stored.role,
+        metadata=stored.metadata_json,
+    )
+    assert public is not None
+    assert public.context_snapshot == built[0]
 
 
 def test_citation_context_preserves_admitted_current_pdf_document_id() -> None:

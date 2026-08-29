@@ -45,6 +45,81 @@ export const zAssistantToolPartType = z.enum([
 ]);
 
 /**
+ * ChatContextBreakdown
+ */
+export const zChatContextBreakdown = z.strictObject({
+    input_tokens: z.int().gte(0),
+    output_tokens: z.int().gte(0),
+    reasoning_tokens: z.int().gte(0),
+    tool_call_tokens: z.int().gte(0)
+});
+
+/**
+ * ChatContextCompactionFacts
+ */
+export const zChatContextCompactionFacts = z.strictObject({
+    after_tokens: z.int().gte(0).nullable(),
+    before_tokens: z.int().gte(0).nullable(),
+    generation: z.int().gte(0),
+    status: z.enum([
+        'compacting',
+        'succeeded',
+        'failed'
+    ]),
+    updated_at: z.iso.datetime()
+});
+
+/**
+ * ChatContextSnapshot
+ *
+ * Secret-free active model-visible context at one canonical revision.
+ */
+export const zChatContextSnapshot = z.strictObject({
+    accounting_provenance: z.enum(['authoritative', 'estimated']),
+    breakdown: zChatContextBreakdown,
+    breakdown_provenance: z.literal('estimated').default('estimated'),
+    cached_input_tokens: z.int().gte(0).nullable(),
+    canonical_revision: z.int().gte(0),
+    compaction_threshold_source: z.enum(['default', 'override']),
+    context_limit_tokens: z.int().gte(1),
+    effective_compaction_threshold_tokens: z.int().gte(1),
+    last_compaction: zChatContextCompactionFacts.nullable(),
+    provider_slug: z.string().min(1).max(64),
+    remaining_tokens: z.int().gte(0),
+    remote_model_id: z.string().min(1).max(512),
+    status: z.literal('available').default('available'),
+    thread_id: z.uuid(),
+    tool_contract_fingerprint: z.string().regex(/^[0-9a-f]{64}$/).default('4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945'),
+    updated_at: z.iso.datetime(),
+    used_tokens: z.int().gte(0)
+});
+
+/**
+ * ChatContextUnavailable
+ */
+export const zChatContextUnavailable = z.strictObject({
+    canonical_revision: z.int().gte(0),
+    provider_slug: z.string().min(1).max(64),
+    reason: z.enum([
+        'empty_thread',
+        'context_limit_unavailable',
+        'accounting_unavailable',
+        'stale_revision'
+    ]),
+    remote_model_id: z.string().min(1).max(512),
+    status: z.literal('unavailable').default('unavailable'),
+    thread_id: z.uuid()
+});
+
+/**
+ * ChatContextReadRoot
+ */
+export const zChatContextReadRoot = z.discriminatedUnion('status', [
+    zChatContextSnapshot,
+    zChatContextUnavailable
+]);
+
+/**
  * ChatThreadObservation
  *
  * Complete current canonical and process-local state for one thread.
@@ -313,6 +388,27 @@ export const zManualModelUpdate = z.strictObject({
 export const zMineruOcrPreference = z.strictObject({
     mineru_executable: z.string().nullable(),
     provider: z.literal('mineru')
+});
+
+/**
+ * ModelContextRead
+ */
+export const zModelContextRead = z.strictObject({
+    compaction_threshold_source: z.enum(['default', 'override']).nullable(),
+    compaction_threshold_tokens_override: z.int().nullable(),
+    context_limit_tokens: z.int().nullable(),
+    effective_compaction_threshold_tokens: z.int().nullable(),
+    provider_slug: z.string(),
+    remote_model_id: z.string(),
+    status: z.enum(['available', 'unavailable'])
+});
+
+/**
+ * ModelContextUpdate
+ */
+export const zModelContextUpdate = z.strictObject({
+    compaction_threshold_tokens_override: z.int().gte(1).nullish(),
+    context_limit_tokens: z.int().gte(1).nullish()
 });
 
 /**
@@ -805,6 +901,7 @@ export const zReasoningControlRead = z.strictObject({
  * ModelRead
  */
 export const zModelRead = z.strictObject({
+    context: zModelContextRead,
     display_name: z.string(),
     editable: z.boolean(),
     reasoning_control: zReasoningControlRead.nullable(),
@@ -962,6 +1059,7 @@ export const zPublicStatementSearchSourcePart = z.strictObject({
 export const zChatAssistantHistoryMessageRead = z.strictObject({
     activity_duration_ms: z.int().gte(0).lte(604800000).optional(),
     citation_context: zPublicCitationContext.optional(),
+    context_snapshot: zChatContextSnapshot.optional(),
     id: z.uuid(),
     parts: z.array(z.union([
         zPublicTextPart,
@@ -1147,6 +1245,21 @@ export const zStopActiveChatResponseStreamPath = z.object({
  * Successful Response
  */
 export const zStopActiveChatResponseStreamResponse = z.void();
+
+export const zGetChatThreadContextPath = z.object({
+    thread_id: z.uuid()
+});
+
+export const zGetChatThreadContextQuery = z.object({
+    canonicalRevision: z.int().gte(0),
+    providerSlug: z.string().min(1).max(64),
+    remoteModelId: z.string().min(1).max(512)
+});
+
+/**
+ * Successful Response
+ */
+export const zGetChatThreadContextResponse = zChatContextReadRoot;
 
 export const zListChatThreadMessagesPath = z.object({
     thread_id: z.uuid()
@@ -1359,6 +1472,28 @@ export const zPutLlmProviderConnectionPath = z.object({
  */
 export const zPutLlmProviderConnectionResponse = zConnectionStatusRead;
 
+export const zGetLlmModelContextPath = z.object({
+    provider_slug: z.string(),
+    remote_model_id: z.string()
+});
+
+/**
+ * Successful Response
+ */
+export const zGetLlmModelContextResponse = zModelContextRead;
+
+export const zUpdateLlmModelContextBody = zModelContextUpdate;
+
+export const zUpdateLlmModelContextPath = z.object({
+    provider_slug: z.string(),
+    remote_model_id: z.string()
+});
+
+/**
+ * Successful Response
+ */
+export const zUpdateLlmModelContextResponse = zModelContextRead;
+
 export const zListLlmModelsPath = z.object({
     provider_slug: z.string()
 });
@@ -1396,6 +1531,16 @@ export const zTryDiscoverLlmModelsPath = z.object({
  * Successful Response
  */
 export const zTryDiscoverLlmModelsResponse = zCatalogRead;
+
+export const zDeleteManualLlmModelPath = z.object({
+    provider_slug: z.string(),
+    remote_model_id: z.string()
+});
+
+/**
+ * Successful Response
+ */
+export const zDeleteManualLlmModelResponse = z.void();
 
 export const zUpdateManualLlmModelBody = zManualModelUpdate;
 

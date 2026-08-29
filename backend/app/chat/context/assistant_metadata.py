@@ -37,6 +37,7 @@ from app.chat.assistant_payloads import (
     PDF_CHAT_TOOL_INPUT_TYPES,
     compact_tool_input_summary,
 )
+from app.chat.context.snapshot import ChatContextSnapshot
 
 __all__ = [
     "AssistantCitationLineTarget",
@@ -236,6 +237,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
     checkpoint_id: StrictStr | None = None
     # Optional only for text-only responses and duration-free legacy rows.
     activity_duration_ms: AssistantDurationMs | None = None
+    context_snapshot: ChatContextSnapshot | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -245,6 +247,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
                 "citation_context",
                 "checkpoint_id",
                 "activity_duration_ms",
+                "context_snapshot",
             ):
                 if name in value and value[name] is None:
                     raise ValueError(f"{name} must be omitted rather than null")
@@ -461,6 +464,7 @@ def assistant_message_metadata(
     citation_context: AssistantCitationContext | None,
     checkpoint_id: str,
     activity_duration_ms: int | None = None,
+    context_snapshot: ChatContextSnapshot | None = None,
 ) -> AssistantMessageMetadata:
     """Construct current canonical assistant metadata once before persistence."""
 
@@ -496,10 +500,13 @@ def assistant_message_metadata(
         fields_set.add("citation_context")
     if activity_duration_ms is not None:
         fields_set.add("activity_duration_ms")
+    if context_snapshot is not None:
+        fields_set.add("context_snapshot")
     return AssistantMessageMetadata.model_construct(
         _fields_set=fields_set,
         ui_parts=tuple(ui_parts),
         citation_context=citation_context,
         checkpoint_id=checkpoint_id,
         activity_duration_ms=activity_duration_ms,
+        context_snapshot=context_snapshot,
     )

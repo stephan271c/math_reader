@@ -30,6 +30,7 @@ from app.chat.assistant_payloads import (
     TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
 from app.chat.context.model_document_status import ModelDocumentStatus
+from app.chat.context.snapshot import ChatContextSnapshot
 from app.chat.context import assistant_metadata as assistant
 from app.chat.context.selection_types import (
     ChatSelection,
@@ -347,6 +348,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     )
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
+    context_snapshot: ChatContextSnapshot | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -424,6 +426,8 @@ def project_public_assistant_metadata(
         )
     if metadata.activity_duration_ms is not None:
         values["activity_duration_ms"] = metadata.activity_duration_ms
+    if metadata.context_snapshot is not None:
+        values["context_snapshot"] = metadata.context_snapshot
     if not values:
         return None
     return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
