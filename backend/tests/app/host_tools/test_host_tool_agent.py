@@ -137,6 +137,13 @@ def _publish_tex_job(spool: Path, job_id: str) -> Path:
     return job
 
 
+def _publish_tex_query_job(spool: Path, job_id: str) -> Path:
+    job = spool / job_id
+    job.mkdir()
+    (job / "operation.json").write_text('{"operation":"tex_query"}', encoding="ascii")
+    return job
+
+
 def _mineru_request(job_id: str, *, timeout: float = 5.0) -> dict[str, object]:
     return {
         "protocol_version": 1,
@@ -249,6 +256,8 @@ def test_operation_specific_schema_rejects_unknown_options_and_traversal(
         "target_member": "../main.tex",
         "timeout_seconds": 1,
         "queries": [],
+        "artifact_job_id": None,
+        "artifact_id": None,
     }
     status, response = _request(base_url, "/v1/jobs/tex", payload=tex_request)
     assert status == 400
@@ -278,47 +287,77 @@ print('Page: 3')
     configuration = _configuration(tmp_path / "spool", pdflatex=engine, synctex=synctex)
     job_id = "11111111111111111111111111111111"
     job_root = _publish_tex_job(configuration.spool_root, job_id)
-    active = agent.ActiveJob(job_id)
-    request = agent._parse_tex_request(
+    compile_active = agent.ActiveJob(job_id)
+    compile_request = agent._parse_tex_request(
         {
             "protocol_version": 1,
             "job_id": job_id,
-            "phase": "synctex",
+            "phase": "synctex_compile",
             "engine": "pdflatex",
             "target_member": "main.tex",
             "timeout_seconds": 5,
+            "queries": [],
+            "artifact_job_id": None,
+            "artifact_id": None,
+        }
+    )
+
+    status, code, member = agent._run_tex(
+        configuration, compile_request, compile_active
+    )
+    assert (status, code, member) == (
+        "succeeded",
+        "tex_succeeded",
+        "result/manifest.json",
+    )
+    compile_manifest = json.loads((job_root / "result" / "manifest.json").read_bytes())
+    query_job_id = "2" * 32
+    query_root = _publish_tex_query_job(configuration.spool_root, query_job_id)
+    query_active = agent.ActiveJob(query_job_id)
+    request = agent._parse_tex_request(
+        {
+            "protocol_version": 1,
+            "job_id": query_job_id,
+            "phase": "synctex_query",
+            "engine": "pdflatex",
+            "target_member": "main.tex",
+            "timeout_seconds": 5,
+            "artifact_job_id": job_id,
+            "artifact_id": compile_manifest["artifact_id"],
             "queries": [
                 {
                     "object_id": "statement:1",
                     "source_member": "sections/body.tex",
+                    "recorder_spelling": "sections/body.tex",
                     "line": 1,
                 }
             ],
         }
     )
 
-    status, code, member = agent._run_tex(configuration, request, active)
+    status, code, member = agent._run_tex(configuration, request, query_active)
 
     assert (status, code, member) == (
         "succeeded",
         "tex_succeeded",
         "result/manifest.json",
     )
-    manifest = json.loads((job_root / "result" / "manifest.json").read_bytes())
+    manifest = json.loads((query_root / "result" / "manifest.json").read_bytes())
     assert manifest["target_member"] == "main.tex"
     assert manifest["queries"] == [
         {
             "object_id": "statement:1",
             "result_member": "result/queries/0000.txt",
+            "return_code": 0,
         }
     ]
-    assert (job_root / "result" / "queries" / "0000.txt").read_text() == "Page: 3\n"
-    assert {artifact["kind"] for artifact in manifest["artifacts"]} == {
+    assert (query_root / "result" / "queries" / "0000.txt").read_text() == "Page: 3\n"
+    assert {artifact["kind"] for artifact in compile_manifest["artifacts"]} == {
         "fls",
         "pdf",
         "synctex",
     }
-    assert Path(manifest["execution_source_root"]).is_absolute()
+    assert Path(compile_manifest["execution_source_root"]).is_absolute()
 
 
 def test_deadline_and_cancel_terminate_and_reap_process_group(tmp_path: Path) -> None:

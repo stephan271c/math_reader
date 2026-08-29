@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from types import MappingProxyType
 from typing import Literal, Protocol
 
 from .aux_compiler import AuxProcessOutcome
@@ -21,22 +20,25 @@ class TexExecutionQuery:
 
     query_id: str
     source_member: str
+    recorder_spelling: str
     line: int
 
 
 @dataclass(frozen=True, slots=True)
-class TexSynctexExecutionOutcome:
-    """A final compiler outcome plus bounded raw SyncTeX query output."""
+class TexSynctexArtifact:
+    """Opaque retained final-attempt artifacts owned by one execution backend."""
+
+    artifact_id: str
+    execution_source_root: str
+    backend_state: object
+
+
+@dataclass(frozen=True, slots=True)
+class TexSynctexCompilationOutcome:
+    """One final compile attempt and its optional retained artifact identity."""
 
     process: AuxProcessOutcome
-    query_output: Mapping[str, str]
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "query_output",
-            MappingProxyType(dict(self.query_output)),
-        )
+    artifact: TexSynctexArtifact | None = None
 
 
 class TexExecutionBackend(Protocol):
@@ -52,21 +54,32 @@ class TexExecutionBackend(Protocol):
         cancellation_event: Event | None,
     ) -> AuxProcessOutcome: ...
 
-    def run_synctex(
+    def compile_synctex(
         self,
         *,
         source_workspace: Path,
         target_member: str,
         engine: TexEngine,
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+    ) -> TexSynctexCompilationOutcome: ...
+
+    def query_synctex(
+        self,
+        *,
+        artifact: TexSynctexArtifact,
         queries: Sequence[TexExecutionQuery],
         timeout_seconds: float,
         cancellation_event: Event | None,
-    ) -> TexSynctexExecutionOutcome: ...
+    ) -> Mapping[str, str]: ...
+
+    def release_synctex(self, artifact: TexSynctexArtifact) -> None: ...
 
 
 __all__ = [
     "TexEngine",
     "TexExecutionBackend",
     "TexExecutionQuery",
-    "TexSynctexExecutionOutcome",
+    "TexSynctexArtifact",
+    "TexSynctexCompilationOutcome",
 ]

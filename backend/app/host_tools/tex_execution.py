@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 import logging
 import os
 from pathlib import Path, PurePosixPath
@@ -17,7 +18,8 @@ from doc_processing.tex_source.compiler_execution import (
     TexEngine,
     TexExecutionBackend,
     TexExecutionQuery,
-    TexSynctexExecutionOutcome,
+    TexSynctexArtifact,
+    TexSynctexCompilationOutcome,
 )
 
 from .client import AvailableHostToolSnapshot, HostToolClientError
@@ -69,9 +71,11 @@ def _source_members(source_workspace: Path) -> Mapping[str, bytes]:
     return members
 
 
-def _process_outcome(status: str) -> AuxProcessOutcome:
+def _process_outcome(
+    status: str, *, return_code: int | None = None
+) -> AuxProcessOutcome:
     return AuxProcessOutcome(
-        return_code=0 if status == "succeeded" else None,
+        return_code=return_code if status == "succeeded" else None,
         timed_out=status == "timed_out",
         runtime_unavailable=status == "unavailable",
         cancelled=status == "cancelled",
@@ -85,11 +89,12 @@ def _normalized_fls(
     execution_source_root: str,
     source_workspace: Path,
 ) -> bytes:
-    """Map the admitted ephemeral host prefix to this private local workspace."""
+    """Translate AUX recorder roots; final SyncTeX recorder bytes stay exact."""
 
-    host_prefix = execution_source_root.encode("utf-8")
-    local_prefix = str(source_workspace.resolve()).encode("utf-8")
-    return payload.replace(host_prefix, local_prefix)
+    return payload.replace(
+        execution_source_root.encode("utf-8"),
+        str(source_workspace.resolve()).encode("utf-8"),
+    )
 
 
 def _publish_artifacts(
@@ -134,7 +139,7 @@ def _publish_artifacts(
                     "TeX result artifact replaced an unsafe member"
                 )
         payload = artifact.payload
-        if artifact.kind == "fls":
+        if result.phase == "aux" and artifact.kind == "fls":
             payload = _normalized_fls(
                 payload,
                 execution_source_root=result.execution_source_root,
@@ -189,15 +194,27 @@ class UnavailableHostTexExecutionBackend:
             runtime_unavailable=True,
         )
 
-    def run_synctex(self, **_: object) -> TexSynctexExecutionOutcome:
-        return TexSynctexExecutionOutcome(
+    def compile_synctex(self, **_: object) -> TexSynctexCompilationOutcome:
+        return TexSynctexCompilationOutcome(
             process=AuxProcessOutcome(
                 return_code=None,
                 timed_out=False,
                 runtime_unavailable=True,
             ),
-            query_output={},
         )
+
+    def query_synctex(self, **_: object) -> Mapping[str, str]:
+        return {}
+
+    def release_synctex(self, _artifact: TexSynctexArtifact) -> None:
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _HostSynctexState:
+    job_id: str
+    target_member: str
+    engine: TexEngine
 
 
 class HostTexExecutionBackend:
@@ -219,22 +236,23 @@ class HostTexExecutionBackend:
     def _run(
         self,
         *,
-        phase: Literal["aux", "synctex"],
+        phase: Literal["aux", "synctex_compile"],
         source_workspace: Path,
         target_member: str,
         engine: TexEngine,
-        queries: Sequence[TexExecutionQuery],
         timeout_seconds: float,
         cancellation_event: Event | None,
-    ) -> tuple[AuxProcessOutcome, TexSpoolResult | None]:
+        retain_result: bool,
+    ) -> tuple[AuxProcessOutcome, TexSpoolResult | None, str | None]:
         if not self._engine_available(engine) or (
-            phase == "synctex" and not self._capabilities.synctex.available
+            phase == "synctex_compile" and not self._capabilities.synctex.available
         ):
-            return _process_outcome("unavailable"), None
+            return _process_outcome("unavailable"), None, None
         try:
             job = self._spool.publish_tex_input(_source_members(source_workspace))
         except (OSError, HostToolSpoolError):
-            return _process_outcome("rejected"), None
+            return _process_outcome("rejected"), None, None
+        keep_job = False
         try:
             request = TexJobRequest(
                 job_id=job.job_id,
@@ -242,14 +260,6 @@ class HostTexExecutionBackend:
                 engine=engine,
                 target_member=target_member,
                 timeout_seconds=timeout_seconds,
-                queries=tuple(
-                    TexQuery(
-                        object_id=query.query_id,
-                        source_member=query.source_member,
-                        line=query.line,
-                    )
-                    for query in queries
-                ),
             )
             try:
                 with build_host_tool_sync_client(self._settings) as client:
@@ -258,17 +268,16 @@ class HostTexExecutionBackend:
                         cancellation_event=cancellation_event,
                     )
             except (HostToolClientError, RuntimeError, ValueError):
-                return _process_outcome("unavailable"), None
-            process = _process_outcome(response.status)
+                return _process_outcome("unavailable"), None, None
             if response.status != "succeeded":
-                return process, None
-            expected_query_ids = tuple(query.query_id for query in queries)
+                return _process_outcome(response.status), None, None
             result = self._spool.read_tex_result(
                 job.job_id,
                 phase=phase,
                 target_member=target_member,
-                expected_query_ids=expected_query_ids,
+                expected_query_ids=(),
             )
+            process = _process_outcome(response.status, return_code=result.return_code)
             execution_parts = PurePosixPath(result.execution_source_root).parts
             work_prefix = f".work-{job.job_id}-"
             work_directory = execution_parts[-2] if len(execution_parts) >= 2 else ""
@@ -299,14 +308,16 @@ class HostTexExecutionBackend:
                     "TeX result contains an artifact outside its phase"
                 )
             _publish_artifacts(result, source_workspace=source_workspace)
-            return process, result
+            keep_job = retain_result
+            return process, result, job.job_id if keep_job else None
         except (OSError, UnicodeError, ValueError, HostToolSpoolError):
-            return _process_outcome("rejected"), None
+            return _process_outcome("rejected"), None, None
         finally:
-            try:
-                self._spool.cleanup_job(job.job_id)
-            except (HostToolSpoolError, OSError):
-                logger.warning("TeX host-tool spool cleanup failed.")
+            if not keep_job:
+                try:
+                    self._spool.cleanup_job(job.job_id)
+                except (HostToolSpoolError, OSError):
+                    logger.warning("TeX host-tool spool cleanup failed.")
 
     def run_aux(
         self,
@@ -317,45 +328,121 @@ class HostTexExecutionBackend:
         timeout_seconds: float,
         cancellation_event: Event | None,
     ) -> AuxProcessOutcome:
-        process, _ = self._run(
+        process, _, _ = self._run(
             phase="aux",
             source_workspace=source_workspace,
             target_member=target_member,
             engine=engine,
-            queries=(),
             timeout_seconds=timeout_seconds,
             cancellation_event=cancellation_event,
+            retain_result=False,
         )
         return process
 
-    def run_synctex(
+    def compile_synctex(
         self,
         *,
         source_workspace: Path,
         target_member: str,
         engine: TexEngine,
-        queries: Sequence[TexExecutionQuery],
         timeout_seconds: float,
         cancellation_event: Event | None,
-    ) -> TexSynctexExecutionOutcome:
-        process, result = self._run(
-            phase="synctex",
+    ) -> TexSynctexCompilationOutcome:
+        process, result, job_id = self._run(
+            phase="synctex_compile",
             source_workspace=source_workspace,
             target_member=target_member,
             engine=engine,
-            queries=queries,
             timeout_seconds=timeout_seconds,
             cancellation_event=cancellation_event,
+            retain_result=True,
         )
-        output = (
-            {}
-            if result is None
-            else {
+        if result is None or job_id is None or result.artifact_id is None:
+            return TexSynctexCompilationOutcome(process=process)
+        return TexSynctexCompilationOutcome(
+            process=process,
+            artifact=TexSynctexArtifact(
+                artifact_id=result.artifact_id,
+                execution_source_root=result.execution_source_root,
+                backend_state=_HostSynctexState(job_id, target_member, engine),
+            ),
+        )
+
+    def query_synctex(
+        self,
+        *,
+        artifact: TexSynctexArtifact,
+        queries: Sequence[TexExecutionQuery],
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+    ) -> Mapping[str, str]:
+        state = artifact.backend_state
+        if not isinstance(state, _HostSynctexState) or not queries:
+            return {}
+        try:
+            query_job = self._spool.publish_tex_query()
+        except (OSError, HostToolSpoolError):
+            return {}
+        try:
+            request = TexJobRequest(
+                job_id=query_job.job_id,
+                phase="synctex_query",
+                engine=state.engine,
+                target_member=state.target_member,
+                timeout_seconds=timeout_seconds,
+                artifact_job_id=state.job_id,
+                artifact_id=artifact.artifact_id,
+                queries=tuple(
+                    TexQuery(
+                        object_id=query.query_id,
+                        source_member=query.source_member,
+                        recorder_spelling=query.recorder_spelling,
+                        line=query.line,
+                    )
+                    for query in queries
+                ),
+            )
+            with build_host_tool_sync_client(self._settings) as client:
+                response = client.run_tex(
+                    request, cancellation_event=cancellation_event
+                )
+            if response.status != "succeeded":
+                return {}
+            result = self._spool.read_tex_result(
+                query_job.job_id,
+                phase="synctex_query",
+                target_member=state.target_member,
+                expected_query_ids=tuple(query.query_id for query in queries),
+            )
+            if result.artifact_id != artifact.artifact_id:
+                raise HostToolSpoolError("SyncTeX query artifact identity changed")
+            return {
                 query_id: payload.decode("utf-8", errors="replace")
                 for query_id, payload in result.query_outputs.items()
+                if result.query_return_codes.get(query_id) == 0
             }
-        )
-        return TexSynctexExecutionOutcome(process=process, query_output=output)
+        except (
+            HostToolClientError,
+            RuntimeError,
+            OSError,
+            ValueError,
+            HostToolSpoolError,
+        ):
+            return {}
+        finally:
+            try:
+                self._spool.cleanup_job(query_job.job_id)
+            except (HostToolSpoolError, OSError):
+                logger.warning("SyncTeX query spool cleanup failed.")
+
+    def release_synctex(self, artifact: TexSynctexArtifact) -> None:
+        state = artifact.backend_state
+        if not isinstance(state, _HostSynctexState):
+            return
+        try:
+            self._spool.cleanup_job(state.job_id)
+        except (HostToolSpoolError, OSError):
+            logger.warning("SyncTeX artifact spool cleanup failed.")
 
 
 def build_boot_tex_execution_backend(

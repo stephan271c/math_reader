@@ -41,7 +41,12 @@ def test_tex_request_rejects_host_and_traversal_paths(target: str) -> None:
 
 
 def test_tex_phases_have_operation_specific_query_shape() -> None:
-    query = TexQuery(object_id="statement:1", source_member="main.tex", line=7)
+    query = TexQuery(
+        object_id="statement:1",
+        source_member="main.tex",
+        recorder_spelling="./main.tex",
+        line=7,
+    )
 
     with pytest.raises(ValidationError):
         TexJobRequest(
@@ -55,11 +60,13 @@ def test_tex_phases_have_operation_specific_query_shape() -> None:
 
     request = TexJobRequest(
         job_id=JOB_ID,
-        phase="synctex",
+        phase="synctex_query",
         engine="lualatex",
         target_member="main.tex",
         timeout_seconds=10,
         queries=(query,),
+        artifact_job_id="b" * 32,
+        artifact_id="c" * 32,
     )
     assert request.queries == (query,)
 

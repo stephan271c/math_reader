@@ -528,39 +528,13 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         statement_queries: Sequence[SynctexSourceQuery],
         proof_queries: Sequence[SynctexSourceQuery],
     ) -> SynctexPageHints:
-        """Execute one typed final job per engine and parse its raw query output."""
+        """Compile first, select final recorder spellings here, then query them."""
 
         assert self._execution_backend is not None
         assert self._source_workspace is not None
         limits = self._synctex_limits
         statements = tuple(statement_queries[: limits.max_objects])
         proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
-        transport_queries: list[TexExecutionQuery] = []
-        query_owners: dict[str, tuple[Literal["statement", "proof"], str]] = {}
-        query_groups: tuple[
-            tuple[Literal["statement", "proof"], tuple[SynctexSourceQuery, ...]],
-            ...,
-        ] = (("statement", statements), ("proof", proofs))
-        for kind, queries in query_groups:
-            for object_index, query in enumerate(queries):
-                source_relative = _safe_relative_path(query.span.source_file)
-                if source_relative is None:
-                    continue
-                for line in _query_lines(query.span):
-                    if len(transport_queries) >= limits.max_queries:
-                        break
-                    query_id = f"{kind[0]}{object_index}-{line}"
-                    transport_queries.append(
-                        TexExecutionQuery(
-                            query_id=query_id,
-                            source_member=source_relative.as_posix(),
-                            line=line,
-                        )
-                    )
-                    query_owners[query_id] = (kind, query.object_id)
-
-        if not transport_queries:
-            return SynctexPageHints.empty()
         deadline = time.monotonic() + min(self._timeout_seconds, 20.0)
         engines = list(_HISTORICAL_ENGINES)
         preferred = self._preferred_engines.get(selected_root)
@@ -583,15 +557,14 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                     artifact.unlink(missing_ok=True)
             except OSError:
                 continue
-            outcome = self._execution_backend.run_synctex(
+            compilation = self._execution_backend.compile_synctex(
                 source_workspace=self._source_workspace,
                 target_member=selected_root,
                 engine=engine,
-                queries=transport_queries,
                 timeout_seconds=min(self._timeout_seconds, remaining_seconds),
                 cancellation_event=self._cancellation_event,
             )
-            self._raise_if_cancelled(outcome.process)
+            self._raise_if_cancelled(compilation.process)
             pdf_path = target.with_suffix(".pdf")
             produced_synctex = (
                 target.with_suffix(".synctex.gz")
@@ -599,38 +572,113 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                 else target.with_suffix(".synctex")
             )
             if (
-                outcome.process.timed_out
-                or outcome.process.runtime_unavailable
-                or outcome.process.resource_limit is not None
-                or outcome.process.return_code is None
+                compilation.process.timed_out
+                or compilation.process.runtime_unavailable
+                or compilation.process.resource_limit is not None
+                or compilation.process.return_code is None
+                or compilation.artifact is None
                 or not _bounded_artifact(pdf_path, limits.max_pdf_bytes)
                 or not _bounded_artifact(produced_synctex, limits.max_synctex_bytes)
             ):
+                if compilation.artifact is not None:
+                    self._execution_backend.release_synctex(compilation.artifact)
                 continue
-            statement_pages: dict[str, set[int]] = {}
-            proof_pages: dict[str, set[int]] = {}
-            for query_id, raw_output in outcome.query_output.items():
-                owner = query_owners.get(query_id)
-                if owner is None:
-                    continue
-                page_indices = _parse_page_indices(raw_output, limits)
-                if not page_indices:
-                    continue
-                kind, object_id = owner
-                destination = statement_pages if kind == "statement" else proof_pages
-                destination.setdefault(object_id, set()).update(page_indices)
-            hints = SynctexPageHints(
-                _freeze_page_mapping(statement_pages),
-                _freeze_page_mapping(proof_pages),
-            )
-            if outcome.process.return_code == 0:
-                return hints
-            if partial is None:
-                partial = hints
+            artifact = compilation.artifact
+            try:
+                recorder = self._final_recorder(
+                    target.with_suffix(".fls"),
+                    target,
+                    selected_root,
+                    recorded_source_root=Path(artifact.execution_source_root),
+                )
+                transport_queries, query_owners = self._build_execution_queries(
+                    _group_query_spellings(recorder.query_spellings),
+                    statements,
+                    proofs,
+                )
+                if not transport_queries:
+                    hints = SynctexPageHints.empty()
+                else:
+                    remaining_seconds = deadline - time.monotonic()
+                    if remaining_seconds <= 0:
+                        return SynctexPageHints.empty()
+                    query_output = self._execution_backend.query_synctex(
+                        artifact=artifact,
+                        queries=transport_queries,
+                        timeout_seconds=min(self._timeout_seconds, remaining_seconds),
+                        cancellation_event=self._cancellation_event,
+                    )
+                    statement_pages: dict[str, set[int]] = {}
+                    proof_pages: dict[str, set[int]] = {}
+                    for query_id, raw_output in query_output.items():
+                        owner = query_owners.get(query_id)
+                        if owner is None:
+                            continue
+                        page_indices = _parse_page_indices(raw_output, limits)
+                        if not page_indices:
+                            continue
+                        kind, object_id = owner
+                        destination = (
+                            statement_pages if kind == "statement" else proof_pages
+                        )
+                        destination.setdefault(object_id, set()).update(page_indices)
+                    hints = SynctexPageHints(
+                        _freeze_page_mapping(statement_pages),
+                        _freeze_page_mapping(proof_pages),
+                    )
+                if compilation.process.return_code == 0:
+                    return hints
+                if partial is None:
+                    partial = hints
+            finally:
+                self._execution_backend.release_synctex(artifact)
         return partial or SynctexPageHints.empty()
 
+    def _build_execution_queries(
+        self,
+        query_spellings: Mapping[str, tuple[str, ...]],
+        statements: tuple[SynctexSourceQuery, ...],
+        proofs: tuple[SynctexSourceQuery, ...],
+    ) -> tuple[
+        tuple[TexExecutionQuery, ...],
+        Mapping[str, tuple[Literal["statement", "proof"], str]],
+    ]:
+        transport: list[TexExecutionQuery] = []
+        owners: dict[str, tuple[Literal["statement", "proof"], str]] = {}
+        groups: tuple[
+            tuple[Literal["statement", "proof"], tuple[SynctexSourceQuery, ...]],
+            ...,
+        ] = (("statement", statements), ("proof", proofs))
+        for kind, queries in groups:
+            for object_index, query in enumerate(queries):
+                source_relative = _safe_relative_path(query.span.source_file)
+                if source_relative is None:
+                    continue
+                for spelling_index, spelling in enumerate(
+                    query_spellings.get(query.span.source_file, ())
+                ):
+                    for line in _query_lines(query.span):
+                        if len(transport) >= self._synctex_limits.max_queries:
+                            return tuple(transport), MappingProxyType(owners)
+                        query_id = f"{kind[0]}{object_index}-{spelling_index}-{line}"
+                        transport.append(
+                            TexExecutionQuery(
+                                query_id=query_id,
+                                source_member=source_relative.as_posix(),
+                                recorder_spelling=spelling,
+                                line=line,
+                            )
+                        )
+                        owners[query_id] = (kind, query.object_id)
+        return tuple(transport), MappingProxyType(owners)
+
     def _final_recorder(
-        self, recorder_path: Path, target: Path, selected_root: str
+        self,
+        recorder_path: Path,
+        target: Path,
+        selected_root: str,
+        *,
+        recorded_source_root: Path | None = None,
     ) -> _RecorderTrace:
         assert self._source_workspace is not None
         try:
@@ -641,6 +689,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                 source_snapshot=self._source_snapshot,
                 compile_target=selected_root,
                 limits=self._aux_limits,
+                recorded_source_root=recorded_source_root,
             )
         except AuxOutputError:
             recorder = _RecorderTrace(unusable=True)

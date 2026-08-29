@@ -21,6 +21,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import selectors
+import secrets
 import shutil
 import signal
 import stat
@@ -298,9 +299,7 @@ class JobRegistry:
                 if job_id not in self._pre_cancelled:
                     while len(self._pre_cancelled) >= self._pre_cancel_limit:
                         del self._pre_cancelled[next(iter(self._pre_cancelled))]
-                    self._pre_cancelled[job_id] = (
-                        now + self._pre_cancel_ttl_seconds
-                    )
+                    self._pre_cancelled[job_id] = now + self._pre_cancel_ttl_seconds
                 return "cancelled"
         if job is None:
             return "not_active"
@@ -412,10 +411,25 @@ def _read_regular_at(directory_fd: int, name: str, *, max_bytes: int) -> bytes:
         os.close(descriptor)
 
 
+def _read_member_at(directory_fd: int, member: str, *, max_bytes: int) -> bytes:
+    parts = PurePosixPath(_validate_member(member)).parts
+    current_fd = os.dup(directory_fd)
+    try:
+        for part in parts[:-1]:
+            next_fd = _open_directory(part, dir_fd=current_fd)
+            os.close(current_fd)
+            current_fd = next_fd
+        return _read_regular_at(current_fd, parts[-1], max_bytes=max_bytes)
+    finally:
+        os.close(current_fd)
+
+
 def _open_admitted_job(
     configuration: Configuration,
     job_id: str,
     operation: Literal["mineru", "tex"],
+    *,
+    allow_result: bool = False,
 ) -> tuple[Path, list[int], int]:
     descriptors: list[int] = []
     try:
@@ -423,7 +437,10 @@ def _open_admitted_job(
         descriptors.append(root_fd)
         job_fd = _open_directory(job_id, dir_fd=root_fd)
         descriptors.append(job_fd)
-        if set(os.listdir(job_fd)) != {"operation.json", "input"}:
+        expected = {"operation.json", "input"}
+        if allow_result:
+            expected.add("result")
+        if set(os.listdir(job_fd)) != expected:
             raise RequestRejected("unexpected_spool_member")
         operation_value = _loads_strict(
             _read_regular_at(job_fd, "operation.json", max_bytes=128)
@@ -578,11 +595,13 @@ def _parse_tex_request(value: object) -> dict[str, object]:
             "target_member",
             "timeout_seconds",
             "queries",
+            "artifact_job_id",
+            "artifact_id",
         },
     )
     _require_protocol(request["protocol_version"])
     request["job_id"] = _require_job_id(request["job_id"])
-    if request["phase"] not in {"aux", "synctex"}:
+    if request["phase"] not in {"aux", "synctex_compile", "synctex_query"}:
         raise RequestRejected("invalid_phase")
     if request["engine"] not in {"pdflatex", "lualatex"}:
         raise RequestRejected("invalid_engine")
@@ -596,19 +615,43 @@ def _parse_tex_request(value: object) -> dict[str, object]:
     admitted_queries: list[dict[str, object]] = []
     for raw_query in queries:
         query = _require_exact_object(
-            raw_query, required={"object_id", "source_member", "line"}
+            raw_query,
+            required={"object_id", "source_member", "recorder_spelling", "line"},
         )
         object_id = query["object_id"]
         if not isinstance(object_id, str) or _OBJECT_ID_RE.fullmatch(object_id) is None:
             raise RequestRejected("invalid_query")
         source_member = _validate_member(query["source_member"])
+        recorder_spelling = query["recorder_spelling"]
+        if (
+            not isinstance(recorder_spelling, str)
+            or not recorder_spelling
+            or "\x00" in recorder_spelling
+            or "\\" in recorder_spelling
+            or ":" in recorder_spelling
+            or len(recorder_spelling.encode("utf-8")) > 1024
+            or any(ord(character) < 32 for character in recorder_spelling)
+        ):
+            raise RequestRejected("invalid_query")
         line = query["line"]
         if type(line) is not int or not 1 <= line <= 10_000_000:
             raise RequestRejected("invalid_query")
         admitted_queries.append(
-            {"object_id": object_id, "source_member": source_member, "line": line}
+            {
+                "object_id": object_id,
+                "source_member": source_member,
+                "recorder_spelling": recorder_spelling,
+                "line": line,
+            }
         )
-    if request["phase"] == "aux" and admitted_queries:
+    artifact_job_id = request["artifact_job_id"]
+    artifact_id = request["artifact_id"]
+    if request["phase"] == "synctex_query":
+        request["artifact_job_id"] = _require_job_id(artifact_job_id)
+        request["artifact_id"] = _require_job_id(artifact_id)
+        if not admitted_queries:
+            raise RequestRejected("invalid_queries")
+    elif admitted_queries or artifact_job_id is not None or artifact_id is not None:
         raise RequestRejected("invalid_queries")
     request["queries"] = admitted_queries
     return request
@@ -660,11 +703,13 @@ def _materialize_tex_input(
     destination: Path,
     *,
     target_member: str,
+    allow_result: bool = False,
 ) -> AdmittedJobDirectory:
     _job_root, descriptors, input_fd = _open_admitted_job(
         configuration,
         job_id,
         "tex",
+        allow_result=allow_result,
     )
     try:
         if set(os.listdir(input_fd)) != {"source"}:
@@ -685,6 +730,28 @@ def _materialize_tex_input(
             os.close(root_fd)
             raise
         return AdmittedJobDirectory(job_id, root_fd, job_fd)
+    except OSError as exc:
+        raise RequestRejected("unsafe_spool_member") from exc
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+def _admit_query_job(configuration: Configuration, job_id: str) -> AdmittedJobDirectory:
+    descriptors: list[int] = []
+    try:
+        root_fd = _open_directory(configuration.spool_root)
+        descriptors.append(root_fd)
+        job_fd = _open_directory(job_id, dir_fd=root_fd)
+        descriptors.append(job_fd)
+        if set(os.listdir(job_fd)) != {"operation.json"}:
+            raise RequestRejected("unexpected_spool_member")
+        operation = _loads_strict(
+            _read_regular_at(job_fd, "operation.json", max_bytes=128)
+        )
+        if operation != {"operation": "tex_query"}:
+            raise RequestRejected("invalid_operation")
+        return AdmittedJobDirectory(job_id, os.dup(root_fd), os.dup(job_fd))
     except OSError as exc:
         raise RequestRejected("unsafe_spool_member") from exc
     finally:
@@ -1264,16 +1331,276 @@ def _collect_aux_artifacts(
     return artifacts, descriptions
 
 
+def _load_compile_manifest(
+    artifact_job: AdmittedJobDirectory,
+    *,
+    artifact_job_id: str,
+    artifact_id: str,
+    target_member: str,
+) -> dict[str, object]:
+    value = _loads_strict(
+        _read_member_at(
+            artifact_job.job_fd, "result/manifest.json", max_bytes=64 * 1024
+        )
+    )
+    manifest = _require_exact_object(
+        value,
+        required={
+            "operation",
+            "status",
+            "phase",
+            "target_member",
+            "execution_source_root",
+            "artifact_id",
+            "return_code",
+            "artifacts",
+            "queries",
+        },
+    )
+    if (
+        manifest["operation"] != "tex"
+        or manifest["status"] != "succeeded"
+        or manifest["phase"] != "synctex_compile"
+        or manifest["target_member"] != target_member
+        or manifest["artifact_id"] != artifact_id
+        or type(manifest["return_code"]) is not int
+        or manifest["queries"] != []
+    ):
+        raise RequestRejected("artifact_mismatch")
+    execution_root = manifest["execution_source_root"]
+    if not isinstance(execution_root, str):
+        raise RequestRejected("artifact_mismatch")
+    expected_fragment = f"/.work-{artifact_job_id}-"
+    if expected_fragment not in execution_root or not execution_root.endswith(
+        "/source"
+    ):
+        raise RequestRejected("artifact_mismatch")
+    if not isinstance(manifest["artifacts"], list):
+        raise RequestRejected("artifact_mismatch")
+    return manifest
+
+
+def _copy_retained_synctex_artifacts(
+    artifact_job: AdmittedJobDirectory,
+    manifest: dict[str, object],
+    *,
+    artifact_job_id: str,
+    source_workspace: Path,
+    target_member: str,
+) -> tuple[Path, Path]:
+    target_relative = PurePosixPath(target_member)
+    expected = {
+        "pdf": target_relative.with_suffix(".pdf").as_posix(),
+        "synctex": {
+            target_relative.with_suffix(".synctex").as_posix(),
+            target_relative.with_suffix(".synctex.gz").as_posix(),
+        },
+    }
+    selected: dict[str, tuple[str, str]] = {}
+    artifacts = manifest["artifacts"]
+    assert isinstance(artifacts, list)
+    for raw_reference in artifacts:
+        reference = _require_exact_object(
+            raw_reference, required={"kind", "source_member", "result_member"}
+        )
+        kind = reference["kind"]
+        if kind not in {"pdf", "synctex"}:
+            continue
+        source_member = _validate_member(reference["source_member"])
+        result_member = _validate_member(reference["result_member"])
+        if not result_member.startswith("result/artifacts/"):
+            raise RequestRejected("artifact_mismatch")
+        if kind == "pdf" and source_member != expected["pdf"]:
+            raise RequestRejected("artifact_mismatch")
+        if kind == "synctex" and source_member not in expected["synctex"]:
+            raise RequestRejected("artifact_mismatch")
+        if kind in selected:
+            raise RequestRejected("artifact_mismatch")
+        selected[kind] = (source_member, result_member)
+    if set(selected) != {"pdf", "synctex"}:
+        raise RequestRejected("artifact_mismatch")
+    paths: dict[str, Path] = {}
+    limits = {"pdf": 64 * 1024 * 1024, "synctex": 16 * 1024 * 1024}
+    for kind, (source_member, result_member) in selected.items():
+        payload = _read_member_at(
+            artifact_job.job_fd,
+            result_member,
+            max_bytes=limits[kind],
+        )
+        destination = source_workspace.joinpath(*PurePosixPath(source_member).parts)
+        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _write_private_file(destination, payload)
+        paths[kind] = destination
+    return paths["pdf"], paths["synctex"]
+
+
+def _validate_query_spelling(
+    query: dict[str, object],
+    *,
+    execution_source_root: str,
+    target_member: str,
+) -> None:
+    spelling = str(query["recorder_spelling"])
+    recorded_root = Path(execution_source_root)
+    recorded_cwd = recorded_root.joinpath(*PurePosixPath(target_member).parent.parts)
+    raw_path = Path(spelling)
+    candidate = raw_path if raw_path.is_absolute() else recorded_cwd / raw_path
+    normalized = Path(os.path.normpath(candidate))
+    try:
+        relative = normalized.relative_to(recorded_root).as_posix()
+    except ValueError as exc:
+        raise RequestRejected("query_source_mismatch") from exc
+    if relative != query["source_member"]:
+        raise RequestRejected("query_source_mismatch")
+
+
+def _run_synctex_query(
+    configuration: Configuration, request: dict[str, object], job: ActiveJob
+) -> tuple[str, str, str | None]:
+    if configuration.synctex.executable is None:
+        return "unavailable", "synctex_unavailable", None
+    job_id = str(request["job_id"])
+    artifact_job_id = str(request["artifact_job_id"])
+    artifact_id = str(request["artifact_id"])
+    target_member = str(request["target_member"])
+    deadline = time.monotonic() + float(request["timeout_seconds"])
+    with (
+        tempfile.TemporaryDirectory(
+            prefix=f".work-{job_id}-", dir=configuration.spool_root
+        ) as raw_workspace,
+        ExitStack() as resources,
+    ):
+        workspace = Path(raw_workspace)
+        source_workspace = workspace / "source"
+        source_workspace.mkdir(mode=0o700)
+        try:
+            admitted_query = resources.enter_context(
+                _admit_query_job(configuration, job_id)
+            )
+            admitted_artifact = resources.enter_context(
+                _materialize_tex_input(
+                    configuration,
+                    artifact_job_id,
+                    source_workspace,
+                    target_member=target_member,
+                    allow_result=True,
+                )
+            )
+            manifest = _load_compile_manifest(
+                admitted_artifact,
+                artifact_job_id=artifact_job_id,
+                artifact_id=artifact_id,
+                target_member=target_member,
+            )
+            pdf_path, _synctex_path = _copy_retained_synctex_artifacts(
+                admitted_artifact,
+                manifest,
+                artifact_job_id=artifact_job_id,
+                source_workspace=source_workspace,
+                target_member=target_member,
+            )
+        except (OSError, RequestRejected) as exc:
+            return (
+                "rejected",
+                (
+                    str(exc)
+                    if isinstance(exc, RequestRejected)
+                    else "artifact_unavailable"
+                ),
+                None,
+            )
+        target = source_workspace.joinpath(*PurePosixPath(target_member).parts)
+        target_cwd = target.parent
+        execution_root = str(manifest["execution_source_root"])
+        artifacts: dict[str, bytes] = {}
+        query_descriptions: list[dict[str, object]] = []
+        for query_index, query in enumerate(request["queries"]):
+            assert isinstance(query, dict)
+            try:
+                _validate_query_spelling(
+                    query,
+                    execution_source_root=execution_root,
+                    target_member=target_member,
+                )
+            except RequestRejected as exc:
+                return "rejected", str(exc), None
+            source_path = source_workspace.joinpath(
+                *PurePosixPath(str(query["source_member"])).parts
+            )
+            if not _is_regular_file(source_path):
+                return "rejected", "query_source_not_found", None
+            outcome = _run_process(
+                (
+                    configuration.synctex.executable,
+                    "view",
+                    "-i",
+                    f"{query['line']}:1:{query['recorder_spelling']}",
+                    "-o",
+                    pdf_path.name,
+                ),
+                cwd=target_cwd,
+                environment=_scrubbed_tex_environment(workspace),
+                deadline=deadline,
+                job=job,
+                capture_limit=MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
+            )
+            if outcome.cancelled:
+                return "cancelled", "job_cancelled", None
+            if outcome.timed_out:
+                return "timed_out", "deadline_exceeded", None
+            if outcome.output_limited:
+                return "failed", "synctex_output_too_large", None
+            if outcome.returncode is None:
+                return "unavailable", "synctex_unavailable", None
+            query_member = f"queries/{query_index:04d}.txt"
+            artifacts[query_member] = outcome.output
+            query_descriptions.append(
+                {
+                    "object_id": str(query["object_id"]),
+                    "result_member": f"result/{query_member}",
+                    "return_code": outcome.returncode,
+                }
+            )
+        try:
+            published = job.publish_result(
+                lambda: _publish_result(
+                    admitted_query,
+                    artifacts,
+                    {
+                        "operation": "tex",
+                        "status": "succeeded",
+                        "phase": "synctex_query",
+                        "target_member": target_member,
+                        "execution_source_root": str(source_workspace),
+                        "artifact_id": artifact_id,
+                        "return_code": 0,
+                        "artifacts": [],
+                        "queries": query_descriptions,
+                    },
+                )
+            )
+        except (OSError, RequestRejected):
+            return "failed", "result_publish_failed", None
+        if not published:
+            return "cancelled", "job_cancelled", None
+    return "succeeded", "tex_succeeded", "result/manifest.json"
+
+
 def _run_tex(
     configuration: Configuration, request: dict[str, object], job: ActiveJob
 ) -> tuple[str, str, str | None]:
+    if request["phase"] == "synctex_query":
+        return _run_synctex_query(configuration, request, job)
     engine_name = str(request["engine"])
     capability = (
         configuration.pdflatex if engine_name == "pdflatex" else configuration.lualatex
     )
     if capability.executable is None:
         return "unavailable", "tex_engine_unavailable", None
-    if request["phase"] == "synctex" and configuration.synctex.executable is None:
+    if (
+        request["phase"] == "synctex_compile"
+        and configuration.synctex.executable is None
+    ):
         return "unavailable", "synctex_unavailable", None
     job_id = str(request["job_id"])
     deadline = time.monotonic() + float(request["timeout_seconds"])
@@ -1385,47 +1712,9 @@ def _run_tex(
                     ]
                 )
                 query_descriptions = []
-                for query_index, query in enumerate(request["queries"]):
-                    assert isinstance(query, dict)
-                    if job.cancel_requested.is_set():
-                        return "cancelled", "job_cancelled", None
-                    source_path = source_workspace.joinpath(
-                        *PurePosixPath(str(query["source_member"])).parts
-                    )
-                    if not _is_regular_file(source_path):
-                        return "rejected", "query_source_not_found", None
-                    cli_source = os.path.relpath(source_path, target_cwd)
-                    query_outcome = _run_process(
-                        (
-                            configuration.synctex.executable,
-                            "view",
-                            "-i",
-                            f"{query['line']}:1:{cli_source}",
-                            "-o",
-                            pdf_path.name,
-                        ),
-                        cwd=target_cwd,
-                        environment=_scrubbed_tex_environment(workspace),
-                        deadline=deadline,
-                        job=job,
-                        capture_limit=MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
-                    )
-                    if query_outcome.cancelled:
-                        return "cancelled", "job_cancelled", None
-                    if query_outcome.timed_out:
-                        return "timed_out", "deadline_exceeded", None
-                    if query_outcome.output_limited:
-                        return "failed", "synctex_output_too_large", None
-                    if query_outcome.returncode is None:
-                        return "unavailable", "synctex_unavailable", None
-                    query_member = f"queries/{query_index:04d}.txt"
-                    artifacts[query_member] = query_outcome.output
-                    query_descriptions.append(
-                        {
-                            "object_id": str(query["object_id"]),
-                            "result_member": f"result/{query_member}",
-                        }
-                    )
+            artifact_id = (
+                secrets.token_hex(16) if request["phase"] == "synctex_compile" else None
+            )
             published = job.publish_result(
                 lambda: _publish_result(
                     admitted_job,
@@ -1436,6 +1725,8 @@ def _run_tex(
                         "phase": request["phase"],
                         "target_member": request["target_member"],
                         "execution_source_root": str(source_workspace),
+                        "artifact_id": artifact_id,
+                        "return_code": outcome.returncode,
                         "artifacts": artifact_descriptions,
                         "queries": query_descriptions,
                     },

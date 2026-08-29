@@ -123,6 +123,7 @@ class MineruJobRequest(_StrictModel):
 class TexQuery(_StrictModel):
     object_id: str
     source_member: str
+    recorder_spelling: str
     line: int = Field(ge=1, le=10_000_000)
 
     @field_validator("object_id")
@@ -137,15 +138,31 @@ class TexQuery(_StrictModel):
     def _validate_source_member(cls, value: str) -> str:
         return validate_source_member(value)
 
+    @field_validator("recorder_spelling")
+    @classmethod
+    def _validate_recorder_spelling(cls, value: str) -> str:
+        if (
+            not value
+            or "\x00" in value
+            or "\\" in value
+            or ":" in value
+            or len(value.encode("utf-8")) > 1024
+            or any(ord(character) < 32 for character in value)
+        ):
+            raise ValueError("recorder spelling is not an admitted TeX path")
+        return value
+
 
 class TexJobRequest(_StrictModel):
     protocol_version: Literal[1] = HOST_TOOL_PROTOCOL_VERSION
     job_id: HostToolJobId
-    phase: Literal["aux", "synctex"]
+    phase: Literal["aux", "synctex_compile", "synctex_query"]
     engine: Literal["pdflatex", "lualatex"]
     target_member: str
     timeout_seconds: float = Field(gt=0.0, le=300.0)
     queries: tuple[TexQuery, ...] = Field(default=(), max_length=512)
+    artifact_job_id: HostToolJobId | None = None
+    artifact_id: HostToolJobId | None = None
 
     @field_validator("target_member")
     @classmethod
@@ -156,8 +173,21 @@ class TexJobRequest(_StrictModel):
         return value
 
     def model_post_init(self, __context: object) -> None:
-        if self.phase == "aux" and self.queries:
-            raise ValueError("AUX jobs do not accept SyncTeX queries")
+        if self.phase == "synctex_query":
+            if (
+                not self.queries
+                or self.artifact_job_id is None
+                or self.artifact_id is None
+            ):
+                raise ValueError(
+                    "SyncTeX query jobs require bound artifacts and queries"
+                )
+        elif (
+            self.queries
+            or self.artifact_job_id is not None
+            or self.artifact_id is not None
+        ):
+            raise ValueError("compile jobs do not accept SyncTeX query fields")
 
 
 class TexArtifactReference(_StrictModel):
@@ -195,6 +225,7 @@ class TexArtifactReference(_StrictModel):
 class TexQueryResultReference(_StrictModel):
     object_id: str
     result_member: str
+    return_code: int
 
     @field_validator("object_id")
     @classmethod
@@ -215,9 +246,11 @@ class TexQueryResultReference(_StrictModel):
 class TexResultManifest(_StrictModel):
     operation: Literal["tex"]
     status: Literal["succeeded"]
-    phase: Literal["aux", "synctex"]
+    phase: Literal["aux", "synctex_compile", "synctex_query"]
     target_member: str
     execution_source_root: str = Field(min_length=1, max_length=4096)
+    artifact_id: HostToolJobId | None = None
+    return_code: int
     artifacts: tuple[TexArtifactReference, ...] = Field(max_length=4096)
     queries: tuple[TexQueryResultReference, ...] = Field(
         default=(),
@@ -253,15 +286,23 @@ class TexResultManifest(_StrictModel):
             raise ValueError("TeX manifest repeats one result member")
         if len(set(query_ids)) != len(query_ids):
             raise ValueError("TeX manifest repeats one query ID")
-        if self.phase == "aux" and self.queries:
+        if self.phase != "synctex_query" and self.queries:
             raise ValueError("AUX result must not contain SyncTeX queries")
         kinds = [artifact.kind for artifact in self.artifacts]
         if self.phase == "aux" and any(kind not in {"aux", "fls"} for kind in kinds):
             raise ValueError("AUX result may contain only AUX and FLS artifacts")
-        if self.phase == "synctex" and (
+        if self.phase == "synctex_compile" and (
             kinds.count("pdf") != 1 or kinds.count("synctex") != 1
         ):
             raise ValueError("SyncTeX result requires one PDF and one SyncTeX artifact")
+        if self.phase == "synctex_compile" and self.artifact_id is None:
+            raise ValueError("SyncTeX compile result requires an artifact identity")
+        if self.phase == "synctex_query" and (
+            self.artifact_id is None or self.artifacts
+        ):
+            raise ValueError("SyncTeX query result must reference retained artifacts")
+        if self.phase == "aux" and self.artifact_id is not None:
+            raise ValueError("AUX result does not retain an artifact identity")
         return self
 
 

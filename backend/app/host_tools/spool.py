@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -49,7 +49,7 @@ class HostToolSpoolError(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class PublishedHostToolJob:
     job_id: str
-    operation: Literal["mineru", "tex"]
+    operation: Literal["mineru", "tex", "tex_query"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,11 +67,14 @@ class TexSpoolArtifact:
 
 @dataclass(frozen=True, slots=True)
 class TexSpoolResult:
-    phase: Literal["aux", "synctex"]
+    phase: Literal["aux", "synctex_compile", "synctex_query"]
     target_member: str
     execution_source_root: str
     artifacts: tuple[TexSpoolArtifact, ...]
     query_outputs: Mapping[str, bytes]
+    artifact_id: str | None = None
+    return_code: int = 0
+    query_return_codes: Mapping[str, int] = field(default_factory=dict)
 
 
 def is_opaque_job_id(value: str) -> bool:
@@ -179,7 +182,7 @@ class HostToolSpool:
     def _publish(
         self,
         *,
-        operation: Literal["mineru", "tex"],
+        operation: Literal["mineru", "tex", "tex_query"],
         members: Mapping[str, bytes],
     ) -> PublishedHostToolJob:
         self.ensure_root()
@@ -243,6 +246,11 @@ class HostToolSpool:
                 raise HostToolSpoolError("TeX source tree exceeds its byte limit")
             admitted[f"input/source/{normalized}"] = payload
         return self._publish(operation="tex", members=admitted)
+
+    def publish_tex_query(self) -> PublishedHostToolJob:
+        """Publish one empty control job for artifact-bound SyncTeX output."""
+
+        return self._publish(operation="tex_query", members={})
 
     def resolve_member(
         self,
@@ -427,7 +435,7 @@ class HostToolSpool:
         self,
         job_id: str,
         *,
-        phase: Literal["aux", "synctex"],
+        phase: Literal["aux", "synctex_compile", "synctex_query"],
         target_member: str,
         expected_query_ids: Collection[str] = (),
     ) -> TexSpoolResult:
@@ -484,6 +492,9 @@ class HostToolSpool:
             )
             for reference in manifest.queries
         }
+        query_return_codes = {
+            reference.object_id: reference.return_code for reference in manifest.queries
+        }
         expected_members = {
             _FIXED_MANIFEST,
             *(
@@ -507,6 +518,9 @@ class HostToolSpool:
             execution_source_root=manifest.execution_source_root,
             artifacts=artifacts,
             query_outputs=query_outputs,
+            artifact_id=manifest.artifact_id,
+            return_code=manifest.return_code,
+            query_return_codes=query_return_codes,
         )
 
     def inspect_result_tree(self, job_id: str) -> tuple[PurePosixPath, ...]:

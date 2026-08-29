@@ -199,20 +199,20 @@ def test_tex_result_admits_only_exact_typed_artifacts_and_query_ids(
     job = spool.publish_tex_input({"main.tex": b"source"})
     result = spool.root / job.job_id / "result"
     (result / "artifacts").mkdir(parents=True)
-    (result / "queries").mkdir()
     (result / "artifacts" / "main.aux").write_bytes(b"aux")
     (result / "artifacts" / "main.fls").write_bytes(b"fls")
     (result / "artifacts" / "main.pdf").write_bytes(b"pdf")
     (result / "artifacts" / "main.synctex").write_bytes(b"synctex")
-    (result / "queries" / "0000.txt").write_bytes(b"Page:3\n")
     (result / "manifest.json").write_text(
         json.dumps(
             {
                 "operation": "tex",
                 "status": "succeeded",
-                "phase": "synctex",
+                "phase": "synctex_compile",
                 "target_member": "main.tex",
                 "execution_source_root": (f"/private/.work-{job.job_id}-suffix/source"),
+                "artifact_id": "d" * 32,
+                "return_code": 0,
                 "artifacts": [
                     {
                         "kind": "aux",
@@ -235,12 +235,7 @@ def test_tex_result_admits_only_exact_typed_artifacts_and_query_ids(
                         "result_member": "result/artifacts/main.synctex",
                     },
                 ],
-                "queries": [
-                    {
-                        "object_id": "statement:1",
-                        "result_member": "result/queries/0000.txt",
-                    }
-                ],
+                "queries": [],
             }
         ),
         encoding="utf-8",
@@ -248,9 +243,9 @@ def test_tex_result_admits_only_exact_typed_artifacts_and_query_ids(
 
     admitted = spool.read_tex_result(
         job.job_id,
-        phase="synctex",
+        phase="synctex_compile",
         target_member="main.tex",
-        expected_query_ids={"statement:1"},
+        expected_query_ids=(),
     )
 
     assert admitted.execution_source_root == (
@@ -264,12 +259,13 @@ def test_tex_result_admits_only_exact_typed_artifacts_and_query_ids(
         ("pdf", "main.pdf", b"pdf"),
         ("synctex", "main.synctex", b"synctex"),
     ]
-    assert admitted.query_outputs == {"statement:1": b"Page:3\n"}
+    assert admitted.query_outputs == {}
+    assert admitted.artifact_id == "d" * 32
 
     with pytest.raises(HostToolSpoolError, match="query identities"):
         spool.read_tex_result(
             job.job_id,
-            phase="synctex",
+            phase="synctex_compile",
             target_member="main.tex",
             expected_query_ids={"different"},
         )

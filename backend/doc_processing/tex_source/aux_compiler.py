@@ -632,6 +632,7 @@ def _recorder_evidence(
     source_snapshot: frozenset[str],
     compile_target: str,
     limits: AuxCompilationLimits,
+    recorded_source_root: Path | None = None,
 ) -> _RecorderTrace:
     structural_suffixes = {".tex", ".ltx", ".sty", ".cls"}
     if not recorder_path.exists():
@@ -653,8 +654,14 @@ def _recorder_evidence(
         raise AuxOutputError("recorder output is malformed") from exc
 
     resolved_workspace = source_workspace.resolve()
-    resolved_cwd = cwd.resolve()
-    recorder_pwd = resolved_cwd
+    logical_workspace = (
+        recorded_source_root.resolve()
+        if recorded_source_root is not None
+        else resolved_workspace
+    )
+    relative_cwd = cwd.resolve().relative_to(resolved_workspace)
+    logical_cwd = logical_workspace / relative_cwd
+    recorder_pwd = logical_cwd
     input_runs: list[str] = []
     query_spellings: dict[str, list[str]] = {}
     event_count = 0
@@ -671,8 +678,8 @@ def _recorder_evidence(
             pwd_path = Path(raw_pwd)
             if not pwd_path.is_absolute() or ".." in pwd_path.parts:
                 raise AuxOutputError("recorder PWD is unsafe")
-            recorder_pwd = pwd_path.resolve()
-            if recorder_pwd != resolved_cwd:
+            recorder_pwd = Path(os.path.normpath(raw_pwd))
+            if recorder_pwd != logical_cwd:
                 raise AuxOutputError("recorder PWD disagrees with the compiler attempt")
             continue
         if not raw_line.startswith("INPUT"):
@@ -688,13 +695,17 @@ def _recorder_evidence(
         if not raw_path or "\x00" in raw_path:
             raise AuxOutputError("recorder input path is malformed")
         input_path = Path(raw_path)
-        candidate = (
+        logical_candidate = (
             input_path if input_path.is_absolute() else recorder_pwd / input_path
         )
         try:
-            resolved = candidate.resolve()
+            logical_resolved = Path(os.path.normpath(logical_candidate))
+            relative = logical_resolved.relative_to(logical_workspace)
+            resolved = (resolved_workspace / relative).resolve()
         except OSError as exc:
             raise AuxOutputError("recorder input path could not be resolved") from exc
+        except ValueError:
+            resolved = logical_resolved
         if not resolved.is_relative_to(resolved_workspace):
             if (
                 resolved.suffix
