@@ -2,8 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+import gc
 from pathlib import Path
+from typing import Any, cast
 from uuid import UUID
+import weakref
 
 import pytest
 from sqlalchemy import delete, select
@@ -102,6 +105,95 @@ class _Workspace:
         if source_key.endswith("/name"):
             return "First" if "/1/" in source_key else "Second"
         return "# Page\n\nA complete indexed page."
+
+
+@pytest.mark.parametrize(
+    "publication_mode",
+    tuple(stored_projection_module._StoredPublicationMode),
+)
+async def test_stored_candidate_runner_releases_and_rereads_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    publication_mode: stored_projection_module._StoredPublicationMode,
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        pgvector_dimensions=3,
+        external_source_embedding_group_max_documents=1,
+    )
+    reads: list[str] = []
+    flushed: list[tuple[str, ...]] = []
+    boundary_document: weakref.ReferenceType[object] | None = None
+
+    class TrackedDocument:
+        def __init__(self, source_key: str) -> None:
+            self.source_key = source_key
+
+    async def read_candidate(
+        source_key: str, _generation: int | None
+    ) -> stored_projection_module._StoredCandidate:
+        nonlocal boundary_document
+        reads.append(source_key)
+        parsed = parse_nlab_document(
+            f"pages/{source_key}/content.md", f"{source_key}.\n"
+        )
+        [chunk] = build_external_source_chunks(parsed)
+        document = TrackedDocument(source_key)
+        candidate = stored_projection_module._StoredCandidate(
+            preparation=indexing_module.ExternalSourceDocumentPreparation(
+                document=cast(Any, document),
+                chunks=(chunk,),
+                index_fingerprint="test-index",
+            ),
+            expectation=indexing_module.ExternalSourcePublicationExpectation(
+                document_id=None
+            ),
+        )
+        if source_key == "b" and reads.count("b") == 1:
+            boundary_document = weakref.ref(document)
+        return candidate
+
+    async def prepare_and_publish(
+        _session_factory: async_sessionmaker[AsyncSession],
+        *,
+        candidates: tuple[stored_projection_module._StoredCandidate, ...],
+        **_kwargs: object,
+    ) -> stored_projection_module.StoredProjectionRunResult:
+        keys = tuple(item.preparation.document.source_key for item in candidates)
+        flushed.append(keys)
+        if keys == ("a",):
+            gc.collect()
+            assert boundary_document is not None
+            assert boundary_document() is None
+        return stored_projection_module.StoredProjectionRunResult(
+            changed_documents=len(candidates),
+            completed_documents=len(candidates),
+        )
+
+    async def heartbeat() -> None:
+        return None
+
+    monkeypatch.setattr(
+        stored_projection_module,
+        "_prepare_and_publish_group",
+        prepare_and_publish,
+    )
+    result = await stored_projection_module._run_stored_candidates(
+        cast(async_sessionmaker[AsyncSession], None),
+        source=ExternalSource.NLAB,
+        candidate_keys=(("a", None), ("b", None)),
+        read_candidate=read_candidate,
+        settings=settings,
+        embedding_runtime=cast(Any, None),
+        lease_token=UUID(int=1),
+        preference_version=1,
+        heartbeat=heartbeat,
+        publication_mode=publication_mode,
+        report_over_target=None,
+    )
+
+    assert reads == ["a", "b", "b"]
+    assert flushed == [("a",), ("b",)]
+    assert result.changed_documents == 2
 
 
 class _SnapshotWorkspace:
@@ -327,7 +419,7 @@ def test_display_only_republication_reuses_unchanged_model_text_embedding() -> N
     )
 
     reusable = sync_module._reusable_chunk_embeddings(
-        stored,
+        indexing_module.external_source_publication_expectation(stored),
         (replace(draft, display_markdown="new display projection"),),
         revisions,
     )
@@ -396,7 +488,7 @@ def test_display_only_omission_preserves_surviving_keys_and_vectors() -> None:
         rebuilt,
     )
     reusable = sync_module._reusable_chunk_embeddings(
-        stored,
+        indexing_module.external_source_publication_expectation(stored),
         projected,
         revisions,
         expected_dimensions=3,
@@ -453,7 +545,7 @@ def test_chunk_embedding_reuse_is_keyed_per_exact_chunk_across_reorder_and_remov
     )
 
     reusable = sync_module._reusable_chunk_embeddings(
-        stored,
+        indexing_module.external_source_publication_expectation(stored),
         (drafts[2], drafts[0]),
         revisions,
         expected_dimensions=3,
@@ -504,7 +596,7 @@ def test_chunk_embedding_reuse_recomputes_only_changed_missing_or_invalid_chunks
     )
 
     reusable = sync_module._reusable_chunk_embeddings(
-        stored,
+        indexing_module.external_source_publication_expectation(stored),
         (drafts[0], replace(drafts[1], model_text="changed"), drafts[2]),
         revisions,
         expected_dimensions=3,
@@ -516,7 +608,7 @@ def test_chunk_embedding_reuse_recomputes_only_changed_missing_or_invalid_chunks
         settings.model_copy(update={"embedding_model_name": "replacement"})
     )
     assert sync_module._reusable_chunk_embeddings(
-        stored,
+        indexing_module.external_source_publication_expectation(stored),
         drafts,
         changed_revisions,
         expected_dimensions=3,
@@ -1445,13 +1537,13 @@ async def test_reused_vector_publication_rejects_chunk_input_race(
             .options(selectinload(ExternalSourceDocument.chunks))
         )
         assert existing is not None
+        expectation = indexing_module.external_source_publication_expectation(existing)
         reusable = sync_module._reusable_chunk_embeddings(
-            existing,
+            expectation,
             chunks,
             indexing_module.external_source_pipeline_revisions(settings),
             expected_dimensions=settings.pgvector_dimensions,
         )
-        expectation = indexing_module.external_source_publication_expectation(existing)
         content_hash = existing.content_hash
         index_fingerprint = existing.index_fingerprint
     runtime = _EmbeddingRuntime(1024)

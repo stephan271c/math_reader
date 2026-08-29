@@ -1383,17 +1383,17 @@ class ExternalSourceSynchronizer:
                 if force_rebuild or not fresh
                 else ()
             )
+            publication_expectation = external_source_publication_expectation(existing)
             reusable_embeddings = (
                 None
                 if force_rebuild
                 else reusable_chunk_embeddings(
-                    existing,
+                    publication_expectation,
                     chunks,
                     revisions,
                     expected_dimensions=self.settings.pgvector_dimensions,
                 )
             )
-            publication_expectation = external_source_publication_expectation(existing)
         if force_rebuild or not fresh:
             return _DocumentPublicationCandidate(
                 document=document,

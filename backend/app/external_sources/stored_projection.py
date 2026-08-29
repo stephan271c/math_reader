@@ -46,8 +46,8 @@ from app.external_sources.indexing import (
     external_source_document_is_fresh,
     external_source_preparation_group_admission,
     external_source_publication_expectation,
+    external_source_publication_expectation_matches,
     prepare_external_source_documents,
-    publish_prepared_external_source_document,
     translate_retained_development_v2_fingerprint,
 )
 from app.external_sources.models import ExternalSource, ExternalSourceDocument
@@ -90,6 +90,11 @@ class StoredProjectionRunResult:
 class StoredDependencyPublicationResult(Enum):
     PUBLISHED = "published"
     SUPERSEDED = "superseded"
+
+
+class _StoredPublicationMode(Enum):
+    MIGRATION = "migration"
+    DEPENDENCY_REPAIR = "dependency_repair"
 
 
 class StoredDependencySnapshotIncompatible(RuntimeError):
@@ -171,32 +176,11 @@ async def migrate_stored_projection(
             )
         )
     chunking_config = _chunking_config(settings)
-    group: list[_StoredCandidate] = []
-    result = StoredProjectionRunResult()
 
-    async def flush() -> None:
-        nonlocal result
-        if not group:
-            return
-        result = _merge_results(
-            result,
-            await _prepare_and_publish_group(
-                session_factory,
-                source=source,
-                candidates=tuple(group),
-                settings=settings,
-                embedding_runtime=embedding_runtime,
-                lease_token=lease_token,
-                preference_version=preference_version,
-                heartbeat=heartbeat,
-                dependency_repair=False,
-            ),
-        )
-        group.clear()
-
-    for source_key in source_keys:
-        await heartbeat()
-        candidate = await _read_migration_candidate(
+    async def read_candidate(
+        source_key: str, _generation: int | None
+    ) -> _StoredCandidate | None:
+        return await _read_migration_candidate(
             session_factory,
             source=source,
             source_key=source_key,
@@ -208,40 +192,20 @@ async def migrate_stored_projection(
             expected_prior_fingerprint=expected_prior_fingerprint,
             retained_v2=retained_v2,
         )
-        if candidate is None:
-            result = _merge_results(
-                result, StoredProjectionRunResult(completed_documents=1)
-            )
-            continue
-        admission = external_source_preparation_group_admission(
-            tuple(item.preparation for item in group),
-            candidate.preparation,
-            bounds=preparation_group_bounds(settings),
-            vector_dimensions=settings.pgvector_dimensions,
-        )
-        if admission.flush_before:
-            await flush()
-            admission = external_source_preparation_group_admission(
-                (),
-                candidate.preparation,
-                bounds=preparation_group_bounds(settings),
-                vector_dimensions=settings.pgvector_dimensions,
-            )
-        group.append(candidate)
-        if admission.isolated_over_target:
-            diagnostic = StoredProjectionOverTarget(
-                source_key=source_key,
-                exceeded_categories=admission.exceeded_categories,
-                resources=admission.resources,
-            )
-            result = _merge_results(
-                result, StoredProjectionRunResult(over_target=(diagnostic,))
-            )
-            if report_over_target is not None:
-                report_over_target(diagnostic)
-            await flush()
-    await flush()
-    return result
+
+    return await _run_stored_candidates(
+        session_factory,
+        source=source,
+        candidate_keys=tuple((source_key, None) for source_key in source_keys),
+        read_candidate=read_candidate,
+        settings=settings,
+        embedding_runtime=embedding_runtime,
+        lease_token=lease_token,
+        preference_version=preference_version,
+        heartbeat=heartbeat,
+        publication_mode=_StoredPublicationMode.MIGRATION,
+        report_over_target=report_over_target,
+    )
 
 
 async def repair_stored_dependencies_pass(
@@ -261,32 +225,12 @@ async def repair_stored_dependencies_pass(
 
     async with session_factory() as read_session:
         catalog = await stored_reference_catalog(read_session)
-    group: list[_StoredCandidate] = []
-    result = StoredProjectionRunResult()
-
-    async def flush() -> None:
-        nonlocal result
-        if not group:
-            return
-        result = _merge_results(
-            result,
-            await _prepare_and_publish_group(
-                session_factory,
-                source=source,
-                candidates=tuple(group),
-                settings=settings,
-                embedding_runtime=embedding_runtime,
-                lease_token=lease_token,
-                preference_version=preference_version,
-                heartbeat=heartbeat,
-                dependency_repair=True,
-            ),
-        )
-        group.clear()
-
-    for source_key, generation in sorted(stale_generations.items()):
-        await heartbeat()
-        candidate = await _read_dependency_candidate(
+    async def read_candidate(
+        source_key: str, generation: int | None
+    ) -> _StoredCandidate:
+        if generation is None:
+            raise RuntimeError("Stored dependency repair requires a generation.")
+        return await _read_dependency_candidate(
             session_factory,
             source=source,
             source_key=source_key,
@@ -295,18 +239,93 @@ async def repair_stored_dependencies_pass(
             revisions=revisions,
             settings=settings,
         )
+
+    return await _run_stored_candidates(
+        session_factory,
+        source=source,
+        candidate_keys=tuple(sorted(stale_generations.items())),
+        read_candidate=read_candidate,
+        settings=settings,
+        embedding_runtime=embedding_runtime,
+        lease_token=lease_token,
+        preference_version=preference_version,
+        heartbeat=heartbeat,
+        publication_mode=_StoredPublicationMode.DEPENDENCY_REPAIR,
+        report_over_target=report_over_target,
+    )
+
+
+async def _run_stored_candidates(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    source: ExternalSource,
+    candidate_keys: tuple[tuple[str, int | None], ...],
+    read_candidate: Callable[[str, int | None], Awaitable[_StoredCandidate | None]],
+    settings: Settings,
+    embedding_runtime: EmbeddingRuntime,
+    lease_token: UUID,
+    preference_version: int,
+    heartbeat: Heartbeat,
+    publication_mode: _StoredPublicationMode,
+    report_over_target: OverTargetReporter | None,
+) -> StoredProjectionRunResult:
+    """Run the one bounded admission lifecycle for stored projection work."""
+
+    group: list[_StoredCandidate] = []
+    result = StoredProjectionRunResult()
+
+    async def flush() -> None:
+        nonlocal result
+        if not group:
+            return
+        admitted = tuple(group)
+        flushed = await _prepare_and_publish_group(
+            session_factory,
+            source=source,
+            candidates=admitted,
+            settings=settings,
+            embedding_runtime=embedding_runtime,
+            lease_token=lease_token,
+            preference_version=preference_version,
+            heartbeat=heartbeat,
+            publication_mode=publication_mode,
+        )
+        group.clear()
+        result = _merge_results(
+            result,
+            flushed,
+        )
+
+    bounds = preparation_group_bounds(settings)
+    for source_key, generation in candidate_keys:
+        await heartbeat()
+        candidate = await read_candidate(source_key, generation)
+        if candidate is None:
+            result = _merge_results(
+                result, StoredProjectionRunResult(completed_documents=1)
+            )
+            continue
         admission = external_source_preparation_group_admission(
             tuple(item.preparation for item in group),
             candidate.preparation,
-            bounds=preparation_group_bounds(settings),
+            bounds=bounds,
             vector_dimensions=settings.pgvector_dimensions,
         )
         if admission.flush_before:
+            # Do not retain the rejected document graph and vector snapshot while
+            # the fitting group performs inference and publication.
+            candidate = None
             await flush()
+            candidate = await read_candidate(source_key, generation)
+            if candidate is None:
+                result = _merge_results(
+                    result, StoredProjectionRunResult(completed_documents=1)
+                )
+                continue
             admission = external_source_preparation_group_admission(
                 (),
                 candidate.preparation,
-                bounds=preparation_group_bounds(settings),
+                bounds=bounds,
                 vector_dimensions=settings.pgvector_dimensions,
             )
         group.append(candidate)
@@ -356,13 +375,13 @@ async def _read_dependency_candidate(
         chunks = build_external_source_chunks(
             document, config=_chunking_config(settings)
         )
+        expectation = external_source_publication_expectation(record)
         reusable_embeddings = reusable_chunk_embeddings(
-            record,
+            expectation,
             chunks,
             revisions,
             expected_dimensions=settings.pgvector_dimensions,
         )
-        expectation = external_source_publication_expectation(record)
         return _StoredCandidate(
             preparation=ExternalSourceDocumentPreparation(
                 document=document,
@@ -441,14 +460,14 @@ async def _read_migration_candidate(
             chunks = display_only_chunk_projection(
                 record, document, stored_chunks, rebuilt
             )
+        expectation = external_source_publication_expectation(record)
         reusable_embeddings = reusable_chunk_embeddings(
-            record,
+            expectation,
             chunks,
             revisions,
             expected_dimensions=settings.pgvector_dimensions,
             previous_revisions=prior,
         )
-        expectation = external_source_publication_expectation(record)
         return _StoredCandidate(
             preparation=ExternalSourceDocumentPreparation(
                 document=document,
@@ -472,7 +491,7 @@ async def _prepare_and_publish_group(
     lease_token: UUID,
     preference_version: int,
     heartbeat: Heartbeat,
-    dependency_repair: bool,
+    publication_mode: _StoredPublicationMode,
 ) -> StoredProjectionRunResult:
     batch = await prepare_external_source_documents(
         tuple(candidate.preparation for candidate in candidates),
@@ -487,7 +506,7 @@ async def _prepare_and_publish_group(
     publication_race: ExternalSourcePublicationRaceError | None = None
     for candidate, prepared in zip(candidates, batch.documents, strict=True):
         try:
-            if dependency_repair:
+            if publication_mode is _StoredPublicationMode.DEPENDENCY_REPAIR:
                 publication = await publish_stored_dependency_repair(
                     session_factory,
                     source=source,
@@ -502,13 +521,13 @@ async def _prepare_and_publish_group(
                 if publication is StoredDependencyPublicationResult.SUPERSEDED:
                     continue
             else:
-                await publish_prepared_external_source_document(
+                await publish_stored_projection_migration(
                     session_factory,
-                    prepared,
-                    source=source.value,
+                    source=source,
+                    prepared=prepared,
+                    expectation=candidate.expectation,
                     lease_token=lease_token,
                     preference_version=preference_version,
-                    expected_existing=candidate.expectation,
                 )
         except ExternalSourcePublicationRaceError as error:
             publication_race = publication_race or error
@@ -527,6 +546,43 @@ async def _prepare_and_publish_group(
         vectors_computed=vectors_computed,
         diagnostics=batch.diagnostics,
     )
+
+
+async def publish_stored_projection_migration(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    source: ExternalSource,
+    prepared: PreparedExternalSourceDocument,
+    expectation: ExternalSourcePublicationExpectation,
+    lease_token: UUID,
+    preference_version: int,
+) -> None:
+    """Fence and replace only the stored chunk/vector projection."""
+
+    async with session_factory() as session:
+        async with session.begin():
+            repository = ExternalSourceRepository(session)
+            await repository.lock_projection_publication()
+            await require_current_preference(session, source.value, preference_version)
+            await ExternalSourceSyncStateService(session).require_lease(
+                source.value, lease_token
+            )
+            current = await repository.load_document_for_publication(
+                source, prepared.document.source_key
+            )
+            if current is None or not external_source_publication_expectation_matches(
+                current, expectation
+            ):
+                raise ExternalSourcePublicationRaceError(
+                    "Stored external-source inputs changed while preparing their "
+                    "projection."
+                )
+            await repository.replace_document_chunks(
+                current,
+                prepared.chunks,
+                embeddings=prepared.embeddings,
+                index_fingerprint=prepared.index_fingerprint,
+            )
 
 
 async def publish_stored_dependency_repair(
@@ -556,7 +612,9 @@ async def publish_stored_dependency_repair(
                 raise RuntimeError(
                     "Stored document disappeared during dependency repair."
                 )
-            if external_source_publication_expectation(current) != expectation:
+            if not external_source_publication_expectation_matches(
+                current, expectation
+            ):
                 raise ExternalSourcePublicationRaceError(
                     "Stored external-source inputs changed while preparing their "
                     "projection."
@@ -748,7 +806,7 @@ def display_only_chunk_projection(
 
 
 def reusable_chunk_embeddings(
-    existing: ExternalSourceDocument | None,
+    expectation: ExternalSourcePublicationExpectation | None,
     chunks: tuple[ExternalSourceChunkDraft, ...],
     revisions: ExternalSourcePipelineRevisions,
     *,
@@ -757,27 +815,26 @@ def reusable_chunk_embeddings(
 ) -> tuple[tuple[float, ...] | None, ...] | None:
     """Reuse vectors exactly when their model-visible chunk input is unchanged."""
 
-    if existing is None:
+    if expectation is None:
         return None
     previous = previous_revisions or ExternalSourcePipelineRevisions.parse(
-        existing.index_fingerprint
+        expectation.index_fingerprint
     )
     if previous is None or previous.embeddings != revisions.embeddings:
         return tuple(None for _chunk in chunks)
-    stored_by_key = {chunk.chunk_key: chunk for chunk in existing.chunks}
-    if len(stored_by_key) != len(existing.chunks):
+    stored_by_key = {stored.chunk_key: stored for stored in expectation.stored_inputs}
+    if len(stored_by_key) != len(expectation.stored_inputs):
         raise RuntimeError("Stored external-source chunk keys are not unique.")
     vectors: list[tuple[float, ...] | None] = []
     for chunk in chunks:
         stored = stored_by_key.get(chunk.chunk_key)
-        if (
-            stored is None
-            or stored.model_text != chunk.model_text
-            or stored.embedding is None
-        ):
+        if stored is None or stored.model_text != chunk.model_text:
             vectors.append(None)
             continue
-        vector = tuple(float(value) for value in cast(list[float], stored.embedding))
+        vector = stored.embedding
+        if vector is None:
+            vectors.append(None)
+            continue
         if expected_dimensions is not None and len(vector) != expected_dimensions:
             vectors.append(None)
             continue
@@ -825,6 +882,7 @@ __all__ = [
     "migrate_stored_projection",
     "preparation_group_bounds",
     "publish_stored_dependency_repair",
+    "publish_stored_projection_migration",
     "repair_stored_dependencies_pass",
     "reusable_chunk_embeddings",
     "stored_dependency_inputs_are_compatible",

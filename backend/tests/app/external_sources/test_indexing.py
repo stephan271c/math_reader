@@ -17,6 +17,8 @@ from app.external_sources.indexing import (
     ExternalSourcePreparationGroupBounds,
     PreparedExternalSourceDocument,
     ExternalSourcePipelineRevisions,
+    ExternalSourcePublicationExpectation,
+    ExternalSourceStoredInput,
     external_source_index_fingerprint,
     external_source_pipeline_migration,
     external_source_pipeline_revisions,
@@ -32,6 +34,7 @@ from app.external_sources.indexing import (
 from app.external_sources.models import ExternalSourceDocument, ExternalSourceSetting
 from app.external_sources.parsing import parse_nlab_document
 from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.stored_projection import reusable_chunk_embeddings
 from app.settings.external_sources import ExternalSourceSettingsService
 
 
@@ -45,6 +48,35 @@ class _EmbeddingRuntime:
         return [
             [float(index + 10)] * self.dimensions for index, _text in enumerate(texts)
         ]
+
+
+def test_reusable_vectors_reference_the_publication_expectation_snapshot() -> None:
+    settings = Settings(_env_file=None, pgvector_dimensions=3)
+    revisions = external_source_pipeline_revisions(settings)
+    document = parse_nlab_document("pages/reuse/content.md", "Reusable.\n")
+    [chunk] = build_external_source_chunks(document)
+    vector = (1.0, 2.0, 3.0)
+    expectation = ExternalSourcePublicationExpectation(
+        document_id=None,
+        index_fingerprint=revisions.serialize(),
+        stored_inputs=(
+            ExternalSourceStoredInput(
+                chunk_key=chunk.chunk_key,
+                model_text=chunk.model_text,
+                embedding=vector,
+            ),
+        ),
+    )
+
+    reusable = reusable_chunk_embeddings(
+        expectation,
+        (chunk,),
+        revisions,
+        expected_dimensions=3,
+    )
+
+    assert reusable is not None
+    assert reusable[0] is vector
 
 
 def test_pipeline_fingerprint_serializes_only_canonical_v1() -> None:
@@ -154,6 +186,8 @@ async def test_prepare_document_reuses_vectors_per_chunk_and_embeds_only_missing
     )
     runtime = _EmbeddingRuntime(3)
     batch_boundaries = 0
+    first_reusable = (1.0, 1.0, 1.0)
+    third_reusable = (3.0, 3.0, 3.0)
 
     async def between_batches() -> None:
         nonlocal batch_boundaries
@@ -165,7 +199,7 @@ async def test_prepare_document_reuses_vectors_per_chunk_and_embeds_only_missing
         embedding_runtime=runtime,
         settings=settings,
         index_fingerprint="test-index",
-        reusable_embeddings=((1.0, 1.0, 1.0), None, (3.0, 3.0, 3.0)),
+        reusable_embeddings=(first_reusable, None, third_reusable),
         between_batches=between_batches,
     )
 
@@ -178,6 +212,8 @@ async def test_prepare_document_reuses_vectors_per_chunk_and_embeds_only_missing
     )
     assert prepared.vectors_reused == 2
     assert prepared.vectors_computed == 1
+    assert prepared.embeddings[0] is first_reusable
+    assert prepared.embeddings[2] is third_reusable
 
 
 async def test_prepare_document_rejects_invalid_reusable_vector_before_inference() -> (
@@ -423,18 +459,22 @@ def test_preparation_group_isolates_over_target_document_between_neighbors() -> 
         "missing_chunks",
         "vector_bytes",
     )
-    assert isolated.resources.estimated_vector_bytes == 800
+    assert isolated.resources.estimated_vector_bytes == 960
     assert following.flush_before
 
 
 def test_preparation_group_resources_account_for_all_retained_vector_sets() -> None:
     document = parse_nlab_document("pages/vectors/content.md", "Vectors.\n")
     [chunk] = build_external_source_chunks(document)
+    chunks = (
+        replace(chunk, chunk_key="reused", model_text="reused"),
+        replace(chunk, chunk_key="missing", model_text="missing"),
+    )
     preparation = ExternalSourceDocumentPreparation(
         document=document,
-        chunks=(replace(chunk, model_text="missing"),),
+        chunks=chunks,
         index_fingerprint="test-index",
-        reusable_embeddings=(None,),
+        reusable_embeddings=((1.0, 2.0, 3.0), None),
         retained_stored_vector_count=2,
     )
 
@@ -442,9 +482,10 @@ def test_preparation_group_resources_account_for_all_retained_vector_sets() -> N
         (preparation,), vector_dimensions=3
     )
 
-    # Two stored expectation vectors + one prepared output + one transient runtime
-    # result, each estimated as (3 dimensions * 32 bytes) + 64 bytes.
-    assert resources.estimated_vector_bytes == 640
+    # Two stored expectation vectors, two vectors in the largest locked ORM graph,
+    # one prepared missing output, and one transient runtime result, each estimated
+    # as (3 * 32) + 64 bytes. The reused prepared vector aliases its expectation.
+    assert resources.estimated_vector_bytes == 960
     assert resources.documents == 1
     assert resources.input_chars == len("missing")
     assert resources.missing_chunks == 1

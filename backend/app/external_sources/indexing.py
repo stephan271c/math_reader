@@ -445,7 +445,10 @@ async def prepare_external_source_documents(
                     raise ValueError(
                         "External-source embeddings have the wrong count or dimensions."
                     )
-                vectors[chunk_index] = tuple(float(value) for value in vector)
+                # Reusable vectors are immutable tuples captured by the publication
+                # expectation. Keep that exact snapshot instead of copying every
+                # float into a second retained vector.
+                vectors[chunk_index] = vector
         document_vectors.append(vectors)
         document_missing = [
             (document_index, chunk_index)
@@ -546,18 +549,20 @@ def external_source_preparation_group_resources(
 ) -> ExternalSourcePreparationGroupResources:
     """Estimate every vector set retained while preparing a document group.
 
-    The estimate includes the exact stored publication snapshot, the complete
-    prepared output, and one transient runtime result for every missing vector.
-    The latter is conservative because inference returns only one runtime batch at
-    a time, but keeps the admission policy independent of runtime batch sizing.
+    The estimate includes the exact stored publication snapshot, the largest locked
+    ORM graph loaded by one publication transaction, and one prepared output plus one
+    transient runtime result for every missing vector. Reused prepared vectors share
+    their immutable tuple with the stored snapshot. The transient term is conservative
+    because inference returns only one runtime batch at a time, but keeps admission
+    independent of runtime batch sizing.
     """
 
     if vector_dimensions <= 0:
         raise ValueError("External-source vector dimensions must be positive.")
     missing_chunks = 0
     input_chars = 0
-    output_vectors = 0
     stored_vectors = 0
+    largest_locked_document_vectors = 0
     for preparation in preparations:
         if preparation.retained_stored_vector_count < 0:
             raise ValueError(
@@ -569,7 +574,10 @@ def external_source_preparation_group_resources(
                 "External-source embeddings have the wrong count or dimensions."
             )
         stored_vectors += preparation.retained_stored_vector_count
-        output_vectors += len(preparation.chunks)
+        largest_locked_document_vectors = max(
+            largest_locked_document_vectors,
+            preparation.retained_stored_vector_count,
+        )
         for chunk_index, chunk in enumerate(preparation.chunks):
             if reusable is None or reusable[chunk_index] is None:
                 missing_chunks += 1
@@ -581,7 +589,12 @@ def external_source_preparation_group_resources(
         documents=len(preparations),
         input_chars=input_chars,
         missing_chunks=missing_chunks,
-        estimated_vector_bytes=(stored_vectors + output_vectors + missing_chunks)
+        # Stored vectors are reused by immutable reference. Missing vectors retain
+        # one prepared tuple plus one conservative transient runtime result. Short
+        # publication transactions load at most one additional locked ORM graph.
+        estimated_vector_bytes=(
+            stored_vectors + largest_locked_document_vectors + (missing_chunks * 2)
+        )
         * vector_bytes,
     )
 
@@ -694,15 +707,9 @@ async def publish_prepared_external_source_document(
                     raise ExternalSourcePublicationRaceError(
                         "External-source generation changed during preparation."
                     )
-                stored_inputs = tuple(
-                    ExternalSourceStoredInput(
-                        chunk_key=chunk.chunk_key,
-                        model_text=chunk.model_text,
-                        embedding=_stored_chunk_vector(chunk),
-                    )
-                    for chunk in sorted(current.chunks, key=lambda item: item.chunk_key)
-                )
-                if stored_inputs != expected_existing.stored_inputs:
+                if not external_source_publication_expectation_matches(
+                    current, expected_existing
+                ):
                     raise ExternalSourcePublicationRaceError(
                         "External-source generation changed during preparation."
                     )
@@ -743,6 +750,41 @@ def external_source_publication_expectation(
             for chunk in sorted(record.chunks, key=lambda item: item.chunk_key)
         ),
     )
+
+
+def external_source_publication_expectation_matches(
+    record: ExternalSourceDocument,
+    expectation: ExternalSourcePublicationExpectation,
+) -> bool:
+    """Compare a locked graph to its snapshot without copying its vectors again."""
+
+    if (
+        record.id != expectation.document_id
+        or record.content_hash != expectation.content_hash
+        or record.index_fingerprint != expectation.index_fingerprint
+    ):
+        return False
+    chunks = tuple(sorted(record.chunks, key=lambda item: item.chunk_key))
+    if len(chunks) != len(expectation.stored_inputs):
+        return False
+    for chunk, expected in zip(chunks, expectation.stored_inputs, strict=True):
+        if chunk.chunk_key != expected.chunk_key or chunk.model_text != expected.model_text:
+            return False
+        current_vector = getattr(chunk, "embedding", None)
+        if expected.embedding is None:
+            if current_vector is not None:
+                return False
+            continue
+        if current_vector is None or len(current_vector) != len(expected.embedding):
+            return False
+        if any(
+            float(current) != expected_value
+            for current, expected_value in zip(
+                current_vector, expected.embedding, strict=True
+            )
+        ):
+            return False
+    return True
 
 
 def _stored_chunk_vector(chunk: object | None) -> tuple[float, ...] | None:
@@ -807,6 +849,7 @@ __all__ = [
     "external_source_preparation_group_admission",
     "external_source_preparation_group_resources",
     "external_source_publication_expectation",
+    "external_source_publication_expectation_matches",
     "prepare_external_source_document",
     "prepare_external_source_documents",
     "publish_prepared_external_source_document",
