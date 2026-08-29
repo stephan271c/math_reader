@@ -17,6 +17,7 @@ export const DEFAULT_CHAT_MODEL_KEY = "task-default";
 
 export type ChatModelOption = Readonly<{
   available: boolean;
+  concreteRoute: ProviderModelRefSchema | null;
   key: string;
   modelName: string;
   providerName: string;
@@ -67,6 +68,7 @@ function connectedModelOption(
   } satisfies ProviderModelRefSchema;
   return {
     available: connection.enabled && connection.configured !== false,
+    concreteRoute: route,
     key: chatModelRouteKey(route),
     modelName: model.display_name,
     providerName: provider.display_name,
@@ -87,6 +89,13 @@ function taskDefaultOption(
   );
   return {
     available: task.available && task.configured,
+    concreteRoute:
+      task.providerSlug && task.remoteModelId
+        ? {
+            providerSlug: task.providerSlug,
+            remoteModelId: task.remoteModelId,
+          }
+        : null,
     key: DEFAULT_CHAT_MODEL_KEY,
     modelName: task.modelDisplayName ?? "Default model",
     providerName: task.providerDisplayName ?? "No configured default",

@@ -6,6 +6,13 @@ export const queryKeys = {
     [...queryKeys.llmProviders(), providerSlug, "connection"] as const,
   llmModels: (providerSlug: string) =>
     [...queryKeys.llmProviders(), providerSlug, "models"] as const,
+  llmModelContext: (providerSlug: string, remoteModelId: string) =>
+    [
+      ...queryKeys.llmProviders(),
+      providerSlug,
+      "model-context",
+      remoteModelId,
+    ] as const,
   llmTaskSelections: () => ["backend", "llm", "task-selections"] as const,
   llmChatModelCatalog: () => ["backend", "llm", "chat-model-catalog"] as const,
   extractionSettings: () => ["backend", "settings", "extraction"] as const,

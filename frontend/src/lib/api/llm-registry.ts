@@ -2,12 +2,14 @@ import {
   createManualLlmModel as createManualLlmModelRequest,
   deleteLlmProviderConnection as deleteLlmProviderConnectionRequest,
   getLlmProviderConnection as getLlmProviderConnectionRequest,
+  getLlmModelContext as getLlmModelContextRequest,
   listLlmModels as listLlmModelsRequest,
   listLlmProviders as listLlmProvidersRequest,
   putLlmProviderConnection as putLlmProviderConnectionRequest,
   refreshLlmModels as refreshLlmModelsRequest,
   tryDiscoverLlmModels as tryDiscoverLlmModelsRequest,
   updateLlmProviderConnection as updateLlmProviderConnectionRequest,
+  updateLlmModelContext as updateLlmModelContextRequest,
   updateManualLlmModel as updateManualLlmModelRequest,
 } from "@/lib/api-client/sdk.gen";
 import type {
@@ -17,6 +19,8 @@ import type {
   ConnectionUpsertWritable,
   ManualModelCreate,
   ManualModelUpdate,
+  ModelContextRead,
+  ModelContextUpdate,
   ModelRead,
   ProviderRead,
 } from "@/lib/api-client/types.gen";
@@ -29,6 +33,8 @@ export type {
   ConnectionUpsertWritable,
   ManualModelCreate,
   ManualModelUpdate,
+  ModelContextRead,
+  ModelContextUpdate,
   ModelRead,
   ProviderRead,
 } from "@/lib/api-client/types.gen";
@@ -88,6 +94,30 @@ export function listLlmModels(
   return listLlmModelsRequest({
     client: backendClient(apiUrl),
     path: { provider_slug: providerSlug },
+  });
+}
+
+export function getLlmModelContext(
+  apiUrl: string,
+  providerSlug: string,
+  remoteModelId: string,
+): Promise<ModelContextRead> {
+  return getLlmModelContextRequest({
+    client: backendClient(apiUrl),
+    path: { provider_slug: providerSlug, remote_model_id: remoteModelId },
+  });
+}
+
+export function updateLlmModelContext(
+  apiUrl: string,
+  providerSlug: string,
+  remoteModelId: string,
+  body: ModelContextUpdate,
+): Promise<ModelContextRead> {
+  return updateLlmModelContextRequest({
+    body,
+    client: backendClient(apiUrl),
+    path: { provider_slug: providerSlug, remote_model_id: remoteModelId },
   });
 }
 

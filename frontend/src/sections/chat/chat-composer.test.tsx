@@ -20,6 +20,7 @@ const primaryRoute = {
 function option(overrides: Partial<ChatModelOption> = {}): ChatModelOption {
   return {
     available: true,
+    concreteRoute: primaryRoute,
     key: "glm-5-2",
     modelName: "GLM 5.2",
     providerName: "Zhipu AI",

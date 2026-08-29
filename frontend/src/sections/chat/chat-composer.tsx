@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type ReactNode,
   type Ref,
 } from "react";
 import { toast } from "sonner";
@@ -40,6 +41,7 @@ import {
 } from "@/lib/chat/reasoning-control";
 
 interface ChatComposerProps {
+  contextControl?: ReactNode;
   isSubmissionBlocked?: boolean;
   workspaceCaptureReadiness: WorkspaceCaptureReadiness;
   textareaRef?: Ref<HTMLTextAreaElement>;
@@ -47,6 +49,7 @@ interface ChatComposerProps {
 }
 
 export function ChatComposer({
+  contextControl,
   isSubmissionBlocked = false,
   workspaceCaptureReadiness,
   textareaRef,
@@ -120,6 +123,7 @@ export function ChatComposer({
           <div className="flex min-w-0 items-center gap-1">
             <ChatModelPicker selection={presentation.modelSelection} />
             <ChatReasoningPicker selection={presentation.modelSelection} />
+            {contextControl}
           </div>
           {isRunning ? (
             <Button

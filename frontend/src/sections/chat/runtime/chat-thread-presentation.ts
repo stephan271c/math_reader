@@ -4,9 +4,13 @@ import type {
 } from "./chat-thread-observation";
 import type { RetainedStreamConnection } from "./retained-stream-continuation";
 import type { ChatModelSelection } from "./chat-model-selection";
+import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 
 export type ChatThreadPresentation = Readonly<{
   activity: ChatThreadActivity;
+  canonicalRevision: number | null;
+  canonicalThreadId: CanonicalThreadId | null;
+  hasAcceptedHumanMessage: boolean;
   hasMoreOlderMessages: boolean;
   isLoadingOlderMessages: boolean;
   loadOlderMessages: () => Promise<void>;
@@ -20,6 +24,9 @@ const refetchNoModels = () => Promise.resolve();
 
 const IDLE_PRESENTATION: ChatThreadPresentation = {
   activity: "idle",
+  canonicalRevision: null,
+  canonicalThreadId: null,
+  hasAcceptedHumanMessage: false,
   hasMoreOlderMessages: false,
   isLoadingOlderMessages: false,
   loadOlderMessages: loadNoOlderMessages,
@@ -50,6 +57,10 @@ export class ChatThreadPresentationStore {
     const current = this.get(localThreadId);
     if (
       current.activity === presentation.activity &&
+      current.canonicalRevision === presentation.canonicalRevision &&
+      current.canonicalThreadId === presentation.canonicalThreadId &&
+      current.hasAcceptedHumanMessage ===
+        presentation.hasAcceptedHumanMessage &&
       current.hasMoreOlderMessages === presentation.hasMoreOlderMessages &&
       current.isLoadingOlderMessages === presentation.isLoadingOlderMessages &&
       current.loadOlderMessages === presentation.loadOlderMessages &&

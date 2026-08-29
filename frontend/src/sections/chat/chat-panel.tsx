@@ -2,7 +2,7 @@
 
 import { useAuiState } from "@assistant-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { setChatThreadDetailCache } from "@/hooks/use-server-state";
@@ -17,6 +17,11 @@ import {
   type VisibleWorkspaceScope,
 } from "@/lib/workspace/visible-scope";
 import { ChatComposer } from "@/sections/chat/chat-composer";
+import {
+  ChatContextDetails,
+  ChatContextIndicator,
+  useChatContextQuery,
+} from "@/sections/chat/chat-context";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import { PendingSelectionCard } from "@/sections/chat/pending-selection-card";
@@ -26,6 +31,7 @@ import {
 } from "@/sections/chat/run/chat-surface-context";
 import {
   useMathReaderChatRuntime,
+  useMathReaderChatThreadPresentation,
   type MathReaderRunContext,
 } from "@/sections/chat/runtime/chat-runtime-provider";
 import { usePdfViewerSelection } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
@@ -53,12 +59,35 @@ export function ChatPanel() {
   const captureWorkspaceRef = useWorkspaceCaptureRef();
   const workspaceCaptureReadiness = useWorkspaceCaptureReadiness();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
+  const presentation = useMathReaderChatThreadPresentation(localThreadId);
   const threadIsEmpty = useAuiState((state) => state.thread.isEmpty);
+  const [panelView, setPanelView] = useState<"conversation" | "context">(
+    "conversation",
+  );
+  const contextIndicatorRef = useRef<HTMLButtonElement>(null);
   const hasResolvingSelection = pendingSelections.some(
     (entry) => entry.status === "resolving",
   );
   const chatStarted = Boolean(threadId || !threadIsEmpty);
   const assistantRendering = useMemo(() => ({ apiUrl }), [apiUrl]);
+  const contextQuery = useChatContextQuery(apiUrl, presentation);
+  const selectedModel = presentation.modelSelection.selected;
+  const modelLabel = selectedModel
+    ? `${selectedModel.providerName} / ${selectedModel.modelName}`
+    : "Selected model";
+  const panelIdentity = `${localThreadId}:${presentation.canonicalThreadId ?? "draft"}`;
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- local details never follows a different canonical thread.
+    setPanelView("conversation");
+  }, [panelIdentity]);
+
+  const handleBackToChat = () => {
+    setPanelView("conversation");
+    globalThis.requestAnimationFrame(() =>
+      contextIndicatorRef.current?.focus(),
+    );
+  };
 
   const captureRunContext = (
     selections: MathReaderRunContext["selections"],
@@ -248,41 +277,66 @@ export function ChatPanel() {
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
-      <ChatHeader onNewThread={handleNewThread} />
+      <div
+        aria-hidden={panelView === "context"}
+        className="flex h-full min-h-0 w-full min-w-0 flex-col"
+        hidden={panelView === "context"}
+        inert={panelView === "context"}
+      >
+        <ChatHeader onNewThread={handleNewThread} />
 
-      <MessageList
-        assistantRendering={assistantRendering}
-        chatStarted={chatStarted}
-        createEditRunContext={createEditRunContext}
-        onFork={handleFork}
-        projectDocuments={projectDocuments}
-        footer={
-          <div className="sticky bottom-0 mx-auto flex w-full min-w-0 max-w-3xl flex-col items-center gap-4 pb-4 pt-3">
-            {pendingSelections.length > 0 ? (
-              <div className="max-h-64 w-full space-y-2 overflow-y-auto pr-1">
-                {pendingSelections.map((entry) => (
-                  <PendingSelectionCard
-                    key={entry.id}
-                    entry={entry}
-                    title={pendingSelectionDocumentTitle(
-                      entry.selection,
-                      projectDocuments,
-                    )}
-                    onClear={() => removePendingEntries([entry])}
+        <MessageList
+          assistantRendering={assistantRendering}
+          chatStarted={chatStarted}
+          createEditRunContext={createEditRunContext}
+          onFork={handleFork}
+          projectDocuments={projectDocuments}
+          footer={
+            <div className="sticky bottom-0 mx-auto flex w-full min-w-0 max-w-3xl flex-col items-center gap-4 pb-4 pt-3">
+              {pendingSelections.length > 0 ? (
+                <div className="max-h-64 w-full space-y-2 overflow-y-auto pr-1">
+                  {pendingSelections.map((entry) => (
+                    <PendingSelectionCard
+                      key={entry.id}
+                      entry={entry}
+                      title={pendingSelectionDocumentTitle(
+                        entry.selection,
+                        projectDocuments,
+                      )}
+                      onClear={() => removePendingEntries([entry])}
+                    />
+                  ))}
+                </div>
+              ) : null}
+
+              <ChatComposer
+                contextControl={
+                  <ChatContextIndicator
+                    ref={contextIndicatorRef}
+                    modelLabel={modelLabel}
+                    onOpen={() => setPanelView("context")}
+                    query={contextQuery}
+                    visible={presentation.hasAcceptedHumanMessage}
                   />
-                ))}
-              </div>
-            ) : null}
-
-            <ChatComposer
-              isSubmissionBlocked={hasResolvingSelection}
-              workspaceCaptureReadiness={workspaceCaptureReadiness}
-              textareaRef={composerTextareaRef}
-              onBeforeSubmit={handleSubmit}
-            />
-          </div>
-        }
-      />
+                }
+                isSubmissionBlocked={hasResolvingSelection}
+                workspaceCaptureReadiness={workspaceCaptureReadiness}
+                textareaRef={composerTextareaRef}
+                onBeforeSubmit={handleSubmit}
+              />
+            </div>
+          }
+        />
+      </div>
+      {panelView === "context" ? (
+        <ChatContextDetails
+          apiUrl={apiUrl}
+          modelLabel={modelLabel}
+          onBack={handleBackToChat}
+          presentation={presentation}
+          query={contextQuery}
+        />
+      ) : null}
     </div>
   );
 }

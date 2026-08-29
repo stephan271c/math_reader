@@ -218,6 +218,8 @@ export function usePerThreadChatRuntime(
     () => new ChatThreadObservationState(initialApiUrl),
   );
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+  const [hasAcceptedLocalHumanMessage, setHasAcceptedLocalHumanMessage] =
+    useState(false);
   const [forcedCanonicalImportGeneration, setForcedCanonicalImportGeneration] =
     useState(0);
   const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
@@ -447,6 +449,7 @@ export function usePerThreadChatRuntime(
           }
           return;
         }
+        setHasAcceptedLocalHumanMessage(true);
         if (handoff && handoff.state !== "admitted") {
           handoffSubmissionRef.current = { ...handoff, state: "admitted" };
           reportSubmissionSettlement({
@@ -615,6 +618,18 @@ export function usePerThreadChatRuntime(
   useEffect(() => {
     presentationStore.set(localThreadId, {
       activity: observationSnapshot.observation?.activity ?? "idle",
+      canonicalRevision:
+        observationSnapshot.observation?.canonicalRevision ??
+        messagesQuery.data?.canonicalRevision ??
+        null,
+      canonicalThreadId: observedCanonicalId,
+      hasAcceptedHumanMessage:
+        hasAcceptedLocalHumanMessage ||
+        Boolean(
+          messagesQuery.data?.messages.some(
+            (message) => message.role === "user",
+          ),
+        ),
       hasMoreOlderMessages: messagesQuery.data?.hasMoreOlder ?? false,
       isLoadingOlderMessages,
       loadOlderMessages,
@@ -624,12 +639,17 @@ export function usePerThreadChatRuntime(
     });
   }, [
     localThreadId,
+    hasAcceptedLocalHumanMessage,
     isLoadingOlderMessages,
     loadOlderMessages,
     messagesQuery.data?.hasMoreOlder,
+    messagesQuery.data?.canonicalRevision,
+    messagesQuery.data?.messages,
     modelSelection,
     observationSnapshot.connection,
     observationSnapshot.observation?.activity,
+    observationSnapshot.observation?.canonicalRevision,
+    observedCanonicalId,
     presentationStore,
     streamConnection,
   ]);
