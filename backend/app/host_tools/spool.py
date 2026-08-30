@@ -19,8 +19,8 @@ from host_tool_wire import (
     FIXED_MINERU_MARKDOWN as _FIXED_MINERU_MARKDOWN,
     FIXED_OPERATION as _FIXED_OPERATION,
     FIXED_RESULT_ROOT as _FIXED_RESULT_ROOT,
-    FIXED_SYNCTEX_QUERIES as _FIXED_SYNCTEX_QUERIES,
-    FIXED_TEX_ARTIFACT_ROOT as _FIXED_TEX_ARTIFACT_ROOT,
+    FIXED_SYNCTEX_QUERIES as _FIXED_SYNCTEX_QUERIES,  # noqa: F401
+    FIXED_TEX_ARTIFACT_ROOT as _FIXED_TEX_ARTIFACT_ROOT,  # noqa: F401
     FIXED_TEX_INPUT_ROOT as _FIXED_TEX_INPUT_ROOT,
     JOB_ID_LENGTH as _JOB_ID_LENGTH,
     MAX_MINERU_CONTENT_LIST_BYTES,
@@ -342,10 +342,10 @@ class HostToolSpool:
         self,
         job_id: str,
         *,
-        operation: Literal["mineru", "tex"],
+        operation: Literal["mineru"],
         members: Mapping[str, bytes],
     ) -> None:
-        """Atomically publish a complete result set for a known input job."""
+        """Atomically publish one synthetic MinerU result for a known input job."""
 
         if not is_opaque_job_id(job_id):
             raise HostToolSpoolError("invalid host-tool job ID")
@@ -358,19 +358,20 @@ class HostToolSpool:
         for member, payload in members.items():
             parts = _relative_parts(member)
             normalized[PurePosixPath(*parts).as_posix()] = payload
-        if operation == "mineru" and set(normalized) != {
+        if operation != "mineru" or set(normalized) != {
             _FIXED_MINERU_MARKDOWN.name,
             _FIXED_MINERU_CONTENT_LIST.name,
         }:
             raise HostToolSpoolError("MinerU result has unexpected members")
-        if operation == "tex" and any(
-            not (
-                member.startswith(f"{_FIXED_TEX_ARTIFACT_ROOT.name}/")
-                or member == _FIXED_SYNCTEX_QUERIES.name
-            )
-            for member in normalized
+        member_limits = {
+            _FIXED_MINERU_MARKDOWN.name: MAX_MINERU_MARKDOWN_BYTES,
+            _FIXED_MINERU_CONTENT_LIST.name: MAX_MINERU_CONTENT_LIST_BYTES,
+        }
+        if any(
+            len(payload) > member_limits[member]
+            for member, payload in normalized.items()
         ):
-            raise HostToolSpoolError("TeX result has an unexpected member")
+            raise HostToolSpoolError("result member exceeds its byte limit")
         manifest = {
             "operation": operation,
             "status": "succeeded",
@@ -384,11 +385,7 @@ class HostToolSpool:
             separators=(",", ":"),
             sort_keys=True,
         ).encode("ascii")
-        manifest_limit = (
-            MAX_MINERU_MANIFEST_BYTES
-            if operation == "mineru"
-            else MAX_TEX_MANIFEST_BYTES
-        )
+        manifest_limit = MAX_MINERU_MANIFEST_BYTES
         if len(manifest_bytes) > manifest_limit:
             raise HostToolSpoolError("result manifest exceeds its byte limit")
         files = {
@@ -414,7 +411,7 @@ class HostToolSpool:
             for member, payload in normalized.items():
                 destination = staging.joinpath(*PurePosixPath(member).parts)
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                _atomic_write(destination, payload, max_bytes=MAX_RESULT_TOTAL_BYTES)
+                _atomic_write(destination, payload, max_bytes=member_limits[member])
             _atomic_write(
                 staging / _FIXED_MANIFEST.name,
                 manifest_bytes,

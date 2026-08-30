@@ -111,6 +111,26 @@ def _pid_is_alive(pid: int) -> bool:
     return True
 
 
+def _pidfd_reports_exit(pidfd: int | None) -> bool:
+    if pidfd is None:
+        return False
+    readable, _, _ = select.select([pidfd], [], [], 0)
+    return bool(readable)
+
+
+def _identity_or_gone(
+    pid: int, pidfd: int | None
+) -> tuple[str, str, tuple[str, ...], str]:
+    if _pidfd_reports_exit(pidfd):
+        raise ProcessGone
+    try:
+        return _identity(pid)
+    except OwnershipError as exc:
+        if _pidfd_reports_exit(pidfd):
+            raise ProcessGone from exc
+        raise
+
+
 def _read_record(path: Path) -> dict[str, object]:
     try:
         raw = path.read_bytes()
@@ -133,12 +153,14 @@ def _read_record(path: Path) -> dict[str, object]:
     return value
 
 
-def _sample_agent(pid: int, script: Path, checkout: Path) -> dict[str, object]:
+def _sample_agent(
+    pid: int, script: Path, checkout: Path, pidfd: int | None
+) -> dict[str, object]:
     deadline = time.monotonic() + 2.0
     previous: tuple[str, str, tuple[str, ...], str] | None = None
     while True:
         try:
-            start_token, executable, command, cwd = _identity(pid)
+            start_token, executable, command, cwd = _identity_or_gone(pid, pidfd)
         except OwnershipError:
             if time.monotonic() >= deadline:
                 raise
@@ -183,9 +205,17 @@ def _atomic_write(path: Path, value: dict[str, object]) -> None:
 
 
 def write_agent_record(path: Path, pid: int, script: Path, checkout: Path) -> None:
-    record = _sample_agent(
-        pid, script.resolve(strict=True), checkout.resolve(strict=True)
-    )
+    pidfd = _open_pidfd(pid)
+    try:
+        record = _sample_agent(
+            pid,
+            script.resolve(strict=True),
+            checkout.resolve(strict=True),
+            pidfd,
+        )
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
     _atomic_write(path, record)
 
 
@@ -211,7 +241,7 @@ def _matching_agent_pid(
     try:
         if record["script"] != expected_script or record["cwd"] != expected_checkout:
             raise OwnershipError
-        start_token, executable, command, cwd = _identity(pid)
+        start_token, executable, command, cwd = _identity_or_gone(pid, pidfd)
         if (
             start_token != record["start_token"]
             or executable != record["executable"]
@@ -272,8 +302,8 @@ def _read_legacy_pid(path: Path) -> int:
     return int(text)
 
 
-def _owns_legacy_worker(pid: int, backend: Path) -> bool:
-    _start_token, _executable, command, cwd = _identity(pid)
+def _owns_legacy_worker(pid: int, backend: Path, pidfd: int | None) -> bool:
+    _start_token, _executable, command, cwd = _identity_or_gone(pid, pidfd)
     if cwd != str(backend.resolve(strict=True)):
         return False
     canonical_celery = (
@@ -312,7 +342,7 @@ def stop_legacy(path: Path, backend: Path, timeout_seconds: float) -> bool:
         raise ProcessGone
     pidfd = _open_pidfd(pid)
     try:
-        if not _owns_legacy_worker(pid, backend):
+        if not _owns_legacy_worker(pid, backend, pidfd):
             raise OwnershipError
     except BaseException:
         if pidfd is not None:
@@ -327,7 +357,10 @@ def stop_launched_agent(
     pidfd = _open_pidfd(pid)
     try:
         record = _sample_agent(
-            pid, script.resolve(strict=True), checkout.resolve(strict=True)
+            pid,
+            script.resolve(strict=True),
+            checkout.resolve(strict=True),
+            pidfd,
         )
         if int(record["pid"]) != pid:
             raise OwnershipError

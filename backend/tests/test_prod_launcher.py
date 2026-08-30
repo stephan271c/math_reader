@@ -592,6 +592,16 @@ def test_mineru_optional_host_agent_lifecycle_is_separate_from_compose_worker(
         REPOSITORY_ROOT / "scripts" / "host_tool_agent",
         root / "scripts" / "host_tool_agent",
     )
+    wire_path = root / "backend" / "host_tool_wire" / "__init__.py"
+    wire_source = wire_path.read_text(encoding="utf-8")
+    for original, replacement in (
+        ("PROTOCOL_VERSION = 1", "PROTOCOL_VERSION = 7"),
+        ('AUTH_HEADER = "Authorization"', 'AUTH_HEADER = "X-Math-Reader-Test"'),
+        ('HEALTH_PATH = "/v1/health"', 'HEALTH_PATH = "/v7/readiness"'),
+    ):
+        assert original in wire_source
+        wire_source = wire_source.replace(original, replacement)
+    wire_path.write_text(wire_source, encoding="utf-8")
     python3 = root / "fake-bin" / "python3"
     python3.write_text(
         """#!/usr/bin/env bash
@@ -980,6 +990,63 @@ def test_up_removes_record_for_genuinely_exited_legacy_pid(launcher) -> None:
     assert result.returncode == 0, result.stderr
     assert not pid_file.exists()
     assert any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux pidfd")
+def test_up_removes_record_for_unreaped_exited_legacy_pid(launcher) -> None:
+    root, _config, events, _worker_records, environment = launcher
+    system_python = shutil.which("python3", path=os.defpath)
+    if (
+        system_python is None
+        or subprocess.run(
+            [
+                system_python,
+                "-c",
+                "import os; raise SystemExit(0 if hasattr(os, 'pidfd_open') else 1)",
+            ],
+            check=False,
+        ).returncode
+    ):
+        pytest.skip("system Python does not expose pidfd_open")
+    pid_file = root / ".runtime" / "prod-worker.pid"
+    pid_file.parent.mkdir(parents=True)
+    zombie_parent = subprocess.Popen(
+        [
+            system_python,
+            "-c",
+            (
+                "import os,time; pid=os.fork(); "
+                "(os._exit(0) if pid == 0 else None); "
+                "print(pid, flush=True); time.sleep(30)"
+            ),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert zombie_parent.stdout is not None
+        exited_pid = int(zombie_parent.stdout.readline())
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            stat_line = (Path("/proc") / str(exited_pid) / "stat").read_text(
+                encoding="ascii"
+            )
+            if stat_line[stat_line.rfind(")") + 2 :].split()[0] == "Z":
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("child process did not become a zombie")
+        pid_file.write_text(f"{exited_pid}\n", encoding="ascii")
+        (root / "fake-bin" / "python3").symlink_to(system_python)
+
+        result = _run(root, environment, "up")
+
+        assert result.returncode == 0, result.stderr
+        assert not pid_file.exists()
+        assert any(event.endswith(LAUNCH_UP_SUFFIX) for event in _events(events))
+    finally:
+        zombie_parent.terminate()
+        zombie_parent.wait(timeout=5)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="uses Linux /proc")

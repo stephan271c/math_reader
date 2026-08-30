@@ -497,12 +497,14 @@ host_tools_requested() {
 
 wait_for_host_tool_agent() {
   # The capability token stays in the environment: never place it in argv or
-  # readiness diagnostics. Accept only the exact protocol-v1 health response.
-  python3 -c '
+  # readiness diagnostics. Accept only the shared wire-contract health response.
+  PYTHONPATH="$ROOT/backend" python3 -S -c '
 import json
 import os
 import time
 import urllib.request
+
+from host_tool_wire import AUTH_HEADER, HEALTH_PATH, PROTOCOL_VERSION
 
 try:
     timeout = float(os.environ.get("MATH_READER_HOST_TOOL_READY_TIMEOUT_SECONDS", "5"))
@@ -512,8 +514,8 @@ if not 0 < timeout <= 30:
     raise SystemExit(1)
 deadline = time.monotonic() + timeout
 request = urllib.request.Request(
-    "http://127.0.0.1:8765/v1/health",
-    headers={"Authorization": "Bearer " + os.environ["MATH_READER_HOST_TOOL_TOKEN"]},
+    f"http://127.0.0.1:8765{HEALTH_PATH}",
+    headers={AUTH_HEADER: "Bearer " + os.environ["MATH_READER_HOST_TOOL_TOKEN"]},
 )
 while True:
     remaining = deadline - time.monotonic()
@@ -525,7 +527,8 @@ while True:
             if (
                 response.status == 200
                 and len(payload) <= 4096
-                and json.loads(payload) == {"protocol_version": 1, "status": "ok"}
+                and json.loads(payload)
+                == {"protocol_version": PROTOCOL_VERSION, "status": "ok"}
             ):
                 raise SystemExit(0)
     except (OSError, TimeoutError, ValueError, json.JSONDecodeError):

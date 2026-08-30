@@ -39,6 +39,34 @@ def test_mineru_input_and_result_are_atomically_published(tmp_path: Path) -> Non
     assert not list((spool.root / job.job_id).glob(".result-*"))
 
 
+@pytest.mark.parametrize(
+    ("member", "limit_name"),
+    [
+        ("source.md", "MAX_MINERU_MARKDOWN_BYTES"),
+        ("source_content_list_v2.json", "MAX_MINERU_CONTENT_LIST_BYTES"),
+    ],
+)
+def test_mineru_result_rejects_members_above_their_wire_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    member: str,
+    limit_name: str,
+) -> None:
+    spool = _spool(tmp_path)
+    job = spool.publish_mineru_input(b"pdf")
+    monkeypatch.setattr(f"app.host_tools.spool.{limit_name}", 4)
+    members = {
+        "source.md": b"markdown",
+        "source_content_list_v2.json": b"[]",
+    }
+    members[member] = b"12345"
+
+    with pytest.raises(HostToolSpoolError, match="member exceeds"):
+        spool.publish_result(job.job_id, operation="mineru", members=members)
+
+    assert not (spool.root / job.job_id / "result").exists()
+
+
 @pytest.mark.parametrize("member", ["../escape.tex", "/tmp/main.tex", r"x\y.tex"])
 def test_tex_publication_rejects_unsafe_members(tmp_path: Path, member: str) -> None:
     with pytest.raises(HostToolSpoolError):
