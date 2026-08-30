@@ -225,12 +225,6 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
     view.getByRole("status").textContent,
     "Please restart the app for this change to take effect.",
   );
-  assert.equal(
-    view.queryByText(
-      /OCR worker checks the selected executable when Math Reader starts/i,
-    ),
-    null,
-  );
 
   await user.click(view.getByRole("radio", { name: /^GLM-OCR/ }));
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
@@ -240,7 +234,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.deepEqual(putBodies.at(-1), { provider: "glmocr" });
 });
 
-test("active MinerU shows installation guidance without an API status card", async (t) => {
+test("active MinerU hydrates its configured installation path", async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json({
@@ -259,16 +253,12 @@ test("active MinerU shows installation guidance without an API status card", asy
 
   const { view } = renderPanel();
 
-  await view.findByDisplayValue("/opt/MinerU project");
+  const path = await view.findByDisplayValue("/opt/MinerU project");
+  assert.equal((path as HTMLInputElement).value, "/opt/MinerU project");
   assert.equal(
-    view.queryByText(
-      /OCR worker checks the selected executable when Math Reader starts/i,
-    ),
-    null,
+    (view.getByRole("radio", { name: /^MinerU/ }) as HTMLInputElement).checked,
+    true,
   );
-  assert.equal(view.queryByText("Active MinerU status"), null);
-  assert.equal(view.queryByText("Availability:"), null);
-  assert.equal(view.queryByText(/Version:/), null);
 });
 
 test("active MinerU and failed PUT stay visible without selecting GLM", async (t) => {

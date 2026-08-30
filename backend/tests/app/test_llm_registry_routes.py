@@ -170,7 +170,6 @@ async def test_manual_model_routes_use_remote_model_id_as_symbolic_key(client) -
     )
     assert created.status_code == 201
     assert created.json()["remote_model_id"] == "private/model"
-    assert "id" not in created.json()
 
     updated = await client.patch(
         "/api/v1/llm/providers/openai-compatible/models/private/model",

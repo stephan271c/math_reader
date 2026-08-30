@@ -296,7 +296,6 @@ async def test_retrieval_geometry_tracks_current_alignment_without_chunk_rewrite
     async with session_factory() as session:
         chunk = await session.get(DocumentChunk, chunk_id)
         assert chunk is not None
-        assert not hasattr(chunk, "line_regions_json")
         second = retrieval_result_from_persisted_chunk(chunk, score=1.0)
         await resolve_current_retrieval_geometry([second], session=session)
 

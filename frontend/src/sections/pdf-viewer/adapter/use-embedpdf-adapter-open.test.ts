@@ -176,7 +176,6 @@ test("a late EmbedPDF open completion cannot publish into the replacement attemp
 function lastToast(): ToastT {
   const toastEntry = toast.getToasts().at(-1);
   assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
   return toastEntry;
 }
 

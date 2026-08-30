@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import ast
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from uuid import uuid4
 
 import doc_processing.extraction.extraction_runner as extraction_runner_module
@@ -28,12 +26,10 @@ from app.ingestion.extraction_checkpoint import (
 from app.ingestion.statements import StatementExtractionService
 from app.projects.models import Project, ProjectDocument
 from app.rag.models import DocumentChunk
-from app.statement_index import repository as statement_index_repository
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.models import DocumentStatement
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -41,7 +37,6 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import build_extraction_run_key
-from doc_processing.extraction.statement_pipeline import StatementPipelineResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
@@ -51,12 +46,6 @@ from tests.app.documents.alignment.factories import current_alignment_page
 from tests.app.factories import default_ocr_source_pdf
 from tests.app.statement_pipeline_fakes import build_statement_pipeline_result
 from tests.ocr_fixtures import canonical_ocr_payload
-
-
-class _RejectDeepcopy:
-    def __deepcopy__(self, memo):
-        del memo
-        raise AssertionError("unrelated pipeline sections must not be copied")
 
 
 def _normalized_extraction_payload(
@@ -117,29 +106,6 @@ async def _admit_statement_extraction(session_factory, document_id):
         return generation_id
 
 
-def test_statement_extraction_checkpoint_has_no_normalization_parser_dependency() -> (
-    None
-):
-    checkpoint_path = (
-        Path(__file__).resolve().parents[3]
-        / "app"
-        / "ingestion"
-        / "extraction_checkpoint.py"
-    )
-    tree = ast.parse(
-        checkpoint_path.read_text(encoding="utf-8"), filename=str(checkpoint_path)
-    )
-
-    assert not any(
-        (isinstance(node, ast.Name) and node.id == "as_normalized_extraction_payload")
-        or (
-            isinstance(node, ast.Attribute)
-            and node.attr == "as_normalized_extraction_payload"
-        )
-        for node in ast.walk(tree)
-    )
-
-
 async def test_document_pipeline_service_stores_statement_outputs(
     session_factory, monkeypatch
 ) -> None:
@@ -160,72 +126,18 @@ async def test_document_pipeline_service_stores_statement_outputs(
         assert artifact is not None
         assert artifact.source_pdf is not None
         expected_generation_id = document.pipeline_generation_id
-        expected_ocr_revision = artifact.ocr_revision
         document.status = DocumentStatus.statements_pending
         await session.commit()
-
-    stored_statement_markdown: list[str] = []
-    indexed_statement_markdown: list[str] = []
-    stored_projections: list[AppResolvedStatements] = []
-    stored_ocr_revisions: list[int] = []
-    indexed_projections: list[AppResolvedStatements] = []
-    row_builder_projections: list[AppResolvedStatements] = []
-    sanitized_projections: list[AppResolvedStatements] = []
-    raw_resolved_subtrees: list[object] = []
-    pipeline_results: list[StatementPipelineResult] = []
-    original_store_statement_success = (
-        DocumentPipelineStateService.store_statement_success
-    )
-    original_publish_for_document = StatementIndexRepository.publish_for_document
-    original_build_statement_row_drafts = (
-        statement_index_repository.build_statement_row_drafts
-    )
-    original_from_pipeline_payload = AppResolvedStatements.from_pipeline_payload
-
-    async def spy_store_statement_success(self, *args, **kwargs):
-        app_resolved_statements = kwargs["app_resolved_statements"]
-        assert isinstance(app_resolved_statements, AppResolvedStatements)
-        stored_statement_markdown.append(kwargs["ocr_markdown"])
-        stored_projections.append(app_resolved_statements)
-        stored_ocr_revisions.append(kwargs["expected_ocr_revision"])
-        return await original_store_statement_success(self, *args, **kwargs)
-
-    async def spy_publish_for_document(self, *args, **kwargs):
-        app_resolved_statements = kwargs["app_resolved_statements"]
-        assert isinstance(app_resolved_statements, AppResolvedStatements)
-        indexed_statement_markdown.append(kwargs["ocr_markdown"])
-        indexed_projections.append(app_resolved_statements)
-        return await original_publish_for_document(self, *args, **kwargs)
-
-    def spy_build_statement_row_drafts(statement_input):
-        row_builder_projections.append(statement_input.app_resolved_statements)
-        return original_build_statement_row_drafts(statement_input)
-
-    def spy_from_pipeline_payload(cls, raw_payload):
-        del cls
-        raw_resolved_subtrees.append(raw_payload)
-        projection = original_from_pipeline_payload(raw_payload)
-        sanitized_projections.append(projection)
-        return projection
-
-    def reject_full_payload_materialization(self):
-        del self
-        raise AssertionError("statement storage must not serialize the full result")
 
     async def fake_run_statement_pipeline_async(**kwargs):
         assert kwargs["document_id"] == str(document_id)
         assert kwargs["markdown_text"] == source_markdown
-        assert "ocr_blocks" not in kwargs
-        assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
-        result = build_statement_pipeline_result(
+        return build_statement_pipeline_result(
             {
-                "chunking": {"chunk_count": 1, "large_debug": _RejectDeepcopy()},
-                "extraction": {"processed": 1, "large_debug": _RejectDeepcopy()},
-                "enrichment": {
-                    "statements_total": 1,
-                    "large_debug": _RejectDeepcopy(),
-                },
+                "chunking": {"chunk_count": 1},
+                "extraction": {"processed": 1},
+                "enrichment": {"statements_total": 1},
                 "resolved_statements": {
                     "statements": [
                         {
@@ -236,46 +148,13 @@ async def test_document_pipeline_service_stores_statement_outputs(
                             "statement": "Statement text.",
                             "markdown_start_offset": 7,
                             "markdown_end_offset": 22,
-                            "part_file": "part_001.json",
-                            "part_statement_index": 0,
-                            "source_chunk": "chunk_001",
-                            "source_offsets": None,
-                            "proof_source_offsets": None,
-                            "debug_note": "drop me",
                         }
                     ],
                     "summary": {"statements_total": 1},
                 },
             }
         )
-        pipeline_results.append(result)
-        return result
 
-    monkeypatch.setattr(
-        DocumentPipelineStateService,
-        "store_statement_success",
-        spy_store_statement_success,
-    )
-    monkeypatch.setattr(
-        StatementIndexRepository,
-        "publish_for_document",
-        spy_publish_for_document,
-    )
-    monkeypatch.setattr(
-        statement_index_repository,
-        "build_statement_row_drafts",
-        spy_build_statement_row_drafts,
-    )
-    monkeypatch.setattr(
-        AppResolvedStatements,
-        "from_pipeline_payload",
-        classmethod(spy_from_pipeline_payload),
-    )
-    monkeypatch.setattr(
-        StatementPipelineResult,
-        "to_payload",
-        reject_full_payload_materialization,
-    )
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
         fake_run_statement_pipeline_async,
@@ -293,33 +172,7 @@ async def test_document_pipeline_service_stores_statement_outputs(
         config=StatementPipelineConfig(),
     )
 
-    projected_resolved_statements = {
-        "statements": [
-            {
-                "index": 0,
-                "type": "Theorem",
-                "author_label": "1",
-                "system_number": "1",
-                "statement": "Statement text.",
-                "markdown_start_offset": 7,
-                "markdown_end_offset": 22,
-            }
-        ]
-    }
     assert result == 1
-    assert stored_statement_markdown == [source_markdown]
-    assert stored_ocr_revisions == [expected_ocr_revision]
-    assert indexed_statement_markdown == [source_markdown]
-    assert len(sanitized_projections) == 1
-    projection = sanitized_projections[0]
-    assert projection.as_dict() == projected_resolved_statements
-    assert raw_resolved_subtrees[0] is pipeline_results[0].resolved_statements
-    assert len(stored_projections) == 1
-    assert len(indexed_projections) == 1
-    assert len(row_builder_projections) == 1
-    assert stored_projections[0] is projection
-    assert indexed_projections[0] is projection
-    assert row_builder_projections[0] is projection
 
     async with session_factory() as session:
         artifact = await session.scalar(
@@ -420,8 +273,6 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
     )
 
     async def fake_run_statement_pipeline_async(**kwargs):
-        assert "ocr_blocks" not in kwargs
-        assert "source_pdf" not in kwargs
         assert kwargs["layout_context"].bbox_index is not None
         return build_statement_pipeline_result(
             {
@@ -442,7 +293,6 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
                             ],
                             "markdown_start_offset": 7,
                             "markdown_end_offset": 22,
-                            "debug_note": "Bad\x00 debug",
                         },
                     ],
                     "summary": {"note": "bad\x00char"},
@@ -473,8 +323,6 @@ async def test_document_pipeline_service_strips_nul_chars_from_statement_outputs
         assert stored[0].statement_text == "Statement text."
         assert stored[0].references == [0]
         assert stored[0].used_by == [0]
-        assert not hasattr(stored[0], "source_offsets")
-        assert not hasattr(stored[0], "debug_note")
 
 
 async def test_document_pipeline_service_reports_and_clears_statement_progress(

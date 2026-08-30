@@ -157,11 +157,6 @@ def test_external_source_fetch_matches_document_read_style_contract(
     )
     assert admitted.offset == 120
     assert admitted.limit == 200
-    with pytest.raises(ValueError):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="external_source_fetch",
-            tool_input={"article_id": "nlab:legacy-handle"},
-        )
 
 
 @pytest.mark.parametrize(

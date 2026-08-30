@@ -1030,8 +1030,6 @@ async def test_rag_statement_source_query_selects_only_consumed_columns(
     assert records[0].proof_markdown_start_offset == 35
     assert records[0].markdown_start_offset == 20
     assert records[1].markdown_start_offset == 50
-    assert not hasattr(records[0], "proof_pdf_regions")
-    assert not hasattr(records[0], "statement_location")
     assert len(statements) == 1
     selected_sql = statements[0]
     assert "document_statement_labels" not in selected_sql

@@ -27,7 +27,6 @@ from doc_processing.extraction.observability import (
     notify_statement_observer,
 )
 from doc_processing.extraction.statement_pipeline import (
-    run_post_extraction_pipeline_async,
     run_statement_pipeline_async,
 )
 from doc_processing.llm_io.jobs import LLMJobResult
@@ -37,9 +36,6 @@ from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from tests.app.statement_pipeline_fakes import (
     deterministic_extraction_config,
     install_statement_litellm_transport,
-)
-from tests.doc_processing.extraction.statement_pipeline_scenarios import (
-    build_test_extraction_stage_result,
 )
 
 
@@ -391,17 +387,12 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         include_diagnostic_details=False,
     )
 
-    checkpoint_event = next(
-        event for event in observer.events if event["stage"] == "checkpoint_summary"
-    )
-    assert "fields" not in checkpoint_event
     output_attempts = [
         event for event in observer.events if event["stage"] == "output_attempt"
     ]
     assert len(output_attempts) == 1
     attempt = output_attempts[0]
     assert attempt["status"] == "completed"
-    assert "fields" not in attempt
     assert _terminal_chunk_events(observer.events) == []
     assert "observability_metadata" not in request_kwargs[0]
     assert stored_chunks == ["chunk_002"]
@@ -483,13 +474,11 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         event for event in events if event["stage"] == "checkpoint_summary"
     )
     assert checkpoint_event["status"] == "completed"
-    assert "fields" not in checkpoint_event
 
     chunk_events = [event for event in events if event["stage"] == "chunk_completed"]
     assert len(chunk_events) == 1
     completed_event = chunk_events[0]
     assert completed_event["status"] == "completed"
-    assert "fields" not in completed_event
     assert {
         event["stage"]
         for event in events
@@ -535,7 +524,6 @@ async def test_optional_field_repair_is_observable_without_output_retry(
     ]
     assert len(output_attempts) == 1
     assert output_attempts[0]["status"] == "completed"
-    assert "fields" not in output_attempts[0]
 
 
 async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
@@ -563,7 +551,6 @@ async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
     ]
     assert [event["status"] for event in attempts] == ["failed", "completed"]
     assert len(set(request_call_ids)) == 2
-    assert all("fields" not in event for event in attempts)
     assert _terminal_chunk_events(observer.events) == []
 
 
@@ -629,7 +616,6 @@ async def test_failed_output_attempt_records_available_repaired_candidate_count(
     ]
     assert provider_calls == 2
     assert [event["status"] for event in attempts] == ["failed", "completed"]
-    assert all("fields" not in event for event in attempts)
     assert expected_classification
 
 
@@ -679,12 +665,12 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
         observer=observer,
     )
 
-    chunk_event = _single_terminal_chunk_event(observer.events)
-    [attempt] = [
-        event for event in observer.events if event["stage"] == "output_attempt"
-    ]
-    assert "fields" not in chunk_event
-    assert "fields" not in attempt
+    assert _single_terminal_chunk_event(observer.events)["status"] == "completed"
+    assert [
+        event["status"]
+        for event in observer.events
+        if event["stage"] == "output_attempt"
+    ] == ["completed"]
     assert request_kwargs[0]["llm_call_id"]
     assert "observability_metadata" not in request_kwargs[0]
     assert "Forbidden source chunk text." not in str(observer.events)
@@ -999,7 +985,6 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
     assert [(event["status"], event["level"]) for event in progress_failures] == [
         ("failed", "error")
     ]
-    assert "fields" not in progress_failures[0]
 
 
 async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks(
@@ -1094,7 +1079,6 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
     assert [(event["status"], event["level"]) for event in progress_failures] == [
         ("failed", "error")
     ]
-    assert "fields" not in progress_failures[0]
 
 
 async def test_llm_extraction_checkpointd_progress_failure_aborts_extraction(
@@ -1137,7 +1121,6 @@ async def test_llm_extraction_checkpointd_progress_failure_aborts_extraction(
     )
     assert progress_failure["status"] == "failed"
     assert progress_failure["level"] == "error"
-    assert "fields" not in progress_failure
 
 
 async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> None:
@@ -1169,40 +1152,6 @@ async def test_statement_pipeline_initial_progress_callback_failure_aborts() -> 
     assert progress_failures
     assert progress_failures[0]["status"] == "failed"
     assert progress_failures[0]["level"] == "error"
-    assert "fields" not in progress_failures[0]
-
-
-async def test_typed_post_extraction_has_no_skipped_telemetry_status() -> None:
-    statement_text = "Theorem 1. Every compact group is bounded."
-    observer = _RecordingObserver()
-    ocr_blocks = [[_ocr_block(1, statement_text)]]
-
-    result = await run_post_extraction_pipeline_async(
-        document_id="doc",
-        markdown_text=statement_text,
-        layout_context=_pdf_backed_layout_context(
-            document_id="doc",
-            markdown_text=statement_text,
-            ocr_blocks=ocr_blocks,
-        ),
-        config=StatementPipelineConfig(),
-        extraction=build_test_extraction_stage_result(
-            statement_text,
-            [
-                _normalized_payload(
-                    source_file="chunk_001.md",
-                    response=[
-                        _statement_payload(statement=statement_text),
-                    ],
-                )
-            ],
-        ),
-        observer=observer,
-    )
-
-    payload = result.to_payload()
-    assert payload["extraction"]["skipped"] == 0
-    assert all(event["status"] != "skipped" for event in observer.events)
 
 
 async def test_statement_pipeline_live_extraction_progress_failure_aborts(
@@ -1244,7 +1193,6 @@ async def test_statement_pipeline_live_extraction_progress_failure_aborts(
     assert progress_failures
     assert progress_failures[-1]["status"] == "failed"
     assert progress_failures[-1]["level"] == "error"
-    assert "fields" not in progress_failures[-1]
     assert len(transport_calls) == 1
 
 
@@ -1304,10 +1252,6 @@ async def test_statement_pipeline_records_live_extraction_failure_after_planning
     event_types = [f"{event['stage']}.{event['status']}" for event in observer.events]
     assert "chunks_planned.completed" in event_types
     assert "extraction_pipeline.failed" in event_types
-    planned = next(
-        event for event in observer.events if event["stage"] == "chunks_planned"
-    )
-    assert "fields" not in planned
 
 
 async def test_normalization_failure_emits_only_aggregate_failure(

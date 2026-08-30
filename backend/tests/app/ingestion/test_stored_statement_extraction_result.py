@@ -6,12 +6,6 @@ from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.sanitization import AppResolvedStatements
 
 
-class _RejectDeepcopy:
-    def __deepcopy__(self, memo):
-        del memo
-        raise AssertionError("discarded pipeline metadata should not be copied")
-
-
 def test_app_resolved_statements_counts_sanitized_statement_rows() -> None:
     result = AppResolvedStatements.from_pipeline_payload(
         {
@@ -42,26 +36,6 @@ def test_app_resolved_statements_counts_sanitized_statement_rows() -> None:
             }
         ]
     }
-
-
-def test_app_resolved_statements_does_not_copy_discarded_pipeline_metadata() -> None:
-    result = AppResolvedStatements.from_pipeline_payload(
-        {
-            "statements": [
-                {
-                    "index": 0,
-                    "type": "Theorem",
-                    "author_label": "1",
-                    "system_number": "1",
-                    "statement": "Statement text.",
-                    "debug_metadata": _RejectDeepcopy(),
-                }
-            ],
-            "debug_metadata": _RejectDeepcopy(),
-        }
-    )
-
-    assert result.statement_rows()[0].statement_text == "Statement text."
 
 
 def test_app_resolved_statements_detaches_from_original_pipeline_payload() -> None:

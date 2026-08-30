@@ -42,7 +42,7 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
   ]);
 });
 
-test("external citation ingress admits display Markdown and rejects renderer identities", () => {
+test("external citation ingress accepts bounded Markdown with trusted source identity", () => {
   assert.equal(EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS, 50_000);
   assert.equal(
     externalSourceToolDisplayDataSchema.safeParse({
@@ -66,20 +66,6 @@ test("external citation ingress admits display Markdown and rejects renderer ide
       false,
     );
   }
-  assert.equal(
-    externalSourceToolDisplayDataSchema.safeParse({
-      entries: [
-        {
-          ...locatedEntry,
-          previewMarkdown: undefined,
-          documentRenderRef: "xdr_legacy",
-          chunkFocusRef: "xcf_legacy",
-        },
-      ],
-      source_statuses: [],
-    }).success,
-    false,
-  );
   assert.equal(
     externalSourceToolDisplayDataSchema.safeParse({
       entries: [

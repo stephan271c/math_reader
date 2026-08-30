@@ -159,12 +159,12 @@ def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> Non
     }
 
 
-def test_legacy_reasoning_projection_omits_duration_but_keeps_state() -> None:
+def test_reasoning_without_duration_preserves_state() -> None:
     metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantReasoningPart(
                 type="reasoning",
-                text="Legacy thought",
+                text="Untimed thought",
                 state="done",
             ),
         ),
@@ -175,7 +175,7 @@ def test_legacy_reasoning_projection_omits_duration_but_keeps_state() -> None:
         "ui_parts": [
             {
                 "type": "reasoning",
-                "text": "Legacy thought",
+                "text": "Untimed thought",
                 "state": "done",
             }
         ]
@@ -274,24 +274,6 @@ def test_public_external_source_identity_does_not_expose_canonical_renderer_inpu
     assert "startOffset" not in entry
     assert "endOffset" not in entry
     assert canonical not in entry.values()
-
-
-@pytest.mark.parametrize("obsolete_field", ["document_render_ref", "chunk_focus_ref"])
-def test_retained_external_source_rejects_obsolete_renderer_identity(
-    obsolete_field: str,
-) -> None:
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        AssistantExternalSourceToolDisplayData.model_validate(
-            {
-                "result_kind": "search",
-                "entries": [
-                    {
-                        **_located_external_entry().model_dump(mode="python"),
-                        obsolete_field: f"xdr_{'a' * 64}",
-                    }
-                ],
-            }
-        )
 
 
 @pytest.mark.parametrize("display_markdown", [None, "", " \n\t"])
@@ -571,7 +553,7 @@ def test_completed_tool_part_rejects_raw_input_and_output() -> None:
         "ui_parts": [
             {
                 "type": "tool-statement_search",
-                "toolCallId": "statement-legacy",
+                "toolCallId": "statement-call",
                 "state": "output-available",
                 "input": {"query": "Theorem 1"},
                 "output": {
@@ -615,7 +597,7 @@ def test_failed_tool_part_rejects_raw_input_and_output() -> None:
         "ui_parts": [
             {
                 "type": "tool-read_file",
-                "toolCallId": "read-legacy",
+                "toolCallId": "read-call",
                 "state": "output-error",
                 "input": {"document_id": "doc-1"},
                 "output": {"traceback": "private"},

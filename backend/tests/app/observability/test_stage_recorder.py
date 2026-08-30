@@ -41,8 +41,6 @@ async def test_stage_recorder_emits_only_canonical_stage_metrics(monkeypatch) ->
         "math_reader_operation_duration_ms",
     ]
     assert all(tuple(sample.labels) == ("operation", "outcome") for sample in samples)
-    assert not hasattr(DiagnosticRecorder(), "record_pipeline_progress")
-    assert not hasattr(_recorder(), "record_progress")
 
 
 async def test_stage_recorder_off_still_validates_trusted_event_vocabulary() -> None:

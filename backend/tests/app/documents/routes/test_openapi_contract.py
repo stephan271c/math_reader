@@ -51,18 +51,6 @@ def test_openapi_annotation_save_advertises_etag_and_payload_limit_error(
     ]
 
 
-def test_openapi_statement_resume_has_no_force_query(openapi_schema: dict) -> None:
-    operation = get_operation(
-        openapi_schema,
-        "/api/v1/documents/{document_id}/statements/resume",
-        "post",
-    )
-
-    assert [parameter["name"] for parameter in operation["parameters"]] == [
-        "document_id"
-    ]
-
-
 def test_openapi_project_document_contracts_are_bounded_and_compact(
     openapi_schema: dict,
 ) -> None:

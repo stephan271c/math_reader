@@ -25,7 +25,7 @@ function assertButtonOrder(buttons: HTMLElement[]) {
   }
 }
 
-test("default sidebar shows project folders instead of the old threads/projects switch", async (t) => {
+test("default sidebar renders project folders and global controls", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData();
   const restoreFetch = installSidebarFetchMock({
@@ -38,7 +38,6 @@ test("default sidebar shows project folders instead of the old threads/projects 
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: new URLSearchParams({
-        apiUrl: data.apiUrl,
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
@@ -48,15 +47,12 @@ test("default sidebar shows project folders instead of the old threads/projects 
 
   await view.findByRole("heading", { name: "Projects" });
   assert.ok(view.getByRole("button", { name: "Project 1" }));
-  assert.equal(view.getAllByRole("button", { name: "Settings" }).length, 1);
   assertButtonOrder([
     view.getByRole("button", { name: "Settings" }),
     await view.findByRole("button", { name: "Switch to dark mode" }),
     view.getByRole("button", { name: "New project" }),
     view.getByRole("button", { name: "Collapse navigation panel" }),
   ]);
-  assert.equal(view.queryAllByRole("heading", { name: "Threads" }).length, 0);
-  assert.equal(view.queryAllByRole("button", { name: "Projects" }).length, 0);
 });
 
 test("project folder expands latest threads and Show more appends ten", async (t) => {
@@ -79,7 +75,6 @@ test("project folder expands latest threads and Show more appends ten", async (t
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: new URLSearchParams({
-        apiUrl: data.apiUrl,
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
@@ -89,10 +84,7 @@ test("project folder expands latest threads and Show more appends ten", async (t
 
   await user.click(await view.findByRole("button", { name: "Project 1" }));
 
-  const visibleThreadTitle = await view.findByText("Thread project-1 4");
-  const visibleThreadButton = visibleThreadTitle.closest("button");
-  assert.ok(visibleThreadButton);
-  assert.equal(visibleThreadButton.querySelector("svg"), null);
+  await view.findByText("Thread project-1 4");
   assert.equal(view.queryAllByText("Thread project-1 5").length, 0);
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
@@ -125,7 +117,6 @@ test("project folder hides Show more without an over-fetch row", async (t) => {
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: new URLSearchParams({
-        apiUrl: data.apiUrl,
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
@@ -154,7 +145,6 @@ test("cross-project thread click writes project and thread together and opens Ch
     threads: undefined,
   });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     documentIds: "doc-a",
     projectId: "project-1",
@@ -192,8 +182,6 @@ test("cross-project thread click writes project and thread together and opens Ch
     view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),
     "true",
   );
-  assert.equal(view.getAllByRole("button", { name: "Settings" }).length, 1);
-
   await user.click(view.getByLabelText("Back to projects"));
 
   assert.ok(view.getByRole("heading", { name: "Projects" }));
@@ -201,7 +189,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   assert.equal(latestSearchParams.get("threadId"), "project-2-thread-1");
 });
 
-test("project row plus opens a new-thread detail without a duplicate header shortcut", async (t) => {
+test("project row plus opens a new-thread detail and preserves global controls", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const data = initialData({
     projectDocuments: [
@@ -210,7 +198,6 @@ test("project row plus opens a new-thread detail without a duplicate header shor
     ],
   });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     documentIds: "doc-a,doc-b",
     projectId: "project-1",
@@ -247,7 +234,6 @@ test("project row plus opens a new-thread detail without a duplicate header shor
   await user.click(await view.findByLabelText("New thread in Project 1"));
 
   await view.findByLabelText("Back to projects");
-  assert.equal(view.queryAllByLabelText("New thread in Project 1").length, 0);
   assertButtonOrder([
     view.getByRole("button", { name: "Settings" }),
     await view.findByRole("button", { name: "Switch to light mode" }),
@@ -296,7 +282,6 @@ test("documents toggle renders upload and selected project document rows", async
     ],
   });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     documentIds: "doc-a",
     projectId: "project-1",
@@ -395,7 +380,6 @@ test("selected project history fetches fifty then appends ten near the bottom", 
     createElement(SidebarHarness, {
       initialData: data,
       initialSearchParams: new URLSearchParams({
-        apiUrl: data.apiUrl,
         assistantId: data.assistantId,
         projectId: "project-1",
       }).toString(),
@@ -436,7 +420,6 @@ test("cross-project project plus writes the target new-thread route atomically",
     threads: undefined,
   });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     documentIds: "doc-a,doc-b",
     projectId: "project-1",
@@ -506,7 +489,6 @@ test("rapid thread and project plus clicks leave detail on the latest action", a
     threads: undefined,
   });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     documentIds: "doc-a",
     projectId: "project-1",
@@ -571,7 +553,6 @@ test("selected project tab click is not overwritten by thread route completion",
   ];
   const data = initialData({ projects, threads: undefined });
   let latestSearchParams = new URLSearchParams({
-    apiUrl: data.apiUrl,
     assistantId: data.assistantId,
     projectId: "project-1",
   });

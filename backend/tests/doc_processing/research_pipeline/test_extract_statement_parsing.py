@@ -21,7 +21,6 @@ def test_statement_only_environment() -> None:
     assert len(statements) == 1
     item = statements[0]
     assert item.statement == "Every finite group is complete."
-    assert not hasattr(item, "content")
     assert item.proof is None
 
 

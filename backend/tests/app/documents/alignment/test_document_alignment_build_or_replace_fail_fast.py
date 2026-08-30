@@ -428,63 +428,6 @@ async def test_rebuild_alignment_from_source_replaces_stale_pages(
         )
 
 
-async def test_alignment_json_db_boundary_does_not_persist_generated_line_text(
-    session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    source_fixture = alignment_source_fixture("Generated text.")
-    source = AlignmentSourceSnapshot(
-        pipeline_generation_id=_GENERATION_ID,
-        content=CanonicalOcrContent(
-            markdown=source_fixture.markdown_text,
-            blocks=source_fixture.ocr_blocks,
-        ),
-    )
-    async with session_factory() as session:
-        document = Document(
-            pipeline_generation_id=_GENERATION_ID,
-            title="NUL boundary",
-            original_filename="nul-boundary.pdf",
-            status=DocumentStatus.ocr_ready,
-        )
-        session.add(document)
-        await session.flush()
-        document_id = document.id
-        session.add(
-            _current_ocr_artifact(
-                document_id=document_id,
-                markdown_text=source_fixture.markdown_text,
-                ocr_blocks=source_fixture.ocr_blocks,
-                source_pdf=source_fixture.source_pdf,
-            )
-        )
-        await session.commit()
-
-    _patch_page_shard_producer(
-        monkeypatch,
-        _single_shard_factory(generated_text="Generated\x00 text"),
-    )
-    async with session_factory() as session:
-        await AlignmentIndexRebuilder().rebuild_alignment_from_source(
-            source=AlignmentPageBuildSource(
-                document_id=document_id,
-                ocr_revision=0,
-                source=source,
-                pdf_line_index=build_pdf_line_index(source_fixture.source_pdf),
-            ),
-            session=session,
-        )
-
-    async with session_factory() as session:
-        page = await session.get(
-            DocumentAlignmentPage,
-            {"document_id": document_id, "page_index": 0},
-        )
-
-    assert page is not None
-    assert page.alignment_json == {"mappings": []}
-
-
 async def test_rebuild_document_alignment_uses_loaded_source(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

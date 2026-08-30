@@ -246,7 +246,7 @@ def test_snapshot_carries_only_terminal_successful_compaction_facts() -> None:
     assert accumulator.last_compaction == snapshot.last_compaction
 
 
-def test_legacy_compaction_lifecycle_hydrates_only_terminal_success() -> None:
+def test_stored_compaction_lifecycle_hydrates_only_terminal_success() -> None:
     accumulator = ChatContextRunAccumulator()
     accumulator.record_request(_request([HumanMessage("question")]))
     accumulator.record_response(_response(AIMessage("answer")))

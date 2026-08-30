@@ -4,7 +4,6 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 import json
-from pathlib import Path
 import pytest
 from sqlalchemy import create_engine, text
 
@@ -16,7 +15,6 @@ from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
 import tests.app.db.production_schema_contract as schema_contract
 from tests.app.db.production_schema_contract import (
     CatalogMismatch,
-    DROPPED_INDEX_RATIONALE,
     EXPECTED_PRODUCTION_EXTENSIONS,
     JSON_CONTRACTS,
     REPORT_PATH,
@@ -432,9 +430,8 @@ def test_physical_embedding_columns_are_fixed_at_1024_in_manifest() -> None:
     }
 
 
-def test_dropped_fk_indexes_are_covered_by_unique_leading_keys() -> None:
+def test_unique_external_source_indexes_have_document_leading_keys() -> None:
     indexes = {index["name"]: index for index in load_manifest()["indexes"]}
-    assert set(DROPPED_INDEX_RATIONALE).isdisjoint(indexes)
     for replacement in (
         "uq_external_source_chunk_key",
         "uq_external_source_nlab_alias",
@@ -485,54 +482,6 @@ def test_metadata_create_all_catalog_is_the_exact_manifest(
         Base.metadata.create_all(connection)
     with engine.connect() as connection:
         compare_catalog(load_manifest(), capture_postgres_catalog(connection))
-
-
-def test_symbolic_llm_manifest_has_no_unshipped_registry_residue() -> None:
-    manifest = load_manifest()
-    table_names = {table["name"] for table in manifest["tables"]}
-    assert table_names.isdisjoint(
-        {
-            "llm_task_authorities",
-            "llm_model_routes",
-            "llm_model_revisions",
-            "llm_catalog_refresh_state",
-            "llm_catalog_scheduler_state",
-        }
-    )
-    llm_columns = {
-        (column["table"], column["name"])
-        for column in manifest["columns"]
-        if column["table"].startswith("llm_")
-    }
-    assert not {
-        column
-        for column in llm_columns
-        if column[1]
-        in {
-            "id",
-            "provider_id",
-            "model_id",
-            "route_fingerprint",
-            "model_fingerprint",
-            "model_revision",
-            "catalog_generation",
-            "next_refresh_at",
-            "context_limit",
-            "output_limit",
-            "available",
-        }
-    }
-    assert not any(
-        "llm_provider_models" in constraint["definition"] and constraint["kind"] == "f"
-        for constraint in manifest["constraints"]
-    )
-    frozen_snapshot = (
-        Path(__file__).resolve().parents[3]
-        / "tests"
-        / "fixtures"
-        / "litellm_1_83_reasoning_controls.json"
-    )
-    assert not frozen_snapshot.exists()
 
 
 @pytest.mark.parametrize(

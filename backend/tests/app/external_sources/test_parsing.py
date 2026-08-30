@@ -65,9 +65,6 @@ def test_nlab_lightweight_identity_discovery_matches_full_parse(
     assert identity_projection_catalog_identities(projection) == (
         reference_identity_projection(parsed)
     )
-    assert not hasattr(projection, "raw_source")
-    assert not hasattr(projection, "link_occurrences")
-    assert all(not hasattr(section, "content") for section in projection.sections)
     assert projection.nlab_aliases == aliases
 
 

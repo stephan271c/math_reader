@@ -136,19 +136,6 @@ def test_indexed_edge_lookup_does_not_inspect_unrelated_entry_identities(
     assert source.mention_matches(edge.mention_id) == (appended,)
 
 
-def test_reference_entry_has_no_independent_lifecycle_constructor() -> None:
-    state = ReferenceResolutionState.from_payload({"resolved_index": 0})
-    identity = AbsoluteReferenceIdentity("theorem", "1", "1")
-
-    with pytest.raises(TypeError):
-        resolved_graph.ResolvedReferenceEntry(  # type: ignore[call-arg]
-            {"raw": "Equation (1)", "equation_reference": True},
-            "merge_eligible",
-            state,
-            identity,
-        )
-
-
 def test_reference_entry_lifecycle_properties_cannot_be_reassigned() -> None:
     entry = resolved_graph.ResolvedReferenceEntry.from_payload(
         {"raw": "Theorem 1", "kind": "absolute", "target": "1"}

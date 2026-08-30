@@ -118,7 +118,7 @@ async def test_prepare_edit_preserves_compact_selections_from_human_metadata(
     assert messages[0].metadata_json == {"selections": [selection]}
 
 
-async def test_prepare_edit_resolves_current_workspace_without_sql_turn_snapshot(
+async def test_prepare_edit_resolves_current_workspace_from_request_state(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -206,7 +206,7 @@ async def test_prepare_edit_missing_checkpoint_rejects_without_mutation(
     assert messages[2].content == "old question"
 
 
-async def test_prepare_edit_rejects_legacy_message_without_turn_id(
+async def test_prepare_edit_rejects_message_without_turn_id(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -214,8 +214,8 @@ async def test_prepare_edit_rejects_legacy_message_without_turn_id(
     human_id, _assistant_id = await app_factory.seed_messages(
         thread_id,
         [
-            (ChatMessageRole.human, "legacy question"),
-            (ChatMessageRole.ai, "legacy answer"),
+            (ChatMessageRole.human, "question"),
+            (ChatMessageRole.ai, "answer"),
         ],
         with_turn_ids=False,
     )

@@ -390,9 +390,7 @@ def test_global_geometry_is_an_explicit_suggestion() -> None:
     assert geometry.to_payload()["status"] == "suggested"
 
 
-def test_suggested_geometry_retains_candidates_without_legacy_success_projection() -> (
-    None
-):
+def test_suggested_geometry_projects_as_unresolved_with_candidates() -> None:
     link = EquationLink(
         EquationSemanticResolution("unresolved", "owner_not_found"),
         EquationGeometryResolution(

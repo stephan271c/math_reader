@@ -31,7 +31,6 @@ from app.chat.context.assistant_metadata import (
 )
 from app.chat.context.selection_types import (
     ChatSelection,
-    ChatSelectionDecodeError,
     ChatSelectionPage,
     ChatSelectionRect,
     compact_chat_selections_from_storage,
@@ -39,7 +38,6 @@ from app.chat.context.selection_types import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
-from app.chat.models import ChatThreadCreationRequest
 from app.documents.models import DocumentChatAnchor
 from app.chat.public_metadata import project_public_chat_message_metadata
 from tests.app.chat_message_test_support import stage_synthetic_chat_message
@@ -61,7 +59,8 @@ def _selection() -> ChatSelection:
 
 
 def test_compact_selection_storage_contains_only_product_attachment_fields() -> None:
-    stored = compact_chat_selections_to_storage((_selection(),))
+    selection = _selection()
+    stored = compact_chat_selections_to_storage((selection,))
 
     assert set(stored[0]) == {
         "document_id",
@@ -70,24 +69,10 @@ def test_compact_selection_storage_contains_only_product_attachment_fields() -> 
         "pages",
     }
     hydrated = compact_chat_selections_from_storage(stored, require_non_empty=True)
-    assert hydrated[0].text == "Selected theorem"
-    assert not hasattr(hydrated[0], "source_offsets")
-    assert not hasattr(hydrated[0], "sentence_indices")
-
-    with pytest.raises(ChatSelectionDecodeError):
-        compact_chat_selections_from_storage(
-            [stored[0] | {"source_offsets": {"start": 1, "end": 2}}]
-        )
+    assert hydrated == [selection]
 
 
-def test_compact_tables_drop_replay_provenance_and_generic_timestamps() -> None:
-    assert "turn_context_json" not in ChatMessage.__table__.c
-    assert "created_at" not in ChatMessage.__table__.c
-    assert "updated_at" not in ChatMessage.__table__.c
-    assert "created_at" not in ChatThreadCreationRequest.__table__.c
-    assert "updated_at" not in ChatThreadCreationRequest.__table__.c
-    assert "source_offsets_json" not in DocumentChatAnchor.__table__.c
-    assert "sentence_indices_json" not in DocumentChatAnchor.__table__.c
+def test_document_chat_anchor_enforces_linked_selection_ownership() -> None:
     message_fk = next(
         foreign_key
         for foreign_key in DocumentChatAnchor.__table__.foreign_key_constraints

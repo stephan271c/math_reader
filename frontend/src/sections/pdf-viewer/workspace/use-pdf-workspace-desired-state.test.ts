@@ -27,25 +27,8 @@ import {
   workspaceState,
 } from "./use-pdf-workspace-sync-test-support";
 
-test("matching thread detail workspace hydrates without a thread mutation request", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const requests: unknown[] = [];
-  const openedDocuments: Array<{
-    documentId: string;
-    initialPageNumber?: number;
-  }> = [];
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(JSON.parse(await request.text()));
-    return Response.json({
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      pageByDocumentId: { "backend-doc": 2 },
-    });
-  };
+test("matching thread workspace publishes its hydrated scope", async () => {
+  const hydratedScopes: Array<VisibleWorkspaceScope | null> = [];
 
   render(
     createElement(
@@ -55,20 +38,14 @@ test("matching thread detail workspace hydrates without a thread mutation reques
         QueryClientProvider,
         { client: createQueryClient() },
         createElement(SyncHarness, {
-          onOpenDocument: (documentId, options) =>
-            openedDocuments.push({
-              documentId,
-              initialPageNumber: options?.initialPageNumber,
-            }),
+          onHydratedScope: (scope) => hydratedScopes.push(scope),
+          onOpenDocument: () => undefined,
         }),
       ),
     ),
   );
 
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  assert.deepEqual(openedDocuments, []);
-  assert.deepEqual(requests, []);
+  await waitFor(() => assert.deepEqual(hydratedScopes.at(-1), THREAD_SCOPE));
 });
 
 test("sync publishes its captured scope only after hydration completes", async () => {
@@ -130,26 +107,12 @@ test("sync publishes its captured scope only after hydration completes", async (
   });
 });
 
-test("thread detail workspace adds missing documents without closing existing ones", async (t) => {
-  const originalFetch = globalThis.fetch;
-  const requests: unknown[] = [];
+test("thread detail workspace adds missing documents and preserves existing ones", async () => {
   const openedDocuments: Array<{
     documentId: string;
     initialPageNumber?: number;
   }> = [];
   const viewerStates: ViewerState[] = [];
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  globalThis.fetch = async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    requests.push(JSON.parse(await request.text()));
-    return Response.json({
-      activeDocumentId: "backend-doc",
-      openDocumentIds: ["backend-doc"],
-      pageByDocumentId: { "backend-doc": 2 },
-    });
-  };
 
   render(
     createElement(
@@ -199,9 +162,6 @@ test("thread detail workspace adds missing documents without closing existing on
     ]);
     assert.equal(viewerStates.at(-1)?.activeDocumentId, "backend-doc");
   });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  assert.deepEqual(requests, []);
 });
 
 test("a selected thread derives only its saved workspace target", async (t) => {

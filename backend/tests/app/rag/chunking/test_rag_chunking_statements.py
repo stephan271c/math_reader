@@ -559,40 +559,6 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(len(metadata.protected_atoms), 1)
         self.assertEqual(metadata.protected_atoms[0].role, "canonical")
 
-    def test_build_rag_chunks_does_not_emit_discarded_statement_graph(self) -> None:
-        statement = "Proposition 3.4. The statement metadata is strict."
-        proof = "Proof. The proof metadata is strict too."
-        markdown = "\n\n".join([statement, proof])
-        proof_start = markdown.index(proof)
-        chunks = build_single_statement_chunks(
-            make_statement_record(
-                statement_index=34,
-                statement_type="Proposition",
-                author_label="3.4",
-                statement_text=statement,
-                markdown_start_offset=0,
-                markdown_end_offset=len(statement),
-                proof_text=proof,
-                proof_markdown_start_offset=proof_start,
-                proof_markdown_end_offset=proof_start + len(proof),
-                references=[1, 2],
-                used_by=[5],
-                page_start_index=0,
-                page_end_index=1,
-                page_indices=[0, 1],
-                proof_page_start_index=1,
-                proof_page_end_index=1,
-                proof_page_indices=[1],
-            ),
-            markdown,
-        )
-
-        statement_chunk = next(
-            chunk for chunk in chunks if 34 in _statement_indices(chunk)
-        )
-        self.assertEqual(_statement_indices(statement_chunk), [34])
-        self.assertNotIn("statements", statement_chunk)
-
     def test_build_rag_chunks_defaults_missing_statement_metadata_lists(
         self,
     ) -> None:
@@ -611,40 +577,6 @@ class TestRagStatementChunking(unittest.TestCase):
             chunk for chunk in chunks if 6 in _statement_indices(chunk)
         )
         self.assertEqual(_statement_indices(statement_chunk), [6])
-        self.assertNotIn("statements", statement_chunk)
-
-    def test_build_rag_chunks_ignores_unconsumed_statement_hints(self) -> None:
-        statement = "Lemma 8. Exact offsets are the RAG overlap authority."
-        expected = build_single_statement_chunks(
-            make_statement_record(
-                statement_index=8,
-                statement_text=statement,
-                markdown_start_offset=0,
-                markdown_end_offset=len(statement),
-            ),
-            statement,
-        )
-        actual = build_single_statement_chunks(
-            make_statement_record(
-                statement_index=8,
-                statement_text=statement,
-                markdown_start_offset=0,
-                markdown_end_offset=len(statement),
-                markdown_start_line=5,
-                markdown_end_line=6,
-                page_start_index=2,
-                page_end_index=2,
-                page_indices=[2],
-                proof_markdown_start_line=7,
-                proof_markdown_end_line=7,
-                proof_page_start_index=3,
-                proof_page_end_index=3,
-                proof_page_indices=[3],
-            ),
-            statement,
-        )
-
-        self.assertEqual(actual, expected)
 
     def test_build_rag_chunks_accepts_compact_whitespace_statement_span(self) -> None:
         ocr_statement = "Lemma 1. Let x be fixed.\n\n$$\nx=1\n$$"

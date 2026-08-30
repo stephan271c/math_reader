@@ -104,7 +104,7 @@ async function withSafetyTimeout<T>(
   }
 }
 
-test("initial workspace identity ignores legacy apiUrl search state", () => {
+test("initial workspace identity is derived only from project query state", () => {
   assert.deepEqual(
     resolveInitialWorkspaceRequest({
       apiUrl: "http://navigation-controlled.invalid",

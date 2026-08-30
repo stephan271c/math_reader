@@ -25,8 +25,6 @@ def test_frozen_legacy_report_is_readable_only_as_historical_evidence() -> None:
     assert report.status == "pass"
     assert report.execution == "read_only_historical_artifact"
     assert report.adapter_version == "historical-legacy-report-reader-v1"
-    assert not hasattr(report, "settings")
-    assert not hasattr(report, "profile_id")
 
 
 def test_modern_report_cannot_enter_the_historical_adapter(tmp_path: Path) -> None:
@@ -73,7 +71,6 @@ def test_frozen_versioned_reports_are_read_only_historical_artifacts(
     report = read_historical_verifier_report(path)
 
     assert report.execution == "read_only_historical_artifact"
-    assert not hasattr(report, "settings")
 
 
 def test_unknown_historical_identity_is_rejected_clearly(tmp_path: Path) -> None:

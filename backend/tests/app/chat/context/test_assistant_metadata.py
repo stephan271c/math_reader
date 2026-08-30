@@ -348,37 +348,6 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
     assert assistant_metadata_to_storage(hydrated) == raw
 
 
-def test_pre_preview_local_reference_history_is_rejected() -> None:
-    raw = {
-        "ui_parts": [
-            {
-                "type": "data-external-source-tool-result",
-                "id": "legacy-local-reference",
-                "data": {
-                    "result_kind": "search",
-                    "source_statuses": [],
-                    "entries": [
-                        {
-                            "source": "nlab",
-                            "article_id": "nlab:pages%2Ffixture-sheaf.md",
-                            "upstream_source_key": "pages/fixture-sheaf.md",
-                            "title": "Sheaf",
-                            "canonical_url": "https://ncatlab.org/nlab/show/Fixture+sheaf",
-                            "section_label_or_tag": None,
-                            "exact_model_visible_text": "Legacy bounded text.",
-                            "canonical_text": "Legacy bounded text.",
-                            "result_kind": "search",
-                        }
-                    ],
-                },
-            }
-        ],
-    }
-
-    with pytest.raises(AssistantMetadataDecodeError):
-        assistant_metadata_from_storage(raw, message_id=uuid4())
-
-
 @pytest.mark.parametrize(
     ("text_part_index", "end_utf16"),
     [(1, 11), (0, 12)],
@@ -498,23 +467,5 @@ def test_malformed_supported_version_fails_with_message_context() -> None:
     ):
         assistant_metadata_from_storage(
             {"ui_parts": [{}]},
-            message_id=message_id,
-        )
-
-
-@pytest.mark.parametrize("retired_field", ["message_schema_version", "empty_response"])
-def test_retired_top_level_metadata_fields_are_rejected_by_closed_model(
-    retired_field: str,
-) -> None:
-    message_id = uuid4()
-    with pytest.raises(
-        AssistantMetadataDecodeError,
-        match=rf"Stored assistant message {message_id} metadata is undecodable",
-    ):
-        assistant_metadata_from_storage(
-            {
-                "ui_parts": [{"type": "step-start"}],
-                retired_field: True,
-            },
             message_id=message_id,
         )

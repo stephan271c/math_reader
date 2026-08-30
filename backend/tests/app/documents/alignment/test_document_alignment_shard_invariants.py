@@ -136,7 +136,6 @@ def _selection_source(
             },
             "must match its row",
         ),
-        ({"legacy": True}, "only mappings"),
     ],
 )
 async def test_get_current_page_shards_raises_for_malformed_current_shards(

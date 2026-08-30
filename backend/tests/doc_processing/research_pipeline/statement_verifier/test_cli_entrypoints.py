@@ -18,8 +18,6 @@ def test_parser_defaults_to_modern_without_diagnostics() -> None:
 
     assert args.mode == "modern"
     assert args.diagnostics is False
-    assert not hasattr(args, "policy")
-    assert not hasattr(args, "v2_profile")
 
 
 def _run_help(
@@ -47,8 +45,6 @@ def test_run_verify_gold_set_module_help() -> None:
     assert "Defaults to the modern" in result.stdout
     assert "production baseline" in result.stdout
     assert "--diagnostics" in result.stdout
-    assert "--policy" not in result.stdout
-    assert "--v2-profile" not in result.stdout
 
 
 def test_run_verify_gold_set_script_prefers_current_checkout(tmp_path: Path) -> None:

@@ -345,15 +345,11 @@ async def test_statement_extraction_service_persists_joinable_observability(
     assert (
         "document_pipeline.statement_extraction.resolved_statements.stored" in by_type
     )
-    assert not hasattr(usage_event, "raw_usage_json")
     assert usage_event.operation == "statement_extraction"
     assert usage_event.success is True
     assert usage_event.input_tokens == 10
     assert usage_event.output_tokens == 6
     assert usage_event.total_tokens == 16
-    assert not hasattr(usage_event, "provider")
-    assert not hasattr(usage_event, "model")
-    assert not hasattr(usage_event, "cost_source")
     persisted_json = _persisted_payload_text(
         usage_events=[usage_event],
         stage_events=stage_events,
@@ -686,7 +682,6 @@ async def test_statement_extraction_requires_ocr_retry_for_preindex_artifact(
     event_by_type = {event.event_name: event for event in events}
     failed = event_by_type["document_pipeline.statement_extraction.source_ocr.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
-    assert not hasattr(failed, "error_message")
     assert (
         "document_pipeline.statement_extraction.extraction_pipeline.started"
         not in event_by_type

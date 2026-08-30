@@ -324,7 +324,7 @@ def test_reference_adapter_exposes_confirmed_selected_edges() -> None:
     assert adapted_structural.best_same_type_candidate is not None
 
 
-def test_baseline_profile_pins_shared_core_and_has_no_recovery() -> None:
+def test_baseline_profile_pins_shared_core_assignment() -> None:
     payload = EVIDENCE_V2_BASELINE_PROFILE.to_dict()
 
     assert payload["primary_assignment"] == {

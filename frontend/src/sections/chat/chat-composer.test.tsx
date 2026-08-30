@@ -189,7 +189,6 @@ test("model picker refetches its cached catalog and groups options by provider",
   const manage = view.getByRole("button", { name: "Manage connections…" });
   assert.ok(dialog.contains(manage));
   assert.equal(listbox.contains(manage), false);
-  assert.equal(view.queryByText(/Refresh .* models/), null);
 
   let manageReached = false;
   for (let index = 0; index < 8; index += 1) {

@@ -16,7 +16,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { submitRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
 import {
   boundedWait,
-  historyMessage,
+  historyMessage as historyFixtureMessage,
   projectA,
   renderRuntimeHarness,
   threadA,
@@ -26,6 +26,39 @@ import {
   waitForStopped,
 } from "./chat-runtime-test-support";
 import { CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH } from "./stream-request";
+
+const historyMessageIds = new Map<string, string>();
+
+function canonicalHistoryMessageId(label: string): string {
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      label,
+    )
+  ) {
+    return label;
+  }
+  const existing = historyMessageIds.get(label);
+  if (existing) return existing;
+  const id = `00000000-0000-4000-8000-${String(historyMessageIds.size + 1).padStart(12, "0")}`;
+  historyMessageIds.set(label, id);
+  return id;
+}
+
+function historyMessage(
+  threadId: string,
+  label: string,
+  role: "ai" | "human",
+  content: string,
+  selections = false,
+) {
+  return historyFixtureMessage(
+    threadId,
+    canonicalHistoryMessageId(label),
+    role,
+    content,
+    selections,
+  );
+}
 
 test("a rejected fork request reports failure without post-commit cleanup", async (t) => {
   const assistantMessageId = "fork-failure-assistant";
@@ -85,19 +118,6 @@ test("a created fork remains published when opening it fails", async (t) => {
   );
   assert.deepEqual(harness.forkRequests, [threadA]);
   assert.equal(harness.getCachedThread(threadC)?.id, threadC);
-  assert.ok(
-    harness.invalidatedQueryKeys.some(
-      (key) =>
-        JSON.stringify(key) ===
-        JSON.stringify([
-          "backend",
-          "http://api.test",
-          "projects",
-          projectA,
-          "threads",
-        ]),
-    ),
-  );
 
   await act(async () => {
     harness.rejectNavigation();
@@ -153,7 +173,7 @@ const regenerationCases = [
       ),
     ],
     editIndex: 0,
-    expectedTarget: "reload-assistant-message",
+    expectedTarget: canonicalHistoryMessageId("reload-assistant-message"),
     label: "Reload",
   },
   {
@@ -190,7 +210,7 @@ const regenerationCases = [
       ),
     ],
     editIndex: 0,
-    expectedTarget: "retry-user-message",
+    expectedTarget: canonicalHistoryMessageId("retry-user-message"),
     label: "Retry",
   },
 ] as const;
@@ -230,7 +250,6 @@ for (const regenerationCase of regenerationCases) {
       const request = harness.streamBodies[0]!;
       assert.equal(request.command, "regenerate");
       assert.equal(request.targetMessageId, regenerationCase.expectedTarget);
-      assert.equal("agentApiKey" in request, false);
 
       await act(async () => {
         harness.stream(threadA).finish();
@@ -280,7 +299,6 @@ for (const regenerationCase of regenerationCases) {
       await act(async () => Promise.resolve());
       assert.equal(harness.workspaceCaptureCount(), 0);
       assert.equal(harness.streamBodies.length, 1);
-      assert.equal("agentApiKey" in harness.streamBodies[0]!, false);
 
       await act(async () => {
         harness.stream(threadA).finish();
@@ -423,7 +441,6 @@ test(
       () => assert.equal(harness.streamBodies.length, 2),
       boundedWait,
     );
-    assert.equal("agentApiKey" in harness.streamBodies[1]!, false);
     assert.equal(harness.workspaceCaptureCount(), 0);
 
     await act(async () => {
@@ -490,7 +507,6 @@ test(
     );
     const failedRequest = harness.streamBodies[0]!;
     assert.equal(failedRequest.command, "submit");
-    assert.equal("agentApiKey" in failedRequest, false);
     assert.equal(
       failedRequest.selections?.[0]?.text,
       "Consumed failed selection",
@@ -516,7 +532,6 @@ test(
     await waitForStopped(runtime, [threadA]);
     const laterRequest = harness.streamBodies[1]!;
     assert.equal(laterRequest.command, "submit");
-    assert.equal("agentApiKey" in laterRequest, false);
     assert.equal(
       laterRequest.selections?.[0]?.text,
       "Consumed failed selection",
@@ -874,18 +889,17 @@ test(
 );
 
 test(
-  "Edit submission captures one current context and omits historical selections",
+  "Edit submission replaces the selected exchange using one current workspace capture",
   { timeout: 5_000 },
   async (t) => {
-    const userMessageId = "edit-user-message";
+    const userMessageId = canonicalHistoryMessageId("edit-user-message");
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(
           threadA,
           userMessageId,
           "human",
-          "Question with historical selections",
-          true,
+          "Question to edit",
         ),
         historyMessage(
           threadA,
@@ -897,13 +911,17 @@ test(
       initialProjectId: projectA,
       initialThreadId: threadA,
       renderChatPanel: true,
+      workspaceStateForCapture: () => ({
+        activeDocumentId: "current-document",
+        openDocumentIds: ["current-document"],
+        pageByDocumentId: { "current-document": 4 },
+      }),
     });
     const runtime = (await waitForRemoteThread(harness, threadA)).controller;
     const panel = within(harness.container);
     const user = userEvent.setup();
 
-    await panel.findByRole("button", { name: /Selection sent/ });
-    fireEvent.click(panel.getByRole("button", { name: "Edit" }));
+    fireEvent.click(await panel.findByRole("button", { name: "Edit" }));
     await panel.findByRole("button", { name: "Submit edit" });
     assert.equal(harness.workspaceCaptureCount(), 0);
 
@@ -934,8 +952,11 @@ test(
     if (request.command !== "edit") assert.fail("Expected edit");
     assert.equal(request.targetMessageId, userMessageId);
     assert.match(request.text, /Edited with current context$/);
-    assert.equal("selections" in request, false);
-    assert.equal("agentApiKey" in request, false);
+    assert.deepEqual(request.workspaceState, {
+      activeDocumentId: "current-document",
+      openDocumentIds: ["current-document"],
+      pageByDocumentId: { "current-document": 4 },
+    });
 
     await act(async () => {
       harness.stream(threadA).finish();
@@ -1010,8 +1031,12 @@ test(
   "Reload rejects a retained click when the live thread has started running",
   { timeout: 5_000 },
   async (t) => {
-    const userMessageId = "reload-live-user-message";
-    const assistantMessageId = "reload-live-assistant-message";
+    const userMessageId = canonicalHistoryMessageId(
+      "reload-live-user-message",
+    );
+    const assistantMessageId = canonicalHistoryMessageId(
+      "reload-live-assistant-message",
+    );
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
         historyMessage(

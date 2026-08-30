@@ -36,7 +36,7 @@ function entry(status: PendingSelectionEntry["status"]): PendingSelectionEntry {
   };
 }
 
-test("selection card shows compact provenance and its own clear action", async () => {
+test("selection card shows current text, provenance, and its clear action", async () => {
   let clearCount = 0;
   const view = render(
     createElement(PendingSelectionCard, {
@@ -52,14 +52,9 @@ test("selection card shows compact provenance and its own clear action", async (
   });
   assert.ok(card);
   assert.match(card.className, /(?:^|\s)bg-card(?:\s|$)/);
-  assert.doesNotMatch(card.className, /(?:^|\s)bg-brand\/5(?:\s|$)/);
   assert.match(view.container.textContent ?? "", /Selection/);
   assert.match(view.container.textContent ?? "", /Raw selected text/);
   assert.match(view.container.textContent ?? "", /Paper A\.pdf, page 2/);
-  assert.doesNotMatch(
-    view.container.textContent ?? "",
-    /This selection will be sent|Preparing context/,
-  );
   assert.ok(view.container.querySelector(".line-clamp-2"));
 
   await userEvent
@@ -81,6 +76,5 @@ test("selection card shows compact provenance and its own clear action", async (
       name: "Selection: Resolved selected text",
     }),
   );
-  assert.doesNotMatch(view.container.textContent ?? "", /Pending selection/);
   assert.match(view.container.textContent ?? "", /Resolved selected text/);
 });

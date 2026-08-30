@@ -127,7 +127,6 @@ def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
         "postgres",
         "redis",
     )
-    assert "ocr" not in plan.start_infrastructure.argv[-4:]
 
 
 def test_mineru_plan_propagates_canonical_configured_path_to_boot_snapshot() -> None:
@@ -146,7 +145,6 @@ def test_mineru_plan_propagates_canonical_configured_path_to_boot_snapshot() -> 
     expected = {"provider": "mineru", "mineru_path": configured_path}
     assert json.loads(plan.worker.env[OCR_BOOT_PREFERENCE_ENV]) == expected
     assert json.loads(plan.backend.env[OCR_BOOT_PREFERENCE_ENV]) == expected
-    assert "mineru_executable" not in plan.worker.env[OCR_BOOT_PREFERENCE_ENV]
 
 
 def test_no_reload_plan_builds_and_starts_stable_servers() -> None:
@@ -352,7 +350,6 @@ def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None
         embedding_device="cpu",
     )
 
-    assert "--pool=solo" not in plan.worker.argv
     assert plan.worker.argv[-1] == "--concurrency=1"
 
 

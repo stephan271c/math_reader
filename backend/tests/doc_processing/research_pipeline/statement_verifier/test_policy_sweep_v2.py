@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import ast
-import inspect
-
 import pytest
 
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.policy_selection import (
@@ -81,23 +78,6 @@ def test_live_profile_sweep_contains_only_shared_core_interpretations() -> None:
         == "canonical_definitive_production_matcher"
         for profile in profiles
     )
-
-
-def test_production_baseline_has_no_import_of_historical_matcher() -> None:
-    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
-
-    tree = ast.parse(inspect.getsource(v2))
-    imported = {
-        node.module
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom) and node.module is not None
-    }
-
-    assert not any(module.endswith("statement_verifier.match") for module in imported)
-    assert not any(
-        module.endswith("statement_verifier.recovery") for module in imported
-    )
-    assert "_seed_with_legacy_assignments" not in vars(v2)
 
 
 def test_profile_metadata_cannot_change_selected_identity() -> None:

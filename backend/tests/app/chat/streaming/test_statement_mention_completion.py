@@ -219,13 +219,13 @@ async def test_disconnect_after_annotation_commit_keeps_one_durable_owner(
 
     await stream.aclose()
 
-    async def unexpected_legacy_registry_load(*_args: object, **_kwargs: object):
+    async def unexpected_registry_load(*_args: object, **_kwargs: object):
         raise AssertionError("history must reuse the explicit durable annotation part")
 
     monkeypatch.setattr(
         StatementIndexQueries,
         "list_document_statement_records",
-        unexpected_legacy_registry_load,
+        unexpected_registry_load,
     )
     response = await client.get(f"/api/v1/chat/threads/{prepared.thread_id}/messages")
     assert response.status_code == 200

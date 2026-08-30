@@ -337,7 +337,7 @@ def test_exact_metadata_round_trip_returns_fresh_containers() -> None:
     }
 
 
-def test_metadata_rejects_old_or_partial_shapes() -> None:
+def test_metadata_requires_complete_markdown_window() -> None:
     with pytest.raises(CurrentPdfStateInvariantError):
         CurrentPdfContext.from_metadata(
             {

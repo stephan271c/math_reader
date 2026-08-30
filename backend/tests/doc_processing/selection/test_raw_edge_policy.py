@@ -233,7 +233,7 @@ def test_raw_to_markdown_exact_metrics_match_correspondences() -> None:
     )
 
 
-def test_text_match_score_keeps_legacy_character_ratio_semantics() -> None:
+def test_text_match_score_reports_character_similarity_separately() -> None:
     raw_text = "alpha beta"
     result = apply_raw_edge_policy(
         raw_text=raw_text,

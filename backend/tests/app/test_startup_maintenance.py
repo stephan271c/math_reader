@@ -50,13 +50,6 @@ def _install_noop_chat_runtime(app: FastAPI) -> None:
     app.state.retained_chat_run_manager = _NoOpChatRuntime()
 
 
-def test_create_app_does_not_compose_or_probe_an_ocr_provider() -> None:
-    app = main_module.create_app(Settings(_env_file=None, ocr_enabled=False))
-
-    assert not hasattr(app.state, "ocr_provider")
-    assert not hasattr(app.state, "llm_catalog_refresher")
-
-
 def test_api_startup_rejects_embedding_width_outside_physical_schema() -> None:
     with pytest.raises(
         EmbeddingStorageConfigurationError,
@@ -143,7 +136,6 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
             provider="mineru",
             mineru_path=None,
         )
-        assert "active_mineru_runtime" not in status.model_dump()
 
 
 async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_active(
@@ -214,33 +206,6 @@ async def test_lifespan_rejects_missing_or_invalid_boot_snapshot(
     with pytest.raises(ApplicationPreferencesError, match=message):
         async with main_module._lifespan(FastAPI()):
             raise AssertionError("lifespan must not start")
-
-
-async def test_lifespan_does_not_probe_ocr_provider_readiness(
-    monkeypatch,
-) -> None:
-    readiness_calls: list[bool] = []
-
-    class _Provider:
-        async def ensure_ready(self, *, verify_generation: bool = True) -> None:
-            readiness_calls.append(verify_generation)
-
-    async def no_op(*args, **kwargs) -> None:
-        return None
-
-    monkeypatch.setattr(main_module, "_run_startup_maintenance", no_op)
-    monkeypatch.setattr(main_module, "start_pdf_chat_agent", no_op)
-    monkeypatch.setattr(main_module, "close_pdf_chat_agent", no_op)
-
-    app = FastAPI()
-    app.state.settings = Settings(_env_file=None, ocr_enabled=True)
-    _install_noop_chat_runtime(app)
-    app.state.ocr_provider = _Provider()
-
-    async with main_module._lifespan(app):
-        assert readiness_calls == []
-
-    assert readiness_calls == []
 
 
 async def test_startup_maintenance_logs_and_swallows_step_failures(

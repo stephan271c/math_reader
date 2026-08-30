@@ -319,7 +319,6 @@ async def test_enqueue_event_uses_task_correlation(monkeypatch) -> None:
     assert records[0].event_name == "document_pipeline.ocr.enqueued"
     assert records[0].correlation.document_id == document_id
     assert records[0].correlation.celery_task_id == "task-id"
-    assert not hasattr(records[0], "fields")
 
 
 async def test_lifecycle_requires_task_id_before_domain_operation() -> None:

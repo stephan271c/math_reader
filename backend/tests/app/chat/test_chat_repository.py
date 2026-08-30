@@ -10,7 +10,6 @@ from app.chat.context.assistant_metadata import (
     assistant_message_metadata,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.factories import AppTestFactory
@@ -56,7 +55,6 @@ async def test_repository_persists_only_current_visible_message_contracts(
         "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
         "checkpoint_id": "checkpoint-1",
     }
-    assert "turn_context_json" not in ChatMessage.__table__.c
 
 
 async def test_canonical_revision_advances_and_rolls_back_with_transcript(

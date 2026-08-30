@@ -65,7 +65,6 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
     }
     assert "ix_document_chunks_embedding_hnsw_ip" in indexes
     assert "ix_document_chunks_search_text_english_bm25" in indexes
-    assert "ix_document_chunks_search_text_english_gin" not in indexes
 
 
 @pytest.mark.postgres
@@ -124,7 +123,7 @@ async def test_postgres_types_round_trip_nul_jsonb_arrays_uuid_and_vector(
 
 
 @pytest.mark.postgres
-async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
+async def test_arxiv_source_storage_uses_document_and_arxiv_identity(
     postgres_database,
 ) -> None:
     async with postgres_database.engine.connect() as connection:
@@ -141,18 +140,7 @@ async def test_arxiv_source_storage_is_minimal_and_drops_forensic_enum(
                 )
             ).scalars()
         )
-        enum_count = await connection.scalar(
-            text(
-                "SELECT COUNT(*) FROM pg_type AS t "
-                "JOIN pg_namespace AS n ON n.oid = t.typnamespace "
-                "WHERE n.nspname = :schema_name "
-                "AND t.typname = 'arxiv_source_magic_type'"
-            ),
-            {"schema_name": postgres_database.schema},
-        )
-
     assert columns == ("document_id", "arxiv_id")
-    assert enum_count == 0
 
 
 @pytest.mark.postgres_concurrency

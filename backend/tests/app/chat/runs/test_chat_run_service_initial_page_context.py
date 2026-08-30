@@ -33,7 +33,7 @@ from tests.app.chat_request_helpers import (
 )
 
 
-async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
+async def test_prepare_new_run_renders_initial_page_in_baseline_prompt(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -60,7 +60,7 @@ async def test_prepare_new_run_uses_initial_page_as_baseline_not_context_event(
 
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
-    assert "<reading_position>" not in prepared.agent_input["messages"][0].content
+    assert "<initial_reading_position>" in prepared.agent_input["messages"][0].content
     baseline_page = prepared.context.baseline.initial_current_pdf.page
     assert baseline_page is not None
     assert baseline_page.to_metadata() == {
@@ -274,7 +274,7 @@ async def test_prepare_new_run_returns_unavailable_when_alignment_summary_missin
     assert alignment_page is None
 
 
-async def test_prepare_new_run_uses_compact_alignment_mapping_without_rebuild(
+async def test_prepare_new_run_uses_compact_alignment_mapping(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:

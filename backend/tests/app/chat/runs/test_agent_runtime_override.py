@@ -94,7 +94,7 @@ def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) 
 
 @pytest.mark.parametrize("variant", _REQUEST_VARIANTS)
 @pytest.mark.parametrize(
-    "legacy_field",
+    "forbidden_field",
     [
         "agentModel",
         "agentApiKey",
@@ -103,13 +103,13 @@ def test_secret_free_model_route_reaches_every_command(variant: RequestVariant) 
         "agentReasoningEffort",
     ],
 )
-def test_legacy_route_and_secret_fields_are_rejected(
+def test_client_owned_route_and_secret_fields_are_rejected(
     variant: RequestVariant,
-    legacy_field: str,
+    forbidden_field: str,
 ) -> None:
     with pytest.raises(ValidationError):
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(
-            _request_body(variant, {legacy_field: "must-not-be-admitted"})
+            _request_body(variant, {forbidden_field: "must-not-be-admitted"})
         )
 
 

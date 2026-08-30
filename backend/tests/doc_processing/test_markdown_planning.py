@@ -254,7 +254,7 @@ class MarkdownPlanningTests(unittest.TestCase):
 
         self.assertEqual(merged, [ChunkSpan(2, 9)])
 
-    def test_structure_sections_preserve_legacy_heading_offsets(self) -> None:
+    def test_structure_sections_report_offsets_in_original_markdown(self) -> None:
         markdown = "\n".join(
             [
                 "---",
@@ -643,6 +643,7 @@ class MarkdownPlanningTests(unittest.TestCase):
                 for block in logical_blocks
             )
         )
+
 
 if __name__ == "__main__":
     unittest.main()

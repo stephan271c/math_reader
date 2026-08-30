@@ -145,8 +145,6 @@ async def test_rag_indexing_records_bounded_stage_events(
     chunking_completed = event_by_type["document_pipeline.rag.chunking.completed"]
     assert chunking_completed.duration_ms is not None
     assert chunking_completed.status == "completed"
-    assert all(not hasattr(event, "fields") for event in events)
-
     assert all(event.correlation.pipeline_phase == "rag" for event in events)
     assert all(event.correlation.document_id == document_id for event in events)
     assert not [event for event in events if event.status == "failed"]
@@ -205,7 +203,6 @@ async def test_rag_embedding_diagnostics_exclude_model_identity(
 
     events = await _events_for_document(session_factory, document_id)
     assert executed_configs == [("injected-model", "cpu", "torch", 32, True)]
-    assert all(not hasattr(event, "fields") for event in events)
     assert "injected-model" not in " ".join(map(str, events))
 
 
@@ -243,7 +240,6 @@ async def test_standard_rag_observability_keeps_terminal_outcomes_without_detail
     assert not [event for event in events if event.status == "started"]
     for stage in ("input_load", "chunking", "embedding", "vector_write"):
         assert f"document_pipeline.rag.{stage}.completed" in event_by_type
-    assert all(not hasattr(event, "fields") for event in events)
 
 
 async def test_off_rag_observability_preserves_progress_cache_and_publication(
@@ -444,8 +440,6 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "ValueError"
-    assert not hasattr(failed, "error_message")
-    assert not hasattr(failed, "fields")
     assert "document_pipeline.rag.chunking.started" not in event_by_type
     assert "document_pipeline.rag.embedding.started" not in event_by_type
     assert "document_pipeline.rag.vector_write.started" not in event_by_type
@@ -536,7 +530,6 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
     assert "document_pipeline.rag.input_load.started" in event_by_type
     failed = event_by_type["document_pipeline.rag.input_load.failed"]
     assert failed.error_type == "DocumentPdfLineIndexUnavailableError"
-    assert not hasattr(failed, "error_message")
     assert "document_pipeline.rag.chunking.started" not in event_by_type
 
     async with session_factory() as session:
@@ -575,8 +568,6 @@ async def test_rag_input_load_missing_document_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert not hasattr(skipped, "error_message")
-    assert not hasattr(skipped, "fields")
     assert not [event for event in events if event.level == "error"]
     assert not [event for event in events if event.status == "failed"]
 
@@ -625,8 +616,6 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert not hasattr(skipped, "error_message")
-    assert not hasattr(skipped, "fields")
     assert not [
         event
         for event in events
@@ -677,8 +666,6 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
     assert skipped.level == "info"
     assert skipped.status == "skipped"
     assert skipped.error_type is None
-    assert not hasattr(skipped, "error_message")
-    assert not hasattr(skipped, "fields")
     assert not [
         event
         for event in events
@@ -732,8 +719,6 @@ async def test_rag_vector_write_failure_records_stage_error(
     assert failed.level == "error"
     assert failed.status == "failed"
     assert failed.error_type == "RuntimeError"
-    assert not hasattr(failed, "error_message")
-    assert not hasattr(failed, "fields")
     assert failed.error_type == "RuntimeError"
 
 

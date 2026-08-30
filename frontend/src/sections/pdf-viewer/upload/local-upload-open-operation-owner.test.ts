@@ -144,10 +144,6 @@ test("current-project open skips selection and completes independently", async (
       tempId: "temp-first",
     },
   ]);
-  const rememberedDraft = first.rememberedDrafts[0];
-  assert.ok(rememberedDraft);
-  assert.equal("fileName" in rememberedDraft.draft, false);
-  assert.equal("tempId" in rememberedDraft.draft, false);
 });
 
 test("empty-project open records its target before explicit selection", async () => {

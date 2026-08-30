@@ -209,8 +209,6 @@ async def test_document_ocr_service_persists_results(
         assert artifact.pdf_line_index_json == (
             _use_readable_pdf_line_index_for_fake_pdf_bytes.to_payload()
         )
-        assert "ocr_provider" not in DocumentArtifact.__table__.columns
-        assert "ocr_provider_version" not in DocumentArtifact.__table__.columns
 
     assert provider.ready_calls == 1
     assert provider.parse_calls == 1

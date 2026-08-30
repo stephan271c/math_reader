@@ -23,7 +23,6 @@ from app.external_sources.models import (
     ExternalSourceProjectionStale,
     ExternalSourceResolutionDependency,
     ExternalSourceDocument,
-    ExternalSourceNlabAlias,
     ExternalSourceReferenceEdge,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
@@ -828,63 +827,6 @@ async def test_republishing_with_new_chunk_boundaries_only_changes_membership(
         )
 
     assert combined_targets == split_targets
-
-
-def test_external_source_repository_has_no_reverse_graph_contract() -> None:
-    assert not hasattr(ExternalSourceRepository, "used_by")
-    assert not hasattr(ExternalSourceReferenceEdge, "source_chunk_keys")
-    assert set(ExternalSourceDocument.__table__.columns.keys()) == {
-        "id",
-        "source",
-        "source_key",
-        "title",
-        "normalized_title",
-        "canonical_url",
-        "markdown",
-        "content_hash",
-        "index_fingerprint",
-    }
-    assert set(ExternalSourceSection.__table__.columns.keys()) == {
-        "id",
-        "document_id",
-        "section_key",
-        "kind",
-        "title",
-        "heading_path",
-        "parent_key",
-        "ordinal",
-        "start_offset",
-        "end_offset",
-        "tag",
-        "label",
-        "linked_section_keys",
-    }
-    assert set(ExternalSourceSearchChunk.__table__.columns.keys()) == {
-        "id",
-        "document_id",
-        "chunk_key",
-        "represented_section_keys",
-        "kind",
-        "heading_path",
-        "model_text",
-        "display_markdown",
-        "search_text",
-        "start_offset",
-        "end_offset",
-        "embedding",
-    }
-    assert set(ExternalSourceReferenceEdge.__table__.columns.keys()) == {
-        "id",
-        "document_id",
-        "target_source",
-        "target_source_key",
-        "target_section_key",
-    }
-    assert set(ExternalSourceNlabAlias.__table__.columns.keys()) == {
-        "id",
-        "document_id",
-        "alias",
-    }
 
 
 async def test_tag_resolution_returns_owning_document_statement_and_proof(

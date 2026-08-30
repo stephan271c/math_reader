@@ -161,7 +161,7 @@ function renderMessageList(t: TestContext, props: RuntimeHarnessProps) {
   });
 }
 
-test("running tool-only assistant output remains visible without actions", async (t) => {
+test("running tool-only assistant output shows activity and responding status", async (t) => {
   const message: PdfChatMessage = {
     id: "assistant-tool",
     role: "assistant",
@@ -183,8 +183,6 @@ test("running tool-only assistant output remains visible without actions", async
 
   assert.ok(await view.findByText("Listing documents"));
   assertSingleRespondingStatus(view.container);
-  assert.equal(view.queryByRole("button", { name: "Fork conversation" }), null);
-  assert.equal(view.queryByRole("button", { name: "Copy content" }), null);
 });
 
 test("running typed source-only assistant output remains visible", async (t) => {
@@ -430,7 +428,7 @@ test("streamed text becomes actionable only after runtime settlement", async (t)
   });
 });
 
-test("valid assistant updates stay on the normal render path", async (t) => {
+test("valid assistant updates render their latest settled content and actions", async (t) => {
   const reloads: Array<string | null> = [];
   const controls = { current: null as RuntimeHarnessControls | null };
   const view = renderMessageList(t, {
@@ -455,7 +453,8 @@ test("valid assistant updates stay on the normal render path", async (t) => {
   });
 
   await view.findByText("Updated answer");
-  assert.equal(view.queryByRole("button", { name: "Retry" }), null);
+  assert.ok(view.getByRole("button", { name: "Copy content" }));
+  assert.ok(view.getByRole("button", { name: "Fork conversation" }));
 });
 
 test("malformed assistant retries only its canonical user parent after settlement", async (t) => {

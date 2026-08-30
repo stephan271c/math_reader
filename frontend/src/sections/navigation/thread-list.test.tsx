@@ -50,15 +50,6 @@ test("thread rows keep the title primary and isolate the overflow menu from sele
     name: `Thread actions for ${threadA.title}`,
   });
   assert.equal(titleButton.getAttribute("aria-current"), "page");
-  assert.equal(titleButton.querySelector("svg"), null);
-  assert.equal(
-    view.queryByRole("button", { name: `Rename thread ${threadA.title}` }),
-    null,
-  );
-  assert.equal(
-    view.queryByRole("button", { name: `Delete thread ${threadA.title}` }),
-    null,
-  );
 
   await user.click(actionsButton);
   const menu = view.getByRole("menu");

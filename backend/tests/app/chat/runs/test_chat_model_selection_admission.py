@@ -164,7 +164,6 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
         ]
 
         [human] = messages
-        assert "turn_context_json" not in ChatMessage.__table__.c
         assert human.metadata_json is None
     finally:
         await _cancel_and_close(app, thread_id, response)
@@ -274,7 +273,6 @@ async def test_active_retained_thread_rejects_route_change_before_canonical_muta
         assert model.calls["Rejected route change"] == 0
 
         [human] = messages
-        assert "turn_context_json" not in ChatMessage.__table__.c
         assert human.metadata_json is None
     finally:
         await _cancel_and_close(app, thread_id, first_response)

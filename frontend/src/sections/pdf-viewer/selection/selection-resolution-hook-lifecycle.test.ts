@@ -108,7 +108,7 @@ test("clearing one resolving entry aborts and removes only that entry", async ()
   assert.equal(harness.entries[0]?.selection.text, "B resolved");
 });
 
-test("scope reconciliation aborts an old attempt and makes its result inert", async () => {
+test("project reconciliation retires active resolution work", async () => {
   const resolution = deferred<ResolvedSelection>();
   let signal: AbortSignal | undefined;
   const harness = createHarness({
@@ -120,7 +120,7 @@ test("scope reconciliation aborts an old attempt and makes its result inert", as
   harness.controller.handleSelectionEvent(endEvent("viewer-a", 1));
   await harness.waitForDraftSettlement(1);
   harness.controller.addDraftToContext(1);
-  harness.reconcileScope("http://other-api.test", "project-2");
+  harness.reconcileProject("project-2");
   assert.equal(signal?.aborted, true);
 
   resolution.resolve(resolvedSelection("backend-a", "stale resolved"));

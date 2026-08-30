@@ -91,7 +91,6 @@ test(
     const request = harness.streamBodies[0]!;
     assert.equal(request.command, "submit");
     if (request.command !== "submit") assert.fail("Expected submit");
-    assert.equal("agentApiKey" in request, false);
     assert.deepEqual(request.workspaceState, {
       activeDocumentId: "registration-1",
       openDocumentIds: ["registration-1"],
@@ -354,7 +353,6 @@ test(
       request.selections?.[0]?.text,
       "Selection retained across initialization",
     );
-    assert.equal("agentApiKey" in request, false);
     assert.match(request.text, /Retry with current context$/);
     await waitFor(() => {
       assert.equal(
@@ -370,5 +368,9 @@ test(
       harness.stream(canonicalThreadId).finish();
     });
     await waitForStopped(draft.controller, [canonicalThreadId]);
+    await waitFor(
+      () => assert.equal(harness.pendingQueryCount(), 0),
+      boundedWait,
+    );
   },
 );

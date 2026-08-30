@@ -477,25 +477,6 @@ def test_mutating_decoded_json_does_not_mutate_hydrated_alignment_lines() -> Non
     assert index.lines[0].markdown_fragments[0].markdown_end == 16
 
 
-def test_current_row_rejects_redundant_generation_in_compact_json() -> None:
-    page = current_alignment_page(document_id=uuid4())
-    decoded_json = {
-        **page.alignment_json,
-        "pipeline_generation_id": str(uuid4()),
-    }
-
-    with pytest.raises(alignment_shards.AlignmentShardInvariantError):
-        alignment_shards.AlignmentPageShard.from_stored_fields(
-            page_index=page.page_index,
-            alignment_version=page.alignment_version,
-            pipeline_generation_id=page.pipeline_generation_id,
-            ocr_revision=page.ocr_revision,
-            pdf_line_index=valid_pdf_line_index(),
-            alignment_json=decoded_json,
-            markdown_text="Mapped markdown.",
-        )
-
-
 async def test_require_current_page_shards_raises_for_malformed_current_page_json(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:

@@ -8,11 +8,10 @@ from app.statement_index.contracts import StatementIndexAlignmentAdmissionError
 from app.statement_index.models import (
     DocumentStatement,
     DocumentStatementEdge,
-    DocumentStatementLabel,
 )
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.repository import StatementIndexRepository
-from sqlalchemy import delete, inspect, select
+from sqlalchemy import delete, select
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
     app_resolved,
@@ -21,7 +20,7 @@ from tests.app.statement_index.statement_index_test_support import (
 )
 
 
-async def test_compact_statement_rows_labels_and_edges_are_one_authority(
+async def test_statement_publication_round_trips_labels_edges_and_spans(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -34,23 +33,6 @@ async def test_compact_statement_rows_labels_and_edges_are_one_authority(
             ocr_markdown=OCR_MARKDOWN,
         )
         await session.commit()
-
-    compact_columns = set(inspect(DocumentStatement).columns.keys())
-    assert compact_columns == {
-        "id",
-        "document_id",
-        "statement_index",
-        "statement_type",
-        "author_label",
-        "system_number",
-        "statement_text",
-        "proof_text",
-        "markdown_start_offset",
-        "markdown_end_offset",
-        "proof_markdown_start_offset",
-        "proof_markdown_end_offset",
-    }
-    assert "document_id" not in inspect(DocumentStatementLabel).columns.keys()
 
     async with session_factory() as session:
         edges = (await session.scalars(select(DocumentStatementEdge))).all()
@@ -66,9 +48,6 @@ async def test_compact_statement_rows_labels_and_edges_are_one_authority(
     assert records[0].source_span is not None
     assert records[0].source_span.start_offset == 0
     assert records[0].source_span.end_offset == 11
-    assert not hasattr(records[0].source_span, "start_line")
-    assert not hasattr(records[0], "statement_location")
-    assert not hasattr(records[0], "pdf_regions")
 
     proof_check = next(
         constraint

@@ -106,7 +106,6 @@ async def test_accepted_cross_part_ranges_survive_compact_hydration_and_rag(
         (record.markdown_start_offset, record.markdown_end_offset)
         for record in hydrated
     ] == [(0, len(markdown)), (0, len(markdown))]
-    assert all(not hasattr(record, "statement_location") for record in hydrated)
 
     result = run_rag_chunking(
         markdown_text=markdown,

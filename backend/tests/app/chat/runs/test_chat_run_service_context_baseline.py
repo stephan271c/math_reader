@@ -35,8 +35,3 @@ def test_pdf_chat_context_baseline_is_an_immutable_invocation_value() -> None:
     assert baseline.initial_current_pdf is current_pdf
     with pytest.raises(FrozenInstanceError):
         baseline.initial_current_pdf = CurrentPdfContext()  # type: ignore[misc]
-
-
-def test_pdf_chat_context_baseline_has_no_steady_sql_codec() -> None:
-    assert not hasattr(PdfChatContextBaseline, "from_metadata")
-    assert not hasattr(PdfChatContextBaseline, "to_metadata")

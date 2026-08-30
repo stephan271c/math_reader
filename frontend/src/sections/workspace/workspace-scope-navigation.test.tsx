@@ -55,7 +55,7 @@ test("a settled explicit project route projects to workspace preference", async 
   });
 });
 
-test("an unresolved newer project navigation is not overwritten by old preference", async (t) => {
+test("pending project navigation takes precedence over persisted preference", async (t) => {
   useWorkspaceStateStore.setState({
     activeProjectId: "project-1",
     projects: {},

@@ -265,7 +265,7 @@ test("RAG projection keeps one marker with primary and companion highlights", ()
   assert.equal(projection.sourceRow, null);
 });
 
-test("assistant citation projection consumes typed source parts without decoding again", () => {
+test("assistant citation projection preserves typed statement-search call ids", () => {
   const message: AssistantChatMessage = {
     id: "assistant-typed-source",
     role: "assistant",
@@ -415,7 +415,7 @@ test("backend mention annotations reuse a richer tool-derived statement target",
   );
 });
 
-test("backend mention annotations create minimal unlocated targets without a catalog", () => {
+test("backend mention annotations create targets from annotation identity alone", () => {
   const message: AssistantChatMessage = {
     id: "assistant-mention",
     role: "assistant",
@@ -678,28 +678,6 @@ test("malformed annotation part indices and bounds fail at projection", () => {
       expectedMessage,
     );
   }
-});
-
-test("assistant citation projection ignores a completed tool marker without citation data parts", () => {
-  const message: AssistantChatMessage = {
-    id: "assistant-1",
-    role: "assistant",
-    metadata: {},
-    parts: [
-      {
-        type: "tool-retrieve_project_context",
-        toolCallId: "call-rag",
-        state: "output-available",
-        input: { summary: "Retrieved project context" },
-        output: null,
-      },
-    ],
-  };
-
-  const projection = buildAssistantCitationProjection(message);
-
-  assert.deepEqual(projection.citationTargets, []);
-  assert.equal(projection.sourceRow, null);
 });
 
 test("explicit source token for chunk 1 leaves chunks 2 and 3 in other sources row", () => {

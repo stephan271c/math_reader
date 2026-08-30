@@ -224,8 +224,6 @@ test("ProjectDocumentList renders valid local document cards", () => {
   assert.match(html, /uploading/);
   assert.match(html, /aria-current="true"/);
   assert.match(html, /aria-label="Activate Local\.pdf"/);
-  assert.doesNotMatch(html, />Activate</);
-  assert.doesNotMatch(html, />Active</);
 });
 
 test("ProjectDocumentList makes unopened project cards the open control", () => {
@@ -241,9 +239,6 @@ test("ProjectDocumentList makes unopened project cards the open control", () => 
   assert.match(html, /aria-label="Document: doc-1\.pdf"/);
   assert.match(html, /aria-label="Open doc-1\.pdf"/);
   assert.doesNotMatch(html, /aria-current=/);
-  assert.doesNotMatch(html, />Open</);
-  assert.doesNotMatch(html, />Ready</);
-  assert.doesNotMatch(html, /Open tabs define chat scope/);
 });
 
 test("ProjectDocumentList renders pending arXiv imports as processing cards", () => {
@@ -264,7 +259,6 @@ test("ProjectDocumentList renders pending arXiv imports as processing cards", ()
   assert.match(html, /Document: arXiv 2012\.40088/);
   assert.match(html, /Processing/);
   assert.match(html, /Fetching the paper from arXiv/);
-  assert.doesNotMatch(html, /No documents are linked/);
 });
 
 test("buildProjectDocumentListItems opens unopened documents through the card action", () => {

@@ -69,5 +69,3 @@ def test_projector_preserves_exact_langgraph_payload_shape() -> None:
         "currentPdf",
         "agentRuntimeOverride",
     )
-    assert "selections" not in payload
-    assert "contextBaseline" not in payload

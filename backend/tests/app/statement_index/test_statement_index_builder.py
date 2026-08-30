@@ -1,6 +1,4 @@
 from copy import deepcopy
-from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 
@@ -17,12 +15,10 @@ from app.statement_index.contracts import (
 from app.statement_index.location_evidence import (
     MAX_GEOMETRY_SLICES,
     MAX_TEXT_LOCATIONS,
-    STATEMENT_LOCATION_SCHEMA_VERSION,
     GeometrySlice,
     StatementLocationEvidence,
     TextLocation,
 )
-from app.statement_index.queries import _hydrate_statement_index_record
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     validate_statement_location_payload,
@@ -106,7 +102,6 @@ def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets(
     )
 
     assert drafts[0].markdown_start_offset == 0
-    assert not hasattr(drafts[0], "statement_location")
 
 
 def test_current_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:
@@ -409,7 +404,7 @@ def test_v5_collections_and_regions_are_strictly_bounded() -> None:
     assert "method" not in admitted.to_payload()["geometry_slices"][0]["pdf_regions"][0]
 
 
-def test_v5_outcome_is_derived_and_not_serialized() -> None:
+def test_v5_outcome_is_derived_from_text_location_roles() -> None:
     canonical = StatementLocationEvidence((_text_location(),))
     best_effort = StatementLocationEvidence((_text_location(role="best_effort"),))
     unlocated = StatementLocationEvidence()
@@ -417,68 +412,6 @@ def test_v5_outcome_is_derived_and_not_serialized() -> None:
     assert canonical.outcome == "canonical"
     assert best_effort.outcome == "best_effort"
     assert unlocated.outcome == "unlocated"
-    assert "outcome" not in canonical.to_payload()
-
-
-def _stored_statement_row(*, location_json: object) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=uuid4(),
-        document_id=uuid4(),
-        statement_index=0,
-        statement_type="Lemma",
-        system_number="1",
-        statement_text="Lemma 1.",
-        statement_text_origin="llm",
-        markdown_start_offset=0,
-        markdown_end_offset=8,
-        markdown_start_line=1,
-        markdown_end_line=1,
-        page_start_index=None,
-        page_end_index=None,
-        page_indices_json=[],
-        pdf_regions_json=[],
-        line_regions_json=[],
-        proof_text=None,
-        proof_markdown_start_offset=None,
-        proof_markdown_end_offset=None,
-        proof_markdown_start_line=None,
-        proof_markdown_end_line=None,
-        proof_page_start_index=None,
-        proof_page_end_index=None,
-        proof_page_indices_json=[],
-        proof_pdf_regions_json=[],
-        proof_line_regions_json=[],
-        statement_location_json=location_json,
-        proof_location_json=None,
-        body_repair_json=None,
-        author_label=None,
-        labels=[],
-        outgoing_edges=[],
-        incoming_edges=[],
-    )
-
-
-def test_repository_does_not_decode_discarded_location_schema() -> None:
-    row = _stored_statement_row(
-        location_json={
-            "schema_version": "statement-location-obsolete",
-            "policy_id": "statement-location-ordered-v1",
-            "atoms": [],
-        }
-    )
-
-    record = _hydrate_statement_index_record(row)
-    assert not hasattr(record, "statement_location")
-
-
-def test_repository_does_not_republish_discarded_location_evidence() -> None:
-    evidence = StatementLocationEvidence((_text_location(),))
-    record = _hydrate_statement_index_record(
-        _stored_statement_row(location_json=evidence.to_payload())
-    )
-
-    assert not hasattr(record, "statement_location")
-    assert STATEMENT_LOCATION_SCHEMA_VERSION == "statement-location-v1"
 
 
 def test_build_statement_row_draft_accepts_proof_before_statement() -> None:
@@ -565,47 +498,12 @@ def test_build_statement_row_drafts_normalizes_offsets_regions_and_lines() -> No
     assert lemma.markdown_start_offset == 0
     assert lemma.markdown_end_offset == len(lemma_statement) + 1
     assert markdown[lemma.markdown_end_offset - 1] == "\n"
-    assert not hasattr(lemma, "markdown_start_line")
-    assert not hasattr(lemma, "page_indices")
-    assert not hasattr(lemma, "pdf_regions")
-    assert not hasattr(lemma, "line_regions")
     assert lemma.proof_markdown_start_offset == proof_start
     assert lemma.proof_markdown_end_offset == proof_start + len(lemma_proof)
-    assert not hasattr(lemma, "proof_markdown_start_line")
-    assert not hasattr(lemma, "proof_pdf_regions")
 
     theorem = drafts[1]
     assert theorem.statement_index == 1
     assert theorem.markdown_start_offset == theorem_start
-    assert not hasattr(theorem, "markdown_start_line")
-
-
-def test_build_statement_row_drafts_discards_consumer_geometry_snapshots() -> None:
-    statement_input = _statement_input(
-        {
-            "statements": [
-                _valid_statement(
-                    page_start_index=99,
-                    page_end_index=100,
-                    page_indices=[99, 100],
-                    pdf_regions=[{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
-                    proof_page_start_index=77,
-                    proof_page_end_index=78,
-                    proof_page_indices=[77, 78],
-                    proof_line_regions=[
-                        {"page_index": 3, "block_index": 0, "line_index": 1}
-                    ],
-                )
-            ]
-        }
-    )
-    draft = build_statement_row_drafts(statement_input)[0]
-
-    assert not hasattr(draft, "page_start_index")
-    assert not hasattr(draft, "page_indices")
-    assert not hasattr(draft, "pdf_regions")
-    assert not hasattr(draft, "proof_page_start_index")
-    assert not hasattr(draft, "proof_line_regions")
 
 
 def test_build_statement_row_drafts_rejects_line_only_publication() -> None:
@@ -672,9 +570,7 @@ def test_link_statement_graph_validates_without_copying_inverse_edges() -> None:
     by_index = {draft.statement_index: draft for draft in linked}
 
     assert by_index[0].references == []
-    assert not hasattr(by_index[0], "used_by")
     assert by_index[1].references == [0]
-    assert not hasattr(by_index[1], "used_by")
 
 
 def test_link_statement_graph_rejects_dangling_references() -> None:

@@ -271,7 +271,7 @@ test("chunk targets remain usable without statement annotations", () => {
   );
 });
 
-test("external source markers reuse the existing tokenizer without guessed links", () => {
+test("external source markers resolve known refs and preserve unknown tokens", () => {
   const target: ExternalSourceCitationTarget = {
     id: "assistant-1:external-source:ext_001",
     kind: "external-source",

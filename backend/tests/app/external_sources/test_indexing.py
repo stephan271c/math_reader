@@ -85,7 +85,6 @@ def test_pipeline_fingerprint_serializes_only_canonical_v1() -> None:
     serialized = revisions.serialize()
 
     assert serialized.startswith("external-source-pipeline-v1;")
-    assert "external-source-pipeline-v2" not in serialized
     assert ";model_projection=" in serialized
     assert ";display=" in serialized
     assert ExternalSourcePipelineRevisions.parse(serialized) == revisions
@@ -529,7 +528,6 @@ async def test_prepared_publication_loads_complete_document_graph_once(
         )
         assert existing is not None
         expectation = external_source_publication_expectation(existing)
-    assert not hasattr(expectation, "reusable_inputs")
     assert expectation.stored_vector_count == len(chunks)
     prepared = PreparedExternalSourceDocument(
         document=document,

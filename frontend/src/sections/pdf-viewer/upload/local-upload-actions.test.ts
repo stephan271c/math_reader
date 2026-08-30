@@ -22,9 +22,11 @@ import {
 } from "@/sections/pdf-viewer/test-utils";
 
 function lastToast(): ToastT {
-  const toastEntry = toast.getToasts().at(-1);
+  const toastEntry = toast
+    .getToasts()
+    .filter((entry): entry is ToastT => "title" in entry)
+    .at(-1);
   assert.ok(toastEntry);
-  assert.equal("dismiss" in toastEntry, false);
   return toastEntry;
 }
 
@@ -33,7 +35,7 @@ function pdfValidationToastCount(): number {
     .getToasts()
     .filter(
       (toastEntry) =>
-        !("dismiss" in toastEntry) &&
+        "title" in toastEntry &&
         toastEntry.title === "Only PDF files are supported.",
     ).length;
 }

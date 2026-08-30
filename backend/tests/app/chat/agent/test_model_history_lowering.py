@@ -191,15 +191,15 @@ def test_protocol_or_reasoning_incompatibility_strips_native_state(
     assert set(lowered[0].response_metadata) == {MODEL_EXECUTION_REF_METADATA_KEY}
 
 
-def test_unknown_legacy_origin_keeps_visible_text_and_summary_only() -> None:
-    legacy = AIMessage(
+def test_unknown_origin_keeps_visible_text_and_summary_only() -> None:
+    unknown_origin = AIMessage(
         content=[
             {
                 "type": "reasoning",
                 "reasoning": "private thought",
                 "summary": [{"type": "summary_text", "text": "Visible rationale."}],
             },
-            {"type": "output_text", "text": "Legacy answer."},
+            {"type": "output_text", "text": "Visible answer."},
             {"type": "server_tool_call", "id": "hosted-call"},
             {"type": "redacted_thinking", "data": "ciphertext"},
         ],
@@ -207,16 +207,16 @@ def test_unknown_legacy_origin_keeps_visible_text_and_summary_only() -> None:
             "reasoning_content": "raw thought",
             "tool_calls": [{"id": "hosted-call"}],
         },
-        response_metadata={"id": "legacy-response", "signature": "signature"},
+        response_metadata={"id": "unknown-response", "signature": "signature"},
         usage_metadata={"input_tokens": 3, "output_tokens": 5, "total_tokens": 8},
     )
 
-    lowered = lower_model_history([legacy], target=_execution_ref())
+    lowered = lower_model_history([unknown_origin], target=_execution_ref())
 
     assert isinstance(lowered[0], AIMessage)
     assert lowered[0].content == [
         {"type": "text", "text": "Reasoning summary:\nVisible rationale."},
-        {"type": "text", "text": "Legacy answer."},
+        {"type": "text", "text": "Visible answer."},
     ]
     assert lowered[0].additional_kwargs == {}
     assert lowered[0].response_metadata == {}

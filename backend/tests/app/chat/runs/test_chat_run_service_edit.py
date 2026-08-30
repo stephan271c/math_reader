@@ -50,7 +50,7 @@ def _malformed_selection_metadata(selection: dict) -> dict:
         "selections": [
             {
                 **selection,
-                "obsolete_resolver_payload": {"private": True},
+                "unexpected": {"private": True},
             }
         ]
     }
@@ -670,10 +670,10 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
-    legacy_selection = {
+    invalid_selection = {
         "document_id": str(uuid4()),
         "document_title": None,
-        "selected_text": "legacy selected text",
+        "selected_text": "selected text",
         "pages": [{"page_index": 0, "rects": []}],
     }
     _, thread_id = await app_factory.create_thread()
@@ -683,7 +683,7 @@ async def test_prepare_edit_omitted_selections_rejects_empty_rects(
             (ChatMessageRole.human, "old question"),
             (ChatMessageRole.ai, "old answer"),
         ],
-        metadata_by_index={0: {"selections": [legacy_selection]}},
+        metadata_by_index={0: {"selections": [invalid_selection]}},
     )
 
     async with session_factory() as session:

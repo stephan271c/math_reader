@@ -81,7 +81,7 @@ function createHarness({
   resolveSelection?: SelectionResolutionBackendPort;
 } = {}) {
   let activeDocumentId = Object.keys(backendIds)[0] ?? null;
-  let transportApiUrl = "http://api.test";
+  const transportApiUrl = "http://api.test";
   let projectId = "project-1";
   let entries: PendingSelectionEntry[] = [];
   let rejectAdmission = false;
@@ -257,8 +257,7 @@ function createHarness({
     },
     installedHighlights,
     operations,
-    reconcileScope(nextApiUrl: string, nextProjectId: string) {
-      transportApiUrl = nextApiUrl;
+    reconcileProject(nextProjectId: string) {
       projectId = nextProjectId;
       controller.reconcileContext(makeContext());
     },

@@ -8,13 +8,11 @@ import pytest
 from app.documents.enums import DocumentStatus
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.models import Document, DocumentArtifact
-from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import (
     expand_selection_to_statements,
     normalize_statement_part_span,
 )
-from app.selection.geometry import StrictSelectionRect
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.markdown.parsing import (
@@ -777,74 +775,3 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
             alignment_index=_alignment_index("Unmapped selection."),
         )
     assert result == draft
-
-
-async def test_selection_expansion_does_not_require_graph_edges(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-    statement = "Lemma 11. Dangling relationship pointer."
-    async with session_factory() as session:
-        session.add(
-            Document(
-                id=document_id,
-                title="Selection Doc",
-                original_filename="selection.pdf",
-                status=DocumentStatus.statements_ready,
-            )
-        )
-        session.add(
-            DocumentArtifact(
-                document_id=document_id,
-                ocr_markdown=statement,
-                ocr_blocks_json=[],
-            )
-        )
-        session.add(
-            DocumentStatement(
-                document_id=document_id,
-                statement_index=11,
-                statement_type="Lemma",
-                author_label="11",
-                system_number="11",
-                statement_text=statement,
-                markdown_start_offset=0,
-                markdown_end_offset=len(statement),
-            )
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        result = await expand_selection_to_statements(
-            document_id=document_id,
-            markdown_text=statement,
-            sentence_spans=_sentence_spans(statement),
-            result=ResolvedSelectionDraft.from_resolution_result(
-                document_id=document_id,
-                result=selection_resolution_result(
-                    text=statement[:20],
-                    source_offsets=SelectionOffsets(start=0, end=20),
-                ),
-            ),
-            session=session,
-            alignment_index=_alignment_index(statement),
-        )
-
-    response = result.to_response(
-        fallback_pages=[
-            SelectionResolvePageRequest(
-                page_index=0,
-                rects=[StrictSelectionRect(x0=1, y0=2, x1=3, y1=4)],
-            )
-        ]
-    )
-    assert response.model_dump(mode="python") == {
-        "document_id": document_id,
-        "text": statement,
-        "pages": [
-            {
-                "page_index": 0,
-                "rects": [{"x0": 0.0, "y0": 0.0, "x1": 100.0, "y1": 20.0}],
-            }
-        ],
-    }

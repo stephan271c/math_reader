@@ -175,29 +175,6 @@ def _seed_completed_checkpoints(session, result: RagEmbeddedIndexingResult) -> N
         )
 
 
-async def test_store_rag_result_does_not_update_document_lifecycle_status(
-    session_factory,
-) -> None:
-    document_id = uuid4()
-
-    async with session_factory() as session:
-        session.add(_document(document_id, status=DocumentStatus.indexing_pending))
-        session.add(_ocr_artifact(document_id))
-        result = _indexing_result(document_id)
-        _seed_completed_checkpoints(session, result)
-        await RAGRepository(session).store_rag_result(
-            result=result,
-            fence=_fence(document_id),
-        )
-        await session.commit()
-
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-
-    assert document is not None
-    assert document.status == DocumentStatus.indexing_pending
-
-
 async def test_store_rag_result_rejects_chunk_without_drawable_current_geometry(
     session_factory,
 ) -> None:

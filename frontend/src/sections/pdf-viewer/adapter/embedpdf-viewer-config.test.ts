@@ -7,7 +7,7 @@ import {
   embedPdfViewerConfigForOrigin,
 } from "./embedpdf-viewer-config";
 
-test("EmbedPDF configuration locks existing links without broadening annotation locking", () => {
+test("EmbedPDF configuration locks forms and link navigation", () => {
   const annotations = embedPdfViewerConfig.annotations;
   assert.ok(annotations);
   assert.equal(annotations.annotationAuthor, "Math Reader");
@@ -17,8 +17,6 @@ test("EmbedPDF configuration locks existing links without broadening annotation 
   assert.ok(locked);
   assert.equal(locked.type, LockModeType.Include);
   assert.deepEqual(locked.categories, ["form", "link-navigation"]);
-  assert.equal(locked.categories.includes("annotation"), false);
-  assert.equal(locked.categories.includes("markup"), false);
 
   assert.equal(annotations.tools?.length, 1);
   const linkTool = annotations.tools?.[0];
@@ -39,7 +37,7 @@ test("EmbedPDF configuration locks existing links without broadening annotation 
   ]);
 });
 
-test("EmbedPDF configuration is self-hosted and does not require CDN assets", () => {
+test("EmbedPDF configuration uses application-hosted assets", () => {
   assert.equal(embedPdfViewerConfig.wasmUrl, "/embedpdf/pdfium.wasm");
   assert.equal(embedPdfViewerConfig.fontFallback, null);
   assert.deepEqual(embedPdfViewerConfig.fonts, {

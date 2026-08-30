@@ -12,15 +12,9 @@ from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     build_turn_context_messages,
 )
-from app.chat.schemas import (
-    ChatAssistantHistoryMessageRead,
-    ChatHumanHistoryMessageRead,
-)
 
 
-def test_current_turn_context_renders_compact_selection_without_snapshot_storage() -> (
-    None
-):
+def test_current_turn_context_renders_compact_selection() -> None:
     document_id = uuid4()
     inputs = TurnContextBuildInputs(
         selections=(
@@ -44,5 +38,3 @@ def test_current_turn_context_renders_compact_selection_without_snapshot_storage
     assert str(document_id) in message.content
     assert "Selected.pdf" in message.content
     assert "selected text" in message.content
-    for schema in (ChatHumanHistoryMessageRead, ChatAssistantHistoryMessageRead):
-        assert "turn_context_json" not in schema.model_json_schema()["properties"]

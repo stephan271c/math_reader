@@ -7,7 +7,6 @@ from pydantic import ValidationError
 
 from app.chat import schemas as chat_schemas
 from app.chat.context.selection_types import (
-    ChatSelectionDecodeError,
     compact_chat_selections_from_storage,
     compact_chat_selections_to_storage,
 )
@@ -38,8 +37,6 @@ def test_active_selection_request_builds_frozen_compact_value() -> None:
     assert selection.document_id == document_id
     assert isinstance(selection.document_id, UUID)
     assert selection.text == "  selected text\n"
-    assert not hasattr(selection, "source_offsets")
-    assert not hasattr(selection, "sentence_indices")
     with pytest.raises(ValidationError, match="frozen"):
         selection.text = "mutated"  # type: ignore[misc]
 
@@ -68,7 +65,3 @@ def test_compact_storage_round_trip_has_one_exact_shape() -> None:
         )
         == stored
     )
-    with pytest.raises(ChatSelectionDecodeError):
-        compact_chat_selections_from_storage(
-            [stored[0] | {"source_offsets": {"start": 1, "end": 2}}]
-        )

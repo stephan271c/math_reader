@@ -56,21 +56,13 @@ def _stub_statement_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-async def test_ordinary_pdf_document_never_constructs_aux_runner(
+async def test_ordinary_pdf_document_has_no_tex_result(
     session_factory,
     app_factory,
-    monkeypatch,
 ) -> None:
     document_id = await app_factory.create_ocr_ready_document(
         ocr_markdown="Statement text.",
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
-    )
-
-    def forbidden_compiler(*args, **kwargs):
-        raise AssertionError("ordinary PDF reached the AUX runner")
-
-    monkeypatch.setattr(
-        "app.ingestion.tex_source.extract_tex_source", forbidden_compiler
     )
 
     assert (

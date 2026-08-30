@@ -109,7 +109,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-test("dialog manages focus and shows only the concise description", async (t) => {
+test("dialog focuses the identifier input and restores trigger focus", async (t) => {
   const client = createQueryClient();
   t.after(() => client.clear());
   const user = userEvent.setup();
@@ -119,14 +119,7 @@ test("dialog manages focus and shows only the concise description", async (t) =>
   await user.click(trigger);
   const input = view.getByLabelText("arXiv ID or URL");
   await waitFor(() => assert.equal(document.activeElement, input));
-  assert.equal(input.getAttribute("aria-describedby"), null);
   assert.ok(view.getByText("Enter an arXiv ID or URL"));
-  assert.equal(view.queryByText(/Supported examples include/), null);
-  assert.equal(
-    view.queryByText(/TeX source and AUX enrichment are best effort/),
-    null,
-  );
-  assert.equal(view.queryByText(/Thank you to arXiv/), null);
 
   await user.keyboard("{Escape}");
   await waitFor(() => {

@@ -7,7 +7,6 @@ from sqlalchemy import func, select
 
 from app.api.dependencies import get_session
 from app.core.request_id import REQUEST_ID_HEADER
-from app.db.base import Base
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
@@ -241,35 +240,6 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
     assert artifact is not None
     assert artifact.source_pdf == pdf_bytes
     assert link is not None
-    assert "extraction_pipeline_configs" not in Base.metadata.tables
-
-
-async def test_upload_does_not_retain_validation_observations(
-    client,
-    session_factory,
-    pdf_bytes: bytes,
-) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Project B"})).json()
-
-    response = await client.post(
-        f"/api/v1/projects/{project['id']}/documents/upload",
-        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
-    )
-
-    assert response.status_code == 201
-    payload = response.json()
-    assert "checksum_sha256" not in payload
-    document_id = UUID(payload["id"])
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        artifact = await session.get(DocumentArtifact, document_id)
-        assert document is not None
-        assert artifact is not None
-        assert set(Document.__table__.columns.keys()).isdisjoint(
-            {"file_size", "checksum_sha256", "created_at", "updated_at"}
-        )
-        assert document.media_type == "application/pdf"
-        assert artifact.source_pdf == pdf_bytes
 
 
 async def test_upload_persists_bounded_basename_as_title_and_filename(
@@ -309,10 +279,9 @@ async def test_upload_persists_bounded_basename_as_title_and_filename(
         ),
     ],
 )
-async def test_untouched_upload_uses_environment_without_database_handoff(
+async def test_untouched_upload_uses_current_environment_reference(
     app,
     client,
-    session_factory,
     pdf_bytes: bytes,
     captured_document_tasks,
     form_data: dict[str, str],
@@ -340,7 +309,12 @@ async def test_untouched_upload_uses_environment_without_database_handoff(
     assert len(captured_document_tasks.ocr_calls) == 1
     reference = captured_document_tasks.ocr_calls[0].extraction_config_reference
     assert isinstance(reference, ExtractionConfigReference)
-    assert "extraction_pipeline_configs" not in Base.metadata.tables
+    assert reference.to_task_arg() == {
+        "provider_slug": "openai",
+        "remote_model_id": "env-model",
+        "reasoning_effort": None,
+        "chunk_limit": 41_000,
+    }
 
 
 async def test_upload_commits_creation_graph_before_dispatch(

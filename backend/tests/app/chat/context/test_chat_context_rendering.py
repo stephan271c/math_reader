@@ -84,7 +84,7 @@ def _selection_snapshot(**overrides: object) -> ChatSelection:
     return admitted_chat_selection(payload)
 
 
-def test_pdf_chat_prompt_excludes_turn_context() -> None:
+def test_pdf_chat_prompt_describes_current_evidence_tools() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
@@ -92,26 +92,9 @@ def test_pdf_chat_prompt_excludes_turn_context() -> None:
         )
     )
 
-    assert "Current open PDF: Active Paper.pdf" not in prompt
-    assert "Active PDF selection:" not in prompt
-    assert "Pages: 1" not in prompt
-    assert "Selected theorem text" not in prompt
     assert "scope='current_pdf'" in prompt
     assert "statement_search" in prompt
     assert "reference graph" in prompt
-    assert "inspect_active_selections" not in prompt
-
-
-def test_pdf_chat_prompt_handles_empty_baseline_context() -> None:
-    prompt = build_pdf_chat_system_prompt(
-        _prepared_pdf_chat_context(
-            project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4")
-        )
-    )
-
-    assert "Turn context:" not in prompt
-    assert "Current open PDF: none" not in prompt
-    assert "Active PDF selection: none" not in prompt
 
 
 def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
@@ -147,8 +130,6 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     assert '<project_documents count="1" rendered="1" truncated="false">' in prompt
     assert 'document_id="doc-1"' in prompt
     assert 'status="ocr_markdown_no_rag_chunks"' in prompt
-    assert 'status="ocr_ready"' not in prompt
-    assert "has_ocr" not in prompt
     assert 'current="true"' in prompt
     assert "<initial_reading_position>" in prompt
     assert "Initial visible page: 7" in prompt
@@ -481,9 +462,6 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert 'current="true"' in rendered
     assert "&lt;bad &quot;title&quot;&gt;" in rendered
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
-    assert "pipeline_generation_id" not in rendered
-    assert "ocr_revision" not in rendered
-    assert "has_ocr" not in rendered
 
 
 def test_project_document_manifest_exact_format() -> None:
@@ -639,7 +617,7 @@ def test_model_document_status_maps_internal_document_state() -> None:
     )
 
 
-def test_project_document_manifest_uses_current_status_without_hash() -> None:
+def test_project_document_manifest_derives_current_model_status() -> None:
     document = ProjectDocumentSnapshot(
         id=str(uuid4()),
         title="OCR Ready.pdf",
@@ -656,8 +634,6 @@ def test_project_document_manifest_uses_current_status_without_hash() -> None:
 
     assert rendered is not None
     assert 'status="ocr_markdown_no_rag_chunks"' in rendered
-    assert 'status="ocr_ready"' not in rendered
-    assert "has_ocr" not in rendered
 
 
 def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:

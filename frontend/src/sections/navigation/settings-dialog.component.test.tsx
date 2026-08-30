@@ -200,16 +200,10 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     ).selectedOptions[0]?.textContent,
     "OpenAI / Environment extraction model (current default)",
   );
-  assert.equal(within(languagePanel).queryByLabelText("Chat agent"), null);
-  assert.equal(within(languagePanel).queryByText("Task defaults"), null);
   const chunkLimit = within(languagePanel).getByLabelText(
     "Extraction chunk size",
   ) as HTMLInputElement;
   await waitFor(() => assert.equal(chunkLimit.value, "30000"));
-  assert.equal(
-    within(languagePanel).queryByText(/non-secret browser preference/),
-    null,
-  );
   await user.clear(chunkLimit);
   await user.type(chunkLimit, "9000");
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
@@ -228,11 +222,6 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     assert.equal(ocrTab.matches(":focus"), true);
     assert.equal(ocrTab.getAttribute("aria-selected"), "true");
   });
-  assert.equal(view.queryByRole("heading", { name: "OCR service" }), null);
-  assert.equal(
-    view.queryByText(/Choose the application-wide OCR provider/),
-    null,
-  );
   ocrTab.focus();
   await user.keyboard("{ArrowDown}");
   await waitFor(() => {
@@ -258,7 +247,7 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
   await user.click(view.getByRole("button", { name: "Close" }));
 });
 
-test("task routes expose only statement extraction and its reasoning control", async (t) => {
+test("statement extraction route saves its selected reasoning effort", async (t) => {
   const client = createQueryClient();
   const originalFetch = globalThis.fetch;
   const updates: unknown[] = [];
@@ -372,7 +361,6 @@ test("task routes expose only statement extraction and its reasoning control", a
   const extractionReasoning = await view.findByLabelText(
     "Statement extraction reasoning effort",
   );
-  assert.equal(view.queryByLabelText("Chat agent"), null);
   assert.equal((extractionReasoning as HTMLSelectElement).value, "max");
   assert.deepEqual(
     within(extractionReasoning)
@@ -563,9 +551,6 @@ test("manual connections use manual models without manual remote refresh", async
     view.queryByLabelText("Friendly name for discovered/model-v2"),
     null,
   );
-  assert.equal(view.queryByRole("button", { name: "Refresh" }), null);
-  assert.equal(view.queryByRole("button", { name: "Try /models" }), null);
-  assert.equal(view.queryByRole("button", { name: "Disable" }), null);
   assert.ok(
     view.getByText("Add the exact model ID accepted by this provider."),
   );

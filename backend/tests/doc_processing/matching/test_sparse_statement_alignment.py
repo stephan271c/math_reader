@@ -3,7 +3,6 @@ from __future__ import annotations
 from itertools import product
 import json
 import random
-import tracemalloc
 
 import pytest
 
@@ -316,11 +315,9 @@ def test_diagnostics_do_not_change_authoritative_decisions() -> None:
 
 
 @pytest.mark.parametrize("collect_diagnostics", [True, False])
-def test_command_cleanup_production_parity_matrix(
+def test_collect_diagnostics_preserves_production_decisions(
     collect_diagnostics: bool,
 ) -> None:
-    """Pin production decisions without depending on retired command diagnostics."""
-
     source_texts = [
         "ordinary exact-safe compact alpha theorem conclusion",
         r"fraction spelling keeps ratio $\frac{n}{k}$ bounded",
@@ -582,31 +579,3 @@ def test_payload_identifies_the_active_sparse_algorithm_version() -> None:
     assert result.policy_id == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id
     assert result.policy_digest == DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.digest
     assert STATEMENT_ALIGNMENT_ALGORITHM_VERSION in serialized
-    assert "dense" not in serialized
-
-
-def test_production_matcher_does_not_change_global_tracemalloc_state() -> None:
-    body = "alpha beta gamma delta epsilon exact statement"
-    was_tracing = tracemalloc.is_tracing()
-    if was_tracing:
-        tracemalloc.stop()
-    try:
-        align_statements(
-            [_row("source", 0, body)],
-            [_row("candidate", 0, body)],
-            order_contract="trusted",
-        )
-        assert tracemalloc.is_tracing() is False
-
-        tracemalloc.start()
-        align_statements(
-            [_row("source", 0, body)],
-            [_row("candidate", 0, body)],
-            order_contract="trusted",
-        )
-        assert tracemalloc.is_tracing() is True
-    finally:
-        if tracemalloc.is_tracing():
-            tracemalloc.stop()
-        if was_tracing:
-            tracemalloc.start()

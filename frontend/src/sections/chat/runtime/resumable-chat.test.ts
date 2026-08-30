@@ -362,7 +362,6 @@ test("thread storage scopes opaque capabilities by canonical thread", () => {
     resumableChatStorageKey(scopeA),
     resumableChatStorageKey(scopeB),
   );
-  assert.doesNotMatch(resumableChatStorageKey(scopeA), /api\.test/);
   assert.equal(storageA.getStreamId(), streamA);
   assert.equal(storageB.getStreamId(), streamB);
   storageA.clear();

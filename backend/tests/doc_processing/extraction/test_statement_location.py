@@ -198,9 +198,6 @@ def test_repeated_proof_content_abstains_without_semantic_owner_inputs() -> None
         "proof_evidence_contended",
         "proof_evidence_contended",
     ]
-    request = StatementLocationRequest(first, part, proof)
-    assert not hasattr(request, "owner_type")
-    assert not hasattr(request, "owner_label")
 
 
 def test_joint_location_prepares_shared_scope_and_query_once() -> None:
@@ -395,7 +392,6 @@ def test_statement_row_location_result_retains_shared_location_evidence() -> Non
     assert proof_candidate_hazard_spans(result.proof_candidate_result) == (
         (20 + source.index("Proof."), 20 + len(source)),
     )
-    assert not hasattr(result, "proof_occurrence_spans")
     assert result.abstention_reason is None
     with pytest.raises(AttributeError):
         result.abstention_reason = "late_abstention"  # type: ignore[misc]

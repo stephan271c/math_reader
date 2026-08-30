@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 from pathlib import Path
 import subprocess
 from uuid import uuid4
@@ -19,7 +18,6 @@ from app.external_sources.models import (
     ExternalSourceDocument,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
-import app.external_sources.parsing as parsing_module
 from app.external_sources.repository import ExternalSourceRepository
 import app.external_sources.sync as sync_module
 from app.external_sources.sync import (
@@ -60,24 +58,6 @@ def test_synchronizer_requires_an_embedding_runtime() -> None:
             None,  # type: ignore[arg-type]
             settings=Settings(_env_file=None),
         )
-
-
-def test_sync_runtime_has_no_document_preview_generation_surface() -> None:
-    source = inspect.getsource(sync_module)
-    for obsolete_marker in (
-        "nlab-content-html",
-        "nlab_html",
-        "pdflatex",
-        "nlab_html_presentation",
-        "stacks_presentation",
-        "presentation_generation",
-        "publish_presentation",
-        "document_render",
-        "preview_artifact",
-        "preview_runtime",
-        "renderer_task_scope",
-    ):
-        assert obsolete_marker not in source
 
 
 class _IdentityWorkspace:
@@ -224,26 +204,6 @@ async def test_large_stacks_identity_discovery_uses_manifest_without_tex_reads()
 
     assert metrics.parsed_documents == 0
     assert metrics.identity_discovery == []
-
-
-def test_hybrid_identity_discovery_surfaces_are_removed() -> None:
-    assert (
-        "external_source_identity_retained_parse_max_documents"
-        not in Settings.model_fields
-    )
-    assert (
-        "external_source_identity_retained_parse_max_bytes" not in Settings.model_fields
-    )
-    assert not hasattr(parsing_module, "estimate_retained_parse_bytes")
-    assert not hasattr(sync_module, "_estimate_retained_tag_map_bytes")
-    assert not hasattr(ExternalSourceSynchronizer, "_add_incoming_reference_identities")
-    assert tuple(
-        sync_module.ExternalSourceIdentityDiscoveryDiagnostics.__dataclass_fields__
-    ) == (
-        "candidate_count",
-        "full_parser_invocation_count",
-        "identity_scan_invocation_count",
-    )
 
 
 async def test_same_source_syncs_serialize_the_mutable_checkout(
@@ -782,7 +742,6 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     assert resolution_calls == 6
     assert projection_hash_calls == 6
     assert runtime.calls == 6
-    assert not hasattr(sync_module.ExternalSourceReferenceCatalog, "fingerprint")
     assert any(item.stage == "current" for item in progress)
     async with session_factory() as session:
         documents = list(

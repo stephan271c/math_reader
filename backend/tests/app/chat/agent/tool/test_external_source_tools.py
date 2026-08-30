@@ -141,7 +141,7 @@ def _stored_search_chunk(
     )
 
 
-async def test_search_items_do_not_issue_render_or_focus_identities() -> None:
+async def test_search_items_preserve_ordered_model_text() -> None:
     first = replace(
         _result(source=ExternalSource.NLAB, public_key="42"),
         source_key="pages/42/content.md",
@@ -156,8 +156,6 @@ async def test_search_items_do_not_issue_render_or_focus_identities() -> None:
     )
 
     assert [item.chunk for item in items] == [first.model_text, duplicate.model_text]
-    assert not hasattr(items[0], "document_render_ref")
-    assert not hasattr(items[0], "chunk_focus_ref")
 
 
 def test_fetch_line_window_span_preserves_crlf_and_truncated_prefixes() -> None:
@@ -1759,8 +1757,6 @@ Complete statement conclusion.
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
     assert search_entry["exact_model_visible_text"] == projected.model_text
-    assert "document_render_ref" not in search_entry
-    assert "chunk_focus_ref" not in search_entry
 
     fetched, fetch_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
@@ -1774,8 +1770,6 @@ Complete statement conclusion.
     assert "**Lemma.**" in fetch_entry["display_markdown"]
     assert "**Proof.**" in fetch_entry["display_markdown"]
     assert fetch_entry["exact_model_visible_text"] == fetched["text"]
-    assert "document_render_ref" not in fetch_entry
-    assert "chunk_focus_ref" not in fetch_entry
 
 
 async def test_wikipedia_search_and_fetch_use_source_native_article_key(

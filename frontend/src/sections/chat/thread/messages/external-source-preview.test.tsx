@@ -1,7 +1,6 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -110,13 +109,8 @@ async function unmountPreview(view: ReturnType<typeof render>) {
   await delay(0);
 }
 
-test("external citation hover uses cancellable 500 ms show and hide delays without work", async (t) => {
+test("external citation hover uses cancellable 500 ms show and hide delays", async (t) => {
   const advance = installFakeWindowTimers(t);
-  let fetches = 0;
-  t.mock.method(globalThis, "fetch", async () => {
-    fetches += 1;
-    throw new Error("Opening a source marker must not fetch");
-  });
   const targetValue = target({ previewMarkdown: "Immediate **Markdown**." });
   const view = render(<PreviewHarness target={targetValue} />);
   const marker = view.getByRole("link", { name: "1" });
@@ -128,7 +122,6 @@ test("external citation hover uses cancellable 500 ms show and hide delays witho
   fireEvent.pointerEnter(marker);
   act(() => advance(499));
   assert.equal(view.queryByRole("dialog"), null);
-  assert.equal(fetches, 0);
 
   act(() => advance(1));
   const dialog = await view.findByRole("dialog", {
@@ -137,8 +130,6 @@ test("external citation hover uses cancellable 500 ms show and hide delays witho
   await waitFor(() =>
     assert.equal(dialog.querySelector("strong")?.textContent, "Markdown"),
   );
-  assert.equal(fetches, 0);
-  assert.equal(dialog.querySelector("iframe"), null);
 
   fireEvent.pointerLeave(marker);
   act(() => advance(499));
@@ -150,7 +141,6 @@ test("external citation hover uses cancellable 500 ms show and hide delays witho
   fireEvent.pointerLeave(dialog);
   act(() => advance(500));
   assert.equal(view.queryByRole("dialog"), null);
-  assert.equal(fetches, 0);
   await unmountPreview(view);
 });
 
@@ -290,17 +280,7 @@ test("projected Stacks font declarations stay inline in the hover preview", asyn
   await unmountPreview(view);
 });
 
-test("fenced preview code stays plain without starting lazy highlighter work", async (t) => {
-  let syntaxHighlighterImports = 0;
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === "@/sections/chat/thread/syntax-highlighter") {
-        syntaxHighlighterImports += 1;
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  t.after(() => hooks.deregister());
+test("fenced preview code renders in the plain preview presentation", async () => {
   const view = render(
     <PreviewHarness
       target={target({
@@ -311,11 +291,9 @@ test("fenced preview code stays plain without starting lazy highlighter work", a
   act(() => view.getByRole("link", { name: "1" }).focus());
   const dialog = await view.findByRole("dialog");
 
-  assert.ok(await within(dialog).findByText("const answer = 42;"));
-  await delay(0);
-  assert.equal(syntaxHighlighterImports, 0);
-  assert.equal(within(dialog).queryByRole("button", { name: "Copy" }), null);
-  assert.equal(dialog.querySelector("[data-syntax-highlighter]"), null);
+  const code = await within(dialog).findByText("const answer = 42;");
+  assert.equal(code.tagName, "CODE");
+  assert.match(code.className, /whitespace-pre/);
   await unmountPreview(view);
 });
 

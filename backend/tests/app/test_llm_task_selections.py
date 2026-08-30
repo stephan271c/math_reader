@@ -293,7 +293,7 @@ async def test_request_override_requires_current_catalog_but_worker_ref_does_not
 
 
 @pytest.mark.asyncio
-async def test_task_selection_api_has_closed_task_kinds_and_no_authority_endpoint(
+async def test_task_selection_api_has_closed_task_kinds(
     client,
 ) -> None:
     response = await client.get("/api/v1/llm/task-selections")
@@ -303,12 +303,6 @@ async def test_task_selection_api_has_closed_task_kinds_and_no_authority_endpoin
         "statement_extraction",
         "subagent_default",
     }
-
-    removed = await client.put(
-        "/api/v1/llm/task-authorities/agent_chat",
-        json={"mode": "environment"},
-    )
-    assert removed.status_code == 404
 
 
 @pytest.mark.asyncio

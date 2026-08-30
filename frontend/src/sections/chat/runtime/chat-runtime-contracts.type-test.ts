@@ -69,18 +69,6 @@ if (false) {
   });
   initializing.lifecycle satisfies ThreadOwnershipLifecycle;
 
-  beginThreadInitialization(
-    draft,
-    "creation-operation-token",
-    {
-      // @ts-expect-error Navigation intent cannot duplicate owner API identity.
-      apiUrl,
-      generation: 1,
-      visibleThreadId: null,
-    },
-    "Title",
-  );
-
   // @ts-expect-error Canonical thread API rejects an ordinary/local string.
   void getChatThreadForApi(apiUrl, "__LOCALID_0");
   // @ts-expect-error Canonical query keys reject an ordinary/local string.

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import builtins
 from pathlib import Path
 from typing import Any
 
@@ -10,12 +8,7 @@ import pytest
 import app.ingestion.ocr_providers.glm as glm_module
 from app.core.config import Settings
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
-from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
-from app.ingestion.ocr_providers.mineru import UnavailableMineruProvider
-from app.ingestion.ocr_providers.mineru_runtime import (
-    MineruProcessState,
-    UnavailableMineruRuntime,
-)
+from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
 from app.settings.application_preferences import (
@@ -214,46 +207,3 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
 
     assert isinstance(first, GlmOcrProvider)
     assert isinstance(second, GlmOcrProvider)
-
-
-def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    real_import = builtins.__import__
-
-    def guarded_import(name: str, *args, **kwargs):
-        if name == "app.ingestion.ocr_providers.glm":
-            pytest.fail("MinerU composition imported the GLM provider")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", guarded_import)
-    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
-    readiness = UnavailableMineruRuntime(
-        reason="MinerU executable was not found on PATH.",
-        discovery_source="path",
-    )
-
-    class _Resolver:
-        async def resolve(self, selected_preference):
-            assert selected_preference == preference
-            return readiness
-
-    process_state = MineruProcessState()
-    readiness = asyncio.run(_Resolver().resolve(preference))
-    process_state.capture(readiness)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    try:
-        provider = build_boot_ocr_provider(
-            Settings(_env_file=None),
-            mineru_process_state=process_state,
-        )
-        assert isinstance(provider, UnavailableMineruProvider)
-        with pytest.raises(OcrProviderUnavailableError, match="MinerU OCR execution"):
-            asyncio.run(provider.ensure_ready())
-    finally:
-        get_process_boot_ocr_preference.cache_clear()

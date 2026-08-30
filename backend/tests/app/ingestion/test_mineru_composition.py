@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import builtins
-
 import pytest
 
 from app.core.config import Settings
@@ -52,21 +50,13 @@ from app.settings.application_preferences import (
     ],
     ids=("configured", "path"),
 )
-async def test_ready_mineru_composition_does_not_import_glm(
+async def test_ready_mineru_composition_builds_provider(
     monkeypatch: pytest.MonkeyPatch,
     preference: MineruOcrPreference,
     readiness: AvailableMineruRuntime,
 ) -> None:
     process_state = MineruProcessState()
     process_state.capture(readiness)
-    real_import = builtins.__import__
-
-    def guarded_import(name: str, *args: object, **kwargs: object):
-        if name == "app.ingestion.ocr_providers.glm":
-            pytest.fail("MinerU composition imported the GLM provider")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", guarded_import)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),

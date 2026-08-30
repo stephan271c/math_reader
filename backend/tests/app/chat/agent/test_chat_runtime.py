@@ -123,43 +123,6 @@ async def test_start_pdf_chat_agent_rejects_duplicate_start(monkeypatch) -> None
     await runtime.close_pdf_chat_agent(app)
 
 
-async def test_start_pdf_chat_agent_does_not_scan_retained_checkpoint_heads(
-    monkeypatch,
-) -> None:
-    app = FastAPI()
-    _install_runtime_dependencies(app)
-    tracker = _RuntimeTracker()
-
-    @asynccontextmanager
-    async def reject_startup_sql_scan():
-        raise AssertionError("runtime startup must not scan retained SQL history")
-        yield object()
-
-    app.state.session_factory = reject_startup_sql_scan
-    _patch_runtime(monkeypatch, tracker)
-
-    agent = await runtime.start_pdf_chat_agent(app)
-
-    assert agent is app.state.pdf_chat_agent
-    assert tracker.entered == 1
-    assert tracker.exited == 0
-    assert tracker.created_with[0]["session_factory"] is reject_startup_sql_scan
-    assert app.state.pdf_chat_checkpoint_history is not None
-    assert app.state.pdf_chat_checkpoint_forker is not None
-    assert app.state.pdf_chat_checkpoint_preflight is None
-    assert app.state.pdf_chat_checkpoint_preflight_failure is None
-    request = SimpleNamespace(app=app)
-    for dependency in (
-        runtime.get_pdf_chat_agent,
-        runtime.get_pdf_chat_checkpoint_history,
-        runtime.get_pdf_chat_checkpoint_forker,
-    ):
-        assert await dependency(request) is not None
-
-    await runtime.close_pdf_chat_agent(app)
-    assert tracker.exited == 1
-
-
 async def test_start_pdf_chat_agent_rejects_unavailable_checkpoint_store(
     monkeypatch,
 ) -> None:

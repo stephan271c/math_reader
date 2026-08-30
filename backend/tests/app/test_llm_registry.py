@@ -755,7 +755,7 @@ async def test_manual_model_deletion_removes_its_context_preference(
     assert preference is None
 
 
-def test_registry_orm_has_no_uuid_fingerprint_or_authority_residue() -> None:
+def test_registry_orm_uses_symbolic_composite_model_identity() -> None:
     columns = {column.key for column in inspect(LlmProviderModel).columns}
     assert columns == {
         "provider_slug",

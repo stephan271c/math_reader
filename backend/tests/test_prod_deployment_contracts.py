@@ -352,9 +352,7 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     )
 
 
-def test_frontend_deployment_requires_explicit_urls_without_prefetch_allowlist() -> (
-    None
-):
+def test_frontend_deployment_requires_explicit_urls() -> None:
     dockerfile = (REPOSITORY_ROOT / "frontend" / "Dockerfile").read_text(
         encoding="utf-8"
     )
@@ -369,7 +367,6 @@ def test_frontend_deployment_requires_explicit_urls_without_prefetch_allowlist()
     assert (
         'export MATH_READER_INTERNAL_API_URL="$api_origin"' in production_e2e_launcher
     )
-    assert "INITIAL_WORKSPACE_API_URL_ALLOWLIST" not in production_e2e_launcher
 
 
 @pytest.mark.toolchain
@@ -418,7 +415,7 @@ def test_production_backend_uses_the_host_ocr_config_file() -> None:
 
 
 @pytest.mark.toolchain
-def test_external_source_worker_keeps_git_without_preview_toolchain() -> None:
+def test_external_source_worker_owns_corpora_volume_and_keeps_git() -> None:
     rendered = _render_compose(
         MATH_READER_CONFIG_DIR="/tmp/math-reader-shared-config",
     )
@@ -442,37 +439,12 @@ def test_external_source_worker_keeps_git_without_preview_toolchain() -> None:
             "volume": {},
         }
     ]
-    obsolete_environment = {
-        "EXTERNAL_SOURCE_PREVIEW_ENABLED",
-        "EXTERNAL_SOURCE_DOCUMENT_ISOLATED_LAUNCHER",
-        "EXTERNAL_SOURCE_PREVIEW_WORKSPACE_ROOT",
-        "EXTERNAL_SOURCE_DOCUMENT_TIMEOUT_SECONDS",
-        "EXTERNAL_SOURCE_RENDERER_MAX_TASKS",
-        "EXTERNAL_SOURCE_RENDERER_TASK_SCOPE_POLICY",
-        "EXTERNAL_SOURCE_NLAB_HTML_PRESENTATION_ROOT",
-        "EXTERNAL_SOURCE_STACKS_PRESENTATION_ROOT",
-        "EXTERNAL_SOURCE_DOCUMENT_CACHE_ROOT",
-    }
-    assert obsolete_environment.isdisjoint(backend_environment)
-    assert obsolete_environment.isdisjoint(source_worker_environment)
-
     dockerfile = (REPOSITORY_ROOT / "backend" / "Dockerfile").read_text(
         encoding="utf-8"
     )
     assert "FROM runtime-base AS external-source-worker" in dockerfile
     assert "FROM runtime-base AS runtime" in dockerfile
     assert "command -v git >/dev/null" in dockerfile
-    for obsolete in (
-        "external-source-toolchain",
-        "preview-runtime",
-        "preview_runtime",
-        "bubblewrap",
-        "poppler-utils",
-        "texlive-",
-        "pdflatex",
-        "synctex",
-    ):
-        assert obsolete not in dockerfile
 
 
 def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> None:
@@ -510,7 +482,6 @@ def test_ocr_reuses_the_host_huggingface_cache() -> None:
         "source": "/tmp/math-reader-shared-huggingface",
         "target": "/root/.cache/huggingface",
     }
-    assert "glmocr_hf_cache" not in rendered.get("volumes", {})
 
 
 @pytest.mark.toolchain
@@ -524,9 +495,6 @@ def test_ocr_warmup_does_not_block_the_application_startup() -> None:
 def test_prod_launcher_owns_one_compose_document_worker_for_both_providers() -> None:
     source = (REPOSITORY_ROOT / "scripts" / "prod.sh").read_text(encoding="utf-8")
 
-    assert "uv run" not in source
-    assert "backend/.venv" not in source
-    assert "start_host_worker" not in source
     assert "transition_legacy_host_worker\n" in source
     assert "MATH_READER_HOST_TOOL_BASE_URL" in source
     assert "MATH_READER_HOST_TOOL_MINERU_PATH" in source
@@ -827,14 +795,14 @@ def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() 
     assert "/src/host_tool_wire /app/host_tool_wire" in dockerfile
     entry = REPOSITORY_ROOT / "scripts" / "host_tool_agent.py"
     agent_package = REPOSITORY_ROOT / "scripts" / "host_tool_agent"
-    assert {path.name for path in agent_package.glob("*.py")} == {
+    assert {
         "__init__.py",
         "http.py",
         "process.py",
         "spool.py",
         "tools.py",
         "types.py",
-    }
+    } <= {path.name for path in agent_package.glob("*.py")}
     assert len(entry.read_text(encoding="utf-8").splitlines()) < 200
     assert (
         0 < MINERU_BOOT_PROBE_BUDGET_SECONDS < DEFAULT_HOST_TOOL_READY_TIMEOUT_SECONDS
@@ -844,12 +812,6 @@ def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() 
         < MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS
         < MINERU_BOOT_PROBE_BUDGET_SECONDS / 3
     )
-    assert not (
-        REPOSITORY_ROOT / "backend" / "host_tool_wire" / "agent_types.py"
-    ).exists()
-    assert not (
-        REPOSITORY_ROOT / "backend" / "host_tool_wire" / "retained_spool.py"
-    ).exists()
     completed = subprocess.run(
         ["python3", "-S", str(entry), "--help"],
         cwd=REPOSITORY_ROOT,

@@ -63,20 +63,6 @@ def test_retrieval_result_uses_established_null_collection_semantics() -> None:
     assert result.math_spans == []
 
 
-def test_retrieval_result_has_no_chunk_owned_geometry_input() -> None:
-    chunk = persisted_chunk(
-        uuid4(),
-        "chunk-with-current-geometry",
-        [1.0, 0.0],
-    )
-
-    result = retrieval_result_from_persisted_chunk(chunk, score=1.0)
-
-    assert result.page_indices == []
-    assert result.pdf_regions == []
-    assert result.line_regions == []
-
-
 def test_retrieval_result_fails_loudly_for_noncanonical_statement_parts() -> None:
     chunk = persisted_chunk(
         uuid4(),

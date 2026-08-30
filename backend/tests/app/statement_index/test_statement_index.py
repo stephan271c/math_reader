@@ -411,9 +411,6 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     )
     assert payload_statement.references == []
     assert payload_statement.used_by == [1]
-    assert not hasattr(payload_statement, "page_coverage")
-    assert not hasattr(payload_statement, "pdf_regions")
-    assert not hasattr(payload_statement, "equations")
 
     assert lemma is not None
     assert lemma.statement_text == "Lemma 1. A."
@@ -432,8 +429,6 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert stored_lemma is not None
     assert stored_lemma.markdown_start_offset == 0
     assert stored_lemma.markdown_end_offset == 11
-    assert not hasattr(stored_lemma, "page_indices_json")
-    assert not hasattr(stored_lemma, "references")
 
 
 async def test_statement_index_find_overlapping_offsets_uses_half_open_boundaries(
@@ -1217,8 +1212,6 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
         "ambiguous": False,
         "candidate_count": 1,
     }
-    assert "proof_pdf_regions" not in exact
-    assert "citation_id" not in exact
     assert label_lookups == [(first_document_id, ("2",))]
     assert relationship_lookups == [[0, 2]]
 

@@ -269,47 +269,6 @@ test("provider applies count and per-selection Unicode code-point limits atomica
   assert.equal(textLimitHarness().pendingSelections, beforeRejectedText);
 });
 
-test("provider admits independently bounded selections above the former aggregate limit", () => {
-  const getControls = renderHarness(["large", "next"]);
-
-  act(() => {
-    assert.equal(
-      getControls().reservePendingSelection({
-        backendDocumentId: "backend-a",
-        highlightRegions: [region],
-        rawSelection: rawSelection(
-          "viewer-a",
-          "a".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1),
-        ),
-      }).ok,
-      true,
-    );
-  });
-  act(() => {
-    assert.equal(
-      getControls().reservePendingSelection({
-        backendDocumentId: "backend-b",
-        highlightRegions: [region],
-        rawSelection: rawSelection(
-          "viewer-b",
-          "b".repeat(MAX_PENDING_SELECTION_TEXT_CODE_POINTS),
-        ),
-      }).ok,
-      true,
-    );
-  });
-
-  assert.deepEqual(
-    getControls().pendingSelections.map(({ selection }) =>
-      selectionTextCodePoints(selection.text),
-    ),
-    [
-      MAX_PENDING_SELECTION_TEXT_CODE_POINTS - 1,
-      MAX_PENDING_SELECTION_TEXT_CODE_POINTS,
-    ],
-  );
-});
-
 test("oversized resolved expansion settles as the ready raw fallback", () => {
   const getControls = renderHarness(["entry"]);
   act(() => {

@@ -218,7 +218,7 @@ test("MarkdownText suppresses links and images when requested", async () => {
   assert.ok(getByText("Diagram"));
 });
 
-test("external-source preview presentation keeps fenced code plain", async () => {
+test("external-source preview presentation renders fenced code as plain code", async () => {
   const MarkdownText = await loadMarkdownText();
   const view = render(
     <MarkdownText presentation="external-source-preview">
@@ -226,9 +226,9 @@ test("external-source preview presentation keeps fenced code plain", async () =>
     </MarkdownText>,
   );
 
-  assert.ok(await view.findByText("const answer = 42;"));
-  assert.equal(view.queryByRole("button", { name: "Copy" }), null);
-  assert.equal(view.container.querySelector("[data-syntax-highlighter]"), null);
+  const code = await view.findByText("const answer = 42;");
+  assert.equal(code.tagName, "CODE");
+  assert.match(code.className, /whitespace-pre/);
 });
 
 test("citation-free Markdown keeps its link renderer stable across unrelated rerenders", async () => {

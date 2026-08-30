@@ -165,7 +165,6 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
     assert statement_row is not None
     assert rag_result.chunk_count == 1
     assert len(chunks) == 1
-    assert not hasattr(chunks[0], "line_regions_json")
     assert {
         region.global_line_index for region in retrieval_results[0].line_regions
     } == {

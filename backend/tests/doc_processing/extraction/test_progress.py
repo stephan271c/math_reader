@@ -113,9 +113,5 @@ async def test_report_required_progress_records_failure_and_reraises_original() 
             "level": "error",
             "duration_ms": None,
             "error_type": "RuntimeError",
-            # Framework-neutral callbacks no longer carry exception text; the
-            # plain log record retains it.
-            "error_message": None,
-            "fields": {"completed": 4, "total": 9},
         }
     ]

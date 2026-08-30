@@ -381,14 +381,6 @@ def test_malformed_later_selection_rejects_complete_request() -> None:
         _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
 
 
-def test_public_edit_request_rejects_removed_selection_collection() -> None:
-    payload = _edit_stream_payload()
-    payload["selections"] = [_selection_payload()]
-
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
-
-
 @pytest.mark.parametrize("command", ["submit", "edit"])
 def test_public_text_commands_require_workspace_state(command: str) -> None:
     payload = (

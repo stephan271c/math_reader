@@ -97,22 +97,9 @@ def test_project_document_context_event_missing_canonical_field_fails() -> None:
         ProjectDocumentContextEvent.from_metadata(metadata)
 
 
-def test_project_document_context_event_rejects_old_item_snapshot_pair() -> None:
-    metadata: dict[str, object] = {
-        "item": {
-            "id": "other-doc",
-            "title": "Other.pdf",
-            "status": "no_ocr_markdown",
-            "is_current": False,
-        },
-        "snapshot": _snapshot_metadata(),
-    }
-
-    with pytest.raises(TypeError, match="exact canonical keys"):
-        ProjectDocumentContextEvent.from_metadata(metadata)
-
-
-def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
+def test_project_document_snapshot_derives_ocr_and_serializes_canonical_metadata() -> (
+    None
+):
     snapshot = ProjectDocumentSnapshot(
         id="doc-1",
         title="Ready.pdf",
@@ -122,7 +109,13 @@ def test_project_document_snapshot_serializes_without_derived_has_ocr() -> None:
     )
 
     assert snapshot.has_ocr is True
-    assert "has_ocr" not in snapshot.to_metadata()
+    assert snapshot.to_metadata() == {
+        "id": "doc-1",
+        "title": "Ready.pdf",
+        "status": "ocr_ready",
+        "pipeline_generation_id": "generation-1",
+        "ocr_revision": 1,
+    }
 
 
 def test_project_document_context_event_has_one_identity_and_title_authority() -> None:
@@ -142,6 +135,5 @@ def test_project_document_context_event_has_one_identity_and_title_authority() -
     assert event.snapshot.title == "Paper.pdf"
     assert event.model_status == "fully_indexed"
     assert event.to_metadata()["snapshot"] == _snapshot_metadata()
-    assert "is_current" not in event.to_metadata()
     with pytest.raises(FrozenInstanceError):
         event.model_status = "no_ocr_markdown"  # type: ignore[misc]

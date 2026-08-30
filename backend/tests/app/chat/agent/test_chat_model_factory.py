@@ -58,12 +58,6 @@ def _assert_raw_credential(actual: object, expected: str) -> None:
         raise AssertionError("Provider received an incorrect credential.")
 
 
-def test_pdf_chat_test_controls_are_not_product_settings() -> None:
-    assert {"pdf_chat_test_mode", "stub_assistant_message"}.isdisjoint(
-        Settings.model_fields
-    )
-
-
 @pytest.mark.parametrize(
     "model",
     (

@@ -149,9 +149,9 @@ def test_environment_and_registry_routes_share_effective_adapter_semantics() -> 
     assert model_routes_are_compatible(registry_ref, environment_ref)
 
 
-def test_legacy_ai_message_origin_is_unknown_but_malformed_present_ref_fails() -> None:
-    legacy = AIMessage(content="legacy")
-    assert model_execution_ref_from_message(legacy) is None
+def test_missing_message_origin_is_unknown_but_malformed_present_ref_fails() -> None:
+    unannotated = AIMessage(content="unannotated")
+    assert model_execution_ref_from_message(unannotated) is None
 
     malformed = AIMessage(
         content="bad",
@@ -163,47 +163,6 @@ def test_legacy_ai_message_origin_is_unknown_but_malformed_present_ref_fails() -
         pass
     else:
         raise AssertionError("Malformed present provenance must not become unknown.")
-
-
-def test_current_runtime_rejects_pre_migration_wide_checkpoint_refs() -> None:
-    current = _execution_ref()
-    compatibility = current.compatibility.model_dump(mode="json")
-    model_id = uuid4()
-    version_two = AIMessage(
-        content="old-v2",
-        response_metadata={
-            MODEL_EXECUTION_REF_METADATA_KEY: {
-                "schema_version": 2,
-                "provider_id": str(uuid4()),
-                "model_id": str(model_id),
-                "remote_model_id": "old-model",
-                "adapter_family": compatibility["adapter_family"],
-                "compatibility": compatibility,
-                "compatibility_version": None,
-                "reasoning_mode": None,
-            }
-        },
-    )
-    version_one = AIMessage(
-        content="old-v1",
-        response_metadata={
-            MODEL_EXECUTION_REF_METADATA_KEY: {
-                "schema_version": 1,
-                "provider_id": str(uuid4()),
-                "model_id": str(model_id),
-                "remote_model_id": "old-model",
-                "adapter_family": "openai_compatible",
-                "compatibility_version": 1,
-                "reasoning_mode": "medium",
-                "compatibility": None,
-            }
-        },
-    )
-
-    with pytest.raises(ModelExecutionRefDecodeError):
-        model_execution_ref_from_message(version_two)
-    with pytest.raises(ModelExecutionRefDecodeError):
-        model_execution_ref_from_message(version_one)
 
 
 def test_unshipped_credential_bearing_execution_ref_is_not_decode_compatible() -> None:

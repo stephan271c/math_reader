@@ -36,8 +36,6 @@ test("draft commands synchronously remember, update, and forget immutable snapsh
   const remembered = store.getDraft("viewer-temp");
   assert.equal(remembered?.projectId, "project-1");
   assert.equal(remembered?.file, draft.file);
-  assert.equal("tempId" in (remembered ?? {}), false);
-  assert.equal("fileName" in (remembered ?? {}), false);
   assert.equal(Object.isFrozen(rememberedSnapshot), true);
   assert.equal(Object.isFrozen(remembered), true);
   assert.deepEqual(initialSnapshot, {});

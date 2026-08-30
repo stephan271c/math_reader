@@ -27,7 +27,7 @@ function RouteProbe({
   return null;
 }
 
-test("legacy apiUrl is ignored and removed with a canonical replace", async () => {
+test("workspace routes remove backend-origin input during canonicalization", async () => {
   const searchParams = new URLSearchParams({
     apiUrl: "https://untrusted-api.test/ignored",
     assistantId: "assistant-1",

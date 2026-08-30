@@ -849,6 +849,3 @@ async def test_statement_index_persists_canonical_sanitized_values(
         assert row is not None
         assert row.author_label == "1"
         assert row.statement_text == "A statement."
-        assert not hasattr(row, "proof_pdf_regions_json")
-        assert not hasattr(row, "references")
-        assert not hasattr(row, "used_by")

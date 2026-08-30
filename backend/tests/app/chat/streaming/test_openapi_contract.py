@@ -193,18 +193,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert set(assistant["required"]) == {"id", "role", "parts"}
     assert human["properties"]["role"]["const"] == "human"
     assert assistant["properties"]["role"]["const"] == "ai"
-    assert {
-        "thread_id",
-        "content",
-        "metadata_json",
-        "created_at",
-        "updated_at",
-    }.isdisjoint(human["properties"] | assistant["properties"])
-    assert {
-        "ChatMessageRead",
-        "PublicChatMessageMetadata",
-        "ChatThreadRead",
-    }.isdisjoint(components)
 
     selection = openapi_schema["components"]["schemas"]["PublicChatSelection"]
     assert selection["additionalProperties"] is False
@@ -214,13 +202,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "pages",
         "text",
     }
-    assert {
-        "raw_pdf_text",
-        "source_offsets",
-        "sentence_indices",
-        "statements",
-        "selection_expansion",
-    }.isdisjoint(selection["properties"])
 
     ui_parts = assistant["properties"]["parts"]["items"]
     expected_part_types = {
@@ -270,12 +251,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         expected_part_types
     )
 
-    assert {
-        "PersistedUiPart",
-        "PersistedToolPart",
-        "PersistedDataPart",
-        "ChatSelectionMetadataV1",
-    }.isdisjoint(components)
     for schema_name in public_part_schema_names:
         assert components[schema_name]["additionalProperties"] is False
 
@@ -427,19 +402,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     }
 
 
-def test_openapi_chat_history_exposes_only_visible_roles_and_no_private_snapshots(
-    openapi_schema: dict,
-) -> None:
-    components = openapi_schema["components"]["schemas"]
-
-    for schema_name in (
-        "ChatHumanHistoryMessageRead",
-        "ChatAssistantHistoryMessageRead",
-    ):
-        assert "turn_context_json" not in components[schema_name]["properties"]
-    assert not any("TurnContext" in schema_name for schema_name in components)
-
-
 def test_representative_chat_history_validates_against_openapi_response_schema(
     openapi_schema: dict,
 ) -> None:
@@ -515,7 +477,6 @@ def test_openapi_chat_thread_workspace_state_uses_camel_case_aliases(
         "pageByDocumentId",
     }
     assert request_schema["additionalProperties"] is False
-    assert "schemaVersion" not in request_properties
     assert set(response_properties) == {
         "openDocumentIds",
         "activeDocumentId",

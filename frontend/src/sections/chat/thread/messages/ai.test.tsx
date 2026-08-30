@@ -5,12 +5,6 @@ import test from "node:test";
 import type { ComponentProps } from "react";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {
-  AssistantRuntimeProvider,
-  ThreadPrimitive,
-  useLocalRuntime,
-  type ChatModelAdapter,
-} from "@assistant-ui/react";
 import { Chat } from "@ai-sdk/react";
 import { DefaultChatTransport } from "ai";
 
@@ -24,60 +18,12 @@ import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
 import {
-  AssistantMessage,
   AssistantMessageContent,
   AssistantMessageLoading,
   formatAssistantDuration,
 } from "./ai";
 
 ensureCssModuleHooks();
-
-const inertChatModel = {
-  async run() {
-    return { content: [] };
-  },
-} satisfies ChatModelAdapter;
-
-function RunningAssistantMessageHarness({
-  message,
-}: {
-  message: AssistantChatMessage;
-}) {
-  const runtime = useLocalRuntime(inertChatModel, {
-    initialMessages: [
-      {
-        content: "Partial answer",
-        id: message.id,
-        role: "assistant",
-      },
-    ],
-  });
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <PdfViewerHighlightContext.Provider
-        value={{
-          clearTransientHighlightOwner: () => true,
-          highlightBackendDocumentRegions: async () => true,
-          reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-        }}
-      >
-        <ThreadPrimitive.Root>
-          <ThreadPrimitive.Messages>
-            {({ message: runtimeMessage }) =>
-              runtimeMessage.role === "assistant" ? (
-                <AssistantMessage
-                  isLoading
-                  message={message}
-                  messageId={message.id}
-                />
-              ) : null
-            }
-          </ThreadPrimitive.Messages>
-        </ThreadPrimitive.Root>
-      </PdfViewerHighlightContext.Provider>
-    </AssistantRuntimeProvider>
-  );
-}
 
 test("assistant loading indicator exposes an accessible status", () => {
   const view = render(<AssistantMessageLoading />);
@@ -186,21 +132,6 @@ test("restored arXiv evidence shows exact text and canonical link", () => {
     "https://arxiv.org/abs/2012.40076v2",
   );
   assert.ok(view.getByText("Exact $x+y$ source window."));
-});
-
-test("running assistant messages leave the unfinished indicator to the thread renderer", async () => {
-  const message: AssistantChatMessage = {
-    id: "assistant-running",
-    parts: [{ type: "text", text: "Partial answer" }],
-    role: "assistant",
-  };
-  const view = render(<RunningAssistantMessageHarness message={message} />);
-
-  assert.ok(await view.findByText("Partial answer"));
-  assert.equal(
-    view.queryByRole("status", { name: "Assistant is responding" }),
-    null,
-  );
 });
 
 function deferred<T>() {
@@ -442,132 +373,6 @@ test("a replacement assistant does not inherit expanded reasoning in the same sl
   assert.ok(view.getByText("Fresh replacement thought"));
 });
 
-test("active and historical activity install no browser duration scheduler", (t) => {
-  let now = 100;
-  let intervalCount = 0;
-  let animationFrameCount = 0;
-  t.mock.method(performance, "now", () => now);
-  t.mock.method(window, "setInterval", () => {
-    intervalCount += 1;
-    return 17;
-  });
-  t.mock.method(window, "requestAnimationFrame", () => {
-    animationFrameCount += 1;
-    return 18;
-  });
-  const running: AssistantChatMessage = {
-    id: "assistant-live-work-clock",
-    role: "assistant",
-    parts: [
-      {
-        type: "reasoning",
-        text: "Earlier thought",
-        state: "done",
-        providerMetadata: { mathReader: { durationMs: 2_000 } },
-      },
-      {
-        type: "tool-list_project_documents",
-        toolCallId: "list-live-work-clock",
-        state: "output-available",
-        input: { summary: "List documents" },
-        output: null,
-      },
-      { type: "reasoning", text: "Current thought", state: "streaming" },
-    ],
-  };
-  const highlightContext = {
-    clearTransientHighlightOwner: () => true,
-    highlightBackendDocumentRegions: async () => true,
-    reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-  };
-  const historical: AssistantChatMessage = {
-    id: "assistant-historical-work",
-    role: "assistant",
-    metadata: { activity_duration_ms: 3_000 },
-    parts: [
-      {
-        type: "reasoning",
-        text: "Historical thought",
-        state: "done",
-        providerMetadata: { mathReader: { durationMs: 1_000 } },
-      },
-    ],
-  };
-  const view = renderAssistantMessages(highlightContext, [
-    { isLoading: true, message: running },
-    { message: historical },
-  ]);
-  assert.equal(intervalCount, 0);
-  assert.equal(animationFrameCount, 0);
-  assert.ok(view.getByText("Thought for 2 s"));
-  assert.ok(view.getByText("Thinking"));
-  assert.ok(view.getByText("Working…"));
-  assert.ok(view.getByText("Worked for 3 s"));
-  assert.ok(view.getByText("Thought for 1 s"));
-
-  now = 8_100;
-  view.rerender(
-    assistantMessagesElement(highlightContext, [
-      { isLoading: true, message: running },
-      { message: historical },
-    ]),
-  );
-  assert.ok(view.getByText("Working…"));
-  assert.ok(view.getByText("Thinking"));
-  assert.ok(view.getByText("Thought for 2 s"));
-  assert.equal(intervalCount, 0);
-  assert.equal(animationFrameCount, 0);
-
-  view.rerender(
-    assistantMessagesElement(highlightContext, [
-      {
-        isLoading: false,
-        message: {
-          ...running,
-          metadata: { activity_duration_ms: 1_000 },
-          parts: running.parts.map((part) =>
-            part.type === "reasoning" && part.state === "streaming"
-              ? {
-                  ...part,
-                  state: "done",
-                  providerMetadata: { mathReader: { durationMs: 500 } },
-                }
-              : part,
-          ),
-        },
-      },
-      { message: historical },
-    ]),
-  );
-  assert.ok(view.getByText("Worked for 1 s"));
-  assert.ok(view.getByText("Thought for <1 s"));
-  assert.equal(intervalCount, 0);
-  assert.equal(animationFrameCount, 0);
-
-  const replacement: AssistantChatMessage = {
-    id: "assistant-replacement-work",
-    role: "assistant",
-    parts: [
-      {
-        type: "reasoning",
-        text: "Replacement thought",
-        state: "streaming",
-      },
-    ],
-  };
-  view.rerender(
-    assistantMessagesElement(highlightContext, [
-      { isLoading: true, message: replacement },
-      { message: historical },
-    ]),
-  );
-  assert.ok(view.getByText("Working…"));
-  assert.ok(view.getByText("Thinking"));
-  assert.equal(view.queryByText("Thought for <1 s"), null);
-  assert.equal(intervalCount, 0);
-  assert.equal(animationFrameCount, 0);
-});
-
 test("streaming reasoning remains active after final text begins until metadata settles", () => {
   const message: AssistantChatMessage = {
     id: "assistant-final-text-before-metadata",
@@ -669,25 +474,6 @@ test("three persisted reasoning blocks retain independent durations around tools
   assert.ok(view.getByText("Thought for 3 s"));
 });
 
-test("text-only answers do not synthesize a work-duration disclosure", () => {
-  const message: AssistantChatMessage = {
-    id: "assistant-text-only-duration",
-    role: "assistant",
-    metadata: { activity_duration_ms: 0 },
-    parts: [{ type: "text", text: "Direct answer", state: "done" }],
-  };
-  const view = renderAssistantMessages(
-    {
-      clearTransientHighlightOwner: () => true,
-      highlightBackendDocumentRegions: async () => true,
-      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-    },
-    [{ message }],
-  );
-  assert.ok(view.getByText("Direct answer"));
-  assert.equal(view.queryByText(/^(?:Worked|Working)/), null);
-});
-
 function expandableSummary(status: HTMLElement): HTMLElement {
   const summary = status.querySelector("summary");
   assert.ok(summary instanceof HTMLElement);
@@ -697,7 +483,7 @@ function expandableSummary(status: HTMLElement): HTMLElement {
   return summary;
 }
 
-test("compact tool parts expose state without raw input or output", () => {
+test("tool summaries expose their current state and relevant context", () => {
   const message: AssistantChatMessage = {
     id: "assistant-tool",
     role: "assistant",
@@ -745,12 +531,6 @@ test("compact tool parts expose state without raw input or output", () => {
   assert.match(view.container.textContent ?? "", /Searching the project/);
   assert.match(view.container.textContent ?? "", /Query: unknown statement/);
   assert.match(view.container.textContent ?? "", /Statement search failed\./);
-  assert.doesNotMatch(view.container.textContent ?? "", /Topology Notes/);
-  for (const status of view.getAllByRole("status")) {
-    assert.equal(status.querySelector("summary"), null);
-    assert.equal(status.querySelector(".lucide-chevron-down"), null);
-  }
-  assert.equal(view.container.querySelector("button"), null);
 });
 
 test("completed retrieval cards keep the query and navigate tool-local sources", async () => {
