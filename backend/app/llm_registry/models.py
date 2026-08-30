@@ -78,7 +78,8 @@ class LlmModelContextPreference(Base):
     __tablename__ = "llm_model_context_preferences"
     __table_args__ = (
         CheckConstraint(
-            "context_limit_tokens IS NULL OR context_limit_tokens >= 2",
+            "context_limit_tokens IS NULL OR "
+            "(context_limit_tokens >= 2 AND context_limit_tokens <= 2147483647)",
             name="ck_llm_model_context_preferences_limit",
         ),
         CheckConstraint(

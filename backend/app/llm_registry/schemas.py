@@ -19,6 +19,7 @@ from app.llm_registry.contracts import (
     admit_remote_model_id,
 )
 from app.llm_registry.model_context import (
+    MAX_CONTEXT_LIMIT_TOKENS,
     MIN_CONTEXT_LIMIT_TOKENS,
     default_compaction_threshold_tokens,
 )
@@ -132,7 +133,9 @@ class _ModelContextReadBase(BaseModel):
 
 class ModelContextAvailableRead(_ModelContextReadBase):
     status: Literal["available"]
-    context_limit_tokens: int = Field(ge=MIN_CONTEXT_LIMIT_TOKENS)
+    context_limit_tokens: int = Field(
+        ge=MIN_CONTEXT_LIMIT_TOKENS, le=MAX_CONTEXT_LIMIT_TOKENS
+    )
     effective_compaction_threshold_tokens: int = Field(ge=1)
     compaction_threshold_tokens_override: int | None
     compaction_threshold_source: Literal["default", "override"]
@@ -169,7 +172,10 @@ class ModelContextUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     context_limit_tokens: int | None = Field(
-        default=None, strict=True, ge=MIN_CONTEXT_LIMIT_TOKENS
+        default=None,
+        strict=True,
+        ge=MIN_CONTEXT_LIMIT_TOKENS,
+        le=MAX_CONTEXT_LIMIT_TOKENS,
     )
     compaction_threshold_tokens_override: int | None = Field(
         default=None, strict=True, ge=1

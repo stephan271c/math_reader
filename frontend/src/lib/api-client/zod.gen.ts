@@ -389,7 +389,7 @@ export const zMineruOcrPreference = z.strictObject({
 export const zModelContextAvailableRead = z.strictObject({
     compaction_threshold_source: z.enum(['default', 'override']),
     compaction_threshold_tokens_override: z.int().nullable(),
-    context_limit_tokens: z.int().gte(2),
+    context_limit_tokens: z.int().gte(2).lte(2147483647),
     effective_compaction_threshold_tokens: z.int().gte(1),
     provider_slug: z.string(),
     remote_model_id: z.string(),
@@ -415,7 +415,7 @@ export const zModelContextRead = z.discriminatedUnion('status', [
  */
 export const zModelContextUpdate = z.strictObject({
     compaction_threshold_tokens_override: z.int().gte(1).nullish(),
-    context_limit_tokens: z.int().gte(2).nullish()
+    context_limit_tokens: z.int().gte(2).lte(2147483647).nullish()
 });
 
 /**

@@ -5,14 +5,19 @@ import asyncio
 import httpx
 import pytest
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import event, func, inspect, select
+from sqlalchemy import delete, event, func, inspect, select
 
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, ServiceUnavailableError
-from app.llm_registry.contracts import ApiKeySecret, DiscoveryCredential
+from app.llm_registry.contracts import (
+    ApiKeySecret,
+    DiscoveryCredential,
+    ProviderModelRef,
+)
 from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
 from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
 from app.llm_registry.model_context import (
+    MAX_CONTEXT_LIMIT_TOKENS,
     ResolvedModelContext,
     default_compaction_threshold_tokens,
     litellm_context_limit_tokens,
@@ -22,6 +27,7 @@ from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
     ManualModelCreate,
+    ManualModelUpdate,
     ModelContextRead,
     ModelContextUpdate,
 )
@@ -74,9 +80,34 @@ def test_context_limit_one_is_rejected_by_domain_construction() -> None:
         )
 
 
-@pytest.mark.parametrize("reported_limit", [0, 1])
-def test_nonpositive_default_provider_context_is_unavailable(
-    monkeypatch: pytest.MonkeyPatch, reported_limit: int
+def test_context_limit_is_bounded_by_the_postgresql_integer_domain() -> None:
+    assert default_compaction_threshold_tokens(MAX_CONTEXT_LIMIT_TOKENS) == 300_000
+    with pytest.raises(ValueError, match="at most 2147483647"):
+        default_compaction_threshold_tokens(MAX_CONTEXT_LIMIT_TOKENS + 1)
+    with pytest.raises(ValueError, match="at most 2147483647"):
+        ResolvedModelContext(MAX_CONTEXT_LIMIT_TOKENS + 1, 300_000, "default")
+    with pytest.raises(ValueError, match="at most 2147483647"):
+        LlmModelContextPreference(
+            provider_slug="openai",
+            remote_model_id="too-large",
+            context_limit_tokens=MAX_CONTEXT_LIMIT_TOKENS + 1,
+            compaction_threshold_tokens_override=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("reported_limit", "expected"),
+    [
+        (0, None),
+        (1, None),
+        (MAX_CONTEXT_LIMIT_TOKENS, MAX_CONTEXT_LIMIT_TOKENS),
+        (MAX_CONTEXT_LIMIT_TOKENS + 1, None),
+    ],
+)
+def test_provider_context_metadata_respects_the_persisted_integer_domain(
+    monkeypatch: pytest.MonkeyPatch,
+    reported_limit: int,
+    expected: int | None,
 ) -> None:
     monkeypatch.setitem(
         __import__("litellm").model_cost,
@@ -91,8 +122,107 @@ def test_nonpositive_default_provider_context_is_unavailable(
         litellm_context_limit_tokens(
             provider_slug="openai", remote_model_id="todo-2005-metadata"
         )
-        is None
+        == expected
     )
+
+
+@pytest.mark.asyncio
+async def test_catalog_route_resolution_does_not_insert_context_preferences(
+    session_factory,
+) -> None:
+    ref = ProviderModelRef("openai-compatible", "catalog/model")
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            ref.provider_slug,
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        await service.create_manual_model(
+            ref.provider_slug,
+            ManualModelCreate(remote_model_id=ref.remote_model_id),
+        )
+        preference_inserts: list[str] = []
+
+        def capture_sql(_conn, _cursor, statement, _parameters, _context, _many):
+            normalized = statement.lower()
+            if (
+                normalized.lstrip().startswith("insert")
+                and "llm_model_context_preferences" in normalized
+            ):
+                preference_inserts.append(statement)
+
+        assert session.bind is not None
+        event.listen(session.bind.sync_engine, "before_cursor_execute", capture_sql)
+        try:
+            route = await service.resolve_route(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                settings=Settings(_env_file=None),
+                route_ref=ref,
+            )
+        finally:
+            event.remove(session.bind.sync_engine, "before_cursor_execute", capture_sql)
+
+    assert route.model_ref == ref
+    assert preference_inserts == []
+
+
+@pytest.mark.asyncio
+async def test_manual_model_update_and_preference_initialization_commit_once(
+    session_factory,
+) -> None:
+    provider_slug = "openai-compatible"
+    remote_model_id = "legacy/manual-model"
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            provider_slug,
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        await service.create_manual_model(
+            provider_slug,
+            ManualModelCreate(remote_model_id=remote_model_id),
+        )
+        await session.execute(
+            delete(LlmModelContextPreference).where(
+                LlmModelContextPreference.provider_slug == provider_slug,
+                LlmModelContextPreference.remote_model_id == remote_model_id,
+            )
+        )
+        await session.commit()
+
+        commits = 0
+
+        def count_commit(_session) -> None:
+            nonlocal commits
+            commits += 1
+
+        event.listen(session.sync_session, "after_commit", count_commit)
+        try:
+            updated = await service.update_manual_model(
+                provider_slug,
+                remote_model_id,
+                ManualModelUpdate(display_name="Renamed"),
+            )
+        finally:
+            event.remove(session.sync_session, "after_commit", count_commit)
+        preference_count = await session.scalar(
+            select(func.count())
+            .select_from(LlmModelContextPreference)
+            .where(
+                LlmModelContextPreference.provider_slug == provider_slug,
+                LlmModelContextPreference.remote_model_id == remote_model_id,
+            )
+        )
+
+    assert updated.display_name == "Renamed"
+    assert commits == 1
+    assert preference_count == 1
 
 
 @pytest.mark.parametrize(

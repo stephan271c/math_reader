@@ -13,6 +13,7 @@ CompactionThresholdSource = Literal["default", "override"]
 DEFAULT_COMPACTION_PERCENT = 90
 MAX_DEFAULT_COMPACTION_THRESHOLD_TOKENS = 300_000
 MIN_CONTEXT_LIMIT_TOKENS = 2
+MAX_CONTEXT_LIMIT_TOKENS = 2_147_483_647
 
 
 def validate_context_limit_tokens(context_limit_tokens: int) -> int:
@@ -25,6 +26,10 @@ def validate_context_limit_tokens(context_limit_tokens: int) -> int:
     if context_limit_tokens < MIN_CONTEXT_LIMIT_TOKENS:
         raise ValueError(
             f"context limit must be at least {MIN_CONTEXT_LIMIT_TOKENS} tokens"
+        )
+    if context_limit_tokens > MAX_CONTEXT_LIMIT_TOKENS:
+        raise ValueError(
+            f"context limit must be at most {MAX_CONTEXT_LIMIT_TOKENS} tokens"
         )
     return context_limit_tokens
 
@@ -116,6 +121,7 @@ def litellm_context_limit_tokens(
         not isinstance(value, int)
         or isinstance(value, bool)
         or value < MIN_CONTEXT_LIMIT_TOKENS
+        or value > MAX_CONTEXT_LIMIT_TOKENS
     ):
         return None
     return value

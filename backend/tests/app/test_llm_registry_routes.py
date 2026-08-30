@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from app.llm_registry.models import LlmProviderConnection
+from app.llm_registry.model_context import MAX_CONTEXT_LIMIT_TOKENS
 
 
 @pytest.mark.asyncio
@@ -78,6 +79,18 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "provider_slug",
         "remote_model_id",
     }
+    assert (
+        schemas["ModelContextAvailableRead"]["properties"]["context_limit_tokens"][
+            "maximum"
+        ]
+        == MAX_CONTEXT_LIMIT_TOKENS
+    )
+    update_limit_schema = schemas["ModelContextUpdate"]["properties"][
+        "context_limit_tokens"
+    ]["anyOf"]
+    assert any(
+        item.get("maximum") == MAX_CONTEXT_LIMIT_TOKENS for item in update_limit_schema
+    )
     assert set(schemas["TaskSelectionUpdate"]["properties"]) == {
         "providerSlug",
         "remoteModelId",
@@ -212,6 +225,19 @@ async def test_model_context_routes_update_reset_and_never_return_secrets(
 
 
 @pytest.mark.asyncio
+async def test_model_context_route_accepts_the_postgresql_integer_maximum(
+    client,
+) -> None:
+    response = await client.patch(
+        "/api/v1/llm/providers/openai/model-context/integer-maximum",
+        json={"context_limit_tokens": MAX_CONTEXT_LIMIT_TOKENS},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["context_limit_tokens"] == MAX_CONTEXT_LIMIT_TOKENS
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [
@@ -220,6 +246,7 @@ async def test_model_context_routes_update_reset_and_never_return_secrets(
         {"context_limit_tokens": 0},
         {"context_limit_tokens": -1},
         {"context_limit_tokens": True},
+        {"context_limit_tokens": MAX_CONTEXT_LIMIT_TOKENS + 1},
         {"compaction_threshold_tokens_override": 0},
         {"context_limit_tokens": 100, "compaction_threshold_tokens_override": 101},
     ],

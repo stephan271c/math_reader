@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
@@ -264,13 +265,15 @@ class LlmRegistryService:
         if model is None or model.discovery_source != "manual":
             raise NotFoundError("Manual LLM model was not found for this provider.")
         model.display_name = payload.display_name
-        await self.session.commit()
-        preference, created = await self._model_context_preference(
+        await self._insert_missing_model_context_preferences(
             provider_slug=provider_slug,
-            remote_model_id=model.remote_model_id,
+            remote_model_ids=(model.remote_model_id,),
         )
-        if created:
-            await self.session.commit()
+        preference = await self._required_model_context_preference(
+            provider_slug,
+            model.remote_model_id,
+        )
+        await self.session.commit()
         return self._model_read(model, context=self._model_context_read(preference))
 
     async def delete_manual_model(
@@ -580,11 +583,18 @@ class LlmRegistryService:
             )
         )
         reasoning_control = reasoning_control_from_execution_facts(execution_facts)
-        context_preference, context_created = await self._model_context_preference(
-            provider_slug=model_ref.provider_slug,
-            remote_model_id=model_ref.remote_model_id,
-            persist=persist_missing_context,
-        )
+        if model is None:
+            context_preference, context_created = await self._model_context_preference(
+                provider_slug=model_ref.provider_slug,
+                remote_model_id=model_ref.remote_model_id,
+                persist=persist_missing_context,
+            )
+        else:
+            context_preference = await self._required_model_context_preference(
+                model_ref.provider_slug,
+                model_ref.remote_model_id,
+            )
+            context_created = False
         if context_created and persist_missing_context:
             await self.session.commit()
         model_context = resolve_model_context(
@@ -935,15 +945,20 @@ class LlmRegistryService:
                 provider_slug=provider_slug,
                 remote_model_id=remote_model_id,
             ), True
-        result = await self.session.execute(
-            postgres_insert(LlmModelContextPreference)
-            .values(
-                self._model_context_preference_values(
-                    provider_slug=provider_slug,
-                    remote_model_id=remote_model_id,
+        result = cast(
+            CursorResult[Any],
+            await self.session.execute(
+                postgres_insert(LlmModelContextPreference)
+                .values(
+                    self._model_context_preference_values(
+                        provider_slug=provider_slug,
+                        remote_model_id=remote_model_id,
+                    )
                 )
-            )
-            .on_conflict_do_nothing(index_elements=["provider_slug", "remote_model_id"])
+                .on_conflict_do_nothing(
+                    index_elements=["provider_slug", "remote_model_id"]
+                )
+            ),
         )
         preference = await self._required_model_context_preference(
             provider_slug, remote_model_id
@@ -997,9 +1012,7 @@ class LlmRegistryService:
             LlmModelContextPreference, (provider_slug, remote_model_id)
         )
         if preference is None:
-            raise RuntimeError(
-                "model context preference insertion did not produce a row"
-            )
+            raise RuntimeError("required model context preference row is missing")
         return preference
 
     @staticmethod
