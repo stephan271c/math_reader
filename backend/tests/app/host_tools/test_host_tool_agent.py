@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -32,6 +34,7 @@ from host_tool_agent.process import (  # noqa: E402
     JobRegistry,
     ProcessOutcome,
     ProcessReapError,
+    _run_process,
     _terminate_and_reap,
 )
 from host_tool_agent.spool import (  # noqa: E402
@@ -99,6 +102,16 @@ def test_agent_imports_shared_wire_limits_and_paths() -> None:
         ),
         (tools_module, "FIXED_TEX_ARTIFACT_ROOT", "FIXED_TEX_ARTIFACT_ROOT"),
         (tools_module, "FIXED_TEX_QUERY_ROOT", "FIXED_TEX_QUERY_ROOT"),
+        (
+            tools_module,
+            "MINERU_BOOT_PROBE_BUDGET_SECONDS",
+            "MINERU_BOOT_PROBE_BUDGET_SECONDS",
+        ),
+        (
+            tools_module,
+            "MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS",
+            "MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS",
+        ),
     )
     for module, local_name, wire_name in shared_facts:
         assert getattr(module, local_name) == getattr(host_tool_wire, wire_name)
@@ -585,6 +598,219 @@ time.sleep(60)
     assert cancelled_job._process is None
 
 
+def test_run_process_reaps_owned_group_before_propagating_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class InterruptingProcess:
+        pid = 12345
+        stdout = None
+        returncode = None
+
+        def wait(self, *, timeout: float) -> int:
+            raise KeyboardInterrupt
+
+        def poll(self) -> None:
+            return None
+
+    process = InterruptingProcess()
+    settled: list[object] = []
+    monkeypatch.setattr(
+        process_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(
+        process_module,
+        "_terminate_and_reap",
+        lambda owned, **kwargs: settled.append(owned),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_process(
+            ("mineru", "--version"),
+            cwd=tmp_path,
+            environment={},
+            deadline=time.monotonic() + 1.0,
+        )
+
+    assert settled == [process]
+
+
+def test_run_process_protects_first_operation_after_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class SpawnedProcess:
+        pid = 12345
+        stdout = None
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+    process = SpawnedProcess()
+    settled: list[object] = []
+    monkeypatch.setattr(
+        process_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(
+        process_module.ActiveJob,
+        "attach",
+        lambda *args, **kwargs: (_ for _ in ()).throw(KeyboardInterrupt),
+    )
+    monkeypatch.setattr(
+        process_module,
+        "_terminate_and_reap",
+        lambda owned, **kwargs: settled.append(owned),
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_process(
+            ("mineru", "--version"),
+            cwd=tmp_path,
+            environment={},
+            deadline=time.monotonic() + 1.0,
+            job=ActiveJob("f" * 32),
+        )
+
+    assert settled == [process]
+
+
+def test_run_process_attempts_failed_settlement_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class RunningProcess:
+        pid = 12345
+        stdout = None
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+    process = RunningProcess()
+    clock = iter((0.0, 1.0, 2.0))
+    settlement_attempts: list[object] = []
+    monkeypatch.setattr(
+        process_module.subprocess, "Popen", lambda *args, **kwargs: process
+    )
+    monkeypatch.setattr(process_module.time, "monotonic", lambda: next(clock))
+
+    def fail_settlement(owned: object, **kwargs: object) -> None:
+        settlement_attempts.append(owned)
+        raise ProcessReapError("injected cleanup failure")
+
+    monkeypatch.setattr(process_module, "_terminate_and_reap", fail_settlement)
+
+    with pytest.raises(ProcessReapError, match="injected cleanup failure"):
+        _run_process(
+            ("mineru", "--version"),
+            cwd=tmp_path,
+            environment={},
+            deadline=1.5,
+            cleanup_deadline=2.5,
+        )
+
+    assert settlement_attempts == [process]
+
+
+def test_process_group_cleanup_honors_absolute_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class RunningProcess:
+        pid = 12345
+
+        def poll(self) -> None:
+            return None
+
+    now = [10.0]
+    wait_timeouts: list[float] = []
+    monkeypatch.setattr(process_module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        process_module.time,
+        "sleep",
+        lambda seconds: now.__setitem__(0, now[0] + seconds),
+    )
+    monkeypatch.setattr(process_module, "_process_group_exists", lambda _pid: True)
+    monkeypatch.setattr(process_module, "_signal_process_group", lambda *_args: None)
+
+    def wait(_process: object, timeout: float) -> bool:
+        wait_timeouts.append(timeout)
+        now[0] += max(timeout, 0.0)
+        return False
+
+    monkeypatch.setattr(process_module, "_wait_process", wait)
+
+    with pytest.raises(ProcessReapError, match="could not be reaped"):
+        _terminate_and_reap(
+            RunningProcess(),
+            termination_grace_seconds=0.1,
+            kill_grace_seconds=0.1,
+            deadline=10.2,
+        )
+
+    assert now[0] == pytest.approx(10.2)
+    assert wait_timeouts[0] <= 0.1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process-group regression")
+def test_sigterm_during_boot_probe_reaps_probe_group(tmp_path: Path) -> None:
+    installation = tmp_path / "installation"
+    candidate = installation / ".venv" / "bin" / "mineru"
+    candidate.parent.mkdir(parents=True)
+    probe_pid_path = tmp_path / "probe.pid"
+    _executable(
+        candidate,
+        f"""#!/usr/bin/python3
+import os
+from pathlib import Path
+import time
+Path({str(probe_pid_path)!r}).write_text(str(os.getpid()), encoding="ascii")
+time.sleep(60)
+""",
+    )
+    spool = tmp_path / "spool"
+    environment = {
+        **os.environ,
+        "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+        "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(spool),
+        "MATH_READER_HOST_TOOL_MINERU_PATH": str(installation),
+        "PATH": "",
+    }
+    agent = subprocess.Popen(
+        [sys.executable, "-S", str(AGENT_PATH)],
+        cwd=ROOT,
+        env=environment,
+        start_new_session=True,
+    )
+    probe_pid: int | None = None
+    try:
+        for _attempt in range(200):
+            if probe_pid_path.exists():
+                probe_pid = int(probe_pid_path.read_text(encoding="ascii"))
+                break
+            if agent.poll() is not None:
+                pytest.fail("host-tool agent exited before starting its boot probe")
+            time.sleep(0.01)
+        assert probe_pid is not None
+
+        agent.send_signal(signal.SIGTERM)
+        assert agent.wait(timeout=5) == 0
+        for _attempt in range(100):
+            try:
+                os.kill(probe_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("boot probe process group was not settled")
+    finally:
+        if agent.poll() is None:
+            agent.kill()
+            agent.wait(timeout=5)
+        if probe_pid is not None:
+            try:
+                os.killpg(probe_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def test_cancel_and_result_publication_have_one_terminal_winner() -> None:
     job = ActiveJob("4" * 32)
     publication_started = threading.Event()
@@ -961,6 +1187,71 @@ def test_configured_mineru_directory_uses_bounded_candidate_precedence(
     )
 
 
+def test_hung_first_mineru_candidate_leaves_budget_for_later_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    now = [10.0]
+    deadlines: list[float] = []
+
+    def probe(candidate: Path, *, environment: dict[str, str], deadline: float):
+        deadlines.append(deadline)
+        if len(deadlines) == 1:
+            now[0] = deadline
+            return "probe_timed_out", None
+        return "available", "8.9.0"
+
+    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", probe)
+    capability = tools_module._resolve_mineru(
+        str(installation),
+        search_path="",
+        environment={},
+        deadline=12.0,
+        monotonic=lambda: now[0],
+    )
+
+    expected = installation / "venv" / "bin" / "mineru"
+    assert capability.executable == str(expected)
+    assert capability.version == "8.9.0"
+    assert capability.attempts == (
+        (str(installation / ".venv" / "bin" / "mineru"), "probe_timed_out"),
+        (str(expected), "available"),
+    )
+    assert deadlines == pytest.approx([10.0 + 2.0 / 3.0, 11.0 + 1.0 / 3.0])
+    assert deadlines[-1] < 12.0
+
+
+def test_mineru_candidate_loop_cannot_exceed_total_boot_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    now = [20.0]
+    deadlines: list[float] = []
+
+    def hang(candidate: Path, *, environment: dict[str, str], deadline: float):
+        deadlines.append(deadline)
+        now[0] = deadline
+        return "probe_timed_out", None
+
+    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", hang)
+    capability = tools_module._resolve_mineru(
+        str(installation),
+        search_path="",
+        environment={},
+        deadline=22.0,
+        monotonic=lambda: now[0],
+    )
+
+    assert deadlines == pytest.approx([20.0 + 2.0 / 3.0, 21.0 + 1.0 / 3.0, 22.0])
+    assert now[0] == 22.0
+    assert capability.executable is None
+    assert capability.version is None
+    assert capability.diagnostic == "probe_budget_exhausted"
+    assert len(capability.attempts) == 3
+
+
 def test_configured_mineru_venv_root_and_exact_file_are_supported(
     tmp_path: Path,
 ) -> None:
@@ -1082,10 +1373,37 @@ def test_mineru_probe_failures_have_distinct_diagnostics(
     mineru = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
     monkeypatch.setattr(tools_module, "_run_process", lambda *args, **kwargs: outcome)
 
-    diagnostic, version = tools_module._probe_mineru_candidate(mineru, environment={})
+    diagnostic, version = tools_module._probe_mineru_candidate(
+        mineru, environment={}, deadline=time.monotonic() + 1.0
+    )
 
     assert diagnostic == expected
     assert version is None
+
+
+def test_mineru_probe_reserves_cleanup_inside_candidate_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mineru = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(tools_module.time, "monotonic", lambda: 10.0)
+
+    def run_process(*args: object, **kwargs: object) -> ProcessOutcome:
+        calls.append(kwargs)
+        return ProcessOutcome(0, output=b"MinerU 1.2.3")
+
+    monkeypatch.setattr(tools_module, "_run_process", run_process)
+
+    diagnostic, version = tools_module._probe_mineru_candidate(
+        mineru, environment={}, deadline=12.0
+    )
+
+    reserve = host_tool_wire.MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS
+    assert (diagnostic, version) == ("available", "1.2.3")
+    assert calls[0]["deadline"] == 12.0 - reserve
+    assert calls[0]["cleanup_deadline"] == 12.0
+    assert calls[0]["termination_grace_seconds"] == reserve / 2.0
+    assert calls[0]["kill_grace_seconds"] == reserve / 2.0
 
 
 @pytest.mark.parametrize(

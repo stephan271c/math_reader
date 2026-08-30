@@ -112,6 +112,10 @@ if [[ "$1" == "compose" ]]; then
       [[ "$MATH_READER_HOST_TOOL_TOKEN" =~ ^[0-9a-f]{64}$ ]]
       [[ "$MATH_READER_HOST_TOOL_SPOOL_ROOT" == "/var/lib/math-reader-host-tools" ]]
     fi
+    if [[ "${FAKE_EXPECT_NO_HOST_AGENT:-0}" == "1" ]]; then
+      [[ -z "$MATH_READER_HOST_TOOL_BASE_URL" ]]
+      [[ -z "$MATH_READER_HOST_TOOL_TOKEN" ]]
+    fi
     printf 'compose-launched\n'
     if [[ "${FAKE_COMPOSE_LAUNCH_STATUS:-0}" -ne 0 ]]; then
       printf 'compose launch failed\n' >&2
@@ -668,6 +672,7 @@ exec "$REAL_PYTHON" "$@"
     )
     python3.chmod(0o755)
     environment["MATH_READER_HOST_TOOL_READY_TIMEOUT_SECONDS"] = "0.3"
+    environment["FAKE_EXPECT_NO_HOST_AGENT"] = "1"
 
     result = _run(root, environment, "up")
 

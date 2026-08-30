@@ -151,6 +151,7 @@ class MineruCapability(ToolCapability):
             "launch_error",
             "probe_failed",
             "version_unrecognized",
+            "probe_budget_exhausted",
             "no_usable_candidate",
         ]
         | None

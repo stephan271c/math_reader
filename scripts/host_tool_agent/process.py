@@ -301,11 +301,14 @@ def _terminate_and_reap(
     *,
     termination_grace_seconds: float,
     kill_grace_seconds: float,
+    deadline: float | None = None,
 ) -> None:
     process_group_id = process.pid
     if process.poll() is None or _process_group_exists(process_group_id):
         _signal_process_group(process, signal.SIGTERM)
     graceful_deadline = time.monotonic() + termination_grace_seconds
+    if deadline is not None:
+        graceful_deadline = min(graceful_deadline, deadline)
     while time.monotonic() < graceful_deadline:
         process.poll()
         if process.poll() is not None and not _process_group_exists(process_group_id):
@@ -315,9 +318,11 @@ def _terminate_and_reap(
     kill_signal = getattr(signal, "SIGKILL", signal.SIGTERM)
     if process.poll() is None or _process_group_exists(process_group_id):
         _signal_process_group(process, kill_signal)
-    if not _wait_process(process, kill_grace_seconds):
-        raise ProcessReapError("host-tool subprocess could not be reaped after KILL")
     kill_deadline = time.monotonic() + kill_grace_seconds
+    if deadline is not None:
+        kill_deadline = min(kill_deadline, deadline)
+    if not _wait_process(process, kill_deadline - time.monotonic()):
+        raise ProcessReapError("host-tool subprocess could not be reaped after KILL")
     while _process_group_exists(process_group_id) and time.monotonic() < kill_deadline:
         time.sleep(0.01)
     if _process_group_exists(process_group_id):
@@ -330,6 +335,7 @@ def _run_process(
     cwd: Path,
     environment: dict[str, str],
     deadline: float,
+    cleanup_deadline: float | None = None,
     job: ActiveJob | None = None,
     capture_limit: int | None = None,
     workspace_limit_root: Path | None = None,
@@ -340,9 +346,34 @@ def _run_process(
 ) -> ProcessOutcome:
     if job is not None and job.cancel_requested.is_set():
         return ProcessOutcome(None, cancelled=True)
+    if time.monotonic() >= deadline:
+        return ProcessOutcome(None, timed_out=True)
     stdout: int | None = subprocess.DEVNULL
     if capture_limit is not None:
         stdout = subprocess.PIPE
+    process: subprocess.Popen[bytes] | None = None
+    output = bytearray()
+    selector: selectors.BaseSelector | None = None
+    output_fd: int | None = None
+    attached = False
+    settlement_attempted = False
+
+    def settle_process() -> None:
+        nonlocal settlement_attempted
+        if settlement_attempted:
+            return
+        settlement_attempted = True
+        assert process is not None
+        if job is not None:
+            job.terminate()
+        else:
+            _terminate_and_reap(
+                process,
+                termination_grace_seconds=termination_grace_seconds,
+                kill_grace_seconds=kill_grace_seconds,
+                deadline=cleanup_deadline,
+            )
+
     try:
         process = subprocess.Popen(
             argv,
@@ -353,35 +384,19 @@ def _run_process(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
-    except OSError:
-        return ProcessOutcome(None)
-    if job is not None:
-        job.attach(
-            process,
-            termination_grace_seconds=termination_grace_seconds,
-            kill_grace_seconds=kill_grace_seconds,
-        )
-
-    def settle_process() -> None:
         if job is not None:
-            job.terminate()
-        else:
-            _terminate_and_reap(
+            job.attach(
                 process,
                 termination_grace_seconds=termination_grace_seconds,
                 kill_grace_seconds=kill_grace_seconds,
             )
-
-    output = bytearray()
-    selector: selectors.BaseSelector | None = None
-    output_fd: int | None = None
-    if capture_limit is not None:
-        assert process.stdout is not None
-        output_fd = process.stdout.fileno()
-        os.set_blocking(output_fd, False)
-        selector = selectors.DefaultSelector()
-        selector.register(output_fd, selectors.EVENT_READ)
-    try:
+            attached = True
+        if capture_limit is not None:
+            assert process.stdout is not None
+            output_fd = process.stdout.fileno()
+            os.set_blocking(output_fd, False)
+            selector = selectors.DefaultSelector()
+            selector.register(output_fd, selectors.EVENT_READ)
         next_workspace_check = time.monotonic()
         while True:
             if job is not None and job.cancel_requested.is_set():
@@ -508,12 +523,38 @@ def _run_process(
                     ):
                         return ProcessOutcome(returncode, output_limited=True)
                 return ProcessOutcome(returncode)
+    except OSError:
+        if process is None:
+            return ProcessOutcome(None)
+        if attached or job is None:
+            settle_process()
+        else:
+            _terminate_and_reap(
+                process,
+                termination_grace_seconds=termination_grace_seconds,
+                kill_grace_seconds=kill_grace_seconds,
+                deadline=cleanup_deadline,
+            )
+        raise
+    except BaseException:
+        if process is not None:
+            if attached or job is None:
+                settle_process()
+            else:
+                settlement_attempted = True
+                _terminate_and_reap(
+                    process,
+                    termination_grace_seconds=termination_grace_seconds,
+                    kill_grace_seconds=kill_grace_seconds,
+                    deadline=cleanup_deadline,
+                )
+        raise
     finally:
         if selector is not None:
             selector.close()
-        if process.stdout is not None:
+        if process is not None and process.stdout is not None:
             process.stdout.close()
-        if job is not None:
+        if job is not None and process is not None:
             job.detach(process)
 
 

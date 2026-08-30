@@ -10,6 +10,7 @@ import shutil
 import stat
 import tempfile
 import time
+from collections.abc import Callable
 from typing import cast
 
 from host_tool_wire import (
@@ -30,6 +31,8 @@ from host_tool_wire import (
     MAX_TEX_SYNCTEX_BYTES,
     MAX_TEX_TOTAL_BYTES,
     MAX_VERSION_OUTPUT_BYTES,
+    MINERU_BOOT_PROBE_BUDGET_SECONDS,
+    MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS,
     MIN_AUTH_TOKEN_LENGTH,
     version_from_output as _version_from_output,
 )
@@ -496,7 +499,7 @@ def _probe_tool(
 
 
 def _probe_mineru_candidate(
-    executable: Path, *, environment: dict[str, str]
+    executable: Path, *, environment: dict[str, str], deadline: float
 ) -> tuple[str, str | None]:
     if not executable.is_file():
         return "missing", None
@@ -505,12 +508,20 @@ def _probe_mineru_candidate(
     with tempfile.TemporaryDirectory(
         prefix="math-reader-host-tool-probe-"
     ) as workspace:
+        process_deadline = max(
+            time.monotonic(),
+            deadline - MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS,
+        )
+        settlement_grace = MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS / 2.0
         outcome = _run_process(
             (str(executable), "--version"),
             cwd=Path(workspace),
             environment=environment,
-            deadline=time.monotonic() + 5.0,
+            deadline=process_deadline,
+            cleanup_deadline=deadline,
             capture_limit=MAX_VERSION_OUTPUT_BYTES,
+            termination_grace_seconds=settlement_grace,
+            kill_grace_seconds=settlement_grace,
         )
     if outcome.timed_out:
         return "probe_timed_out", None
@@ -562,14 +573,30 @@ def _configured_mineru_candidates(
 
 
 def _resolve_mineru(
-    raw_value: str, *, search_path: str | None, environment: dict[str, str]
+    raw_value: str,
+    *,
+    search_path: str | None,
+    environment: dict[str, str],
+    deadline: float,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> ToolCapability:
     configured_path, source, candidates, diagnostic = _configured_mineru_candidates(
         raw_value, search_path=search_path
     )
     attempts: list[tuple[str, str]] = []
-    for candidate in candidates:
-        outcome, version = _probe_mineru_candidate(candidate, environment=environment)
+    for candidate_index, candidate in enumerate(candidates):
+        now = monotonic()
+        remaining = deadline - now
+        if remaining <= 0:
+            diagnostic = "probe_budget_exhausted"
+            break
+        remaining_candidates = len(candidates) - candidate_index
+        candidate_deadline = now + remaining / remaining_candidates
+        outcome, version = _probe_mineru_candidate(
+            candidate,
+            environment=environment,
+            deadline=candidate_deadline,
+        )
         attempts.append((str(candidate), outcome))
         if version is not None:
             return ToolCapability(
@@ -583,6 +610,9 @@ def _resolve_mineru(
         # An exact configured file names the only authoritative candidate. A
         # configured directory may continue through its three bounded layouts.
         if raw_value and Path(raw_value).is_file():
+            break
+        if monotonic() >= deadline:
+            diagnostic = "probe_budget_exhausted"
             break
 
     if diagnostic is None:
@@ -659,6 +689,7 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
         selected.get("MATH_READER_HOST_TOOL_MINERU_PATH", ""),
         search_path=selected.get("PATH"),
         environment=mineru_environment,
+        deadline=time.monotonic() + MINERU_BOOT_PROBE_BUDGET_SECONDS,
     )
     pdflatex = _probe_tool(
         shutil.which("pdflatex", path=selected.get("PATH")), environment=tex_environment

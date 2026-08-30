@@ -341,6 +341,23 @@ def test_mineru_capability_requires_detailed_resolution_state() -> None:
 
     assert capability.executable == "/opt/mineru-project/.venv/bin/mineru"
 
+    exhausted = MineruCapability(
+        available=False,
+        version=None,
+        configured_path="/opt/mineru-project",
+        executable=None,
+        discovery_source="configured",
+        attempts=(
+            {
+                "candidate": "/opt/mineru-project/.venv/bin/mineru",
+                "diagnostic": "probe_timed_out",
+            },
+        ),
+        diagnostic="probe_budget_exhausted",
+    )
+
+    assert exhausted.diagnostic == "probe_budget_exhausted"
+
 
 @pytest.mark.parametrize(
     "target",

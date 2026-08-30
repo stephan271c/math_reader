@@ -8,6 +8,11 @@ import time
 import tomllib
 
 import pytest
+from host_tool_wire import (
+    DEFAULT_HOST_TOOL_READY_TIMEOUT_SECONDS,
+    MINERU_BOOT_PROBE_BUDGET_SECONDS,
+    MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS,
+)
 
 
 REPOSITORY_ROOT = Path(__file__).parents[2]
@@ -831,6 +836,14 @@ def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() 
         "types.py",
     }
     assert len(entry.read_text(encoding="utf-8").splitlines()) < 200
+    assert (
+        0 < MINERU_BOOT_PROBE_BUDGET_SECONDS < DEFAULT_HOST_TOOL_READY_TIMEOUT_SECONDS
+    )
+    assert (
+        0
+        < MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS
+        < MINERU_BOOT_PROBE_BUDGET_SECONDS / 3
+    )
     assert not (
         REPOSITORY_ROOT / "backend" / "host_tool_wire" / "agent_types.py"
     ).exists()

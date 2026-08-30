@@ -22,23 +22,24 @@ def main() -> int:
     argparse.ArgumentParser(
         description="Run the narrow Math Reader optional host-tool agent."
     ).parse_args()
-    try:
-        configuration = load_configuration()
-        server = HostToolServer(configuration)
-    except (ConfigurationError, OSError):
-        return 2
 
     def stop(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    server: HostToolServer | None = None
     try:
+        configuration = load_configuration()
+        server = HostToolServer(configuration)
         server.serve_forever(poll_interval=0.2)
+    except (ConfigurationError, OSError):
+        return 2
     except KeyboardInterrupt:
         pass
     finally:
-        server.server_close()
+        if server is not None:
+            server.server_close()
     return 0
 
 

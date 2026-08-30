@@ -495,10 +495,20 @@ import os
 import time
 import urllib.request
 
-from host_tool_wire import AUTH_HEADER, HEALTH_PATH, PROTOCOL_VERSION
+from host_tool_wire import (
+    AUTH_HEADER,
+    DEFAULT_HOST_TOOL_READY_TIMEOUT_SECONDS,
+    HEALTH_PATH,
+    PROTOCOL_VERSION,
+)
 
 try:
-    timeout = float(os.environ.get("MATH_READER_HOST_TOOL_READY_TIMEOUT_SECONDS", "5"))
+    timeout = float(
+        os.environ.get(
+            "MATH_READER_HOST_TOOL_READY_TIMEOUT_SECONDS",
+            str(DEFAULT_HOST_TOOL_READY_TIMEOUT_SECONDS),
+        )
+    )
 except ValueError:
     raise SystemExit(1)
 if not 0 < timeout <= 30:
