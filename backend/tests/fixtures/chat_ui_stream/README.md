@@ -13,7 +13,7 @@ facts needed by both sides.
 ## Structure
 
 - `success.sse` is the complete happy-path sample: the canonical assistant message
-  identity, balanced text and reasoning parts, one tool step, a typed RAG-source
+  identity, balanced text and reasoning parts, one tool call, a typed RAG-source
   data part, and the terminal sentinel.
 - `error.sse` captures the sanitized post-start failure shape. It contains an error
   chunk and `[DONE]`, with no successful `finish` chunk.
@@ -23,6 +23,9 @@ facts needed by both sides.
 - `statement-annotations.sse` carries assistant text beginning with an emoji followed
   by resolved statement-mention annotations. It protects event ordering, nullable
   resolution fields, and UTF-16 offsets consumed by JavaScript.
+- `tool-statement-annotations.sse` combines reasoning, two tool calls and results,
+  durable data, final cited text, and terminal annotations. It proves the live and
+  history message layouts share one meaningful part-index contract without steps.
 - `contract.json` records the resume method/path, public stream header names and
   version, and byte offsets used to split tool, finalization, replay, and annotation
   fixture frames.

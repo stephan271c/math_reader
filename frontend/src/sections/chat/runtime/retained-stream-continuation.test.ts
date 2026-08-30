@@ -228,12 +228,10 @@ test("reconnect during finalization requests only the terminal suffix", async ()
 
 const resumableUiRecords = {
   start: 'data: {"type":"start","messageId":"assistant-1"}\n\n',
-  stepStart: 'data: {"type":"start-step"}\n\n',
   toolInput:
     'data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement_search","input":{"query":"lemma"},"title":"Search statements"}\n\n',
   toolOutput:
     'data: {"type":"tool-output-available","toolCallId":"tool-1","output":{"name":"Lemma 1"}}\n\n',
-  stepFinish: 'data: {"type":"finish-step"}\n\n',
   textStart: 'data: {"type":"text-start","id":"text-1"}\n\n',
   textDelta: 'data: {"type":"text-delta","id":"text-1","delta":"Answer"}\n\n',
   textEnd: 'data: {"type":"text-end","id":"text-1"}\n\n',
@@ -245,12 +243,9 @@ for (const scenario of [
   {
     name: "tool event",
     beforeInterruptedRecord:
-      resumableUiRecords.start +
-      resumableUiRecords.stepStart +
-      resumableUiRecords.toolInput,
+      resumableUiRecords.start + resumableUiRecords.toolInput,
     interruptedRecord: resumableUiRecords.toolOutput,
     afterInterruptedRecord:
-      resumableUiRecords.stepFinish +
       resumableUiRecords.textStart +
       resumableUiRecords.textDelta +
       resumableUiRecords.textEnd +
@@ -261,10 +256,8 @@ for (const scenario of [
     name: "finalization",
     beforeInterruptedRecord:
       resumableUiRecords.start +
-      resumableUiRecords.stepStart +
       resumableUiRecords.toolInput +
       resumableUiRecords.toolOutput +
-      resumableUiRecords.stepFinish +
       resumableUiRecords.textStart +
       resumableUiRecords.textDelta +
       resumableUiRecords.textEnd,

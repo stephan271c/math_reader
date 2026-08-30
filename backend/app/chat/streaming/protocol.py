@@ -109,14 +109,6 @@ class MessageMetadataChunk(StreamChunkModel):
     message_metadata: StreamMessageMetadata = Field(alias="messageMetadata")
 
 
-class StartStepChunk(StreamChunkModel):
-    type: Literal["start-step"] = "start-step"
-
-
-class FinishStepChunk(StreamChunkModel):
-    type: Literal["finish-step"] = "finish-step"
-
-
 class ToolInputAvailableChunk(StreamChunkModel):
     type: Literal["tool-input-available"] = "tool-input-available"
     tool_call_id: str = Field(alias="toolCallId")
@@ -270,8 +262,6 @@ StreamChunk = Annotated[
     | ReasoningDeltaChunk
     | ReasoningEndChunk
     | MessageMetadataChunk
-    | StartStepChunk
-    | FinishStepChunk
     | ToolInputAvailableChunk
     | ToolOutputAvailableChunk
     | ToolOutputErrorChunk

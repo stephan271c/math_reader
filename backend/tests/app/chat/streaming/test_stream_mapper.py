@@ -355,7 +355,7 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
 
     completed = state.completed()
 
-    assert _dump_parts(completed.persisted_ui_parts)[1] == {
+    assert _dump_parts(completed.persisted_ui_parts)[0] == {
         "type": "tool-retrieve_project_context",
         "toolCallId": "call-1",
         "state": "output-available",
@@ -395,7 +395,7 @@ def test_stream_event_mapper_maps_interleaved_text_and_reasoning_parts() -> None
     assert chunks[10]["delta"] == "Public answer"
 
 
-def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None:
+def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
     state = AssistantStreamState()
     mapper = StreamEventMapper(state)
     chunks = []
@@ -467,11 +467,9 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_step_finish() -> None
         "text-start",
         "text-delta",
         "text-end",
-        "start-step",
         "tool-input-available",
         "tool-output-available",
         "data-project-documents-result",
-        "finish-step",
         "reasoning-start",
         "reasoning-delta",
     ]
@@ -511,9 +509,89 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     assert [event.type for event in first_events] == [
         "tool-output-available",
         "data-project-documents-result",
-        "finish-step",
     ]
     assert second_events == []
+
+
+def test_stream_event_mapper_settles_parallel_calls_by_id_without_step_events() -> None:
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+    input_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "agent": {
+                    "messages": [
+                        AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "list_project_documents",
+                                    "args": {},
+                                    "id": "call-first",
+                                    "type": "tool_call",
+                                },
+                                {
+                                    "name": "list_project_documents",
+                                    "args": {},
+                                    "id": "call-second",
+                                    "type": "tool_call",
+                                },
+                            ],
+                        )
+                    ]
+                }
+            },
+        }
+    )
+
+    assert [event.type for event in input_events] == [
+        "tool-input-available",
+        "tool-input-available",
+    ]
+    assert [event.tool_call_id for event in input_events] == [
+        "call-first",
+        "call-second",
+    ]
+
+    output_events = []
+    for tool_call_id in ("call-second", "call-first"):
+        output_events.extend(
+            mapper.events_from_agent_chunk(
+                {
+                    "type": "updates",
+                    "data": {
+                        "tools": {
+                            "messages": [
+                                ToolMessage(
+                                    content=('{"documents": [], "truncated": false}'),
+                                    name="list_project_documents",
+                                    tool_call_id=tool_call_id,
+                                )
+                            ]
+                        }
+                    },
+                }
+            )
+        )
+
+    output_chunks = [
+        event for event in output_events if event.type == "tool-output-available"
+    ]
+    assert [event.tool_call_id for event in output_chunks] == [
+        "call-second",
+        "call-first",
+    ]
+    completed_parts = state.completed().persisted_ui_parts
+    assert [part.tool_call_id for part in completed_parts[:2]] == [
+        "call-first",
+        "call-second",
+    ]
+    assert all(part.state == "output-available" for part in completed_parts[:2])
+    assert all(
+        event.type not in {"start-step", "finish-step"}
+        for event in [*input_events, *output_events]
+    )
 
 
 @pytest.mark.parametrize("complete_first", [False, True])
@@ -565,7 +643,6 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
         assert [event.type for event in completion_events] == [
             "tool-output-available",
             "data-project-documents-result",
-            "finish-step",
         ]
     duplicate_with_bad_args = AIMessage.model_construct(
         content="",
@@ -588,12 +665,9 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
         }
     )
 
-    assert [event.type for event in first_events] == [
-        "start-step",
-        "tool-input-available",
-    ]
+    assert [event.type for event in first_events] == ["tool-input-available"]
     assert duplicate_events == []
-    assert state.completed().persisted_ui_parts[1].input.model_dump(
+    assert state.completed().persisted_ui_parts[0].input.model_dump(
         mode="json", exclude_unset=True
     ) == {"summary": "All project documents"}
 
@@ -637,13 +711,10 @@ def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
         {"type": "updates", "data": {"agent": {"messages": [message]}}}
     )
 
-    assert [event.type for event in events] == [
-        "start-step",
-        "tool-input-available",
-    ]
+    assert [event.type for event in events] == ["tool-input-available"]
     assert canonicalization_calls == [("list_project_documents", {})]
     assert title_calls == ["list_project_documents"]
-    assert len(state.completed().persisted_ui_parts) == 2
+    assert len(state.completed().persisted_ui_parts) == 1
 
 
 def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> None:
@@ -730,13 +801,13 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
         }
     )
 
-    tool_input_event = events[1]
+    tool_input_event = events[0]
     assert isinstance(tool_input_event, ToolInputAvailableChunk)
     assert tool_input_event.input.model_dump(mode="json") == display_input
     ai_message.tool_calls[0]["args"].clear()
     completed = state.completed()
     assert (
-        completed.persisted_ui_parts[1].input.model_dump(
+        completed.persisted_ui_parts[0].input.model_dump(
             mode="json", exclude_unset=True
         )
         == display_input
@@ -876,7 +947,7 @@ def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> Non
 
     events = mapper.finish_uncompleted_tool_steps()
 
-    assert [event.type for event in events] == ["finish-step"]
+    assert events == []
     assert state.tool_steps.finish_uncompleted() == 0
 
 
@@ -928,7 +999,7 @@ def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> No
         )
 
     finish_events = mapper.finish_uncompleted_tool_steps()
-    assert [event.type for event in finish_events] == ["finish-step"]
+    assert finish_events == []
     assert state.tool_steps.finish_uncompleted() == 0
 
 
@@ -1041,7 +1112,6 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     assert [chunk["type"] for chunk in chunks if isinstance(chunk, dict)] == [
         "tool-output-available",
         "data-statement-search-source",
-        "finish-step",
     ]
     data_part = chunks[1]
     assert isinstance(data_part, dict)

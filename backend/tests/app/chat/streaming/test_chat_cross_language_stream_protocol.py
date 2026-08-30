@@ -8,17 +8,16 @@ import pytest
 
 from app.chat.routes import RESUMABLE_STREAM_ID_HEADER
 from app.chat.streaming.protocol import (
+    DataProjectDocumentsResultChunk,
     DataRagSourcesChunk,
     DataStatementMentionAnnotationsChunk,
     ErrorChunk,
     FinishChunk,
-    FinishStepChunk,
     MessageMetadataChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
     ReasoningStartChunk,
     StartChunk,
-    StartStepChunk,
     StreamChunk,
     TextDeltaChunk,
     TextEndChunk,
@@ -46,7 +45,6 @@ def _success_contract_chunks() -> list[StreamChunk]:
             id="reasoning-assistant-stable",
             providerMetadata={"mathReader": {"durationMs": 17}},
         ),
-        StartStepChunk(),
         ToolInputAvailableChunk(
             toolCallId="tool-1",
             toolName="statement_search",
@@ -76,7 +74,6 @@ def _success_contract_chunks() -> list[StreamChunk]:
                 ],
             },
         ),
-        FinishStepChunk(),
         MessageMetadataChunk(messageMetadata={"activity_duration_ms": 31}),
         FinishChunk(finishReason="stop"),
     ]
@@ -144,11 +141,104 @@ def _statement_annotation_contract_chunks() -> list[StreamChunk]:
     ]
 
 
+def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
+    message_metadata = {
+        "citation_context": {"current_pdf_document_id": "doc-1"},
+    }
+    return [
+        StartChunk(
+            messageId="00000000-0000-4000-8000-000000000005",
+            messageMetadata=message_metadata,
+        ),
+        ReasoningStartChunk(id="reasoning-assistant-statement-annotations"),
+        ReasoningDeltaChunk(
+            id="reasoning-assistant-statement-annotations",
+            delta="Checking sources",
+        ),
+        ReasoningEndChunk(
+            id="reasoning-assistant-statement-annotations",
+            providerMetadata={"mathReader": {"durationMs": 17}},
+        ),
+        TextStartChunk(id="text-assistant-statement-annotations-preface"),
+        TextDeltaChunk(
+            id="text-assistant-statement-annotations-preface",
+            delta="I will check.",
+        ),
+        TextEndChunk(id="text-assistant-statement-annotations-preface"),
+        ToolInputAvailableChunk(
+            toolCallId="tool-rag",
+            toolName="retrieve_project_context",
+            input={"summary": "Retrieve context"},
+            title="Retrieve context",
+        ),
+        ToolInputAvailableChunk(
+            toolCallId="tool-list",
+            toolName="list_project_documents",
+            input={"summary": "List documents"},
+            title="List documents",
+        ),
+        ToolOutputAvailableChunk(toolCallId="tool-list", output=None),
+        DataProjectDocumentsResultChunk(
+            id="tool-list",
+            data={
+                "document_count": 0,
+                "documents": [],
+                "omitted_count": 0,
+                "truncated": False,
+            },
+        ),
+        ToolOutputAvailableChunk(toolCallId="tool-rag", output=None),
+        DataRagSourcesChunk(
+            id="tool-rag",
+            data={
+                "sources": [
+                    {
+                        "citationId": "doc-1:chunk:chunk-1",
+                        "sourceRef": "chunk-1",
+                        "documentId": "doc-1",
+                        "title": "Notes",
+                        "chunkId": "chunk-1",
+                        "target": {
+                            "kind": "lines",
+                            "regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                        },
+                        "snippet": "Theorem 4.5 source",
+                    }
+                ],
+            },
+        ),
+        TextStartChunk(id="text-assistant-statement-annotations"),
+        TextDeltaChunk(
+            id="text-assistant-statement-annotations",
+            delta="😀 See Theorem 4.5.",
+        ),
+        TextEndChunk(id="text-assistant-statement-annotations"),
+        DataStatementMentionAnnotationsChunk(
+            data={
+                "occurrences": [
+                    {
+                        "text_part_index": 6,
+                        "start_utf16": 7,
+                        "end_utf16": 18,
+                        "overlap_group": None,
+                        "statement_index": 4,
+                        "statement_name": "Theorem 4.5",
+                    }
+                ]
+            }
+        ),
+        FinishChunk(finishReason="stop"),
+    ]
+
+
 def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> None:
     success = _contract_stream_bytes(_success_contract_chunks())
     replayed = _contract_stream_bytes(_replayed_contract_chunks())
     statement_annotations = _contract_stream_bytes(
         _statement_annotation_contract_chunks()
+    )
+    tool_statement_annotations = _contract_stream_bytes(
+        _tool_statement_annotation_contract_chunks()
     )
     error = _contract_stream_bytes(
         [
@@ -161,9 +251,12 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
     assert success_fixture.rstrip(b"\n") == success.rstrip(b"\n")
     assert success.endswith(b"\n\n")
     assert (_CONTRACT_FIXTURES / "replayed-success.sse").read_bytes() == replayed
-    assert (
-        _CONTRACT_FIXTURES / "statement-annotations.sse"
-    ).read_bytes() == statement_annotations
+    assert (_CONTRACT_FIXTURES / "statement-annotations.sse").read_bytes().rstrip(
+        b"\n"
+    ) == statement_annotations.rstrip(b"\n")
+    assert (_CONTRACT_FIXTURES / "tool-statement-annotations.sse").read_bytes().rstrip(
+        b"\n"
+    ) == tool_statement_annotations.rstrip(b"\n")
     assert (_CONTRACT_FIXTURES / "error.sse").read_bytes() == error
 
     contract = json.loads((_CONTRACT_FIXTURES / "contract.json").read_text())
@@ -178,6 +271,13 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
         b"data-statement-mention-annotations"
     ) + len(b"data-statement")
     annotation_finish_split = statement_annotations.index(b"[DONE]") + len(b"[DO")
+    tool_annotation_utf8_split = tool_statement_annotations.index("😀".encode()) + 1
+    tool_annotation_payload_split = tool_statement_annotations.index(
+        b"data-statement-mention-annotations"
+    ) + len(b"data-statement")
+    tool_annotation_finish_split = tool_statement_annotations.index(b"[DONE]") + len(
+        b"[DO"
+    )
     assert contract == {
         "resume": {
             "method": "GET",
@@ -196,5 +296,10 @@ def test_cross_language_ui_stream_fixtures_are_python_serializer_output() -> Non
             annotation_utf8_split,
             annotation_payload_split,
             annotation_finish_split,
+        ],
+        "tool_statement_annotation_split_offsets": [
+            tool_annotation_utf8_split,
+            tool_annotation_payload_split,
+            tool_annotation_finish_split,
         ],
     }

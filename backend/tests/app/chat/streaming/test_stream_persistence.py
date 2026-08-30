@@ -340,6 +340,13 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
         emitted_text="😀 See Theorem 4.5",
         persisted_ui_parts=[
             AssistantReasoningPart(type="reasoning", text="trace", state="done"),
+            AssistantToolOutputPart(
+                type="tool-list_project_documents",
+                toolCallId="call-list",
+                title="Listing documents",
+                state="output-available",
+                input=AssistantToolInputSummary(summary="All project documents"),
+            ),
             AssistantTextPart(
                 type="text",
                 text="😀 See Theorem 4.5",
@@ -362,7 +369,7 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
         "data": {
             "occurrences": [
                 {
-                    "text_part_index": 1,
+                    "text_part_index": 2,
                     "start_utf16": 7,
                     "end_utf16": 18,
                     "overlap_group": None,
@@ -378,6 +385,10 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
     assert stored is not None and stored.metadata_json is not None
     assert stored.metadata_json["ui_parts"][-1] == annotation_part.model_dump(
         mode="json"
+    )
+    occurrence = stored.metadata_json["ui_parts"][-1]["data"]["occurrences"][0]
+    assert stored.metadata_json["ui_parts"][occurrence["text_part_index"]]["type"] == (
+        "text"
     )
 
 
@@ -479,12 +490,12 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             },
         }
     )
-    tool_input_event = events[1]
+    tool_input_event = events[0]
     assert isinstance(tool_input_event, ToolInputAvailableChunk)
     assert tool_input_event.input == AssistantToolInputSummary(
         summary="All project documents"
     )
-    statement_input_event = events[3]
+    statement_input_event = events[1]
     assert isinstance(statement_input_event, ToolInputAvailableChunk)
     assert statement_input_event.input == AssistantToolInputSummary(
         summary="Query: Theorem 1.1"
@@ -534,11 +545,11 @@ async def test_repository_json_is_detached_from_completed_stream_state(
 
     completed_tool = cast(
         AssistantToolOutputPart,
-        completed.persisted_ui_parts[1],
+        completed.persisted_ui_parts[0],
     )
     completed_statement = cast(
         AssistantToolOutputPart,
-        completed.persisted_ui_parts[3],
+        completed.persisted_ui_parts[1],
     )
     assert completed_statement.input == AssistantToolInputSummary(
         summary="Query: Theorem 1.1"

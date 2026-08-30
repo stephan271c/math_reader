@@ -864,7 +864,7 @@ def test_typed_future_internal_fields_never_leak() -> None:
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "ui_parts": [{"type": "step-start"}],
+        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
         "private_assistant_data": {
             "retained": True,
             "nested": ["never public"],

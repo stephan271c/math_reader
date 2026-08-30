@@ -43,8 +43,8 @@ module explicitly.
    `messages` stream modes, and passes every raw event through
    `StreamEventMapper`.
 3. Message deltas open, extend, and close text or reasoning parts. Update
-   messages open tool steps, validate outputs and artifacts, emit structured
-   source chunks, and update the ordered durable UI representation.
+   messages register tool calls, validate outputs and artifacts, emit structured
+   source chunks, and update the shared live/durable UI-part order.
 4. Once all live parts are closed, the mapper seals a `CompletedAssistant`.
    Checkpoint history must then return the canonical checkpoint produced by
    that same turn and assistant run.
@@ -72,9 +72,10 @@ parallel streaming pipeline from them.
 - Every emitted SSE payload originates from a typed `StreamChunk`; extra fields,
   Python field spellings for aliased inputs, and malformed source geometry fail
   at the protocol boundary.
-- Text and reasoning lifecycles are balanced and ordered with tool steps. A
-  completed assistant is immutable and contains only finalized, non-empty
-  content parts.
+- Text and reasoning lifecycles are balanced and ordered with tool and durable
+  data parts. Live assembly and SQL persistence use the same meaningful part
+  sequence; a completed assistant is immutable and contains only finalized,
+  non-empty content parts.
 - A tool-call ID is admitted once, and its output must match the registered tool
   name. Tool inputs, known outputs, and citation artifacts are validated before
   they are streamed or persisted; unsupported tool inputs are rejected.

@@ -142,7 +142,6 @@ function lifecycleStreamBody(): Readonly<{
       id: "reasoning-assistant-lifecycle",
       delta: "Before tool",
     },
-    { type: "start-step" },
     {
       type: "tool-input-available",
       toolCallId: "tool-lifecycle",
@@ -174,7 +173,6 @@ function lifecycleStreamBody(): Readonly<{
       },
     },
     { type: "reasoning-end", id: "reasoning-assistant-lifecycle" },
-    { type: "finish-step" },
     { type: "reasoning-start", id: "reasoning-assistant-lifecycle-2" },
     {
       type: "reasoning-delta",

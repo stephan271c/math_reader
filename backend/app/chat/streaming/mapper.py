@@ -16,7 +16,6 @@ from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
     MAX_ASSISTANT_ACTIVITY_DURATION_MS,
     AssistantReasoningPart,
-    AssistantStepStartPart,
     AssistantTextPart,
     AssistantToolInputPart,
     AssistantUiPart,
@@ -36,13 +35,11 @@ from app.chat.streaming.protocol import (
     DataProjectDocumentsResultChunk,
     DataExternalSourceToolResultChunk,
     DataStatementSearchSourceChunk,
-    FinishStepChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
     ReasoningProviderMetadata,
     ReasoningStartChunk,
     ReasoningTimingMetadata,
-    StartStepChunk,
     StreamChunk,
     TextDeltaChunk,
     TextEndChunk,
@@ -201,7 +198,7 @@ class AssistantStreamState:
         tool_input: AssistantToolInput,
         title: str,
     ) -> bool:
-        """Register one tool step for transport and final semantic persistence."""
+        """Register one tool call for transport and final semantic persistence."""
 
         self._require_in_progress()
         started = self.tool_steps.start_tool_call(
@@ -211,7 +208,6 @@ class AssistantStreamState:
         if not started:
             return False
         self._resume_activity()
-        self._ordered_ui_parts.append(AssistantStepStartPart(type="step-start"))
         self._tool_part_indexes[tool_call_id] = len(self._ordered_ui_parts)
         self._ordered_ui_parts.append(
             assistant_tool_input_part(
@@ -310,7 +306,7 @@ class AssistantStreamState:
         return self._completed
 
     def finish_active_content_parts(self) -> list[StreamChunk]:
-        """Close open content parts before step boundaries or final persistence."""
+        """Close open content parts before tools or final persistence."""
 
         self._require_in_progress()
         events = self.finish_active_reasoning_part()
@@ -318,7 +314,7 @@ class AssistantStreamState:
         return events
 
     def finish_active_text_part(self) -> list[StreamChunk]:
-        """Close one visible-text part before reasoning or a step boundary."""
+        """Close one visible-text part before reasoning, tools, or completion."""
 
         self._require_in_progress()
         events: list[StreamChunk] = []
@@ -432,13 +428,10 @@ class StreamEventMapper:
         return []
 
     def finish_uncompleted_tool_steps(self) -> list[StreamChunk]:
-        """Close started tool steps that never produced a final tool message."""
+        """Settle tool calls that never produced a final tool message."""
 
-        events: list[StreamChunk] = []
-        for _ in range(self.state.tool_steps.finish_uncompleted()):
-            events.extend(self.state.finish_active_content_parts())
-            events.append(FinishStepChunk())
-        return events
+        self.state.tool_steps.finish_uncompleted()
+        return []
 
     def _events_from_update_chunk(self, stream_data: Any) -> list[StreamChunk]:
         if not isinstance(stream_data, dict):
@@ -474,7 +467,6 @@ class StreamEventMapper:
             )
             if not started:
                 continue
-            events.append(StartStepChunk())
             events.append(
                 stream_tool_input_chunk(
                     tool_call_id=tool_call_id,
@@ -511,7 +503,6 @@ class StreamEventMapper:
             *data_chunks,
         ]
         events.extend(self.state.finish_active_content_parts())
-        events.append(FinishStepChunk())
         return events
 
     def _events_from_message_chunk(self, stream_data: Any) -> list[StreamChunk]:

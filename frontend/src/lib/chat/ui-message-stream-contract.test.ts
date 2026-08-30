@@ -3,10 +3,14 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   DefaultChatTransport,
+  readUIMessageStream,
   type InferUIMessageChunk,
   type UIMessageChunk,
 } from "ai";
+import { chatHistoryPageIngressSchema } from "./history-ingress";
+import { validatedAssistantHistoryToPdfChatParts } from "./metadata";
 import type { PdfChatMessage } from "./types";
+import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
 const fixtureRoot = new URL(
@@ -15,7 +19,11 @@ const fixtureRoot = new URL(
 );
 
 type FixtureName =
-  "success" | "error" | "replayed-success" | "statement-annotations";
+  | "success"
+  | "error"
+  | "replayed-success"
+  | "statement-annotations"
+  | "tool-statement-annotations";
 
 type StreamContract = Readonly<{
   headers: Readonly<{
@@ -26,6 +34,7 @@ type StreamContract = Readonly<{
   success_split_offsets: number[];
   replayed_success_split_offsets: number[];
   statement_annotation_split_offsets: number[];
+  tool_statement_annotation_split_offsets: number[];
   resume: Readonly<{ method: string; path: string }>;
 }>;
 
@@ -81,7 +90,9 @@ async function parsedChunks(fixture: FixtureName) {
         ? contract.replayed_success_split_offsets
         : fixture === "statement-annotations"
           ? contract.statement_annotation_split_offsets
-          : [];
+          : fixture === "tool-statement-annotations"
+            ? contract.tool_statement_annotation_split_offsets
+            : [];
   const bodyChunks = splitBytes(bytes, splitOffsets);
   const stream = await transportFor(bodyChunks).sendMessages({
     chatId: "thread-1",
@@ -104,6 +115,45 @@ async function parsedChunks(fixture: FixtureName) {
     chunks.push(value);
   }
   return { bodyChunks, bytes, chunks };
+}
+
+async function reconstructedMessage(fixture: FixtureName) {
+  const bytes = await fixtureBytes(fixture);
+  const contract = await streamContract();
+  const splitOffsets =
+    fixture === "success"
+      ? contract.success_split_offsets
+      : fixture === "replayed-success"
+        ? contract.replayed_success_split_offsets
+        : fixture === "statement-annotations"
+          ? contract.statement_annotation_split_offsets
+          : fixture === "tool-statement-annotations"
+            ? contract.tool_statement_annotation_split_offsets
+            : [];
+  const stream = await transportFor(
+    splitBytes(bytes, splitOffsets),
+  ).sendMessages({
+    chatId: "thread-1",
+    trigger: "submit-message",
+    messageId: undefined,
+    messages: [
+      {
+        id: "human-1",
+        role: "user",
+        parts: [{ type: "text", text: "Question" }],
+      },
+    ],
+    abortSignal: new AbortController().signal,
+  });
+  let reconstructed: PdfChatMessage | undefined;
+  for await (const message of readUIMessageStream<PdfChatMessage>({
+    stream,
+    terminateOnError: true,
+  })) {
+    reconstructed = message;
+  }
+  assert.ok(reconstructed);
+  return reconstructed;
 }
 
 function splitBytes(bytes: Uint8Array, splitOffsets: number[]): Uint8Array[] {
@@ -180,6 +230,12 @@ test("pinned AI SDK parser accepts de-duplicated tool and finalization splits", 
         output: null,
       },
     ],
+  );
+  assert.equal(
+    chunks.some(
+      (chunk) => chunk.type === "start-step" || chunk.type === "finish-step",
+    ),
+    false,
   );
   const citation = chunks.find((chunk) => chunk.type === "data-rag-sources");
   assert.deepEqual(citation, {
@@ -301,6 +357,132 @@ test("pinned AI SDK parser accepts the Python statement annotation stream", asyn
     text?.delta.slice(occurrence.start_utf16, occurrence.end_utf16),
     occurrence.statement_name,
   );
+});
+
+test("tool-rich live and history messages share citation-bearing part indices", async () => {
+  const liveMessage = await reconstructedMessage("tool-statement-annotations");
+  assert.equal(liveMessage.role, "assistant");
+  if (liveMessage.role !== "assistant") return;
+
+  assert.deepEqual(
+    liveMessage.parts.map((part) => part.type),
+    [
+      "reasoning",
+      "text",
+      "tool-retrieve_project_context",
+      "tool-list_project_documents",
+      "data-project-documents-result",
+      "data-rag-sources",
+      "text",
+      "data-statement-mention-annotations",
+    ],
+  );
+  assert.equal(
+    liveMessage.parts.some((part) => part.type === "step-start"),
+    false,
+  );
+  const annotationPart = liveMessage.parts.at(-1);
+  assert.equal(annotationPart?.type, "data-statement-mention-annotations");
+  if (annotationPart?.type !== "data-statement-mention-annotations") return;
+  const occurrence = annotationPart.data.occurrences[0];
+  assert.ok(occurrence);
+  assert.equal(occurrence.text_part_index, 6);
+  assert.equal(liveMessage.parts[occurrence.text_part_index]?.type, "text");
+
+  const page = chatHistoryPageIngressSchema.parse({
+    canonical_revision: 1,
+    has_more: false,
+    messages: [
+      {
+        id: liveMessage.id,
+        role: "ai",
+        citation_context: { current_pdf_document_id: "doc-1" },
+        parts: [
+          {
+            type: "reasoning",
+            text: "Checking sources",
+            state: "done",
+            duration_ms: 17,
+          },
+          { type: "text", text: "I will check.", state: "done" },
+          {
+            type: "tool-retrieve_project_context",
+            toolCallId: "tool-rag",
+            state: "output-available",
+            input: { summary: "Retrieve context" },
+            title: "Retrieve context",
+          },
+          {
+            type: "tool-list_project_documents",
+            toolCallId: "tool-list",
+            state: "output-available",
+            input: { summary: "List documents" },
+            title: "List documents",
+          },
+          {
+            type: "data-project-documents-result",
+            id: "tool-list",
+            data: {
+              document_count: 0,
+              documents: [],
+              omitted_count: 0,
+              truncated: false,
+            },
+          },
+          {
+            type: "data-rag-sources",
+            id: "tool-rag",
+            data: {
+              sources: [
+                {
+                  citationId: "doc-1:chunk:chunk-1",
+                  sourceRef: "chunk-1",
+                  documentId: "doc-1",
+                  title: "Notes",
+                  chunkId: "chunk-1",
+                  regions: [
+                    {
+                      page_index: 0,
+                      rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                    },
+                  ],
+                  companions: [],
+                  snippet: "Theorem 4.5 source",
+                },
+              ],
+            },
+          },
+          { type: "text", text: "😀 See Theorem 4.5.", state: "done" },
+          annotationPart,
+        ],
+      },
+    ],
+    next_cursor: null,
+  });
+  const history = page.messages[0];
+  assert.equal(history?.role, "ai");
+  if (history?.role !== "ai") return;
+  const historyMessage: PdfChatMessage = {
+    id: history.id,
+    role: "assistant",
+    metadata: {
+      citation_context: history.citation_context,
+    },
+    parts: validatedAssistantHistoryToPdfChatParts(history),
+  };
+  const normalizedLiveParts = JSON.parse(JSON.stringify(liveMessage.parts));
+  const normalizedHistoryParts = JSON.parse(
+    JSON.stringify(historyMessage.parts),
+  );
+  assert.deepEqual(normalizedHistoryParts, normalizedLiveParts);
+
+  const liveProjection = buildAssistantCitationProjection(liveMessage);
+  const historyProjection = buildAssistantCitationProjection(historyMessage);
+  assert.equal(
+    liveProjection.annotations[6]?.markdown,
+    "😀 See Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
+  );
+  assert.deepEqual(historyProjection, liveProjection);
 });
 
 test("shared resume contract matches generated frontend routes and headers", async () => {

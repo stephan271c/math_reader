@@ -458,8 +458,6 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
 
 
 def _project_ui_part(part: assistant.AssistantUiPart) -> object:
-    if isinstance(part, assistant.AssistantStepStartPart):
-        raise ValueError("Ephemeral step-start parts cannot be projected from storage.")
     if isinstance(part, assistant.AssistantTextPart):
         return PublicTextPart.model_construct(
             type=part.type, text=part.text, state=part.state

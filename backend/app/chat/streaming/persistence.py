@@ -10,7 +10,6 @@ from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
     AssistantMessageMetadata,
     AssistantStatementMentionAnnotationsPart,
-    AssistantStepStartPart,
     AssistantTextPart,
     AssistantUiPart,
     assistant_message_metadata,
@@ -64,11 +63,7 @@ async def persist_assistant_message(
             thread_id=thread_id,
             replacement_plan=replacement_plan,
         )
-        finalized_ui_parts = tuple(
-            part
-            for part in persisted_ui_parts
-            if not isinstance(part, AssistantStepStartPart)
-        )
+        finalized_ui_parts = tuple(persisted_ui_parts)
         if (
             "".join(
                 part.text

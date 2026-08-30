@@ -23,7 +23,6 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
 )
 from app.chat.context.assistant_metadata import (
-    AssistantStepStartPart,
     AssistantTextPart,
     assistant_message_metadata,
     assistant_metadata_from_storage,
@@ -101,12 +100,6 @@ def test_assistant_metadata_has_one_display_authority_and_id_only_checkpoint() -
         "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
         "checkpoint_id": "checkpoint-1",
     }
-    with pytest.raises(ValueError, match="step-start"):
-        assistant_message_metadata(
-            ui_parts=(AssistantStepStartPart(type="step-start"),),
-            citation_context=None,
-            checkpoint_id="checkpoint-1",
-        )
 
 
 def test_checkpoint_identity_is_reconstructed_from_owning_assistant_row() -> None:

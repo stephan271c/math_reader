@@ -67,10 +67,6 @@ class AssistantCitationContext(_CanonicalAssistantValue):
     current_pdf_document_id: StrictStr | None
 
 
-class AssistantStepStartPart(_CanonicalAssistantValue):
-    type: Literal["step-start"]
-
-
 class AssistantTextPart(_CanonicalAssistantValue):
     type: Literal["text"]
     text: StrictStr
@@ -172,8 +168,7 @@ class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
 
 
 type AssistantUiPart = Annotated[
-    AssistantStepStartPart
-    | AssistantTextPart
+    AssistantTextPart
     | AssistantReasoningPart
     | AssistantToolPart
     | AssistantStatementSearchSourcePart
@@ -255,8 +250,6 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
 
     @model_validator(mode="after")
     def validate_statement_mention_part_references(self) -> AssistantMessageMetadata:
-        if any(isinstance(part, AssistantStepStartPart) for part in self.ui_parts):
-            raise ValueError("step-start is ephemeral and cannot be persisted")
         _validate_statement_mention_part_references(
             ui_parts=self.ui_parts,
             citation_context=self.citation_context,
@@ -467,9 +460,6 @@ def assistant_message_metadata(
     context_snapshot: ChatContextSnapshot | None = None,
 ) -> AssistantMessageMetadata:
     """Construct current canonical assistant metadata once before persistence."""
-
-    if any(isinstance(part, AssistantStepStartPart) for part in ui_parts):
-        raise ValueError("step-start is ephemeral and cannot be persisted")
 
     has_current_pdf = (
         citation_context is not None

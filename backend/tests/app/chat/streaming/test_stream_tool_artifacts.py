@@ -513,7 +513,6 @@ def test_statement_search_data_part_persists_compact_artifact() -> None:
     assert committed.emitted_text == "answer"
     assert _dump_parts(committed.persisted_ui_parts) == [
         {"type": "reasoning", "text": "before tool", "state": "done"},
-        {"type": "step-start"},
         {
             "type": "tool-statement_search",
             "toolCallId": "call-statement",
@@ -566,7 +565,6 @@ def test_rag_sources_data_part_persists_compact_artifact() -> None:
     assert chunks[0].type == "data-rag-sources"
     assert chunks[0].id == "call-rag"
     assert _dump_parts(committed.persisted_ui_parts) == [
-        {"type": "step-start"},
         {
             "type": "tool-retrieve_project_context",
             "toolCallId": "call-rag",

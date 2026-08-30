@@ -445,7 +445,7 @@ def test_explicit_empty_ui_parts_are_rejected_at_admission() -> None:
 def test_unknown_top_level_internal_metadata_is_rejected() -> None:
     message_id = uuid4()
     raw = {
-        "ui_parts": [{"type": "step-start"}],
+        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
         "private_assistant_data": {
             "retained": True,
             "nested": [1, {"secret": "value"}],

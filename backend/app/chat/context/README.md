@@ -53,8 +53,9 @@ Regeneration and edit recover the exact turn input from checkpoint ancestry.
 
 Completed assistant streams use the builders in `assistant_metadata.py` before
 `ChatRepository` serializes them. Public API projection happens later in
-`app.chat.public_metadata`; SQL metadata retains ordered display parts, compact
-human attachments, and one checkpoint id that is not client-facing.
+`app.chat.public_metadata`; SQL metadata retains the same meaningful ordered
+display parts assembled by the live stream, compact human attachments, and one
+checkpoint id that is not client-facing.
 
 ## Usage
 
