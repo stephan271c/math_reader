@@ -34,7 +34,20 @@ test("markdown rendering lazy-loads highlighted code while preserving math and c
     )
     .toBe(false);
 
-  await expect(page.locator(".katex").first()).toBeVisible();
+  const displayMath = page.locator(".katex-display").first();
+  await expect(displayMath.locator(":scope > .katex")).toBeVisible();
+  const verticalMathClearance = await displayMath.evaluate((element) => {
+    const math = element.querySelector<HTMLElement>(":scope > .katex");
+    if (!math) throw new Error("Expected KaTeX display content");
+    const containerRect = element.getBoundingClientRect();
+    const mathRect = math.getBoundingClientRect();
+    return {
+      above: mathRect.top - containerRect.top,
+      below: containerRect.bottom - mathRect.bottom,
+    };
+  });
+  expect(verticalMathClearance.above).toBeGreaterThan(2);
+  expect(verticalMathClearance.below).toBeGreaterThan(2);
 
   const tsCodeBlock = page.locator("pre.language-tsx").filter({
     hasText: "const value: number = 1;",

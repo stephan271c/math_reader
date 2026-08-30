@@ -330,7 +330,9 @@ export function markdownVerificationResponse() {
   return [
     "Markdown browser verification with `inline_var`.",
     "",
-    "$E = mc^2$",
+    "$$",
+    String.raw`E = mc^2`,
+    "$$",
     "",
     "```tsx",
     "const value: number = 1;",
