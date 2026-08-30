@@ -214,6 +214,69 @@ async def test_document_ocr_service_persists_results(
     assert provider.parse_calls == 1
 
 
+async def test_document_ocr_service_persists_only_normalized_ocr_offsets(
+    session_factory,
+    app_factory,
+    monkeypatch,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
+) -> None:
+    document_id = await app_factory.create_ocr_pending_document()
+    raw_text = (
+        r"The field $\mathbb { C }$ has element $x _ { 1 }$ "
+        r"and says $\text { in }$."
+    )
+    normalized_text = (
+        r"The field $\mathbb{C}$ has element $x_{1}$ "
+        r"and says $\text{ in }$."
+    )
+
+    class _SpacedMathProvider(_FakeProvider):
+        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+            assert source_pdf == b"%PDF-1.4 fake"
+            self.parse_calls += 1
+            return OcrParseResult(
+                content=CanonicalOcrContent(
+                    markdown=raw_text,
+                    blocks=canonical_ocr_payload(raw_text, index=3),
+                )
+            )
+
+    class _SpacedMathAlignmentIndexRebuilder:
+        async def rebuild_alignment_from_source(
+            self, **kwargs: Any
+        ) -> AlignmentBuildOrReplaceResult:
+            source = kwargs["source"]
+            assert source.source.content.markdown == normalized_text
+            assert source.source.content.copy_blocks() == canonical_ocr_payload(
+                normalized_text,
+                index=3,
+            )
+            assert kwargs["commit_on_success"] is False
+            return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
+
+    monkeypatch.setattr(
+        "app.ingestion.ocr.AlignmentIndexRebuilder",
+        _SpacedMathAlignmentIndexRebuilder,
+    )
+    provider = _SpacedMathProvider()
+
+    await DocumentOcrService(
+        session_factory,
+        provider=provider,
+        settings=get_settings(),
+    ).process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
+
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        assert artifact.ocr_markdown == normalized_text
+        assert artifact.ocr_blocks_json[0][0]["content"] == artifact.ocr_markdown
+        assert artifact.ocr_revision == 1
+
+
 async def test_ocr_builds_pdf_line_index_once_and_downstream_layout_reuses_it(
     session_factory,
     app_factory,

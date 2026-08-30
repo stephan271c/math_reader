@@ -33,6 +33,9 @@ from doc_processing.extraction.statement_offsets import (
 )
 from doc_processing.text_spans import TextSpan
 from doc_processing.matching.evidence import collect_token_evidence
+from doc_processing.layout.artifacts.ocr_normalization import (
+    normalize_ocr_math_whitespace,
+)
 from doc_processing.extraction.statement_location_contracts import (
     MAX_LOCATION_EVIDENCE_ATOMS,
     SHORT_MISMATCH_UNBOUNDED_ANOMALY,
@@ -83,6 +86,23 @@ def _locate(markdown: str, *statements: str):
         [StatementLocationRequest(statement, None) for statement in statements],
         document_markdown=markdown,
     )
+
+
+def test_compact_tex_statement_locates_in_normalized_spaced_ocr() -> None:
+    raw_markdown = (
+        r"Theorem. Every vector space over $\mathbb { C }$ has a basis "
+        r"$x _ { 1 }, x _ { 2 }$."
+    )
+    normalized_markdown = normalize_ocr_math_whitespace(raw_markdown)
+    compact_statement = (
+        r"Theorem. Every vector space over $\mathbb{C}$ has a basis "
+        r"$x_{1}, x_{2}$."
+    )
+
+    [location] = _locate(normalized_markdown, compact_statement)
+
+    assert location.document_span == (0, len(normalized_markdown))
+    assert normalized_markdown[slice(*location.document_span)] == compact_statement
 
 
 def test_proof_occurrences_union_both_exact_profiles() -> None:

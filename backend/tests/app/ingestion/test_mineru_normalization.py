@@ -108,6 +108,36 @@ def test_normalization_removes_only_temporary_image_lines_and_nuls() -> None:
     assert raw_text_span["content"] == "before\x00"
 
 
+def test_provider_neutral_math_normalization_keeps_mineru_blocks_in_order() -> None:
+    source = r"Before $\mathbb { C }$ . Then $x _ { 1 }$ ."
+
+    result = normalize_mineru_output(
+        markdown=source,
+        content_list=[
+            [
+                _block(
+                    "paragraph",
+                    _spans(
+                        "paragraph_content",
+                        _text("Before "),
+                        {"type": "equation_inline", "content": r"\mathbb { C }"},
+                        _text(". Then "),
+                        {"type": "equation_inline", "content": "x _ { 1 }"},
+                        _text("."),
+                    ),
+                )
+            ]
+        ],
+    )
+
+    assert result.content.markdown == r"Before $\mathbb{C}$ . Then $x_{1}$ ."
+    assert result.content.copy_blocks()[0][0]["content"] == result.content.markdown
+    assert_canonical_blocks_follow_markdown_order(
+        markdown=result.content.markdown,
+        pages=result.content.copy_blocks(),
+    )
+
+
 @pytest.mark.parametrize("marker", ["-", "+"])
 def test_text_span_marker_after_inline_equation_is_not_escaped(marker: str) -> None:
     markdown = f"prefix $x$ {marker} continuation"

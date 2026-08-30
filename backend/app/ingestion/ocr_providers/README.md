@@ -52,7 +52,11 @@ provider that fails consistently at readiness.
 to an isolated temporary file and runs its synchronous SDK in a worker thread.
 MinerU launches one process group, reads only the expected Markdown and
 `source_content_list_v2.json` artifacts, and cleans the temporary job directory.
-Both adapters return canonical content for persistence and downstream alignment.
+Both adapters return canonical content through the provider-neutral parse-result
+boundary. That boundary applies the shared OCR math-whitespace policy to Markdown
+and matching block text before persistence. Persisted OCR Markdown is therefore
+the sole normalized offset authority for alignment, extraction, statements, and
+RAG; provider adapters do not own separate normalization policies.
 
 ## Usage
 

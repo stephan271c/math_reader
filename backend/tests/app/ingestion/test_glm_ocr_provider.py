@@ -66,8 +66,11 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
             assert parsed_path.read_bytes() == b"%PDF-1.4 fake"
             assert save_layout_visualization is False
             return _ParseResponse(
-                markdown_result="# Parsed \x00OCR",
-                json_result=canonical_ocr_payload("Parsed \x00OCR", index=7),
+                markdown_result=r"# Parsed $\mathbb { C }$" + "\x00 OCR",
+                json_result=canonical_ocr_payload(
+                    r"Parsed $\mathbb { C }$" + "\x00 OCR",
+                    index=7,
+                ),
             )
 
     def build_parser(**kwargs: object) -> _Parser:
@@ -101,8 +104,11 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     }
     assert parsed_path is not None
     assert not parsed_path.exists()
-    assert result.content.markdown == "# Parsed OCR"
-    assert result.content.copy_blocks() == canonical_ocr_payload("Parsed OCR", index=7)
+    assert result.content.markdown == r"# Parsed $\mathbb{C}$ OCR"
+    assert result.content.copy_blocks() == canonical_ocr_payload(
+        r"Parsed $\mathbb{C}$ OCR",
+        index=7,
+    )
     assert len(external_parse_calls) == 1
 
 

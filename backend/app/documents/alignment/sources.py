@@ -1,8 +1,9 @@
 """Build alignment source DTOs from already-loaded document artifacts.
 
 Read sources carry the document pipeline generation for cache currentness.
-Build sources require OCR markdown, OCR page blocks, and the persisted PDF line
-index from that same generation.
+Build sources require normalized OCR markdown, coherently normalized OCR page
+blocks, and the persisted PDF line index from that same generation. Persisted
+OCR Markdown is the sole character-offset authority.
 """
 
 from __future__ import annotations

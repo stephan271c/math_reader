@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_normalization import (
+    normalize_canonical_ocr_content,
+)
 
 
 class OcrProviderUnavailableError(RuntimeError):
@@ -21,6 +24,11 @@ class OcrParseResult:
     def __post_init__(self) -> None:
         if not isinstance(self.content, CanonicalOcrContent):
             raise TypeError("OcrParseResult.content must be CanonicalOcrContent.")
+        object.__setattr__(
+            self,
+            "content",
+            normalize_canonical_ocr_content(self.content),
+        )
 
 
 class OcrProvider(Protocol):

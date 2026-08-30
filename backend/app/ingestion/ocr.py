@@ -1,7 +1,9 @@
-"""Run OCR and persist the source snapshot used by downstream alignment.
+"""Run OCR and persist the normalized source used by downstream alignment.
 
-The OCR markdown, OCR block JSON, and source PDF bytes form the provenance
-bundle reused to build selection alignment pages.
+The provider-neutral parse contract normalizes OCR Markdown and matching block
+text before this service builds or persists any offsets. That normalized
+Markdown, the geometry-preserving block JSON, and source PDF bytes form the
+provenance bundle reused by alignment, extraction, and RAG.
 """
 
 from __future__ import annotations
