@@ -26,12 +26,9 @@ export function ChatHeader(props: ChatHeaderProps) {
             />
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold uppercase tracking-[0.24em] text-muted-foreground">
-              Research Chat
-            </h2>
-            <p className="truncate text-base font-semibold text-foreground">
+            <h2 className="truncate text-base font-semibold text-foreground">
               Agent Chat
-            </p>
+            </h2>
           </div>
         </div>
 

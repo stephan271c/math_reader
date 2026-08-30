@@ -8,7 +8,10 @@ import {
 
 async function expectRightPanelIsChat(page: Page) {
   const chatPanel = page.locator("aside").last();
-  await expect(chatPanel.getByText("Research Chat")).toBeVisible();
+  await expect(
+    chatPanel.getByRole("heading", { name: "Agent Chat" }),
+  ).toBeVisible();
+  await expect(chatPanel.getByText("Research Chat")).toHaveCount(0);
   await expect(
     chatPanel.getByPlaceholder("Ask about the open PDFs..."),
   ).toBeVisible();
