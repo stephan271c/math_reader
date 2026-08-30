@@ -422,7 +422,9 @@ def test_llm_contains_tex_promotes_only_the_strict_tex_end_as_preceding_anchor()
     assert result.statements[0]["statement"] == first_body
 
 
-def test_partial_overlap_uses_strict_tex_span_for_anchors_and_union_for_body() -> None:
+def test_partial_overlap_uses_strict_tex_anchor_without_unioning_source_ranges() -> (
+    None
+):
     words = [
         "alphaone",
         "betatwo",
@@ -462,7 +464,7 @@ def test_partial_overlap_uses_strict_tex_span_for_anchors_and_union_for_body() -
     assert first_search.following_anchor_id == second.tex_id
     assert first_search.upper_markdown_bound == shared_start
     assert result.fragment_decisions[1].kind == "paired_overlap"
-    assert result.statements[1]["statement"] == shared_body
+    assert result.statements[1]["statement"] == tex_body
 
 
 def test_duplicate_tex_claims_preserve_search_bound_provenance() -> None:

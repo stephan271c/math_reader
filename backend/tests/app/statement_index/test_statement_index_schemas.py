@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 
 from app.statement_index.schemas import (
-    CanonicalStatementSpan,
+    SelectedStatementSpan,
     StatementIndexRecord,
 )
 
@@ -21,7 +21,7 @@ def _record(**overrides: object) -> StatementIndexRecord:
         "statement_text": "Lemma. A statement.",
         "proof_text": None,
         "labels": [],
-        "source_span": CanonicalStatementSpan(
+        "source_span": SelectedStatementSpan(
             start_offset=0,
             end_offset=19,
         ),
@@ -36,7 +36,7 @@ def _record(**overrides: object) -> StatementIndexRecord:
 def test_statement_index_record_owns_accepted_markdown_values() -> None:
     record = _record()
 
-    assert record.source_span == CanonicalStatementSpan(
+    assert record.source_span == SelectedStatementSpan(
         start_offset=0,
         end_offset=19,
     )

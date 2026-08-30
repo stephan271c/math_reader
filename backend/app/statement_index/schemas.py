@@ -20,7 +20,7 @@ def _require_non_bool_int(value: object, *, field_name: str, minimum: int) -> in
 
 
 @dataclass(slots=True, frozen=True)
-class CanonicalStatementSpan:
+class SelectedStatementSpan:
     """Accepted zero-based half-open Markdown range."""
 
     start_offset: int
@@ -29,21 +29,21 @@ class CanonicalStatementSpan:
     def __post_init__(self) -> None:
         start_offset = _require_non_bool_int(
             self.start_offset,
-            field_name="canonical statement span start_offset",
+            field_name="selected statement span start_offset",
             minimum=0,
         )
         end_offset = _require_non_bool_int(
             self.end_offset,
-            field_name="canonical statement span end_offset",
+            field_name="selected statement span end_offset",
             minimum=0,
         )
         if start_offset >= end_offset:
             raise ValueError(
-                "canonical statement span requires start_offset < end_offset"
+                "selected statement span requires start_offset < end_offset"
             )
 
 
-type StatementSourceSpan = CanonicalStatementSpan | None
+type StatementSourceSpan = SelectedStatementSpan | None
 
 
 def statement_source_span_offsets(
@@ -51,7 +51,7 @@ def statement_source_span_offsets(
 ) -> tuple[int | None, int | None]:
     """Flatten accepted offsets at a consumer boundary."""
 
-    if isinstance(span, CanonicalStatementSpan):
+    if isinstance(span, SelectedStatementSpan):
         return span.start_offset, span.end_offset
     return None, None
 
@@ -69,8 +69,8 @@ class StatementIndexRecord:
     statement_text: str
     proof_text: str | None
     labels: list[dict[str, str]]
-    source_span: CanonicalStatementSpan
-    proof_source_span: CanonicalStatementSpan | None
+    source_span: SelectedStatementSpan
+    proof_source_span: SelectedStatementSpan | None
     references: list[int]
     used_by: list[int]
 
@@ -85,12 +85,12 @@ class StatementIndexRecord:
             self.system_number,
             field_name="statement index record system_number",
         )
-        if not isinstance(self.source_span, CanonicalStatementSpan):
+        if not isinstance(self.source_span, SelectedStatementSpan):
             raise ValueError(
                 "statement index record source_span must be an accepted Markdown span"
             )
         if self.proof_source_span is not None and not isinstance(
-            self.proof_source_span, CanonicalStatementSpan
+            self.proof_source_span, SelectedStatementSpan
         ):
             raise ValueError(
                 "statement index record proof_source_span must be an accepted "

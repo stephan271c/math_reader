@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from doc_processing.reconciliation import reconcile_statements
 from doc_processing.references.prepared_tex_references import prepare_tex_reference_view
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import (
     TexDocumentPosition,
     TexDisplayDiagnostic,
@@ -618,7 +619,7 @@ def test_failed_strict_tex_statement_location_does_not_seed_proof_search() -> No
     )
     assert statement_search.accepted is False
     assert result.statements[0]["statement"] == tex_body
-    assert result.statement_locations == ()
+    assert dict(result.statement_locations)[0].span == TextSpan(0, len(llm_fragment))
     assert proof_search.bound.kind == "global"
     assert proof_search.bound.reason == "no_anchors"
     assert result.statements[0]["proof"] == proof_text

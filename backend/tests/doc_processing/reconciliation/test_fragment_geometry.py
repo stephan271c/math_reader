@@ -17,7 +17,7 @@ def _location(markdown: str, start: int, end: int) -> CanonicalStatementLocation
     )
 
 
-def test_even_100_character_overlap_is_divided_fifty_fifty() -> None:
+def test_even_overlap_abstains_instead_of_partitioning_ranges() -> None:
     markdown = "x" * 300
     locations = {
         0: _location(markdown, 0, 200),
@@ -26,13 +26,12 @@ def test_even_100_character_overlap_is_divided_fifty_fifty() -> None:
 
     result = partition_overlapping_locations(markdown, locations)
 
-    assert result.partition_count == 1
-    assert result.abstained_count == 0
-    assert result.locations[0].span == TextSpan(0, 150)
-    assert result.locations[1].span == TextSpan(150, 300)
+    assert result.partition_count == 0
+    assert result.abstained_count == 2
+    assert result.locations == {}
 
 
-def test_odd_overlap_gives_extra_character_to_right_statement() -> None:
+def test_odd_overlap_does_not_fabricate_a_boundary() -> None:
     markdown = "x" * 301
     locations = {
         0: _location(markdown, 0, 201),
@@ -41,12 +40,11 @@ def test_odd_overlap_gives_extra_character_to_right_statement() -> None:
 
     result = partition_overlapping_locations(markdown, locations)
 
-    assert result.locations[0].span == TextSpan(0, 150)
-    assert result.locations[1].span == TextSpan(150, 301)
-    assert 201 - 150 == 51
+    assert result.locations == {}
+    assert result.abstained_count == 2
 
 
-def test_nested_pair_uses_midpoint_of_actual_intersection() -> None:
+def test_nested_pair_abstains_for_both_claimants() -> None:
     markdown = "x" * 100
     locations = {
         0: _location(markdown, 0, 100),
@@ -55,18 +53,11 @@ def test_nested_pair_uses_midpoint_of_actual_intersection() -> None:
 
     result = partition_overlapping_locations(markdown, locations)
 
-    assert result.locations[0].span == TextSpan(0, 15)
-    assert result.locations[1].span == TextSpan(15, 20)
-    assert all(
-        locations[index].span.start
-        <= location.span.start
-        < location.span.end
-        <= locations[index].span.end
-        for index, location in result.locations.items()
-    )
+    assert result.locations == {}
+    assert result.abstained_count == 2
 
 
-def test_depth_two_chain_is_deterministic_and_subset_preserving() -> None:
+def test_depth_two_chain_deterministically_abstains_for_every_participant() -> None:
     markdown = "x" * 400
     forward = {
         2: _location(markdown, 200, 360),
@@ -79,15 +70,9 @@ def test_depth_two_chain_is_deterministic_and_subset_preserving() -> None:
     second = partition_overlapping_locations(markdown, reverse)
 
     assert first == second
-    assert first.partition_count == second.partition_count == 2
-    spans = [first.locations[index].span for index in range(3)]
-    assert spans == [TextSpan(0, 125), TextSpan(125, 225), TextSpan(225, 360)]
-    assert all(span.start < span.end for span in spans)
-    assert all(left.end <= right.start for left, right in zip(spans, spans[1:]))
-    assert all(
-        forward[index].span.start <= span.start < span.end <= forward[index].span.end
-        for index, span in enumerate(spans)
-    )
+    assert first.partition_count == second.partition_count == 0
+    assert first.locations == {}
+    assert first.abstained_count == 3
 
 
 def test_true_three_way_overlap_abstains() -> None:
@@ -144,9 +129,9 @@ def test_abstention_rechecks_rows_that_become_adjacent() -> None:
 
     result = partition_overlapping_locations(markdown, locations)
 
-    assert result.abstained_count == 2
-    assert result.locations[0].span == TextSpan(0, 1)
-    assert result.locations[3].span == TextSpan(1, 2)
+    assert result.abstained_count == 3
+    assert set(result.locations) == {1}
+    assert result.locations[1].span == TextSpan(2, 3)
 
 
 def test_geometry_abstention_preserves_llm_statement_identity_and_text() -> None:

@@ -15,7 +15,7 @@ import app.statement_index.context as statement_context
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion
 from app.statement_index.context import statement_companions_for_retrieval_results
-from app.statement_index.schemas import CanonicalStatementSpan, StatementIndexRecord
+from app.statement_index.schemas import SelectedStatementSpan, StatementIndexRecord
 
 
 def _statement(
@@ -38,12 +38,12 @@ def _statement(
         statement_text=f"Canonical statement {statement_index}.",
         proof_text=proof_text,
         labels=[],
-        source_span=CanonicalStatementSpan(
+        source_span=SelectedStatementSpan(
             start_offset=statement_start,
             end_offset=statement_end,
         ),
         proof_source_span=(
-            CanonicalStatementSpan(
+            SelectedStatementSpan(
                 start_offset=proof_start,
                 end_offset=proof_end,
             )

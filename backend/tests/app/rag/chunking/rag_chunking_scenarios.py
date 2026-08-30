@@ -5,7 +5,7 @@ import pymupdf
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.statement_index.location_evidence import StatementLocationEvidence
 from app.statement_index.schemas import (
-    CanonicalStatementSpan,
+    SelectedStatementSpan,
     RAGStatementSourceRecord,
     StatementIndexRecord,
 )
@@ -103,7 +103,7 @@ def make_statement_record(
     if proof_text is not None:
         if proof_markdown_start_offset is None or proof_markdown_end_offset is None:
             raise ValueError("compact proof fixtures require an accepted Markdown span")
-        proof_span = CanonicalStatementSpan(
+        proof_span = SelectedStatementSpan(
             start_offset=proof_markdown_start_offset,
             end_offset=proof_markdown_end_offset,
         )
@@ -117,7 +117,7 @@ def make_statement_record(
         statement_text=statement_text,
         proof_text=proof_text,
         labels=list(labels or []),
-        source_span=CanonicalStatementSpan(
+        source_span=SelectedStatementSpan(
             start_offset=markdown_start_offset,
             end_offset=markdown_end_offset,
         ),

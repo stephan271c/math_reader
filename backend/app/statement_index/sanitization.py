@@ -47,14 +47,12 @@ APP_STATEMENT_FIELDS = frozenset(
         "markdown_end_line",
         "pdf_regions",
         "line_regions",
-        "statement_location",
         "proof_markdown_start_offset",
         "proof_markdown_end_offset",
         "proof_markdown_start_line",
         "proof_markdown_end_line",
         "proof_pdf_regions",
         "proof_line_regions",
-        "proof_location",
         "equations",
         "references",
     }
@@ -80,14 +78,12 @@ class AppStatementRow:
     markdown_end_line: int | None
     pdf_regions: tuple[AppPdfRegion, ...]
     line_regions: tuple[AppLineRegion, ...]
-    statement_location: StatementLocationEvidence | None
     proof_markdown_start_offset: int | None
     proof_markdown_end_offset: int | None
     proof_markdown_start_line: int | None
     proof_markdown_end_line: int | None
     proof_pdf_regions: tuple[AppPdfRegion, ...]
     proof_line_regions: tuple[AppLineRegion, ...]
-    proof_location: StatementLocationEvidence | None
     equations: tuple[str, ...] | None
     references: tuple[int, ...]
     _projection_fields: frozenset[str] = field(repr=False)
@@ -493,32 +489,6 @@ def _sanitize_statement(
         sanitized_statement,
         statement_index=statement_index,
     )
-    statement_location = validate_statement_location_payload(
-        sanitized_statement.get("statement_location"),
-        statement_index=statement_index,
-        field_name="statement_location",
-        canonical_offsets=(
-            (
-                cast(int, sanitized_statement["markdown_start_offset"]),
-                cast(int, sanitized_statement["markdown_end_offset"]),
-            )
-            if sanitized_statement.get("markdown_start_offset") is not None
-            else None
-        ),
-    )
-    proof_location = validate_statement_location_payload(
-        sanitized_statement.get("proof_location"),
-        statement_index=statement_index,
-        field_name="proof_location",
-        canonical_offsets=(
-            (
-                cast(int, sanitized_statement["proof_markdown_start_offset"]),
-                cast(int, sanitized_statement["proof_markdown_end_offset"]),
-            )
-            if sanitized_statement.get("proof_markdown_start_offset") is not None
-            else None
-        ),
-    )
     projection_fields = frozenset(sanitized_statement)
 
     return AppStatementRow(
@@ -561,7 +531,6 @@ def _sanitize_statement(
             if "line_regions" in projection_fields
             else ()
         ),
-        statement_location=statement_location,
         proof_markdown_start_offset=cast(
             int | None, sanitized_statement.get("proof_markdown_start_offset")
         ),
@@ -594,7 +563,6 @@ def _sanitize_statement(
             if "proof_line_regions" in projection_fields
             else ()
         ),
-        proof_location=proof_location,
         equations=(
             tuple(cast(list[str], sanitized_statement["equations"]))
             if "equations" in projection_fields
@@ -681,12 +649,6 @@ def _statement_row_to_projection(row: AppStatementRow) -> dict[str, Any]:
         statement["pdf_regions"] = pdf_regions_to_payload(row.pdf_regions)
     if "line_regions" in fields:
         statement["line_regions"] = line_regions_to_payload(row.line_regions)
-    if "statement_location" in fields:
-        statement["statement_location"] = (
-            row.statement_location.to_payload()
-            if row.statement_location is not None
-            else None
-        )
     if "proof_markdown_start_offset" in fields:
         statement["proof_markdown_start_offset"] = row.proof_markdown_start_offset
     if "proof_markdown_end_offset" in fields:
@@ -700,10 +662,6 @@ def _statement_row_to_projection(row: AppStatementRow) -> dict[str, Any]:
     if "proof_line_regions" in fields:
         statement["proof_line_regions"] = line_regions_to_payload(
             row.proof_line_regions
-        )
-    if "proof_location" in fields:
-        statement["proof_location"] = (
-            row.proof_location.to_payload() if row.proof_location is not None else None
         )
     if "equations" in fields:
         statement["equations"] = list(cast(tuple[str, ...], row.equations))

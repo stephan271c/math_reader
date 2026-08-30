@@ -12,6 +12,7 @@ from tests.statement_scenarios import (
     unusable_tex_result,
 )
 
+
 @pytest.mark.parametrize("tex_status", ["invalid", "unavailable"])
 def test_unusable_tex_preserves_the_complete_admitted_llm_payload(
     tex_status: Literal["invalid", "unavailable"],
@@ -51,5 +52,5 @@ def test_linked_incomplete_statement_uses_complete_tex_guided_ocr_body() -> None
 
     assert result.pair_decisions[0].outcome == "paired"
     assert result.fragment_decisions[0].kind == "paired_containment"
-    assert result.statement_text_origins == ("ocr",)
+    assert result.statement_text_origins == ("tex",)
     assert result.statements[0]["statement"] == source_claim

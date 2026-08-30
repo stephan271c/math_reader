@@ -28,7 +28,7 @@ from app.statement_index.queries import (
 )
 from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
-    CanonicalStatementSpan,
+    SelectedStatementSpan,
     StatementIndexRecord,
 )
 from sqlalchemy import func, select
@@ -401,11 +401,11 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert listed_statements[1].proof_source_span is None
     assert listed_statements[1].references == [0]
 
-    assert payload_statement.source_span == CanonicalStatementSpan(
+    assert payload_statement.source_span == SelectedStatementSpan(
         start_offset=0,
         end_offset=11,
     )
-    assert payload_statement.proof_source_span == CanonicalStatementSpan(
+    assert payload_statement.proof_source_span == SelectedStatementSpan(
         start_offset=12,
         end_offset=29,
     )
@@ -415,11 +415,11 @@ async def test_statement_index_replace_persists_locations_and_relationships(
     assert lemma is not None
     assert lemma.statement_text == "Lemma 1. A."
     assert lemma.proof_text == "Proof of Lemma 1."
-    assert lemma.source_span == CanonicalStatementSpan(
+    assert lemma.source_span == SelectedStatementSpan(
         start_offset=0,
         end_offset=11,
     )
-    assert lemma.proof_source_span == CanonicalStatementSpan(
+    assert lemma.proof_source_span == SelectedStatementSpan(
         start_offset=12,
         end_offset=29,
     )

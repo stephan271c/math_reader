@@ -26,7 +26,7 @@ from app.statement_index.models import (
 )
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
-    CanonicalStatementSpan,
+    SelectedStatementSpan,
     DocumentStatementIndexRecord,
     RAGStatementSourceRecord,
     StatementDisplayNameRecord,
@@ -68,12 +68,12 @@ def _used_by_indices(statement: DocumentStatement) -> list[int]:
 
 def _accepted_markdown_span(
     start: int | None, end: int | None
-) -> CanonicalStatementSpan | None:
+) -> SelectedStatementSpan | None:
     if start is None and end is None:
         return None
     if start is None or end is None:
         raise ValueError("accepted Markdown range columns must be paired")
-    return CanonicalStatementSpan(start_offset=start, end_offset=end)
+    return SelectedStatementSpan(start_offset=start, end_offset=end)
 
 
 def _statement_load_options():
@@ -430,7 +430,7 @@ def _hydrate_statement_index_record(
 
     labels = _labels_for_statement(statement)
     try:
-        source_span = CanonicalStatementSpan(
+        source_span = SelectedStatementSpan(
             start_offset=statement.markdown_start_offset,
             end_offset=statement.markdown_end_offset,
         )

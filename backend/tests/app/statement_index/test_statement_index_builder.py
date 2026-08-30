@@ -83,25 +83,30 @@ def _location_evidence(*, canonical: bool) -> dict[str, object]:
     ).to_payload()
 
 
-def test_build_statement_row_drafts_keeps_coarse_evidence_separate_from_offsets() -> (
-    None
-):
+def test_app_projection_keeps_only_selected_offsets_not_location_evidence() -> None:
     canonical = _location_evidence(canonical=True)
+    app_statements = AppResolvedStatements.from_pipeline_payload(
+        {
+            "statements": [
+                _valid_statement(
+                    markdown_start_offset=0,
+                    markdown_end_offset=8,
+                    statement_location=canonical,
+                ),
+            ]
+        }
+    )
     drafts = build_statement_row_drafts(
-        _statement_input(
-            {
-                "statements": [
-                    _valid_statement(
-                        markdown_start_offset=0,
-                        markdown_end_offset=8,
-                        statement_location=canonical,
-                    ),
-                ]
-            }
+        StatementIndexInput(
+            app_resolved_statements=app_statements,
+            ocr_markdown="Lemma 1.",
         )
     )
 
     assert drafts[0].markdown_start_offset == 0
+    [payload] = app_statements.as_dict()["statements"]
+    assert "statement_location" not in payload
+    assert "proof_location" not in payload
 
 
 def test_current_payload_has_exact_coarse_vocabulary_and_round_trips() -> None:

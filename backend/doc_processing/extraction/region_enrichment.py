@@ -77,6 +77,7 @@ from .location_evidence import (
     apply_statement_highlight_safety_guard,
     normalize_statement_location_atoms,
     project_part_local_proof_atoms,
+    select_statement_location_atom_for_production,
     statement_location_is_canonical,
     statement_location_payload,
 )
@@ -175,10 +176,21 @@ class _DeferredProofAttachment:
     statement_atoms: tuple[StatementLocationAtom, ...]
     proof_atoms: tuple[StatementLocationAtom, ...]
     proof_span: LocatedSpan
-    canonical_proof_span: LocatedSpan
-    proof_pdf_regions: list[PdfRegion]
-    proof_line_regions: list[LineRegion]
+    proof_is_canonical: bool
     proof_validation: StatementSpanValidation | None
+
+
+def _located_span_from_atom(atom: StatementLocationAtom) -> LocatedSpan:
+    return LocatedSpan(
+        source_span=None,
+        document_span=(atom.span.start, atom.span.end),
+        location_method=atom.method,
+        start_evidence=atom.start_evidence,
+        end_evidence=atom.end_evidence,
+        anomalies=atom.anomalies,
+        tie_count=atom.tie_count,
+        candidate_truncated=atom.candidate_truncated,
+    )
 
 
 def _publish_final_proof_attachments(
@@ -202,19 +214,38 @@ def _publish_final_proof_attachments(
         context=search_context,
     )
     for attachment, proof_atoms in zip(attachments, projected_proof_atoms, strict=True):
+        enriched_atoms = _atoms_with_geometry(
+            proof_atoms,
+            document_markdown=document_markdown,
+            layout_context=layout_context,
+            config=config,
+        )
+        selected_atom = select_statement_location_atom_for_production(
+            enriched_atoms,
+            source_kind="proof",
+            canonical_offsets=(
+                attachment.proof_span.document_span
+                if attachment.proof_is_canonical
+                else None
+            ),
+        )
+        selected_span = (
+            _located_span_from_atom(selected_atom)
+            if selected_atom is not None
+            else LocatedSpan(source_span=None, document_span=None)
+        )
         attach_proof_location(
             attachment.statement,
-            proof_span=attachment.canonical_proof_span,
-            proof_pdf_regions=attachment.proof_pdf_regions,
-            proof_line_regions=attachment.proof_line_regions,
+            proof_span=selected_span,
+            proof_pdf_regions=(
+                list(selected_atom.pdf_regions) if selected_atom is not None else []
+            ),
+            proof_line_regions=(
+                list(selected_atom.line_regions) if selected_atom is not None else []
+            ),
             validation=attachment.proof_validation,
             location_evidence_span=attachment.proof_span,
-            atoms=_atoms_with_geometry(
-                proof_atoms,
-                document_markdown=document_markdown,
-                layout_context=layout_context,
-                config=config,
-            ),
+            atoms=enriched_atoms,
         )
 
 
@@ -674,6 +705,30 @@ def _pre_reconciliation_locations(
         statement.index: row_result
         for statement, row_result in zip(statement_list, row_results, strict=True)
     }
+
+
+def _selected_reconciliation_location(
+    result: StatementRowLocationResult,
+    *,
+    document_markdown: str,
+) -> CanonicalStatementLocation | None:
+    """Adapt one selected production span to reconciliation's span carrier."""
+
+    selected = select_statement_location_atom_for_production(
+        result.statement_atoms,
+        source_kind="statement",
+        canonical_offsets=(
+            (result.canonical_location.span.start, result.canonical_location.span.end)
+            if result.canonical_location is not None
+            else None
+        ),
+    )
+    if selected is None:
+        return None
+    return CanonicalStatementLocation.from_exact_document_span(
+        document_markdown,
+        selected.span,
+    )
 
 
 def _reconciled_source_scopes(
@@ -1234,12 +1289,6 @@ def _attach_statement_regions(
             proof_validation is not None
             and statement_location_is_canonical(proof_span, proof_validation)
         )
-        canonical_proof_span = (
-            proof_span
-            if proof_span_is_canonical
-            else LocatedSpan(source_span=None, document_span=None)
-        )
-
         if statement_span_is_best_effort:
             pdf_regions, line_regions = _text_regions(
                 layout_context=layout_context,
@@ -1265,11 +1314,6 @@ def _attach_statement_regions(
         statement_span_is_canonical = statement_location_is_canonical(
             statement_span,
             span_validation,
-        )
-        canonical_statement_span = (
-            statement_span
-            if statement_span_is_canonical
-            else LocatedSpan(source_span=None, document_span=None)
         )
         carried_statement_is_canonical = trusted_statement_location is not None
         if carried_statement_is_canonical != statement_span_is_canonical:
@@ -1302,12 +1346,14 @@ def _attach_statement_regions(
             )
 
         if isinstance(proof_text, str) and proof_text.strip():
-            canonical_proof_offsets = canonical_proof_span.document_span
+            selected_proof_offsets = (
+                proof_span.document_span if proof_span.best_effort_eligible else None
+            )
             statement_offsets = statement_span.document_span
-            if canonical_proof_offsets is not None and statement_offsets is not None:
+            if selected_proof_offsets is not None and statement_offsets is not None:
                 proof_span_counts[
                     "preceding"
-                    if canonical_proof_offsets[1] <= statement_offsets[0]
+                    if selected_proof_offsets[1] <= statement_offsets[0]
                     else "following"
                 ] += 1
             else:
@@ -1334,11 +1380,31 @@ def _attach_statement_regions(
             layout_context=layout_context,
             config=config,
         )
+        selected_statement_atom = select_statement_location_atom_for_production(
+            statement_atoms,
+            source_kind="statement",
+            canonical_offsets=(
+                statement_span.document_span if statement_span_is_canonical else None
+            ),
+        )
+        selected_statement_span = (
+            _located_span_from_atom(selected_statement_atom)
+            if selected_statement_atom is not None
+            else LocatedSpan(source_span=None, document_span=None)
+        )
         attach_statement_location(
             statement,
-            statement_span=canonical_statement_span,
-            pdf_regions=pdf_regions,
-            line_regions=line_regions,
+            statement_span=selected_statement_span,
+            pdf_regions=(
+                list(selected_statement_atom.pdf_regions)
+                if selected_statement_atom is not None
+                else []
+            ),
+            line_regions=(
+                list(selected_statement_atom.line_regions)
+                if selected_statement_atom is not None
+                else []
+            ),
             validation=span_validation,
             location_evidence_span=statement_span,
             atoms=statement_atoms,
@@ -1373,12 +1439,6 @@ def _attach_statement_regions(
             proof_validation is not None
             and statement_location_is_canonical(proof_span, proof_validation)
         )
-        canonical_proof_span = (
-            proof_span
-            if proof_span_is_canonical
-            else LocatedSpan(source_span=None, document_span=None)
-        )
-
         if (
             isinstance(proof_text, str)
             and proof_text.strip()
@@ -1449,9 +1509,7 @@ def _attach_statement_regions(
                     final_atom_decision=final_proof_atom_decision,
                 ),
                 proof_span=proof_span,
-                canonical_proof_span=canonical_proof_span,
-                proof_pdf_regions=proof_pdf_regions,
-                proof_line_regions=proof_line_regions,
+                proof_is_canonical=proof_span_is_canonical,
                 proof_validation=proof_validation,
             )
         )
@@ -1498,7 +1556,10 @@ def run_structural_reconciliation_stage(
         tex_result=tex_result,
         page_markdown_spans=page_markdown_spans,
         llm_locations={
-            index: result.canonical_location
+            index: _selected_reconciliation_location(
+                result,
+                document_markdown=markdown_text,
+            )
             for index, result in llm_location_results.items()
         },
         llm_location_results=llm_location_results,

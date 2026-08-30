@@ -121,7 +121,7 @@ def test_ambiguous_truncated_and_blocked_evidence_gain_no_capabilities(
         {"anomalies": (SHORT_MISMATCH_UNBOUNDED_ANOMALY,)},
     ],
 )
-def test_unsafe_canonical_evidence_retains_span_without_capabilities(
+def test_unsafe_canonical_evidence_is_not_published(
     unsafe_facts: dict[str, object],
 ) -> None:
     region = {
@@ -144,16 +144,34 @@ def test_unsafe_canonical_evidence_retains_span_without_capabilities(
         canonical_offsets=(10, 30),
     )
 
-    assert len(projection.text_locations) == 1
-    location = projection.text_locations[0]
-    assert location.role == "canonical"
-    assert location.span == TextSpan(10, 30)
-    assert location.navigation is False
-    assert location.atomic_chunk_protection is False
+    assert projection.text_locations == ()
     assert projection.geometry_slices == ()
 
 
-def test_separated_supported_islands_retain_source_order_without_a_hull() -> None:
+def test_unsafe_canonical_evidence_falls_back_to_a_safe_contiguous_atom() -> None:
+    unsafe_canonical = _atom(
+        0,
+        100,
+        method="exact_raw",
+        canonical=True,
+        tie_count=2,
+    )
+    safe_fragment = _atom(20, 40, source_order=1)
+
+    projection = project_statement_location_for_production(
+        (unsafe_canonical, safe_fragment),
+        source_kind="statement",
+        canonical_offsets=(0, 100),
+    )
+
+    [selected] = projection.text_locations
+    assert selected.span == TextSpan(20, 40)
+    assert selected.role == "best_effort"
+
+
+def test_separated_supported_islands_publish_only_the_strongest_without_a_hull() -> (
+    None
+):
     projection = project_statement_location_for_production(
         (
             _atom(40, 50, source_order=1),
@@ -165,9 +183,8 @@ def test_separated_supported_islands_retain_source_order_without_a_hull() -> Non
 
     assert [location.span for location in projection.text_locations] == [
         TextSpan(10, 20),
-        TextSpan(40, 50),
     ]
-    assert [location.source_order for location in projection.text_locations] == [0, 1]
+    assert [location.source_order for location in projection.text_locations] == [0]
 
 
 def test_canonical_dominates_fragments_but_retains_contained_geometry() -> None:

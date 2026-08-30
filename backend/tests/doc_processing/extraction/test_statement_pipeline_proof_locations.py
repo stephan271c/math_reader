@@ -575,7 +575,7 @@ def test_complete_proof_with_small_ocr_insertion_stays_near_equivalent() -> None
     assert validation.accepted
 
 
-async def test_proof_fragment_retains_geometry_with_null_canonical_offsets() -> None:
+async def test_proof_fragment_publishes_one_selected_range_with_geometry() -> None:
     statement_text = "Theorem 4.5. The conclusion holds."
     fragment = "middle calculation supplies all six required stable identities"
     proof_text = (
@@ -614,8 +614,8 @@ async def test_proof_fragment_retains_geometry_with_null_canonical_offsets() -> 
 
     statement = result.to_payload()["resolved_statements"]["statements"][0]
     fragment_start = markdown.index(fragment)
-    assert statement["proof_markdown_start_offset"] is None
-    assert statement["proof_markdown_end_offset"] is None
+    assert statement["proof_markdown_start_offset"] == fragment_start
+    assert statement["proof_markdown_end_offset"] == fragment_start + len(fragment)
     [proof_location] = statement["proof_location"]["text_locations"]
     assert proof_location["span"]["start_offset"] == fragment_start
     assert proof_location["span"]["end_offset"] == fragment_start + len(fragment)

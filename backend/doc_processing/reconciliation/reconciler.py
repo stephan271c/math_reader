@@ -525,21 +525,10 @@ def _classify_paired_geometry(
                 relationship = "llm_contains_tex"
             elif tex_span.start < llm_span.end and llm_span.start < tex_span.end:
                 relationship = "partial_overlap"
+            else:
+                relationship = "content_aligned"
         decisions.append(replace(decision, relationship=relationship))
     return StatementPairRun(tuple(decisions), pairing.observation)
-
-
-def _union_location(
-    markdown_text: str,
-    left: CanonicalStatementLocation,
-    right: CanonicalStatementLocation,
-) -> CanonicalStatementLocation:
-    return CanonicalStatementLocation.from_exact_document_span(
-        markdown_text,
-        TextSpan(
-            min(left.span.start, right.span.start), max(left.span.end, right.span.end)
-        ),
-    )
 
 
 def _paired_row(
@@ -548,23 +537,26 @@ def _paired_row(
     llm: _LlmRow,
     relationship: StatementPairRelationship,
 ) -> _FinalRow:
-    if relationship in {"tex_contains_llm", "llm_contains_tex"}:
+    del markdown_text
+    if (
+        relationship in {"tex_contains_llm", "llm_contains_tex"}
+        and tex.location is not None
+    ):
         location = tex.location
         kind: StatementFragmentKind = "paired_containment"
         reason = relationship
-    elif relationship == "partial_overlap" and tex.location and llm.location:
-        location = _union_location(markdown_text, tex.location, llm.location)
+    elif relationship == "partial_overlap" and llm.location is not None:
+        location = llm.location
         kind = "paired_overlap"
-        reason = "smallest_covering_union"
+        reason = "retained_llm_location"
     else:
-        location = tex.location
+        location = llm.location or tex.location
         kind = "paired_content"
-        reason = "content_order_pair"
-    text = (
-        markdown_text[location.span.start : location.span.end]
-        if location
-        else tex.display_text
-    )
+        reason = (
+            "content_order_pair"
+            if llm.location is None and tex.location is not None
+            else "retained_llm_location"
+        )
     return _FinalRow(
         kind=kind,
         identity=tex_identity(
@@ -576,8 +568,8 @@ def _paired_row(
             llm_type=llm.payload.type,
             llm_author_label=llm.payload.author_label,
         ),
-        statement_text=text,
-        origin="ocr" if location else "tex",
+        statement_text=tex.display_text,
+        origin="tex",
         location=location,
         llm=llm,
         tex=tex,
