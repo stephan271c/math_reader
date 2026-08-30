@@ -58,6 +58,9 @@ from app.external_sources.service import (
     ExternalSourceNotFoundError,
     encode_article_id,
     _line_window_character_span,
+    _markdown_fence_spans,
+    _markdown_math_spans,
+    _markdown_protected_spans,
     _render_fetch_display_markdown,
     _bounded_display_markdown,
     _bounded_search_display_markdown,
@@ -174,6 +177,97 @@ def test_fetch_line_window_span_preserves_crlf_and_truncated_prefixes() -> None:
         truncated_by="total_chars",
         canonical_text="sec",
     ) == (7, 10)
+
+
+def test_markdown_fence_scanner_uses_line_state_for_renderer_labels() -> None:
+    class PrefixSliceRejectingString(str):
+        def __getitem__(self, key: int | slice) -> str:
+            if isinstance(key, slice) and key.start is None:
+                raise AssertionError("fence labels must not rescan a text prefix")
+            return super().__getitem__(key)
+
+    labels = ("*Code example:*", "*Diagram:*", "*TeX definition:*")
+    parts: list[str] = []
+    expected: list[tuple[int, int]] = []
+    offset = 0
+    for index in range(250):
+        line_ending = "\r\n" if index % 2 else "\n"
+        label = labels[index % len(labels)]
+        if index % 4 == 3:
+            prefix = f"{label}{line_ending}ordinary line{line_ending}"
+            owned_label_length = 0
+        else:
+            blank_line = line_ending if index % 5 == 0 else ""
+            prefix = f"  {label}  {line_ending}{blank_line}"
+            owned_label_length = len(prefix)
+        fence = f"```tex{line_ending}body {index}{line_ending}```{line_ending}"
+        parts.extend((prefix, fence))
+        fence_start = offset + len(prefix)
+        expected.append(
+            (
+                fence_start - owned_label_length,
+                fence_start + len(fence),
+            )
+        )
+        offset += len(prefix) + len(fence)
+
+    markdown = PrefixSliceRejectingString("".join(parts))
+
+    assert _markdown_fence_spans(markdown) == tuple(expected)
+
+
+def test_markdown_math_scanner_advances_through_ordered_code_spans() -> None:
+    class CountingBlockedSpans(tuple[tuple[int, int], ...]):
+        accessed_indices: list[int]
+
+        def __new__(cls, spans: list[tuple[int, int]]):
+            instance = super().__new__(cls, spans)
+            instance.accessed_indices = []
+            return instance
+
+        def __iter__(self):
+            raise AssertionError("ordered blocked spans must not be rescanned")
+
+        def __getitem__(self, index: int):
+            self.accessed_indices.append(index)
+            return super().__getitem__(index)
+
+    parts = ["$before "]
+    blocked_spans: list[tuple[int, int]] = []
+    offset = len(parts[0])
+    for index in range(250):
+        code = f"`protected ${index}$`"
+        parts.append(code)
+        blocked_spans.append((offset, offset + len(code)))
+        offset += len(code)
+        separator = f" ordinary \\$ {index} "
+        parts.append(separator)
+        offset += len(separator)
+    parts.append("after$")
+    markdown = "".join(parts)
+    blocked = CountingBlockedSpans(blocked_spans)
+
+    assert _markdown_math_spans(markdown, blocked=blocked) == ((0, len(markdown)),)
+    assert len(blocked.accessed_indices) < 12 * len(blocked_spans)
+    assert set(blocked.accessed_indices) == set(range(len(blocked_spans)))
+
+
+def test_markdown_protected_scanner_keeps_code_dollars_inert() -> None:
+    inline = "`inline $5 and $$display$$`"
+    fence = "```tex\n$fenced$ and $$also fenced$$\n```\n"
+    markdown = f"{inline}\n{fence}$real$ and $$display$$"
+    inline_end = len(inline)
+    fence_start = inline_end + 1
+    fence_end = fence_start + len(fence)
+    real_start = fence_end
+    display_start = markdown.index("$$display$$", real_start)
+
+    assert _markdown_protected_spans(markdown) == (
+        (0, inline_end),
+        (fence_start, fence_end),
+        (real_start, real_start + len("$real$")),
+        (display_start, display_start + len("$$display$$")),
+    )
 
 
 def test_search_display_bound_does_not_slice_through_math() -> None:

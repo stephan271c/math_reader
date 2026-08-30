@@ -635,6 +635,7 @@ def _markdown_fence_spans(value: str) -> tuple[tuple[int, int], ...]:
     opening_start: int | None = None
     opening_character = ""
     opening_length = 0
+    preceding_renderer_label_start: int | None = None
     offset = 0
     for line in value.splitlines(keepends=True):
         content = line.rstrip("\r\n")
@@ -642,7 +643,11 @@ def _markdown_fence_spans(value: str) -> tuple[tuple[int, int], ...]:
         if match is not None:
             marker = match.group("marker")
             if opening_start is None:
-                opening_start = _renderer_fence_label_start(value, offset)
+                opening_start = (
+                    preceding_renderer_label_start
+                    if preceding_renderer_label_start is not None
+                    else offset
+                )
                 opening_character = marker[0]
                 opening_length = len(marker)
             elif (
@@ -654,21 +659,14 @@ def _markdown_fence_spans(value: str) -> tuple[tuple[int, int], ...]:
                 opening_start = None
                 opening_character = ""
                 opening_length = 0
+        if content:
+            preceding_renderer_label_start = (
+                offset if _RENDERER_FENCE_LABEL_RE.fullmatch(content.strip()) else None
+            )
         offset += len(line)
     if opening_start is not None:
         spans.append((opening_start, len(value)))
     return tuple(spans)
-
-
-def _renderer_fence_label_start(value: str, fence_start: int) -> int:
-    prefix = value[:fence_start].rstrip("\r\n")
-    line_start = prefix.rfind("\n") + 1
-    previous_line = prefix[line_start:]
-    return (
-        line_start
-        if _RENDERER_FENCE_LABEL_RE.fullmatch(previous_line.strip())
-        else fence_start
-    )
 
 
 def _markdown_math_spans(
@@ -677,10 +675,14 @@ def _markdown_math_spans(
     blocked: tuple[tuple[int, int], ...],
 ) -> tuple[tuple[int, int], ...]:
     spans: list[tuple[int, int]] = []
+    blocked_index = 0
     position = 0
     while position < len(value):
-        if containing := _span_containing(blocked, position):
-            position = containing[1]
+        while blocked_index < len(blocked) and blocked[blocked_index][1] <= position:
+            blocked_index += 1
+        if blocked_index < len(blocked) and blocked[blocked_index][0] <= position:
+            position = blocked[blocked_index][1]
+            blocked_index += 1
             continue
         if value[position] != "$" or _is_markdown_escaped(value, position):
             position += 1
@@ -691,6 +693,7 @@ def _markdown_math_spans(
             position + run_length,
             run_length=run_length,
             blocked=blocked,
+            blocked_index=blocked_index,
         )
         if closing is None:
             position += run_length
@@ -706,12 +709,16 @@ def _matching_dollar_delimiter(
     *,
     run_length: int,
     blocked: tuple[tuple[int, int], ...],
+    blocked_index: int,
 ) -> int | None:
     delimiter = "$" * run_length
     position = start
     while (candidate := value.find(delimiter, position)) >= 0:
-        if containing := _span_containing(blocked, candidate):
-            position = containing[1]
+        while blocked_index < len(blocked) and blocked[blocked_index][1] <= candidate:
+            blocked_index += 1
+        if blocked_index < len(blocked) and blocked[blocked_index][0] <= candidate:
+            position = blocked[blocked_index][1]
+            blocked_index += 1
             continue
         after = candidate + run_length
         if run_length == 1 and (
@@ -724,12 +731,6 @@ def _matching_dollar_delimiter(
             return after
         position = after
     return None
-
-
-def _span_containing(
-    spans: tuple[tuple[int, int], ...], position: int
-) -> tuple[int, int] | None:
-    return next((span for span in spans if span[0] <= position < span[1]), None)
 
 
 def _is_markdown_escaped(value: str, position: int) -> bool:
