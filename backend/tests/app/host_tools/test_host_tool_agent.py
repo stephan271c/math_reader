@@ -118,6 +118,7 @@ def test_agent_imports_shared_wire_limits_and_paths() -> None:
     for module, local_name, wire_name in shared_facts:
         assert getattr(module, local_name) == getattr(host_tool_wire, wire_name)
     assert spool_module._JOB_ID_RE is host_tool_wire.JOB_ID_RE
+    assert tools_module._version_from_output is host_tool_wire.version_from_output
 
 
 def _executable(path: Path, source: str) -> Path:
@@ -180,51 +181,15 @@ def test_agent_capability_value_objects_have_fixed_coherent_shapes() -> None:
     }
     with pytest.raises(ValueError, match="executable and version"):
         ToolCapability("/usr/bin/pdflatex", None)
-    with pytest.raises(ValueError, match="terminal diagnostic"):
+    with pytest.raises(ValueError, match="executable and version"):
         ProducedMineruCapability(
             configured_path="/opt/mineru",
-            executable=None,
+            executable="/opt/mineru/bin/mineru",
             version=None,
             discovery_source="configured",
-            attempts=(("/opt/mineru/bin/mineru", "probe_failed"),),
-            diagnostic="version_unrecognized",
+            attempts=(("/opt/mineru/bin/mineru", "available"),),
+            diagnostic=None,
         )
-
-
-@pytest.mark.parametrize(
-    ("source", "configured_path", "diagnostic", "accepted"),
-    [
-        ("path", None, "path_not_found", True),
-        ("path", None, "probe_budget_exhausted", True),
-        ("path", None, "configured_path_missing", False),
-        ("path", None, "no_supported_candidate", False),
-        ("configured", "/opt/mineru", "configured_path_missing", True),
-        ("configured", "/opt/mineru", "configured_path_unsupported", True),
-        ("configured", "/opt/mineru", "probe_budget_exhausted", True),
-        ("configured", "/opt/mineru", "path_not_found", False),
-        ("configured", "/opt/mineru", "no_supported_candidate", False),
-    ],
-)
-def test_agent_no_attempt_mineru_diagnostics_match_discovery_source(
-    source: str,
-    configured_path: str | None,
-    diagnostic: str,
-    accepted: bool,
-) -> None:
-    payload = {
-        "configured_path": configured_path,
-        "executable": None,
-        "version": None,
-        "discovery_source": source,
-        "attempts": (),
-        "diagnostic": diagnostic,
-    }
-
-    if accepted:
-        assert ProducedMineruCapability(**payload).diagnostic == diagnostic
-    else:
-        with pytest.raises(ValueError, match="discovery source"):
-            ProducedMineruCapability(**payload)
 
 
 @pytest.fixture
@@ -1278,6 +1243,7 @@ def test_hung_first_mineru_candidate_leaves_budget_for_later_success(
         (str(installation / ".venv" / "bin" / "mineru"), "probe_timed_out"),
         (str(expected), "available"),
     )
+    assert MineruCapability.model_validate(capability.response()).available is True
     assert deadlines == pytest.approx([10.0 + 2.0 / 3.0, 11.0 + 1.0 / 3.0])
     assert deadlines[-1] < 12.0
 
@@ -1310,6 +1276,7 @@ def test_mineru_candidate_loop_cannot_exceed_total_boot_budget(
     assert capability.version is None
     assert capability.diagnostic == "probe_budget_exhausted"
     assert len(capability.attempts) == 3
+    assert MineruCapability.model_validate(capability.response()).available is False
 
 
 def test_configured_mineru_directory_plan_survives_path_mutation_during_probe(

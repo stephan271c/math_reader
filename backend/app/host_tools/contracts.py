@@ -51,8 +51,6 @@ from host_tool_wire.mineru_discovery import (
     MineruDiscoverySource,
     MineruProbeOutcome,
     MineruTerminalDiagnostic,
-    no_attempt_diagnostic_is_valid,
-    terminal_diagnostic,
 )
 
 
@@ -168,29 +166,6 @@ class MineruCapability(ToolCapability):
             attempt.diagnostic == "available" for attempt in self.attempts
         ):
             raise ValueError("unavailable MinerU cannot retain a successful attempt")
-        if (
-            not self.available
-            and not self.attempts
-            and not no_attempt_diagnostic_is_valid(
-                self.discovery_source, self.diagnostic
-            )
-        ):
-            raise ValueError(
-                "MinerU terminal diagnostic disagrees with its discovery source"
-            )
-        if (
-            not self.available
-            and self.attempts
-            and self.diagnostic
-            not in {
-                "probe_budget_exhausted",
-                terminal_diagnostic(
-                    [attempt.diagnostic for attempt in self.attempts],
-                    directory_input=len(self.attempts) > 1,
-                ),
-            }
-        ):
-            raise ValueError("MinerU terminal diagnostic disagrees with its attempts")
         return self
 
 

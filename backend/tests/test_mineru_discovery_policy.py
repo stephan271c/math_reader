@@ -1,18 +1,51 @@
 from __future__ import annotations
 
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+import subprocess
+import sys
 
 import pytest
 
-from host_tool_wire import MAX_VERSION_OUTPUT_BYTES
+from host_tool_wire import (
+    MAX_TOOL_VERSION_LENGTH,
+    MAX_VERSION_OUTPUT_BYTES,
+    version_from_output,
+)
 from host_tool_wire.mineru_discovery import (
     MINERU_RELATIVE_LAYOUTS,
     candidate_plan,
     classify_candidate,
     classify_probe_result,
     terminal_diagnostic,
-    version_from_output,
 )
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_wire_discovery_and_host_agent_import_without_package_cycle() -> None:
+    assert version_from_output.__module__ == "host_tool_wire"
+
+    result = subprocess.run(
+        (
+            sys.executable,
+            "-S",
+            "-c",
+            (
+                "import sys; "
+                f"sys.path.insert(0, {str(ROOT / 'scripts')!r}); "
+                "import host_tool_wire; "
+                "import host_tool_wire.mineru_discovery; "
+                "import host_tool_agent.tools"
+            ),
+        ),
+        cwd=ROOT / "backend",
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
 
 
 def test_supported_directory_layouts_have_one_deterministic_authority() -> None:
@@ -178,6 +211,31 @@ def test_version_parser_rejects_oversized_output_instead_of_parsing_its_tail() -
         "version_output_too_large",
         None,
     )
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"tool v1.2\r\n", "1.2"),
+        (b"\xffMinerU 3.4.5-rc1\n", "3.4.5-rc1"),
+        (b"release=6.7.8+cuda", "6.7.8+cuda"),
+    ],
+)
+def test_neutral_version_parser_preserves_bounded_wire_spellings(
+    output: bytes, expected: str
+) -> None:
+    assert version_from_output(output) == expected
+    assert classify_probe_result(returncode=0, output=output) == (
+        "available",
+        expected,
+    )
+
+
+def test_neutral_version_parser_truncates_the_admitted_version() -> None:
+    version = version_from_output(b"1.2-" + b"a" * (MAX_TOOL_VERSION_LENGTH * 2))
+
+    assert version is not None
+    assert len(version) == MAX_TOOL_VERSION_LENGTH
 
 
 @pytest.mark.parametrize(

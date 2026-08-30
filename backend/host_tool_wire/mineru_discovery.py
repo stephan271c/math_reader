@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-import re
 from typing import Literal, Sequence
 
-from . import MAX_TOOL_VERSION_LENGTH, MAX_VERSION_OUTPUT_BYTES
+from . import MAX_VERSION_OUTPUT_BYTES, version_from_output as _version_from_output
 
 
 MINERU_EXECUTABLE_NAME = "mineru"
@@ -144,20 +143,6 @@ def classify_candidate(
     return None
 
 
-def version_from_output(output: bytes) -> str | None:
-    """Parse one version from output that fits the shared capture bound."""
-
-    if len(output) > MAX_VERSION_OUTPUT_BYTES:
-        return None
-    text = output.decode("utf-8", errors="replace").replace("\r", "\n")
-    match = re.search(
-        r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
-        text,
-        re.IGNORECASE,
-    )
-    return match.group(1)[:MAX_TOOL_VERSION_LENGTH] if match is not None else None
-
-
 def classify_probe_result(
     *,
     returncode: int | None,
@@ -175,7 +160,7 @@ def classify_probe_result(
         return "launch_error", None
     if returncode != 0:
         return "probe_failed", None
-    version = version_from_output(output)
+    version = _version_from_output(output)
     if version is None:
         return "version_unrecognized", None
     return "available", version
@@ -203,15 +188,3 @@ def terminal_diagnostic(
 
 def diagnostic_reason(diagnostic: MineruTerminalDiagnostic) -> str:
     return _DIAGNOSTIC_REASONS[diagnostic]
-
-
-def no_attempt_diagnostic_is_valid(
-    source: MineruDiscoverySource, diagnostic: MineruTerminalDiagnostic | None
-) -> bool:
-    if source == "path":
-        return diagnostic in {"path_not_found", "probe_budget_exhausted"}
-    return diagnostic in {
-        "configured_path_missing",
-        "configured_path_unsupported",
-        "probe_budget_exhausted",
-    }

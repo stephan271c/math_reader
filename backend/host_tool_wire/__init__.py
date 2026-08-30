@@ -54,9 +54,21 @@ MAX_OPERATION_BYTES = 128
 MAX_MINERU_MANIFEST_BYTES = 4096
 MAX_TEX_MANIFEST_BYTES = 64 * 1024
 STALE_JOB_SECONDS = 24 * 60 * 60
-from .mineru_discovery import (  # noqa: E402
-    version_from_output as version_from_output,
-)
+
+
+def version_from_output(output: bytes) -> str | None:
+    """Parse one version from output that fits the shared capture bound."""
+
+    if len(output) > MAX_VERSION_OUTPUT_BYTES:
+        return None
+    text = output.decode("utf-8", errors="replace").replace("\r", "\n")
+    match = re.search(
+        r"(?<![A-Za-z0-9])v?(\d+\.\d+(?:\.\d+)?(?:[-+._]?[A-Za-z0-9]+)*)",
+        text,
+        re.IGNORECASE,
+    )
+    return match.group(1)[:MAX_TOOL_VERSION_LENGTH] if match is not None else None
+
 
 FIXED_OPERATION = PurePosixPath("operation.json")
 FIXED_MINERU_INPUT = PurePosixPath("input/source.pdf")
