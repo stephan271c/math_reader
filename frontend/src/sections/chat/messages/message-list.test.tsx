@@ -287,6 +287,59 @@ test("completed activity is collapsed with independently expandable thoughts", a
   assert.deepEqual(message.parts, originalValue);
 });
 
+test("successful compaction is marked before the affected assistant response", async (t) => {
+  const compacted = assistantMessage("assistant-compacted", "Shortened answer");
+  compacted.metadata = {
+    context_snapshot: {
+      accounting_provenance: "authoritative",
+      breakdown: {
+        input_tokens: 20_000,
+        reasoning_tokens: 2_000,
+        tool_call_tokens: 3_000,
+        output_tokens: 5_000,
+      },
+      breakdown_provenance: "estimated",
+      cached_input_tokens: null,
+      canonical_revision: 4,
+      compaction_threshold_source: "default",
+      context_limit_tokens: 258_000,
+      effective_compaction_threshold_tokens: 232_000,
+      last_compaction: {
+        after_tokens: 30_000,
+        before_tokens: 240_000,
+        updated_at: "2026-08-29T13:00:00Z",
+      },
+      provider_slug: "openai",
+      remaining_tokens: 228_000,
+      remote_model_id: "gpt-context",
+      status: "available",
+      thread_id: "11111111-1111-4111-8111-111111111111",
+      updated_at: "2026-08-29T13:00:01Z",
+      used_tokens: 30_000,
+    },
+  };
+  const view = renderMessageList(t, {
+    initialMessages: [
+      userMessage("user-before-compaction"),
+      compacted,
+      userMessage("user-after-compaction", "Follow-up"),
+      assistantMessage("assistant-after-compaction", "Later answer"),
+    ],
+    reloads: [],
+  });
+
+  const marker = await view.findByText("Context automatically compacted");
+  assert.equal(
+    marker.parentElement?.getAttribute("title"),
+    "240,000 tokens before, 30,000 after",
+  );
+  assert.ok(
+    (view.container.textContent ?? "").indexOf(marker.textContent ?? "") <
+      (view.container.textContent ?? "").indexOf("Shortened answer"),
+  );
+  assert.equal(view.getAllByText("Context automatically compacted").length, 1);
+});
+
 test("empty output exposes only non-copy actions after settlement", async (t) => {
   const runningTool: PdfChatMessage = {
     id: "assistant-running-tool",

@@ -7,7 +7,7 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { Check, X } from "lucide-react";
+import { Check, ListRestart, X } from "lucide-react";
 import {
   createContext,
   use,
@@ -216,24 +216,36 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   if (!message || message.role !== "assistant") {
     return <RuntimeAssistantMessageErrorFallback isRunning={isRunning} />;
   }
+  const compaction = message.metadata?.context_snapshot?.last_compaction;
   return (
-    <AssistantMessage
-      canReload={isLast && !isRunning}
-      onReload={() => {
-        runThreadActionIfIdle(aui.thread(), () => {
-          const runConfig = regenerationConfig(message.id);
-          if (!runConfig) return;
-          aui.message().reload({
-            runConfig,
+    <>
+      {compaction ? (
+        <div
+          className="flex items-center gap-2 py-1 text-xs text-muted-foreground"
+          title={`${compaction.before_tokens.toLocaleString()} tokens before, ${compaction.after_tokens.toLocaleString()} after`}
+        >
+          <ListRestart aria-hidden="true" className="size-4 shrink-0" />
+          <span>Context automatically compacted</span>
+        </div>
+      ) : null}
+      <AssistantMessage
+        canReload={isLast && !isRunning}
+        onReload={() => {
+          runThreadActionIfIdle(aui.thread(), () => {
+            const runConfig = regenerationConfig(message.id);
+            if (!runConfig) return;
+            aui.message().reload({
+              runConfig,
+            });
           });
-        });
-      }}
-      messageId={message.id}
-      message={message}
-      isLoading={isLast && isRunning}
-      onFork={context.onFork}
-      hydrateCitationTarget={hydrateStatementCitationTarget}
-    />
+        }}
+        messageId={message.id}
+        message={message}
+        isLoading={isLast && isRunning}
+        onFork={context.onFork}
+        hydrateCitationTarget={hydrateStatementCitationTarget}
+      />
+    </>
   );
 }
 

@@ -128,7 +128,7 @@ test("ring is absent until the first human message is accepted", () => {
   assert.equal(view.queryByRole("button"), null);
 
   view.rerender(<ChatContextIndicator {...props} visible />);
-  assert.ok(view.getByRole("button", { name: /usage loading/i }));
+  assert.equal(view.queryByRole("button"), null);
 });
 
 test("ring clamps only its arc and exposes exact facts in a three-line hover card", async () => {
@@ -171,7 +171,7 @@ test("ring clamps only its arc and exposes exact facts in a three-line hover car
   act(() => view.unmount());
 });
 
-test("loading and unavailable indicators never invent zero usage", async () => {
+test("ring is absent when context usage is loading, unavailable, or failed", () => {
   const loading = render(
     <ChatContextIndicator
       modelLabel="OpenAI / GPT Context"
@@ -180,8 +180,7 @@ test("loading and unavailable indicators never invent zero usage", async () => {
       visible
     />,
   );
-  const loadingButton = loading.getByRole("button", { name: /usage loading/i });
-  assert.doesNotMatch(loadingButton.getAttribute("aria-label") ?? "", /0 of 0/);
+  assert.equal(loading.queryByRole("button"), null);
   loading.unmount();
 
   const unavailable: ChatContextReadRoot = {
@@ -200,10 +199,17 @@ test("loading and unavailable indicators never invent zero usage", async () => {
       visible
     />,
   );
-  assert.doesNotMatch(
-    view.getByRole("button").getAttribute("aria-label") ?? "",
-    /0 of 0/,
+  assert.equal(view.queryByRole("button"), null);
+
+  view.rerender(
+    <ChatContextIndicator
+      modelLabel="OpenAI / GPT Context"
+      onOpen={() => undefined}
+      query={contextQuery(undefined, { error: true })}
+      visible
+    />,
   );
+  assert.equal(view.queryByRole("button"), null);
 });
 
 test("click and keyboard activation open details while Back restores indicator focus", async () => {
@@ -267,7 +273,7 @@ test("click and keyboard activation open details while Back restores indicator f
   act(() => view.unmount());
 });
 
-test("successful compaction replaces ring usage and exposes bounded before/after facts", () => {
+test("successful compaction replaces ring usage without a details status block", () => {
   globalThis.fetch = async () => Response.json(modelContext());
   const view = render(
     <ChatContextIndicator
@@ -321,8 +327,11 @@ test("successful compaction replaces ring usage and exposes bounded before/after
       />
     </QueryClientProvider>,
   );
-  assert.ok(details.getByText(/Last successful compaction/i));
-  assert.ok(details.getByText("69,000 before · 30,000 after"));
+  assert.equal(
+    details.queryByRole("heading", { name: "Compaction status" }),
+    null,
+  );
+  assert.equal(details.queryByText(/Last successful compaction/i), null);
 });
 
 function modelContext(
@@ -387,6 +396,7 @@ test("details render the backend partition and save, warn, roll back, and reset 
     </QueryClientProvider>,
   );
   assert.ok(view.getByText(/Estimated usage/));
+  assert.equal(view.queryByText(/Estimated breakdown/), null);
   const breakdownSection = view.getByRole("heading", {
     name: "Active context breakdown",
   }).parentElement!;
@@ -404,15 +414,19 @@ test("details render the backend partition and save, warn, roll back, and reset 
     69_000,
   );
 
-  const numeric = await view.findByRole("spinbutton", {
-    name: "Exact threshold in tokens",
+  const slider = await view.findByRole("slider", {
+    name: "Threshold slider",
   });
   await waitFor(() =>
-    assert.equal((numeric as HTMLInputElement).disabled, false),
+    assert.equal((slider as HTMLInputElement).disabled, false),
   );
-  assert.equal((numeric as HTMLInputElement).value, "232000");
-  fireEvent.change(numeric, { target: { value: "240000" } });
-  fireEvent.blur(numeric);
+  assert.equal((slider as HTMLInputElement).value, "232000");
+  assert.equal(
+    view.queryByRole("spinbutton", { name: "Exact threshold in tokens" }),
+    null,
+  );
+  fireEvent.change(slider, { target: { value: "240000" } });
+  fireEvent.pointerUp(slider);
   await waitFor(() =>
     assert.ok(
       requests.some(
@@ -424,18 +438,18 @@ test("details render the backend partition and save, warn, roll back, and reset 
     ),
   );
   assert.ok(await view.findByText(/Above 90%/));
-  assert.equal((numeric as HTMLInputElement).getAttribute("max"), "258000");
+  assert.equal((slider as HTMLInputElement).getAttribute("max"), "258000");
 
   failNextPatch = true;
-  fireEvent.change(numeric, { target: { value: "200000" } });
-  fireEvent.blur(numeric);
+  fireEvent.change(slider, { target: { value: "200000" } });
+  fireEvent.pointerUp(slider);
   await waitFor(() =>
-    assert.equal((numeric as HTMLInputElement).value, "240000"),
+    assert.equal((slider as HTMLInputElement).value, "240000"),
   );
 
   await userEvent
     .setup()
-    .click(view.getByRole("button", { name: /Reset to model default/ }));
+    .click(view.getByRole("button", { name: /Reset to default/ }));
   await waitFor(() =>
     assert.ok(
       requests.some(
@@ -447,7 +461,7 @@ test("details render the backend partition and save, warn, roll back, and reset 
     ),
   );
   await waitFor(() =>
-    assert.equal((numeric as HTMLInputElement).value, "232000"),
+    assert.equal((slider as HTMLInputElement).value, "232000"),
   );
 });
 

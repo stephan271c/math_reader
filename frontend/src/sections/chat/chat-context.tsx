@@ -6,7 +6,6 @@ import { forwardRef, useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import {
   Tooltip,
   TooltipContent,
@@ -24,7 +23,6 @@ import type {
 } from "@/lib/api-client/types.gen";
 import { queryKeys } from "@/lib/query-keys";
 import type { ChatThreadPresentation } from "@/sections/chat/runtime/chat-thread-presentation";
-import { cn } from "@/lib/utils";
 
 const RING_RADIUS = 16;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
@@ -116,21 +114,15 @@ export const ChatContextIndicator = forwardRef<
 >(function ChatContextIndicator({ modelLabel, onOpen, query, visible }, ref) {
   if (!visible) return null;
   const snapshot = query.data?.status === "available" ? query.data : null;
-  const percent = snapshot
-    ? contextUsagePercent(snapshot.used_tokens, snapshot.context_limit_tokens)
-    : null;
-  const drawnPercent =
-    percent === null ? 0 : Math.min(100, Math.max(0, percent));
-  const isEstimated = snapshot?.accounting_provenance === "estimated";
-  const isOverflow = percent !== null && percent > 100;
-  const unavailable = query.data?.status === "unavailable";
-  const stateLabel = query.error
-    ? "Context usage failed to load"
-    : unavailable
-      ? "Context usage unavailable"
-      : query.loading || !snapshot
-        ? "Context usage loading"
-        : `${snapshot.used_tokens.toLocaleString()} of ${snapshot.context_limit_tokens.toLocaleString()} tokens used, ${percent}% used, ${100 - percent!}% left${isEstimated ? ", estimated" : ""}${isOverflow ? ", context limit exceeded" : ""}`;
+  if (!snapshot) return null;
+  const percent = contextUsagePercent(
+    snapshot.used_tokens,
+    snapshot.context_limit_tokens,
+  );
+  const drawnPercent = Math.min(100, Math.max(0, percent));
+  const isEstimated = snapshot.accounting_provenance === "estimated";
+  const isOverflow = percent > 100;
+  const stateLabel = `${snapshot.used_tokens.toLocaleString()} of ${snapshot.context_limit_tokens.toLocaleString()} tokens used, ${percent}% used, ${100 - percent}% left${isEstimated ? ", estimated" : ""}${isOverflow ? ", context limit exceeded" : ""}`;
 
   return (
     <Tooltip>
@@ -144,12 +136,7 @@ export const ChatContextIndicator = forwardRef<
         >
           <svg
             aria-hidden="true"
-            className={cn(
-              "size-7 -rotate-90",
-              (query.loading || query.fetching) && !snapshot
-                ? "animate-pulse"
-                : null,
-            )}
+            className="size-7 -rotate-90"
             data-drawn-percent={drawnPercent}
             viewBox="0 0 40 40"
           >
@@ -162,30 +149,17 @@ export const ChatContextIndicator = forwardRef<
               strokeOpacity="0.2"
               strokeWidth="4"
             />
-            {snapshot ? (
-              <circle
-                cx="20"
-                cy="20"
-                fill="none"
-                r={RING_RADIUS}
-                stroke="currentColor"
-                strokeDasharray={RING_CIRCUMFERENCE}
-                strokeDashoffset={RING_CIRCUMFERENCE * (1 - drawnPercent / 100)}
-                strokeLinecap="round"
-                strokeWidth="4"
-              />
-            ) : (
-              <circle
-                cx="20"
-                cy="20"
-                fill="none"
-                r={RING_RADIUS}
-                stroke="currentColor"
-                strokeDasharray="3 5"
-                strokeLinecap="round"
-                strokeWidth="4"
-              />
-            )}
+            <circle
+              cx="20"
+              cy="20"
+              fill="none"
+              r={RING_RADIUS}
+              stroke="currentColor"
+              strokeDasharray={RING_CIRCUMFERENCE}
+              strokeDashoffset={RING_CIRCUMFERENCE * (1 - drawnPercent / 100)}
+              strokeLinecap="round"
+              strokeWidth="4"
+            />
           </svg>
           {isOverflow ? (
             <span
@@ -200,18 +174,11 @@ export const ChatContextIndicator = forwardRef<
       <TooltipContent align="start" className="space-y-0.5 py-2" side="top">
         <p className="font-medium">Context window</p>
         <p>
-          {snapshot && percent !== null
-            ? `${percent}% used (${100 - percent}% left)`
-            : query.error
-              ? "Usage failed to load"
-              : unavailable
-                ? "Usage unavailable"
-                : "Loading usage…"}
+          {percent}% used ({100 - percent}% left)
         </p>
         <p>
-          {snapshot
-            ? `${abbreviatedTokenCount(snapshot.used_tokens)} / ${abbreviatedTokenCount(snapshot.context_limit_tokens)} tokens used`
-            : modelLabel}
+          {abbreviatedTokenCount(snapshot.used_tokens)} /{" "}
+          {abbreviatedTokenCount(snapshot.context_limit_tokens)} tokens used
         </p>
       </TooltipContent>
     </Tooltip>
@@ -322,9 +289,6 @@ function AvailableContextDetails({
     snapshot.accounting_provenance === "estimated"
       ? "Estimated usage"
       : "Provider-reported usage",
-    snapshot.breakdown_provenance === "estimated"
-      ? "Estimated breakdown"
-      : "Exact breakdown",
     percent > 100 ? "Context limit exceeded" : null,
     query.fetching ? "Refreshing context" : null,
   ].filter(Boolean);
@@ -356,8 +320,6 @@ function AvailableContextDetails({
           <BreakdownRow label="Output" value={breakdown.output_tokens} />
         </dl>
       </section>
-
-      <CompactionFacts snapshot={snapshot} />
 
       {route ? (
         <ThresholdControls
@@ -415,33 +377,6 @@ function BreakdownRow({ label, value }: { label: string; value: number }) {
       <dt>{label}</dt>
       <dd className="font-medium tabular-nums">{value.toLocaleString()}</dd>
     </div>
-  );
-}
-
-function CompactionFacts({ snapshot }: { snapshot: ChatContextSnapshot }) {
-  const facts = snapshot.last_compaction;
-  return (
-    <section aria-labelledby="compaction-status-heading">
-      <h3 id="compaction-status-heading" className="mb-3 font-semibold">
-        Compaction status
-      </h3>
-      <div className="rounded-xl border border-border p-4 text-sm">
-        {facts ? (
-          <div className="space-y-1">
-            <p className="font-medium">Last successful compaction</p>
-            <p className="text-muted-foreground">
-              Last updated {new Date(facts.updated_at).toLocaleString()}
-            </p>
-            <p className="tabular-nums">
-              {facts.before_tokens.toLocaleString()} before ·{" "}
-              {facts.after_tokens.toLocaleString()} after
-            </p>
-          </div>
-        ) : (
-          <p className="text-muted-foreground">No compaction recorded.</p>
-        )}
-      </div>
-    </section>
   );
 }
 
@@ -576,7 +511,7 @@ function ThresholdControls({
           variant="outline"
         >
           <RotateCcw />
-          Reset to model default
+          Reset to default
         </Button>
       </div>
 
@@ -619,31 +554,6 @@ function ThresholdControls({
           step={1_000}
           type="range"
           value={normalizedDraft}
-        />
-        <label className="text-sm font-medium" htmlFor={`${controlId}-number`}>
-          Exact threshold in tokens
-        </label>
-        <Input
-          id={`${controlId}-number`}
-          disabled={disabled}
-          inputMode="numeric"
-          max={maximum}
-          min={1_000}
-          onBlur={(event) => commit(event.currentTarget.valueAsNumber)}
-          onChange={(event) => {
-            const next = event.currentTarget.valueAsNumber;
-            if (Number.isFinite(next)) setDraftThreshold(Math.round(next));
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              commit(event.currentTarget.valueAsNumber);
-              event.currentTarget.blur();
-            }
-          }}
-          step={1}
-          type="number"
-          value={draftThreshold}
         />
         {mutation.isPending ? (
           <p aria-live="polite" className="text-sm text-muted-foreground">
