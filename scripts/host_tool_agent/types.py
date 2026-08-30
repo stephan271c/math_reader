@@ -1,4 +1,4 @@
-"""Small stdlib-only configuration DTOs for the standalone host agent."""
+"""Agent-owned configuration and capability value objects."""
 
 from __future__ import annotations
 

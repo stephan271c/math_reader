@@ -13,7 +13,7 @@ from typing import TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
-from host_tool_wire import MAX_HTTP_BYTES
+from host_tool_wire import MAX_AUTH_TOKEN_LENGTH, MAX_HTTP_BYTES, MIN_AUTH_TOKEN_LENGTH
 
 from .contracts import (
     CancelJobRequest,
@@ -84,7 +84,7 @@ class HostToolClient:
             or parsed_url.path not in {"", "/"}
         ):
             raise ValueError("host-tool base URL must be one plain HTTP origin")
-        if not 32 <= len(token) <= 512 or any(
+        if not MIN_AUTH_TOKEN_LENGTH <= len(token) <= MAX_AUTH_TOKEN_LENGTH or any(
             ord(character) < 0x21 or ord(character) > 0x7E for character in token
         ):
             raise ValueError("host-tool authentication token is invalid")
@@ -308,7 +308,7 @@ class HostToolSyncClient:
             or parsed_url.path not in {"", "/"}
         ):
             raise ValueError("host-tool base URL must be one plain HTTP origin")
-        if not 32 <= len(token) <= 512 or any(
+        if not MIN_AUTH_TOKEN_LENGTH <= len(token) <= MAX_AUTH_TOKEN_LENGTH or any(
             ord(character) < 0x21 or ord(character) > 0x7E for character in token
         ):
             raise ValueError("host-tool authentication token is invalid")

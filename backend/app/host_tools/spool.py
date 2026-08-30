@@ -17,10 +17,17 @@ from host_tool_wire import (
     FIXED_MINERU_CONTENT_LIST as _FIXED_MINERU_CONTENT_LIST,
     FIXED_MINERU_INPUT as _FIXED_MINERU_INPUT,
     FIXED_MINERU_MARKDOWN as _FIXED_MINERU_MARKDOWN,
+    FIXED_OPERATION as _FIXED_OPERATION,
+    FIXED_RESULT_ROOT as _FIXED_RESULT_ROOT,
+    FIXED_SYNCTEX_QUERIES as _FIXED_SYNCTEX_QUERIES,
+    FIXED_TEX_ARTIFACT_ROOT as _FIXED_TEX_ARTIFACT_ROOT,
+    FIXED_TEX_INPUT_ROOT as _FIXED_TEX_INPUT_ROOT,
     JOB_ID_LENGTH as _JOB_ID_LENGTH,
     MAX_MINERU_CONTENT_LIST_BYTES,
     MAX_MINERU_MARKDOWN_BYTES,
     MAX_MINERU_PDF_BYTES,
+    MAX_MINERU_MANIFEST_BYTES,
+    MAX_OPERATION_BYTES,
     MAX_RESULT_BYTES as MAX_RESULT_TOTAL_BYTES,
     MAX_RESULT_MEMBERS,
     MAX_SYNCTEX_QUERY_OUTPUT_BYTES,
@@ -31,6 +38,7 @@ from host_tool_wire import (
     MAX_TEX_PDF_BYTES,
     MAX_TEX_SYNCTEX_BYTES,
     MAX_TEX_TOTAL_BYTES as MAX_TEX_SOURCE_TOTAL_BYTES,
+    MAX_TEX_MANIFEST_BYTES,
     STALE_JOB_SECONDS as DEFAULT_STALE_AFTER_SECONDS,  # noqa: F401
     is_job_id,
 )
@@ -202,13 +210,13 @@ class HostToolSpool:
                     ),
                 )
             _atomic_write(
-                staging / "operation.json",
+                staging / _FIXED_OPERATION,
                 json.dumps(
                     {"operation": operation},
                     separators=(",", ":"),
                     sort_keys=True,
                 ).encode("ascii"),
-                max_bytes=128,
+                max_bytes=MAX_OPERATION_BYTES,
             )
             os.replace(staging, job_root)
         except BaseException:
@@ -242,7 +250,7 @@ class HostToolSpool:
             total_bytes += len(payload)
             if total_bytes > MAX_TEX_SOURCE_TOTAL_BYTES:
                 raise HostToolSpoolError("TeX source tree exceeds its byte limit")
-            admitted[f"input/source/{normalized}"] = payload
+            admitted[f"{_FIXED_TEX_INPUT_ROOT.as_posix()}/{normalized}"] = payload
         return self._publish(operation="tex", members=admitted)
 
     def publish_tex_query(self) -> PublishedHostToolJob:
@@ -344,48 +352,75 @@ class HostToolSpool:
         job_root = self.root / job_id
         if job_root.is_symlink() or not job_root.is_dir():
             raise HostToolSpoolError("host-tool job does not exist")
-        if (job_root / "result").exists():
+        if (job_root / _FIXED_RESULT_ROOT).exists():
             raise HostToolSpoolError("host-tool result already exists")
         normalized: dict[str, bytes] = {}
         for member, payload in members.items():
             parts = _relative_parts(member)
             normalized[PurePosixPath(*parts).as_posix()] = payload
         if operation == "mineru" and set(normalized) != {
-            "source.md",
-            "source_content_list_v2.json",
+            _FIXED_MINERU_MARKDOWN.name,
+            _FIXED_MINERU_CONTENT_LIST.name,
         }:
             raise HostToolSpoolError("MinerU result has unexpected members")
         if operation == "tex" and any(
-            not (member.startswith("artifacts/") or member == "synctex_queries.json")
+            not (
+                member.startswith(f"{_FIXED_TEX_ARTIFACT_ROOT.name}/")
+                or member == _FIXED_SYNCTEX_QUERIES.name
+            )
             for member in normalized
         ):
             raise HostToolSpoolError("TeX result has an unexpected member")
+        manifest = {
+            "operation": operation,
+            "status": "succeeded",
+            "artifacts": [
+                f"{_FIXED_RESULT_ROOT.as_posix()}/{member}"
+                for member in sorted(normalized)
+            ],
+        }
+        manifest_bytes = json.dumps(
+            manifest,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("ascii")
+        manifest_limit = (
+            MAX_MINERU_MANIFEST_BYTES
+            if operation == "mineru"
+            else MAX_TEX_MANIFEST_BYTES
+        )
+        if len(manifest_bytes) > manifest_limit:
+            raise HostToolSpoolError("result manifest exceeds its byte limit")
+        files = {
+            _FIXED_MANIFEST,
+            *(_FIXED_RESULT_ROOT / member for member in normalized),
+        }
+        directories = {_FIXED_RESULT_ROOT}
+        for member in files:
+            parent = member.parent
+            while parent != PurePosixPath("."):
+                directories.add(parent)
+                parent = parent.parent
+        if len(files) + len(directories) > MAX_RESULT_MEMBERS:
+            raise HostToolSpoolError("result tree exceeds its member limit")
+        if (
+            len(manifest_bytes) + sum(map(len, normalized.values()))
+            > MAX_RESULT_TOTAL_BYTES
+        ):
+            raise HostToolSpoolError("result tree exceeds its byte limit")
         staging = job_root / f".result-{secrets.token_hex(8)}"
         staging.mkdir(mode=0o700)
         try:
-            total_bytes = 0
             for member, payload in normalized.items():
-                total_bytes += len(payload)
-                if total_bytes > MAX_RESULT_TOTAL_BYTES:
-                    raise HostToolSpoolError("result tree exceeds its byte limit")
                 destination = staging.joinpath(*PurePosixPath(member).parts)
                 destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 _atomic_write(destination, payload, max_bytes=MAX_RESULT_TOTAL_BYTES)
-            manifest = {
-                "operation": operation,
-                "status": "succeeded",
-                "artifacts": [f"result/{member}" for member in sorted(normalized)],
-            }
             _atomic_write(
-                staging / "manifest.json",
-                json.dumps(
-                    manifest,
-                    separators=(",", ":"),
-                    sort_keys=True,
-                ).encode("ascii"),
-                max_bytes=16 * 1024,
+                staging / _FIXED_MANIFEST.name,
+                manifest_bytes,
+                max_bytes=manifest_limit,
             )
-            os.replace(staging, job_root / "result")
+            os.replace(staging, job_root / _FIXED_RESULT_ROOT)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
@@ -403,9 +438,9 @@ class HostToolSpool:
             manifest_bytes = self._read_member(
                 job_id,
                 _FIXED_MANIFEST,
-                max_bytes=4096,
+                max_bytes=MAX_MINERU_MANIFEST_BYTES,
             )
-            if len(manifest_bytes) > 4096 or json.loads(manifest_bytes) != expected:
+            if json.loads(manifest_bytes) != expected:
                 raise HostToolSpoolError("MinerU result manifest is malformed")
             markdown = self._read_member(
                 job_id,
@@ -425,7 +460,7 @@ class HostToolSpool:
             _FIXED_MANIFEST,
             _FIXED_MINERU_MARKDOWN,
             _FIXED_MINERU_CONTENT_LIST,
-        } or set(directories) != {PurePosixPath("result")}:
+        } or set(directories) != {_FIXED_RESULT_ROOT}:
             raise HostToolSpoolError("MinerU result contains unexpected members")
         return MineruSpoolResult(markdown=markdown, content_list=content_list)
 
@@ -444,7 +479,7 @@ class HostToolSpool:
                 self._read_member(
                     job_id,
                     _FIXED_MANIFEST,
-                    max_bytes=64 * 1024,
+                    max_bytes=MAX_TEX_MANIFEST_BYTES,
                 )
             )
         except Exception as exc:
@@ -502,7 +537,7 @@ class HostToolSpool:
             *(PurePosixPath(reference.result_member) for reference in manifest.queries),
         }
         members, directories = self._inspect_result_tree(job_id)
-        expected_directories = {PurePosixPath("result")}
+        expected_directories = {_FIXED_RESULT_ROOT}
         for member in expected_members:
             parent = member.parent
             while parent != PurePosixPath("."):
@@ -531,7 +566,7 @@ class HostToolSpool:
         if not is_opaque_job_id(job_id):
             raise HostToolSpoolError("invalid host-tool job ID")
         members: list[PurePosixPath] = []
-        directories: list[PurePosixPath] = [PurePosixPath("result")]
+        directories: list[PurePosixPath] = [_FIXED_RESULT_ROOT]
         total_bytes = 0
         descriptors: list[int] = []
 
@@ -573,9 +608,9 @@ class HostToolSpool:
             descriptors.append(root_fd)
             job_fd = _open_directory(job_id, dir_fd=root_fd)
             descriptors.append(job_fd)
-            result_fd = _open_directory("result", dir_fd=job_fd)
+            result_fd = _open_directory(_FIXED_RESULT_ROOT.name, dir_fd=job_fd)
             descriptors.append(result_fd)
-            walk(result_fd, PurePosixPath("result"))
+            walk(result_fd, _FIXED_RESULT_ROOT)
         except OSError as exc:
             raise HostToolSpoolError("result tree could not be opened safely") from exc
         finally:

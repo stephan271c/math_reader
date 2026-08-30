@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pathlib import PurePosixPath
 import re
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 from pydantic import (
     BaseModel,
@@ -22,7 +22,21 @@ from host_tool_wire import (
     AUTH_HEADER as HOST_TOOL_AUTH_HEADER,  # noqa: F401
     CANCEL_PATH as HOST_TOOL_CANCEL_PATH,  # noqa: F401
     CAPABILITIES_PATH as HOST_TOOL_CAPABILITIES_PATH,  # noqa: F401
+    FIXED_MANIFEST as _FIXED_MANIFEST,
+    FIXED_RESULT_ROOT as _FIXED_RESULT_ROOT,
+    FIXED_TEX_ARTIFACT_ROOT as _FIXED_TEX_ARTIFACT_ROOT,
+    FIXED_TEX_QUERY_ROOT as _FIXED_TEX_QUERY_ROOT,
     HEALTH_PATH as HOST_TOOL_HEALTH_PATH,  # noqa: F401
+    JOB_ID_RE as _JOB_ID_RE,
+    JOB_ID_PATTERN as _JOB_ID_PATTERN,
+    MAX_DIAGNOSTIC_CODE_LENGTH,
+    MAX_EXECUTION_SOURCE_ROOT_LENGTH,
+    MAX_MINERU_TIMEOUT_SECONDS,
+    MAX_RESULT_MEMBERS,
+    MAX_TEX_QUERIES,
+    MAX_TEX_QUERY_LINE,
+    MAX_TEX_TIMEOUT_SECONDS,
+    MAX_TOOL_VERSION_LENGTH,
     MINERU_PATH as HOST_TOOL_MINERU_PATH,  # noqa: F401
     OBJECT_ID_RE as _OBJECT_ID_RE,
     PROTOCOL_VERSION as HOST_TOOL_PROTOCOL_VERSION,
@@ -35,13 +49,20 @@ from host_tool_wire import (
 
 HostToolJobId = Annotated[
     str,
-    StringConstraints(pattern=r"^[0-9a-f]{32}$"),
+    StringConstraints(pattern=_JOB_ID_RE.pattern),
 ]
+HostToolProtocolVersion = Literal[1]
+if get_args(HostToolProtocolVersion) != (HOST_TOOL_PROTOCOL_VERSION,):
+    raise RuntimeError("Pydantic protocol literal drifted from the wire authority")
 DiagnosticCode = Annotated[
     str,
-    StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$"),
+    StringConstraints(
+        pattern=rf"^[a-z][a-z0-9_]{{0,{MAX_DIAGNOSTIC_CODE_LENGTH - 1}}}$"
+    ),
 ]
-_EXECUTION_ROOT_RE = re.compile(r"^.*/\.work-([0-9a-f]{32})-[A-Za-z0-9_-]+/source$")
+_EXECUTION_ROOT_RE = re.compile(
+    rf"^.*/\.work-({_JOB_ID_PATTERN})-[A-Za-z0-9_-]+/source$"
+)
 
 
 def validate_source_member(value: str) -> str:
@@ -54,7 +75,7 @@ def validate_source_member(value: str) -> str:
 
 
 def validate_result_member(value: str) -> str:
-    if not value.startswith("result/"):
+    if not value.startswith(f"{_FIXED_RESULT_ROOT.as_posix()}/"):
         raise ValueError("result member must remain beneath the fixed result root")
     validate_source_member(value)
     return value
@@ -72,10 +93,17 @@ def validate_execution_source_root(job_id: str, value: str) -> str:
 class _StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
+    @field_validator("protocol_version", mode="before", check_fields=False)
+    @classmethod
+    def _validate_protocol_version(cls, value: object) -> object:
+        if type(value) is not int or value != HOST_TOOL_PROTOCOL_VERSION:
+            raise ValueError("unsupported host-tool protocol version")
+        return value
+
 
 class ToolCapability(_StrictModel):
     available: bool
-    version: str | None = Field(default=None, max_length=128)
+    version: str | None = Field(default=None, max_length=MAX_TOOL_VERSION_LENGTH)
 
     @field_validator("version")
     @classmethod
@@ -98,31 +126,31 @@ class TexCapabilities(_StrictModel):
 
 
 class HostToolCapabilities(_StrictModel):
-    protocol_version: Literal[1]
+    protocol_version: HostToolProtocolVersion
     status: Literal["ok"]
     mineru: ToolCapability
     tex: TexCapabilities
 
 
 class HostToolHealth(_StrictModel):
-    protocol_version: Literal[1]
+    protocol_version: HostToolProtocolVersion
     status: Literal["ok"]
 
 
 class MineruJobRequest(_StrictModel):
-    protocol_version: Literal[1] = HOST_TOOL_PROTOCOL_VERSION
+    protocol_version: HostToolProtocolVersion = HOST_TOOL_PROTOCOL_VERSION
     job_id: HostToolJobId
     method: Literal["auto"] = "auto"
     backend: Literal["hybrid-engine"] = "hybrid-engine"
     effort: Literal["medium"] = "medium"
-    timeout_seconds: float = Field(gt=0.0, le=21_600.0)
+    timeout_seconds: float = Field(gt=0.0, le=MAX_MINERU_TIMEOUT_SECONDS)
 
 
 class TexQuery(_StrictModel):
     object_id: str
     source_member: str
     recorder_spelling: str
-    line: int = Field(ge=1, le=10_000_000)
+    line: int = Field(ge=1, le=MAX_TEX_QUERY_LINE)
 
     @field_validator("object_id")
     @classmethod
@@ -146,13 +174,13 @@ class TexQuery(_StrictModel):
 
 
 class TexJobRequest(_StrictModel):
-    protocol_version: Literal[1] = HOST_TOOL_PROTOCOL_VERSION
+    protocol_version: HostToolProtocolVersion = HOST_TOOL_PROTOCOL_VERSION
     job_id: HostToolJobId
     phase: Literal["aux", "synctex_compile", "synctex_query"]
     engine: Literal["pdflatex", "lualatex"]
     target_member: str
-    timeout_seconds: float = Field(gt=0.0, le=300.0)
-    queries: tuple[TexQuery, ...] = Field(default=(), max_length=512)
+    timeout_seconds: float = Field(gt=0.0, le=MAX_TEX_TIMEOUT_SECONDS)
+    queries: tuple[TexQuery, ...] = Field(default=(), max_length=MAX_TEX_QUERIES)
     artifact_job_id: HostToolJobId | None = None
     artifact_id: HostToolJobId | None = None
 
@@ -196,7 +224,7 @@ class TexArtifactReference(_StrictModel):
     @classmethod
     def _validate_result_member(cls, value: str) -> str:
         value = validate_result_member(value)
-        if not value.startswith("result/artifacts/"):
+        if not value.startswith(f"{_FIXED_TEX_ARTIFACT_ROOT.as_posix()}/"):
             raise ValueError("TeX artifact must use the fixed artifact root")
         return value
 
@@ -230,7 +258,9 @@ class TexQueryResultReference(_StrictModel):
     @classmethod
     def _validate_result_member(cls, value: str) -> str:
         value = validate_result_member(value)
-        if not value.startswith("result/queries/") or not value.endswith(".txt"):
+        if not value.startswith(
+            f"{_FIXED_TEX_QUERY_ROOT.as_posix()}/"
+        ) or not value.endswith(".txt"):
             raise ValueError("SyncTeX query output must use the fixed query root")
         return value
 
@@ -240,13 +270,15 @@ class TexResultManifest(_StrictModel):
     status: Literal["succeeded"]
     phase: Literal["aux", "synctex_compile", "synctex_query"]
     target_member: str
-    execution_source_root: str = Field(min_length=1, max_length=4096)
+    execution_source_root: str = Field(
+        min_length=1, max_length=MAX_EXECUTION_SOURCE_ROOT_LENGTH
+    )
     artifact_id: HostToolJobId | None = None
     return_code: int
-    artifacts: tuple[TexArtifactReference, ...] = Field(max_length=4096)
+    artifacts: tuple[TexArtifactReference, ...] = Field(max_length=MAX_RESULT_MEMBERS)
     queries: tuple[TexQueryResultReference, ...] = Field(
         default=(),
-        max_length=512,
+        max_length=MAX_TEX_QUERIES,
     )
 
     @field_validator("target_member")
@@ -299,11 +331,11 @@ class TexResultManifest(_StrictModel):
 
 
 class CancelJobRequest(_StrictModel):
-    protocol_version: Literal[1] = HOST_TOOL_PROTOCOL_VERSION
+    protocol_version: HostToolProtocolVersion = HOST_TOOL_PROTOCOL_VERSION
 
 
 class HostToolJobResponse(_StrictModel):
-    protocol_version: Literal[1]
+    protocol_version: HostToolProtocolVersion
     job_id: HostToolJobId
     status: Literal[
         "succeeded",
@@ -314,7 +346,14 @@ class HostToolJobResponse(_StrictModel):
         "rejected",
     ]
     code: DiagnosticCode
-    result_member: Literal["result/manifest.json"] | None = None
+    result_member: str | None = None
+
+    @field_validator("result_member")
+    @classmethod
+    def _validate_fixed_result_member(cls, value: str | None) -> str | None:
+        if value is not None and value != _FIXED_MANIFEST.as_posix():
+            raise ValueError("job result must use the fixed manifest member")
+        return value
 
     @model_validator(mode="after")
     def _require_result_only_on_success(self) -> Self:
@@ -324,7 +363,7 @@ class HostToolJobResponse(_StrictModel):
 
 
 class CancelJobResponse(_StrictModel):
-    protocol_version: Literal[1]
+    protocol_version: HostToolProtocolVersion
     job_id: HostToolJobId
     status: Literal["cancelled", "not_active", "unknown"]
     code: DiagnosticCode

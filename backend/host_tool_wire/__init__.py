@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import PurePosixPath
 import re
+from typing import cast
 
 
 PROTOCOL_VERSION = 1
@@ -15,8 +16,23 @@ CAPABILITIES_PATH = "/v1/capabilities"
 MINERU_PATH = "/v1/jobs/mineru"
 TEX_PATH = "/v1/jobs/tex"
 CANCEL_PATH = "/v1/jobs/{job_id}/cancel"
-CANCEL_PATH_RE = re.compile(r"^/v1/jobs/([0-9a-f]{32})/cancel$")
+JOB_ID_LENGTH = 32
+JOB_ID_PATTERN = rf"[0-9a-f]{{{JOB_ID_LENGTH}}}"
+JOB_ID_RE = re.compile(rf"^{JOB_ID_PATTERN}$")
+CANCEL_PATH_RE = re.compile(rf"^/v1/jobs/({JOB_ID_PATTERN})/cancel$")
 MAX_HTTP_BYTES = 64 * 1024
+MIN_AUTH_TOKEN_LENGTH = 32
+MAX_AUTH_TOKEN_LENGTH = 512
+MAX_SOURCE_MEMBER_BYTES = 512
+MAX_RECORDER_SPELLING_BYTES = 1024
+MAX_OBJECT_ID_LENGTH = 128
+MAX_TOOL_VERSION_LENGTH = 128
+MAX_DIAGNOSTIC_CODE_LENGTH = 64
+MAX_EXECUTION_SOURCE_ROOT_LENGTH = 4096
+MAX_MINERU_TIMEOUT_SECONDS = 21_600.0
+MAX_TEX_TIMEOUT_SECONDS = 300.0
+MAX_TEX_QUERIES = 512
+MAX_TEX_QUERY_LINE = 10_000_000
 MAX_MINERU_PDF_BYTES = 50 * 1024 * 1024
 MAX_TEX_MEMBER_BYTES = 25 * 1024 * 1024
 MAX_TEX_TOTAL_BYTES = 100 * 1024 * 1024
@@ -31,15 +47,24 @@ MAX_TEX_PDF_BYTES = 64 * 1024 * 1024
 MAX_TEX_SYNCTEX_BYTES = 16 * 1024 * 1024
 MAX_SYNCTEX_QUERY_OUTPUT_BYTES = 256 * 1024
 MAX_VERSION_OUTPUT_BYTES = 4096
+MAX_OPERATION_BYTES = 128
+MAX_MINERU_MANIFEST_BYTES = 4096
+MAX_TEX_MANIFEST_BYTES = 64 * 1024
 STALE_JOB_SECONDS = 24 * 60 * 60
-JOB_ID_LENGTH = 32
+FIXED_OPERATION = PurePosixPath("operation.json")
 FIXED_MINERU_INPUT = PurePosixPath("input/source.pdf")
+FIXED_TEX_INPUT_ROOT = PurePosixPath("input/source")
+FIXED_RESULT_ROOT = PurePosixPath("result")
 FIXED_MANIFEST = PurePosixPath("result/manifest.json")
+FIXED_TEX_ARTIFACT_ROOT = PurePosixPath("result/artifacts")
+FIXED_TEX_QUERY_ROOT = PurePosixPath("result/queries")
+FIXED_SYNCTEX_QUERIES = PurePosixPath("result/synctex_queries.json")
 FIXED_MINERU_MARKDOWN = PurePosixPath("result/source.md")
 FIXED_MINERU_CONTENT_LIST = PurePosixPath("result/source_content_list_v2.json")
-JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-OBJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-STAGING_JOB_RE = re.compile(r"^\.(?:incoming|result|work)-([0-9a-f]{32})(?:-|$)")
+OBJECT_ID_RE = re.compile(
+    rf"^[A-Za-z0-9][A-Za-z0-9._:-]{{0,{MAX_OBJECT_ID_LENGTH - 1}}}$"
+)
+STAGING_JOB_RE = re.compile(rf"^\.(?:incoming|result|work)-({JOB_ID_PATTERN})(?:-|$)")
 
 
 class WireError(ValueError):
@@ -64,7 +89,7 @@ def validate_source_member(value: object) -> str:
         raise WireError("invalid_member")
     if any(part in {"", ".", ".."} for part in path.parts):
         raise WireError("invalid_member")
-    if len(value.encode("utf-8")) > 512:
+    if len(value.encode("utf-8")) > MAX_SOURCE_MEMBER_BYTES:
         raise WireError("invalid_member")
     return value
 
@@ -76,7 +101,7 @@ def validate_recorder_spelling(value: object) -> str:
         or "\x00" in value
         or "\\" in value
         or ":" in value
-        or len(value.encode("utf-8")) > 1024
+        or len(value.encode("utf-8")) > MAX_RECORDER_SPELLING_BYTES
         or any(ord(character) < 32 for character in value)
     ):
         raise WireError("invalid_query")
@@ -84,7 +109,10 @@ def validate_recorder_spelling(value: object) -> str:
 
 
 def _exact(
-    value: object, *, required: set[str], optional: set[str] = frozenset()
+    value: object,
+    *,
+    required: set[str],
+    optional: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     if (
         not isinstance(value, dict)
@@ -105,7 +133,7 @@ def version_from_output(output: bytes) -> str | None:
         text,
         re.IGNORECASE,
     )
-    return match.group(1)[:128] if match is not None else None
+    return match.group(1)[:MAX_TOOL_VERSION_LENGTH] if match is not None else None
 
 
 def _protocol(value: object) -> None:
@@ -116,7 +144,7 @@ def _protocol(value: object) -> None:
 def _timeout(value: object, maximum: float) -> float:
     if type(value) not in {int, float}:
         raise WireError("invalid_timeout")
-    selected = float(value)
+    selected = float(cast(int | float, value))
     if not math.isfinite(selected) or not 0 < selected <= maximum:
         raise WireError("invalid_timeout")
     return selected
@@ -142,7 +170,9 @@ def decode_mineru_request(value: object) -> dict[str, object]:
         raise WireError("invalid_backend")
     if request["effort"] != "medium":
         raise WireError("invalid_effort")
-    request["timeout_seconds"] = _timeout(request["timeout_seconds"], 21_600.0)
+    request["timeout_seconds"] = _timeout(
+        request["timeout_seconds"], MAX_MINERU_TIMEOUT_SECONDS
+    )
     return request
 
 
@@ -171,9 +201,11 @@ def decode_tex_request(value: object) -> dict[str, object]:
     if not target.lower().endswith(".tex"):
         raise WireError("invalid_tex_target")
     request["target_member"] = target
-    request["timeout_seconds"] = _timeout(request["timeout_seconds"], 300.0)
+    request["timeout_seconds"] = _timeout(
+        request["timeout_seconds"], MAX_TEX_TIMEOUT_SECONDS
+    )
     raw_queries = request["queries"]
-    if not isinstance(raw_queries, list) or len(raw_queries) > 512:
+    if not isinstance(raw_queries, list) or len(raw_queries) > MAX_TEX_QUERIES:
         raise WireError("invalid_queries")
     queries: list[dict[str, object]] = []
     for raw in raw_queries:
@@ -187,7 +219,7 @@ def decode_tex_request(value: object) -> dict[str, object]:
         ):
             raise WireError("invalid_query")
         line = query["line"]
-        if type(line) is not int or not 1 <= line <= 10_000_000:
+        if type(line) is not int or not 1 <= line <= MAX_TEX_QUERY_LINE:
             raise WireError("invalid_query")
         queries.append(
             {

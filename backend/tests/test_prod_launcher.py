@@ -588,6 +588,10 @@ def test_mineru_optional_host_agent_lifecycle_is_separate_from_compose_worker(
     )
     agent_entrypoint = root / "scripts" / "host_tool_agent.py"
     shutil.copy2(REPOSITORY_ROOT / "scripts" / "host_tool_agent.py", agent_entrypoint)
+    shutil.copytree(
+        REPOSITORY_ROOT / "scripts" / "host_tool_agent",
+        root / "scripts" / "host_tool_agent",
+    )
     python3 = root / "fake-bin" / "python3"
     python3.write_text(
         """#!/usr/bin/env bash

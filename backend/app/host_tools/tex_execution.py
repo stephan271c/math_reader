@@ -206,7 +206,8 @@ class UnavailableHostTexExecutionBackend:
     def query_synctex(self, **_: object) -> Mapping[str, str]:
         return {}
 
-    def release_synctex(self, _artifact: TexSynctexArtifact) -> None:
+    def release_synctex(self, artifact: TexSynctexArtifact) -> None:
+        del artifact
         return None
 
 

@@ -821,7 +821,22 @@ def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() 
     assert "COPY host_tool_wire ./host_tool_wire" in dockerfile
     assert "/src/host_tool_wire /app/host_tool_wire" in dockerfile
     entry = REPOSITORY_ROOT / "scripts" / "host_tool_agent.py"
-    assert len(entry.read_text(encoding="utf-8").splitlines()) < 2000
+    agent_package = REPOSITORY_ROOT / "scripts" / "host_tool_agent"
+    assert {path.name for path in agent_package.glob("*.py")} == {
+        "__init__.py",
+        "http.py",
+        "process.py",
+        "spool.py",
+        "tools.py",
+        "types.py",
+    }
+    assert len(entry.read_text(encoding="utf-8").splitlines()) < 200
+    assert not (
+        REPOSITORY_ROOT / "backend" / "host_tool_wire" / "agent_types.py"
+    ).exists()
+    assert not (
+        REPOSITORY_ROOT / "backend" / "host_tool_wire" / "retained_spool.py"
+    ).exists()
     completed = subprocess.run(
         ["python3", "-S", str(entry), "--help"],
         cwd=REPOSITORY_ROOT,
@@ -831,3 +846,25 @@ def test_host_tool_agent_packages_shared_wire_and_starts_without_backend_deps() 
     )
     assert completed.returncode == 0
     assert "optional host-tool agent" in completed.stdout
+
+    import_probe = subprocess.run(
+        [
+            "python3",
+            "-S",
+            "-c",
+            (
+                "import runpy,sys;"
+                f"sys.path.insert(0,{str(entry.parent)!r});"
+                f"runpy.run_path({str(entry)!r}, run_name='host_tool_import_probe');"
+                "print(','.join(sorted(name for name in sys.modules "
+                "if name == 'app' or name.startswith('app.') "
+                "or name in {'fastapi','pydantic','sqlalchemy','celery'})))"
+            ),
+        ],
+        cwd=REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert import_probe.returncode == 0, import_probe.stderr
+    assert import_probe.stdout.strip() == ""

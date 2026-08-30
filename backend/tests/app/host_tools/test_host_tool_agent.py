@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -8,7 +7,6 @@ import stat
 import sys
 import threading
 import time
-from types import ModuleType
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -18,30 +16,92 @@ import host_tool_wire
 
 ROOT = Path(__file__).resolve().parents[4]
 AGENT_PATH = ROOT / "scripts" / "host_tool_agent.py"
+SCRIPTS_ROOT = ROOT / "scripts"
+if str(SCRIPTS_ROOT) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_ROOT))
 
+from host_tool_agent import process as process_module  # noqa: E402
+from host_tool_agent import spool as spool_module  # noqa: E402
+from host_tool_agent import http as http_module  # noqa: E402
+from host_tool_agent import tools as tools_module  # noqa: E402
+from host_tool_agent.http import (  # noqa: E402
+    HostToolServer,
+)
+from host_tool_agent.process import (  # noqa: E402
+    ActiveJob,
+    JobRegistry,
+    ProcessReapError,
+    _terminate_and_reap,
+)
+from host_tool_agent.spool import (  # noqa: E402
+    RequestRejected,
+    _collect_aux_artifacts,
+    _load_compile_manifest,
+    _materialize_mineru_input,
+    _materialize_tex_input,
+    _publish_result,
+    _result_tree_budget,
+)
+from host_tool_agent.tools import (  # noqa: E402
+    _run_mineru,
+    _run_tex,
+    load_configuration,
+)
+from host_tool_agent.types import (  # noqa: E402
+    Configuration,
+    ConfigurationError,
+    ToolCapability,
+)
+from host_tool_wire import decode_tex_request as _parse_tex_request  # noqa: E402
+from host_tool_wire import STALE_JOB_SECONDS  # noqa: E402
 
-def _load_agent() -> ModuleType:
-    spec = importlib.util.spec_from_file_location(
-        "host_tool_agent_under_test", AGENT_PATH
-    )
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-agent = _load_agent()
 pytestmark = pytest.mark.loopback
 
 
 def test_agent_imports_shared_wire_limits_and_paths() -> None:
-    assert agent.PROTOCOL_VERSION == host_tool_wire.PROTOCOL_VERSION
-    assert agent.MAX_REQUEST_BYTES == host_tool_wire.MAX_HTTP_BYTES
-    assert (
-        agent.MAX_SYNCTEX_QUERY_OUTPUT_BYTES
-        == host_tool_wire.MAX_SYNCTEX_QUERY_OUTPUT_BYTES
+    shared_facts = (
+        (http_module, "PROTOCOL_VERSION", "PROTOCOL_VERSION"),
+        (http_module, "AUTH_HEADER", "AUTH_HEADER"),
+        (http_module, "HEALTH_PATH", "HEALTH_PATH"),
+        (http_module, "CAPABILITIES_PATH", "CAPABILITIES_PATH"),
+        (http_module, "MINERU_PATH", "MINERU_PATH"),
+        (http_module, "TEX_PATH", "TEX_PATH"),
+        (http_module, "MAX_REQUEST_BYTES", "MAX_HTTP_BYTES"),
+        (spool_module, "FIXED_OPERATION", "FIXED_OPERATION"),
+        (spool_module, "FIXED_MINERU_INPUT", "FIXED_MINERU_INPUT"),
+        (spool_module, "FIXED_TEX_INPUT_ROOT", "FIXED_TEX_INPUT_ROOT"),
+        (spool_module, "FIXED_RESULT_ROOT", "FIXED_RESULT_ROOT"),
+        (spool_module, "FIXED_MANIFEST", "FIXED_MANIFEST"),
+        (spool_module, "FIXED_TEX_ARTIFACT_ROOT", "FIXED_TEX_ARTIFACT_ROOT"),
+        (spool_module, "MAX_TEX_AUX_BYTES", "MAX_TEX_AUX_BYTES"),
+        (spool_module, "MAX_TEX_FLS_BYTES", "MAX_TEX_FLS_BYTES"),
+        (spool_module, "MAX_TEX_PDF_BYTES", "MAX_TEX_PDF_BYTES"),
+        (spool_module, "MAX_TEX_SYNCTEX_BYTES", "MAX_TEX_SYNCTEX_BYTES"),
+        (spool_module, "MAX_TEX_MEMBER_BYTES", "MAX_TEX_MEMBER_BYTES"),
+        (spool_module, "MAX_TEX_MEMBERS", "MAX_TEX_MEMBERS"),
+        (spool_module, "MAX_TEX_TOTAL_BYTES", "MAX_TEX_TOTAL_BYTES"),
+        (spool_module, "MAX_RESULT_BYTES", "MAX_RESULT_BYTES"),
+        (spool_module, "MAX_RESULT_MEMBERS", "MAX_RESULT_MEMBERS"),
+        (
+            tools_module,
+            "MAX_SYNCTEX_QUERY_OUTPUT_BYTES",
+            "MAX_SYNCTEX_QUERY_OUTPUT_BYTES",
+        ),
+        (tools_module, "MAX_TEX_QUERIES", "MAX_TEX_QUERIES"),
+        (tools_module, "FIXED_MANIFEST", "FIXED_MANIFEST"),
+        (tools_module, "FIXED_RESULT_ROOT", "FIXED_RESULT_ROOT"),
+        (tools_module, "FIXED_MINERU_MARKDOWN", "FIXED_MINERU_MARKDOWN"),
+        (
+            tools_module,
+            "FIXED_MINERU_CONTENT_LIST",
+            "FIXED_MINERU_CONTENT_LIST",
+        ),
+        (tools_module, "FIXED_TEX_ARTIFACT_ROOT", "FIXED_TEX_ARTIFACT_ROOT"),
+        (tools_module, "FIXED_TEX_QUERY_ROOT", "FIXED_TEX_QUERY_ROOT"),
     )
+    for module, local_name, wire_name in shared_facts:
+        assert getattr(module, local_name) == getattr(host_tool_wire, wire_name)
+    assert spool_module._JOB_ID_RE is host_tool_wire.JOB_ID_RE
 
 
 def _executable(path: Path, source: str) -> Path:
@@ -62,12 +122,10 @@ def _configuration(
 
     def capability(path: Path | None):
         return (
-            agent.ToolCapability(str(path), "1.2.3")
-            if path
-            else agent.ToolCapability(None, None)
+            ToolCapability(str(path), "1.2.3") if path else ToolCapability(None, None)
         )
 
-    return agent.Configuration(
+    return Configuration(
         "127.0.0.1",
         0,
         "t" * 32,
@@ -95,7 +153,7 @@ output.mkdir(parents=True)
 (output / 'source_content_list_v2.json').write_text(json.dumps([{'type': 'text'}]), encoding='utf-8')
 """,
     )
-    server = agent.HostToolServer(_configuration(tmp_path / "spool", mineru=mineru))
+    server = HostToolServer(_configuration(tmp_path / "spool", mineru=mineru))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -297,8 +355,8 @@ print('Page: 3')
     configuration = _configuration(tmp_path / "spool", pdflatex=engine, synctex=synctex)
     job_id = "11111111111111111111111111111111"
     job_root = _publish_tex_job(configuration.spool_root, job_id)
-    compile_active = agent.ActiveJob(job_id)
-    compile_request = agent._parse_tex_request(
+    compile_active = ActiveJob(job_id)
+    compile_request = _parse_tex_request(
         {
             "protocol_version": 1,
             "job_id": job_id,
@@ -312,9 +370,7 @@ print('Page: 3')
         }
     )
 
-    status, code, member = agent._run_tex(
-        configuration, compile_request, compile_active
-    )
+    status, code, member = _run_tex(configuration, compile_request, compile_active)
     assert (status, code, member) == (
         "succeeded",
         "tex_succeeded",
@@ -325,15 +381,15 @@ print('Page: 3')
     rogue.write_bytes(b"not referenced")
     inspection_source = tmp_path / "inspection-source"
     inspection_source.mkdir()
-    with agent._materialize_tex_input(
+    with _materialize_tex_input(
         configuration,
         job_id,
         inspection_source,
         target_member="main.tex",
         allow_result=True,
     ) as admitted:
-        with pytest.raises(agent.RequestRejected, match="artifact_mismatch"):
-            agent._load_compile_manifest(
+        with pytest.raises(RequestRejected, match="artifact_mismatch"):
+            _load_compile_manifest(
                 admitted,
                 artifact_job_id=job_id,
                 artifact_id=compile_manifest["artifact_id"],
@@ -341,7 +397,52 @@ print('Page: 3')
             )
     rogue.unlink()
 
+    rogue_directory = job_root / "result" / "unexpected"
+    rogue_directory.mkdir()
+    directory_inspection = tmp_path / "directory-inspection-source"
+    directory_inspection.mkdir()
+    with _materialize_tex_input(
+        configuration,
+        job_id,
+        directory_inspection,
+        target_member="main.tex",
+        allow_result=True,
+    ) as admitted:
+        with pytest.raises(RequestRejected, match="artifact_mismatch"):
+            _load_compile_manifest(
+                admitted,
+                artifact_job_id=job_id,
+                artifact_id=compile_manifest["artifact_id"],
+                target_member="main.tex",
+            )
+    rogue_directory.rmdir()
+
     manifest_path = job_root / "result" / "manifest.json"
+    execution_source_root = compile_manifest["execution_source_root"]
+    compile_manifest["execution_source_root"] = (
+        "/"
+        + "x" * host_tool_wire.MAX_EXECUTION_SOURCE_ROOT_LENGTH
+        + f"/.work-{job_id}-oversized/source"
+    )
+    manifest_path.write_text(json.dumps(compile_manifest), encoding="utf-8")
+    root_inspection = tmp_path / "root-inspection-source"
+    root_inspection.mkdir()
+    with _materialize_tex_input(
+        configuration,
+        job_id,
+        root_inspection,
+        target_member="main.tex",
+        allow_result=True,
+    ) as admitted:
+        with pytest.raises(RequestRejected, match="artifact_mismatch"):
+            _load_compile_manifest(
+                admitted,
+                artifact_job_id=job_id,
+                artifact_id=compile_manifest["artifact_id"],
+                target_member="main.tex",
+            )
+    compile_manifest["execution_source_root"] = execution_source_root
+
     compile_manifest["artifacts"].append(
         {
             "kind": "fls",
@@ -352,15 +453,15 @@ print('Page: 3')
     manifest_path.write_text(json.dumps(compile_manifest), encoding="utf-8")
     second_inspection = tmp_path / "second-inspection-source"
     second_inspection.mkdir()
-    with agent._materialize_tex_input(
+    with _materialize_tex_input(
         configuration,
         job_id,
         second_inspection,
         target_member="main.tex",
         allow_result=True,
     ) as admitted:
-        with pytest.raises(agent.RequestRejected, match="artifact_mismatch"):
-            agent._load_compile_manifest(
+        with pytest.raises(RequestRejected, match="artifact_mismatch"):
+            _load_compile_manifest(
                 admitted,
                 artifact_job_id=job_id,
                 artifact_id=compile_manifest["artifact_id"],
@@ -371,8 +472,8 @@ print('Page: 3')
 
     query_job_id = "2" * 32
     query_root = _publish_tex_query_job(configuration.spool_root, query_job_id)
-    query_active = agent.ActiveJob(query_job_id)
-    request = agent._parse_tex_request(
+    query_active = ActiveJob(query_job_id)
+    request = _parse_tex_request(
         {
             "protocol_version": 1,
             "job_id": query_job_id,
@@ -393,7 +494,7 @@ print('Page: 3')
         }
     )
 
-    status, code, member = agent._run_tex(configuration, request, query_active)
+    status, code, member = _run_tex(configuration, request, query_active)
 
     assert (status, code, member) == (
         "succeeded",
@@ -430,8 +531,8 @@ time.sleep(60)
 
     timed_out_id = "22222222222222222222222222222222"
     _publish_mineru_job(configuration.spool_root, timed_out_id)
-    timed_out_job = agent.ActiveJob(timed_out_id)
-    status, code, _member = agent._run_mineru(
+    timed_out_job = ActiveJob(timed_out_id)
+    status, code, _member = _run_mineru(
         configuration, _mineru_request(timed_out_id, timeout=0.05), timed_out_job
     )
     assert (status, code) == ("timed_out", "deadline_exceeded")
@@ -441,13 +542,11 @@ time.sleep(60)
 
     cancelled_id = "33333333333333333333333333333333"
     _publish_mineru_job(configuration.spool_root, cancelled_id)
-    cancelled_job = agent.ActiveJob(cancelled_id)
+    cancelled_job = ActiveJob(cancelled_id)
     result: list[tuple[str, str, str | None]] = []
     thread = threading.Thread(
         target=lambda: result.append(
-            agent._run_mineru(
-                configuration, _mineru_request(cancelled_id), cancelled_job
-            )
+            _run_mineru(configuration, _mineru_request(cancelled_id), cancelled_job)
         )
     )
     thread.start()
@@ -462,7 +561,7 @@ time.sleep(60)
 
 
 def test_cancel_and_result_publication_have_one_terminal_winner() -> None:
-    job = agent.ActiveJob("4" * 32)
+    job = ActiveJob("4" * 32)
     publication_started = threading.Event()
     release_publication = threading.Event()
     published: list[bool] = []
@@ -491,7 +590,7 @@ def test_cancel_and_result_publication_have_one_terminal_winner() -> None:
     assert cancelled == [False]
     assert job.complete("failed") == "succeeded"
 
-    cancelled_first = agent.ActiveJob("5" * 32)
+    cancelled_first = ActiveJob("5" * 32)
     assert cancelled_first.request_cancel()
     assert not cancelled_first.publish_result(lambda: None)
     assert cancelled_first.complete("succeeded") == "cancelled"
@@ -499,7 +598,7 @@ def test_cancel_and_result_publication_have_one_terminal_winner() -> None:
 
 def test_cancel_before_registration_consumes_one_bounded_tombstone() -> None:
     now = [10.0]
-    registry = agent.JobRegistry(
+    registry = JobRegistry(
         pre_cancel_limit=2,
         pre_cancel_ttl_seconds=5.0,
         monotonic=lambda: now[0],
@@ -557,7 +656,7 @@ def test_http_pre_cancel_prevents_process_and_result_creation(running_server) ->
 
 
 def test_cancel_and_begin_linearize_to_one_job_owner() -> None:
-    registry = agent.JobRegistry()
+    registry = JobRegistry()
     job_id = "b" * 32
     release = threading.Event()
     outcomes: list[str] = []
@@ -596,24 +695,24 @@ def test_unreaped_process_group_is_a_terminal_error(
         def poll() -> None:
             return None
 
-    monkeypatch.setattr(agent, "_process_group_exists", lambda _pid: True)
-    monkeypatch.setattr(agent, "_signal_process_group", lambda *_args: None)
-    monkeypatch.setattr(agent, "_wait_process", lambda *_args: False)
+    monkeypatch.setattr(process_module, "_process_group_exists", lambda _pid: True)
+    monkeypatch.setattr(process_module, "_signal_process_group", lambda *_args: None)
+    monkeypatch.setattr(process_module, "_wait_process", lambda *_args: False)
 
-    with pytest.raises(agent.ProcessReapError, match="could not be reaped"):
-        agent._terminate_and_reap(
+    with pytest.raises(ProcessReapError, match="could not be reaped"):
+        _terminate_and_reap(
             FakeProcess(),
             termination_grace_seconds=0,
             kill_grace_seconds=0,
         )
 
-    active = agent.ActiveJob("a" * 32)
+    active = ActiveJob("a" * 32)
     active.attach(
         FakeProcess(),
         termination_grace_seconds=0,
         kill_grace_seconds=0,
     )
-    with pytest.raises(agent.ProcessReapError):
+    with pytest.raises(ProcessReapError):
         active.request_cancel()
     assert active.reap_failed.is_set()
     assert active.complete("cancelled") == "failed"
@@ -629,7 +728,7 @@ def test_input_materialization_uses_open_descriptors_across_path_swaps(
     outside = tmp_path / "outside-mineru"
     outside.mkdir()
     (outside / "source.pdf").write_bytes(b"external")
-    original_read = agent._read_regular_at
+    original_read = spool_module._read_regular_at
     swapped = False
 
     def swapping_read(directory_fd, name, *, max_bytes):
@@ -640,9 +739,9 @@ def test_input_materialization_uses_open_descriptors_across_path_swaps(
             (mineru_job / "input").symlink_to(outside, target_is_directory=True)
         return original_read(directory_fd, name, max_bytes=max_bytes)
 
-    monkeypatch.setattr(agent, "_read_regular_at", swapping_read)
+    monkeypatch.setattr(spool_module, "_read_regular_at", swapping_read)
     copied_pdf = tmp_path / "copied.pdf"
-    with agent._materialize_mineru_input(
+    with _materialize_mineru_input(
         configuration,
         mineru_id,
         copied_pdf,
@@ -655,7 +754,7 @@ def test_input_materialization_uses_open_descriptors_across_path_swaps(
     outside_source = tmp_path / "outside-tex"
     outside_source.mkdir()
     (outside_source / "main.tex").write_text("external", encoding="utf-8")
-    original_copy = agent._copy_tex_tree_from_fd
+    original_copy = spool_module._copy_tex_tree_from_fd
     tex_swapped = False
 
     def swapping_copy(source_fd, destination, **kwargs):
@@ -669,10 +768,10 @@ def test_input_materialization_uses_open_descriptors_across_path_swaps(
             )
         return original_copy(source_fd, destination, **kwargs)
 
-    monkeypatch.setattr(agent, "_copy_tex_tree_from_fd", swapping_copy)
+    monkeypatch.setattr(spool_module, "_copy_tex_tree_from_fd", swapping_copy)
     copied_source = tmp_path / "copied-source"
     copied_source.mkdir()
-    with agent._materialize_tex_input(
+    with _materialize_tex_input(
         configuration,
         tex_id,
         copied_source,
@@ -690,7 +789,7 @@ def test_result_publication_stays_on_stable_job_fd_during_path_swap(
     job_id = "b" * 32
     job = _publish_mineru_job(configuration.spool_root, job_id)
     copied_pdf = tmp_path / "copied.pdf"
-    admitted = agent._materialize_mineru_input(
+    admitted = _materialize_mineru_input(
         configuration,
         job_id,
         copied_pdf,
@@ -698,7 +797,7 @@ def test_result_publication_stays_on_stable_job_fd_during_path_swap(
     outside = tmp_path / "outside-result"
     outside.mkdir()
     displaced_job = configuration.spool_root / ".displaced-job"
-    original_write = agent._atomic_write_at
+    original_write = spool_module._atomic_write_at
     swapped = False
 
     def swapping_write(directory_fd, name, payload, *, max_bytes):
@@ -714,9 +813,9 @@ def test_result_publication_stays_on_stable_job_fd_during_path_swap(
             max_bytes=max_bytes,
         )
 
-    monkeypatch.setattr(agent, "_atomic_write_at", swapping_write)
-    with admitted, pytest.raises(agent.RequestRejected, match="job_binding_changed"):
-        agent._publish_result(
+    monkeypatch.setattr(spool_module, "_atomic_write_at", swapping_write)
+    with admitted, pytest.raises(RequestRejected, match="job_binding_changed"):
+        _publish_result(
             admitted,
             {"source.md": b"markdown"},
             {
@@ -749,11 +848,11 @@ def test_load_configuration_recovers_stale_restart_state(tmp_path: Path) -> None
     nested_result = recent_job / ".result-abandoned"
     nested_result.mkdir()
     now = time.time()
-    old = now - agent.STALE_JOB_SECONDS - 10
+    old = now - STALE_JOB_SECONDS - 10
     for path in (*stale_paths, nested_result):
         os.utime(path, (old, old))
 
-    agent.load_configuration(
+    load_configuration(
         {
             "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
             "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(spool),
@@ -776,8 +875,8 @@ def test_configured_mineru_must_be_absolute_executable_and_path_is_not_exposed(
         "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE": "relative/mineru",
         "PATH": "",
     }
-    with pytest.raises(agent.ConfigurationError):
-        agent.load_configuration(invalid_environment)
+    with pytest.raises(ConfigurationError):
+        load_configuration(invalid_environment)
 
     mineru = _executable(
         tmp_path / "mineru",
@@ -789,6 +888,70 @@ print('MinerU version 3.4.2')
         **invalid_environment,
         "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE": str(mineru),
     }
-    configuration = agent.load_configuration(valid_environment)
+    configuration = load_configuration(valid_environment)
     assert configuration.mineru.version == "3.4.2"
     assert configuration.mineru.response() == {"available": True, "version": "3.4.2"}
+
+
+@pytest.mark.parametrize(
+    ("suffix", "limit_name"),
+    [(".aux", "MAX_TEX_AUX_BYTES"), (".fls", "MAX_TEX_FLS_BYTES")],
+)
+def test_aux_collection_enforces_the_shared_per_kind_bound(
+    tmp_path: Path,
+    suffix: str,
+    limit_name: str,
+) -> None:
+    limit = getattr(host_tool_wire, limit_name)
+    artifact = tmp_path / f"main{suffix}"
+    artifact.write_bytes(b"x" * limit)
+
+    artifacts, descriptions = _collect_aux_artifacts(tmp_path)
+
+    assert list(artifacts.values()) == [b"x" * limit]
+    assert descriptions[0]["kind"] == suffix.removeprefix(".")
+
+    artifact.write_bytes(b"x" * (limit + 1))
+
+    with pytest.raises(RequestRejected):
+        _collect_aux_artifacts(tmp_path)
+
+
+def test_complete_tex_result_budget_includes_manifest_pdf_and_synctex(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifacts = {
+        "artifacts/main.aux": b"aux",
+        "artifacts/main.fls": b"fls",
+        "artifacts/main.pdf": b"pdf",
+        "artifacts/main.synctex": b"synctex",
+    }
+    manifest = {
+        "operation": "tex",
+        "status": "succeeded",
+        "phase": "synctex_compile",
+        "target_member": "main.tex",
+        "execution_source_root": "/private/source",
+        "artifact_id": "d" * host_tool_wire.JOB_ID_LENGTH,
+        "return_code": 0,
+        "artifacts": [],
+        "queries": [],
+    }
+    _normalized, manifest_bytes = _result_tree_budget(artifacts, manifest)
+    complete_size = len(manifest_bytes) + sum(map(len, artifacts.values()))
+    monkeypatch.setattr(spool_module, "MAX_RESULT_BYTES", complete_size - 1)
+
+    with pytest.raises(RequestRejected, match="result_too_large"):
+        _result_tree_budget(artifacts, manifest)
+
+
+def test_result_member_budget_counts_manifest_and_directories(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(spool_module, "MAX_RESULT_MEMBERS", 3)
+
+    with pytest.raises(RequestRejected, match="result_too_large"):
+        _result_tree_budget(
+            {"artifacts/main.aux": b"aux"},
+            {"operation": "tex", "status": "succeeded"},
+        )
