@@ -37,6 +37,7 @@ from app.db.types import validate_production_embedding_dimensions
 from app.ingestion.maintenance import (
     run_daily_processing_checkpoint_prune,
 )
+from app.llm_registry.context_metadata import reconcile_missing_model_context_limits
 from app.observability.logging import configure_logging
 from app.observability.middleware import request_timing_middleware
 from app.observability.diagnostics import DiagnosticRecorder
@@ -57,6 +58,10 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
     """Group best-effort cleanup jobs behind one cancellable lifespan task."""
 
     session_factory = app.state.session_factory
+    await _run_startup_maintenance_step(
+        "LLM context metadata refresh",
+        reconcile_missing_model_context_limits(session_factory),
+    )
     await _run_startup_maintenance_step(
         "processing checkpoint cleanup",
         run_daily_processing_checkpoint_prune(

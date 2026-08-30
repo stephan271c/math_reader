@@ -256,6 +256,15 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
         fail_checkpoint_cleanup,
     )
 
+    async def no_context_refresh(_session_factory) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        main_module,
+        "reconcile_missing_model_context_limits",
+        no_context_refresh,
+    )
+
     app = FastAPI()
     app.state.session_factory = object()
     app.state.settings = Settings(_env_file=None)
@@ -391,6 +400,16 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
         prune_processing_checkpoints_once_per_day,
     )
 
+    async def refresh_context_limits(received_session_factory) -> int:
+        calls.append(("context", received_session_factory, None, run_at))
+        return 0
+
+    monkeypatch.setattr(
+        main_module,
+        "reconcile_missing_model_context_limits",
+        refresh_context_limits,
+    )
+
     app = FastAPI()
     app.state.session_factory = session_factory
     settings = Settings(_env_file=None)
@@ -401,5 +420,6 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
     await main_module._run_startup_maintenance(app, run_at=run_at)
 
     assert calls == [
+        ("context", session_factory, None, run_at),
         ("checkpoints", session_factory, checkpoint_gate, run_at),
     ]

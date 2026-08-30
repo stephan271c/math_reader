@@ -19,8 +19,8 @@ from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
 from app.llm_registry.model_context import (
     MAX_CONTEXT_LIMIT_TOKENS,
     ResolvedModelContext,
+    context_limit_tokens_from_litellm_model_cost,
     default_compaction_threshold_tokens,
-    litellm_context_limit_tokens,
     resolve_model_context,
 )
 from app.llm_registry.schemas import (
@@ -105,22 +105,19 @@ def test_context_limit_is_bounded_by_the_postgresql_integer_domain() -> None:
     ],
 )
 def test_provider_context_metadata_respects_the_persisted_integer_domain(
-    monkeypatch: pytest.MonkeyPatch,
     reported_limit: int,
     expected: int | None,
 ) -> None:
-    monkeypatch.setitem(
-        __import__("litellm").model_cost,
-        "openai/todo-2005-metadata",
-        {
+    model_cost = {
+        "openai/todo-2005-metadata": {
             "litellm_provider": "openai",
             "max_input_tokens": reported_limit,
         },
-    )
+    }
 
     assert (
-        litellm_context_limit_tokens(
-            provider_slug="openai", remote_model_id="todo-2005-metadata"
+        context_limit_tokens_from_litellm_model_cost(
+            model_cost, provider_slug="openai", remote_model_id="todo-2005-metadata"
         )
         == expected
     )
