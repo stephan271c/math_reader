@@ -18,8 +18,6 @@ from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.chunking.contracts import (
     RagChunkerSnapshot,
     RAGChunkingConfig,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.drafts import RagChunkDraft, RagIndexingResult
 from app.rag.models import DocumentChunk
@@ -99,17 +97,6 @@ def _rag_result(document_id: UUID, *, ocr_revision: int):
         chunker=RagChunkerSnapshot(
             version="postgres-contract",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
-        ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
         ),
         chunks=(
             RagChunkDraft(
@@ -284,17 +271,6 @@ async def test_postgres_checkpoint_hydrates_pgvector_as_builtin_floats(
             version="postgres-checkpoint",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
         ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
-        ),
         chunks=(
             RagChunkDraft(
                 chunk_id="checkpoint",
@@ -382,17 +358,6 @@ async def test_postgres_same_plan_overlapping_batches_adopt_committed_vector(
         chunker=RagChunkerSnapshot(
             version="postgres-overlap",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
-        ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
         ),
         chunks=(
             RagChunkDraft(
@@ -498,17 +463,6 @@ async def test_postgres_resume_fences_waiting_stale_batch_without_deadlock(
         chunker=RagChunkerSnapshot(
             version="postgres-lock-order",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
-        ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
         ),
         chunks=(
             RagChunkDraft(

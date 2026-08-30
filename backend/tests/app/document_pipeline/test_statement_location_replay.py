@@ -19,6 +19,10 @@ from app.documents.models import (
     DocumentArtifact,
     DocumentStatementExtractionCheckpoint,
 )
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
 from app.ingestion.statements import StatementExtractionService
 from app.ingestion.extraction_checkpoint import (
     extraction_checkpoint_input_fingerprint,
@@ -28,6 +32,7 @@ from app.rag.indexing import RAGIndexingService
 from app.rag.models import DocumentChunk
 from app.rag.ownership import RAGExecutionFence, RAGWorkRepository
 from app.statement_index.queries import StatementIndexQueries
+from app.statement_index.models import DocumentStatement
 from app.statement_index.schemas import statement_source_span_offsets
 from doc_processing.extraction import extraction_runner
 from doc_processing.extraction.chunks import build_markdown_chunks
@@ -269,6 +274,8 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         tex_aux_compilation_enabled=False,
         pipeline_diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
         pgvector_dimensions=1024,
+        app_rag_chunk_max_chars=40,
+        app_rag_min_chunk_chars=0,
     )
     statement_count = await StatementExtractionService(
         session_factory,
@@ -332,6 +339,30 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
             rag_source.proof_markdown_end_offset,
         ) == statement_source_span_offsets(record.proof_source_span)
 
+    tex_improved_text = (
+        "Theorem 2. Every regular glim possesses a blue face (TeX formatting)."
+    )
+    async with session_factory() as session:
+        tex_row = await session.scalar(
+            select(DocumentStatement).where(
+                DocumentStatement.document_id == document_id,
+                DocumentStatement.statement_index == 1,
+            )
+        )
+        assert tex_row is not None
+        tex_row.statement_text = tex_improved_text
+        await session.commit()
+        rag_sources = await StatementIndexQueries(session).list_rag_sources_by_document(
+            document_id=document_id
+        )
+    assert rag_sources[1].statement_text == tex_improved_text
+    assert (
+        markdown[
+            rag_sources[1].markdown_start_offset : rag_sources[1].markdown_end_offset
+        ]
+        != tex_improved_text
+    )
+
     embedded_texts: list[str] = []
 
     def embed_texts(texts: list[str], **_kwargs: object) -> list[list[float]]:
@@ -356,12 +387,22 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         fence=fence,
     )
     assert embedded_texts == [chunk.text for chunk in result.chunks]
-    assert result.location_diagnostics.canonical_location_count == 4
-    assert result.location_diagnostics.best_effort_location_count == 0
-    assert result.location_diagnostics.unlocated_row_count == 0
-    assert result.statement_span_validation.accepted_count == 3
-    assert result.statement_span_validation.skipped_count == 0
-
+    for source in rag_sources:
+        selected_ranges = [
+            (source.markdown_start_offset, source.markdown_end_offset),
+            (
+                source.proof_markdown_start_offset,
+                source.proof_markdown_end_offset,
+            ),
+        ]
+        for start, end in selected_ranges:
+            if start is None or end is None:
+                continue
+            assert any(
+                chunk.markdown_start_offset <= start
+                and end <= chunk.markdown_end_offset
+                for chunk in result.chunks
+            )
     associated_indices = {
         membership.statement_index
         for chunk in result.chunks
@@ -380,11 +421,37 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
                 )
             ).all()
         )
+        artifact = await session.get(DocumentArtifact, document_id)
+        alignment_revisions = set(
+            (
+                await session.scalars(
+                    select(DocumentAlignmentPage.ocr_revision).where(
+                        DocumentAlignmentPage.document_id == document_id
+                    )
+                )
+            ).all()
+        )
+        selected_geometry = await resolve_geometry_for_markdown_spans(
+            document_id,
+            [
+                MarkdownGeometrySpan(
+                    rag_sources[0].markdown_start_offset,
+                    rag_sources[0].markdown_end_offset,
+                )
+            ],
+            session=session,
+        )
 
     assert document is not None
     assert document.status == DocumentStatus.indexed
     assert document.rag_indexing_state == RAGIndexingState.completed
+    assert artifact is not None
+    assert artifact.ocr_revision == result.ocr_revision == 1
+    assert alignment_revisions == {artifact.ocr_revision}
+    assert selected_geometry[0].pdf_regions
+    assert selected_geometry[0].line_regions
     assert persisted_chunks
+    assert all(chunk.search_text.strip() for chunk in persisted_chunks)
     assert all(chunk.embedding is not None for chunk in persisted_chunks)
     assert {
         membership["statement_index"]

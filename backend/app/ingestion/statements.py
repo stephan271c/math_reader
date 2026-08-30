@@ -39,7 +39,10 @@ from app.observability.stage_recorder import (
     PipelineStageRecorder,
     run_observed_stage,
 )
-from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    project_publishable_statements,
+)
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
@@ -281,6 +284,9 @@ class StatementExtractionService:
             app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
                 result.resolved_statements
             )
+            app_resolved_statements = project_publishable_statements(
+                app_resolved_statements
+            ).statements
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,

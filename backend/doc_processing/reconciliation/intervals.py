@@ -30,7 +30,7 @@ def partition_overlapping_locations(
     markdown_text: str,
     locations: Mapping[int, CanonicalStatementLocation],
 ) -> ResidualGeometryResult:
-    """Keep non-overlapping locations and abstain from disputed source ownership."""
+    """Keep source-ordered locations and abstain from disputed ownership."""
 
     del markdown_text
 
@@ -41,7 +41,7 @@ def partition_overlapping_locations(
     abstained: set[int] = set()
     for position, (left_index, left_span) in enumerate(ordered):
         for right_index, right_span in ordered[position + 1 :]:
-            if spans_intersect(left_span, right_span):
+            if left_span.end > right_span.start:
                 abstained.add(left_index)
                 abstained.add(right_index)
 

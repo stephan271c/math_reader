@@ -4,8 +4,8 @@
 The source database is expected to contain the pre-compact document schema with
 ``document_statement_extraction_parts`` rows. The target database must use the
 current application schema. Recovery is deliberately document-scoped and has a
-dry-run default; ``--apply`` publishes OCR, rebuilt alignment, and the current
-deterministic statement projection in one target transaction.
+dry-run default; ``--apply`` starts a fresh pipeline generation and rebuilds OCR,
+alignment, statements, chunks, and embeddings from one normalized source.
 """
 
 from __future__ import annotations
@@ -38,9 +38,15 @@ from app.documents.alignment.rebuild import AlignmentIndexRebuilder
 from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
-from app.statement_index.models import DocumentStatement
+from app.rag.config import app_rag_chunking_config
+from app.rag.embeddings import EmbeddingModelCache, EmbeddingRuntime
+from app.rag.indexing import RAGIndexingService
+from app.rag.models import DocumentChunk
+from app.rag.ownership import RAGExecutionFence, RAGWorkRepository
+from app.rag.repository import RAGIndexingCheckpointMismatchError
 from app.statement_index.sanitization import (
     AppResolvedStatements,
+    project_publishable_statements,
     validate_statement_location_payload,
 )
 from app.ingestion.tex_source import _extract_source_archive
@@ -57,6 +63,10 @@ from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
+from doc_processing.layout.artifacts.ocr_normalization import (
+    OCR_NORMALIZATION_REVISION,
+    normalize_canonical_ocr_content,
+)
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndex,
     build_pdf_line_index,
@@ -102,6 +112,17 @@ class RecoveryProjection:
     omitted_proof_count: int
 
 
+@dataclass(frozen=True, slots=True)
+class RecoveryApplyResult:
+    extracted_statements: int
+    published_statements: int
+    alignment_pages: int
+    ocr_revision: int
+    chunks: int
+    embedded_chunks: int
+    status: DocumentStatus
+
+
 def _sha256_bytes(value: bytes) -> str:
     return sha256(value).hexdigest()
 
@@ -134,10 +155,11 @@ def _atomic_text(path: Path, value: str) -> None:
 
 
 def _atomic_json(path: Path, payload: object) -> None:
-    _atomic_text(
-        path,
-        json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
-    )
+    _atomic_text(path, _json_document(payload))
+
+
+def _json_document(payload: object) -> str:
+    return json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n"
 
 
 def _require_mapping(value: object, *, field: str) -> Mapping[str, Any]:
@@ -273,6 +295,65 @@ def load_legacy_document(database_url: str, document_id: UUID) -> LegacyDocument
     )
 
 
+def normalize_legacy_document(legacy: LegacyDocument) -> LegacyDocument:
+    """Normalize retained OCR and rebase saved extraction partitions in O(n)."""
+
+    source_markdown = legacy.ocr_content.markdown
+    normalized_content = normalize_canonical_ocr_content(legacy.ocr_content)
+    normalized_markdown = normalized_content.markdown
+    offset_projection = _deletion_only_offset_projection(
+        source_markdown,
+        normalized_markdown,
+    )
+    normalized_parts = tuple(
+        LegacyExtractionPart(
+            chunk_id=part.chunk_id,
+            source_start=offset_projection[part.source_start],
+            source_end=offset_projection[part.source_end],
+            payload=part.payload,
+        )
+        for part in legacy.extraction_parts
+    )
+    previous_end = 0
+    for part in normalized_parts:
+        if part.source_start != previous_end or part.source_start >= part.source_end:
+            raise ValueError(
+                f"Normalized extraction chunk {part.chunk_id!r} is not a nonempty "
+                "contiguous source partition."
+            )
+        previous_end = part.source_end
+    if previous_end != len(normalized_markdown):
+        raise ValueError("Normalized extraction chunks do not cover the OCR source.")
+    return LegacyDocument(
+        document_id=legacy.document_id,
+        title=legacy.title,
+        original_filename=legacy.original_filename,
+        source_pdf=legacy.source_pdf,
+        ocr_content=normalized_content,
+        extraction_parts=normalized_parts,
+        tex_source_archive=legacy.tex_source_archive,
+        tex_source_sha256=legacy.tex_source_sha256,
+    )
+
+
+def _deletion_only_offset_projection(source: str, normalized: str) -> tuple[int, ...]:
+    """Map every source boundary into a normalization that only deletes chars."""
+
+    projected = [0] * (len(source) + 1)
+    normalized_cursor = 0
+    for source_cursor, character in enumerate(source):
+        projected[source_cursor] = normalized_cursor
+        if (
+            normalized_cursor < len(normalized)
+            and character == normalized[normalized_cursor]
+        ):
+            normalized_cursor += 1
+    projected[len(source)] = normalized_cursor
+    if normalized_cursor != len(normalized):
+        raise ValueError("OCR normalization must only delete source characters.")
+    return tuple(projected)
+
+
 def _extraction_stage(legacy: LegacyDocument) -> ExtractionStageResult:
     parts = tuple(
         ExtractionPart(
@@ -356,10 +437,10 @@ async def load_recovery_projection(
     """Reload a previously completed deterministic replay for guarded apply."""
 
     raw_payload = await asyncio.to_thread(
-        lambda: json.loads(replay_file.read_text(encoding="utf-8"))
+        _load_bound_replay_payload,
+        legacy,
+        replay_file,
     )
-    if not isinstance(raw_payload, dict):
-        raise ValueError("Recovery replay file must contain a JSON object.")
     resolved = raw_payload.get("resolved_statements")
     if not isinstance(resolved, dict):
         raise ValueError("Recovery replay file has no resolved_statements object.")
@@ -379,6 +460,37 @@ async def load_recovery_projection(
     )
 
 
+def _load_bound_replay_payload(
+    legacy: LegacyDocument,
+    replay_file: Path,
+) -> dict[str, Any]:
+    """Read one replay only when its exact bytes and source identity are bound."""
+
+    manifest_file = replay_file.parent / "manifest.json"
+    if not manifest_file.is_file():
+        raise ValueError("Recovery replay has no normalization-bound manifest.")
+    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    replay_bytes = replay_file.read_bytes()
+    if not isinstance(manifest, dict) or any(
+        (
+            manifest.get("document_id") != str(legacy.document_id),
+            manifest.get("source_pdf_sha256") != _sha256_bytes(legacy.source_pdf),
+            manifest.get("ocr_normalization_revision") != OCR_NORMALIZATION_REVISION,
+            manifest.get("ocr_markdown_sha256")
+            != _sha256_text(legacy.ocr_content.markdown),
+            manifest.get("legacy_tex_source_sha256") != legacy.tex_source_sha256,
+            manifest.get("pipeline_replay_sha256") != _sha256_bytes(replay_bytes),
+        )
+    ):
+        raise ValueError(
+            "Recovery replay does not match its normalized source manifest."
+        )
+    raw_payload = json.loads(replay_bytes)
+    if not isinstance(raw_payload, dict):
+        raise ValueError("Recovery replay file must contain a JSON object.")
+    return raw_payload
+
+
 def _publishable_statements(
     pipeline_statements: AppResolvedStatements,
 ) -> tuple[AppResolvedStatements, int, int]:
@@ -389,39 +501,11 @@ def _publishable_statements(
     discarded merely because its optional proof remains unlocated.
     """
 
-    payload = pipeline_statements.as_dict()
-    raw_rows = payload["statements"]
-    publishable_indices = {
-        row["index"]
-        for row in raw_rows
-        if row.get("markdown_start_offset") is not None
-        and row.get("markdown_end_offset") is not None
-    }
-    selected: list[dict[str, Any]] = []
-    omitted_proof_count = 0
-    for raw_row in raw_rows:
-        if raw_row["index"] not in publishable_indices:
-            continue
-        row = dict(raw_row)
-        if row.get("proof") is not None and (
-            row.get("proof_markdown_start_offset") is None
-            or row.get("proof_markdown_end_offset") is None
-        ):
-            row["proof"] = None
-            for key in tuple(row):
-                if key.startswith("proof_"):
-                    row.pop(key)
-            omitted_proof_count += 1
-        references = row.get("references")
-        if isinstance(references, list):
-            row["references"] = [
-                target for target in references if target in publishable_indices
-            ]
-        selected.append(row)
+    projection = project_publishable_statements(pipeline_statements)
     return (
-        AppResolvedStatements.from_pipeline_payload({"statements": selected}),
-        len(raw_rows) - len(selected),
-        omitted_proof_count,
+        projection.statements,
+        projection.unlocated_statement_count,
+        projection.omitted_proof_count,
     )
 
 
@@ -480,7 +564,7 @@ async def _target_snapshot(
     *,
     document_id: UUID,
     lock: bool,
-) -> tuple[Document, DocumentArtifact, int]:
+) -> tuple[Document, DocumentArtifact]:
     statement = select(Document).where(Document.id == document_id)
     if lock:
         statement = statement.with_for_update()
@@ -490,20 +574,14 @@ async def _target_snapshot(
     artifact = await session.get(DocumentArtifact, document_id)
     if artifact is None:
         raise ValueError(f"Target document {document_id} has no artifact row.")
-    statement_count = await session.scalar(
-        select(func.count())
-        .select_from(DocumentStatement)
-        .where(DocumentStatement.document_id == document_id)
-    )
-    return document, artifact, int(statement_count or 0)
+    return document, artifact
 
 
-def _validate_target(
+def _validate_target_identity(
     *,
     legacy: LegacyDocument,
     document: Document,
     artifact: DocumentArtifact,
-    statement_count: int,
 ) -> None:
     source_pdf = artifact.source_pdf
     if not isinstance(source_pdf, bytes) or not source_pdf:
@@ -515,23 +593,6 @@ def _validate_target(
             f"Target title {document.title!r} differs from legacy title "
             f"{legacy.title!r}."
         )
-    if document.status is not DocumentStatus.uploaded:
-        raise ValueError(
-            "Target document must still be in the uploaded state; "
-            f"found {document.status}."
-        )
-    if (
-        artifact.ocr_markdown is not None
-        or artifact.ocr_blocks_json is not None
-        or artifact.pdf_line_index_json is not None
-        or artifact.pdf_line_index_version is not None
-        or artifact.ocr_revision != 0
-        or statement_count != 0
-    ):
-        raise ValueError(
-            "Target document is no longer an empty post-squash record; refusing "
-            "to overwrite newer derived data."
-        )
 
 
 async def validate_target(
@@ -542,16 +603,15 @@ async def validate_target(
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
-            document, artifact, statement_count = await _target_snapshot(
+            document, artifact = await _target_snapshot(
                 session,
                 document_id=legacy.document_id,
                 lock=False,
             )
-            _validate_target(
+            _validate_target_identity(
                 legacy=legacy,
                 document=document,
                 artifact=artifact,
-                statement_count=statement_count,
             )
     finally:
         await engine.dispose()
@@ -562,29 +622,33 @@ async def apply_recovery(
     target_database_url: str,
     legacy: LegacyDocument,
     projection: RecoveryProjection,
-) -> tuple[int, int, int]:
+    settings: Settings,
+    embedding_runtime: EmbeddingRuntime,
+    statements_only: bool = False,
+) -> RecoveryApplyResult:
     engine = create_async_engine(target_database_url, pool_pre_ping=True)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     try:
         async with factory() as session:
             async with session.begin():
-                document, artifact, statement_count = await _target_snapshot(
+                document, artifact = await _target_snapshot(
                     session,
                     document_id=legacy.document_id,
                     lock=True,
                 )
-                _validate_target(
+                _validate_target_identity(
                     legacy=legacy,
                     document=document,
                     artifact=artifact,
-                    statement_count=statement_count,
                 )
-                generation_id = document.pipeline_generation_id
+                state = DocumentPipelineStateService(session)
+                generation_id = await state.begin_fresh_pipeline_generation(
+                    legacy.document_id
+                )
                 source = AlignmentSourceSnapshot(
                     pipeline_generation_id=generation_id,
                     content=legacy.ocr_content,
                 )
-                state = DocumentPipelineStateService(session)
                 await state.store_ocr_success(
                     document_id=legacy.document_id,
                     expected_generation_id=generation_id,
@@ -616,10 +680,110 @@ async def apply_recovery(
                     app_resolved_statements=projection.statements,
                     ocr_markdown=legacy.ocr_content.markdown,
                     expected_ocr_revision=ocr_revision,
-                    status=DocumentStatus.statements_ready,
+                    status=(
+                        DocumentStatus.statements_ready
+                        if statements_only
+                        else DocumentStatus.chunks_pending
+                    ),
                 )
-                published_count = len(projection.statements.statement_rows())
-                return published_count, alignment.page_count, ocr_revision
+        published_count = len(projection.statements.statement_rows())
+        if statements_only:
+            return RecoveryApplyResult(
+                extracted_statements=projection.pipeline_statement_count,
+                published_statements=published_count,
+                alignment_pages=alignment.page_count,
+                ocr_revision=ocr_revision,
+                chunks=0,
+                embedded_chunks=0,
+                status=DocumentStatus.statements_ready,
+            )
+
+        async with factory() as session:
+            admission = await RAGWorkRepository(session).admit_prepared_handoff(
+                legacy.document_id,
+                expected_generation_id=generation_id,
+            )
+            if admission is None:
+                raise RuntimeError("Recovery statement publication was not RAG-ready.")
+            await session.commit()
+        fence = RAGExecutionFence(
+            document_id=legacy.document_id,
+            pipeline_generation_id=generation_id,
+            run_token=admission.run_token,
+        )
+        async with factory() as session:
+            claimed = await RAGWorkRepository(session).claim(
+                legacy.document_id,
+                run_token=admission.run_token,
+                expected_generation_id=generation_id,
+            )
+            await session.commit()
+        if not claimed:
+            async with factory() as session:
+                await RAGWorkRepository(session).interrupt_if_current(fence=fence)
+                await session.commit()
+            raise RuntimeError("Recovery RAG work could not claim its execution fence.")
+        try:
+            result = await RAGIndexingService(
+                factory,
+                settings=settings,
+                embedding_runtime=embedding_runtime,
+            ).run_rag_chunking(
+                config=app_rag_chunking_config(settings),
+                fence=fence,
+            )
+        except Exception as exc:
+            async with factory() as session:
+                await RAGWorkRepository(session).fail_if_owned(
+                    fence=fence,
+                    discard_checkpoint=isinstance(
+                        exc,
+                        RAGIndexingCheckpointMismatchError,
+                    ),
+                )
+                await session.commit()
+            raise
+
+        async with factory() as session:
+            chunk_count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(DocumentChunk)
+                    .where(DocumentChunk.document_id == legacy.document_id)
+                )
+                or 0
+            )
+            embedded_count = int(
+                await session.scalar(
+                    select(func.count())
+                    .select_from(DocumentChunk)
+                    .where(
+                        DocumentChunk.document_id == legacy.document_id,
+                        DocumentChunk.embedding.is_not(None),
+                    )
+                )
+                or 0
+            )
+            final_document = await session.get(Document, legacy.document_id)
+        if (
+            final_document is None
+            or final_document.status is not DocumentStatus.indexed
+            or chunk_count == 0
+            or embedded_count != chunk_count
+            or result.chunk_count != chunk_count
+        ):
+            raise RuntimeError(
+                "Recovery RAG publication did not complete consistently."
+            )
+        return RecoveryApplyResult(
+            extracted_statements=projection.pipeline_statement_count,
+            published_statements=published_count,
+            alignment_pages=alignment.page_count,
+            ocr_revision=ocr_revision,
+            chunks=chunk_count,
+            embedded_chunks=embedded_count,
+            status=final_document.status,
+        )
     finally:
         await engine.dispose()
 
@@ -645,6 +809,7 @@ def write_recovery_artifacts(
     raw_statement_count = sum(
         len(part.payload["response"]) for part in legacy.extraction_parts
     )
+    replay_document = _json_document(projection.raw_payload)
     _atomic_text(output_directory / "ocr.md", legacy.ocr_content.markdown)
     _atomic_json(output_directory / "llm-extraction-parts.json", raw_parts)
     _atomic_json(
@@ -659,7 +824,7 @@ def write_recovery_artifacts(
         output_directory / "resolved-statements-publishable.json",
         recovered_statements,
     )
-    _atomic_json(output_directory / "pipeline-replay.json", projection.raw_payload)
+    _atomic_text(output_directory / "pipeline-replay.json", replay_document)
     _atomic_json(
         output_directory / "manifest.json",
         {
@@ -668,11 +833,13 @@ def write_recovery_artifacts(
             "original_filename": legacy.original_filename,
             "source_pdf_sha256": _sha256_bytes(legacy.source_pdf),
             "ocr_markdown_sha256": _sha256_text(legacy.ocr_content.markdown),
+            "ocr_normalization_revision": OCR_NORMALIZATION_REVISION,
             "ocr_markdown_chars": len(legacy.ocr_content.markdown),
             "ocr_page_count": len(legacy.ocr_content.borrow_blocks()),
             "legacy_extraction_part_count": len(legacy.extraction_parts),
             "legacy_llm_statement_count": raw_statement_count,
             "legacy_tex_source_sha256": legacy.tex_source_sha256,
+            "pipeline_replay_sha256": _sha256_text(replay_document),
             "current_pipeline_statement_count": projection.pipeline_statement_count,
             "current_publishable_statement_count": len(
                 projection.statements.statement_rows()
@@ -727,7 +894,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="Atomically publish the recovery after validation.",
+        help="Publish a fresh recovery lineage and complete RAG indexing.",
+    )
+    parser.add_argument(
+        "--statements-only",
+        action="store_true",
+        help="Diagnostic apply mode: stop at statements_ready without RAG indexing.",
     )
     return parser.parse_args(argv)
 
@@ -735,11 +907,12 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 async def _run(args: argparse.Namespace) -> int:
     settings = Settings()
     target_url = _target_database_url(settings, args.target_database_url)
-    legacy = await asyncio.to_thread(
+    retained_legacy = await asyncio.to_thread(
         load_legacy_document,
         args.source_database_url,
         args.document_id,
     )
+    legacy = normalize_legacy_document(retained_legacy)
     await validate_target(target_url, legacy)
     projection = (
         await load_recovery_projection(legacy, args.replay_file)
@@ -780,20 +953,26 @@ async def _run(args: argparse.Namespace) -> int:
     if not args.apply:
         return 0
 
-    final_count, alignment_pages, ocr_revision = await apply_recovery(
+    applied = await apply_recovery(
         target_database_url=target_url,
         legacy=legacy,
         projection=projection,
+        settings=settings,
+        embedding_runtime=EmbeddingModelCache(settings),
+        statements_only=args.statements_only,
     )
     print(
         json.dumps(
             {
                 "recovery": "committed",
                 "document_id": str(legacy.document_id),
-                "published_statements": final_count,
-                "alignment_pages": alignment_pages,
-                "ocr_revision": ocr_revision,
-                "status": DocumentStatus.statements_ready,
+                "extracted_statements": applied.extracted_statements,
+                "published_statements": applied.published_statements,
+                "alignment_pages": applied.alignment_pages,
+                "ocr_revision": applied.ocr_revision,
+                "chunks": applied.chunks,
+                "embedded_chunks": applied.embedded_chunks,
+                "status": applied.status,
             },
             indent=2,
         )

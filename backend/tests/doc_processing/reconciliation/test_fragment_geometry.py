@@ -118,6 +118,20 @@ def test_infeasible_pair_abstains_instead_of_fabricating_nonempty_spans() -> Non
     assert result.abstained_count == 2
 
 
+def test_disjoint_locations_in_reversed_statement_order_abstain() -> None:
+    markdown = "x" * 100
+    locations = {
+        0: _location(markdown, 60, 80),
+        1: _location(markdown, 10, 30),
+    }
+
+    result = partition_overlapping_locations(markdown, locations)
+
+    assert result.locations == {}
+    assert result.partition_count == 0
+    assert result.abstained_count == 2
+
+
 def test_abstention_rechecks_rows_that_become_adjacent() -> None:
     markdown = "x" * 3
     locations = {
@@ -129,9 +143,8 @@ def test_abstention_rechecks_rows_that_become_adjacent() -> None:
 
     result = partition_overlapping_locations(markdown, locations)
 
-    assert result.abstained_count == 3
-    assert set(result.locations) == {1}
-    assert result.locations[1].span == TextSpan(2, 3)
+    assert result.abstained_count == 4
+    assert result.locations == {}
 
 
 def test_geometry_abstention_preserves_llm_statement_identity_and_text() -> None:

@@ -18,8 +18,6 @@ from app.observability.stage_recorder import PipelineStageRecorder
 from app.rag.chunking.contracts import (
     RagChunkerSnapshot,
     RAGChunkingConfig,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from app.rag.indexing import RAGIndexingService
@@ -831,17 +829,6 @@ def _rag_chunking_result(
         chunker=RagChunkerSnapshot(
             version="test",
             config=config,
-        ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
         ),
         chunks=(
             {

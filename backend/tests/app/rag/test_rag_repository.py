@@ -10,8 +10,6 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.rag.chunking.contracts import (
     RagChunkerSnapshot,
     RAGChunkingConfig,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.drafts import (
     RagChunkDraft,
@@ -38,17 +36,6 @@ _OCR_MARKDOWN = "OCR markdown" + (" extended" * 20)
 _CHUNKER = RagChunkerSnapshot(
     version="test",
     config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
-)
-_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
-    match_kind_counts=RagStatementSpanMatchCounts(
-        exact=0,
-        compact_whitespace=0,
-        fuzzy=0,
-        partial=0,
-        mismatch=0,
-        invalid_offsets=0,
-    ),
-    skipped_examples=(),
 )
 
 
@@ -126,7 +113,6 @@ def _indexing_result(
         document_id=document_id,
         ocr_revision=ocr_revision,
         chunker=_CHUNKER,
-        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=resolved_chunks,
     )
     return result.with_embeddings(

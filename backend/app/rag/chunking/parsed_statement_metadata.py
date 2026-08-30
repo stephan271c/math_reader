@@ -11,10 +11,6 @@ from app.statement_index.schemas import (
     StatementIndexRecord,
     statement_source_span_offsets,
 )
-from doc_processing.statement_span_validation import (
-    StatementSpanValidation,
-    classify_statement_span_offsets,
-)
 from doc_processing.text_spans import TextSpan
 
 
@@ -28,8 +24,6 @@ class ProtectedLocationAtom:
     span: TextSpan
     owner_statement_index: int
     source_kind: LocationAtomSourceKind
-    role: Literal["canonical"] = "canonical"
-    source_order: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,9 +31,7 @@ class ParsedStatementMetadata:
     """Validated accepted spans used while planning chunks."""
 
     index: int
-    name: str
     statement_span: TextSpan | None
-    statement_span_validation: StatementSpanValidation
     proof_span: TextSpan | None
     protected_atoms: tuple[ProtectedLocationAtom, ...] = ()
 
@@ -47,9 +39,9 @@ class ParsedStatementMetadata:
         object.__setattr__(
             self,
             "statement_span",
-            _validated_statement_span(
+            _validated_text_span(
                 self.statement_span,
-                self.statement_span_validation,
+                field_name="statement_span",
                 statement_index=self.index,
             ),
         )
@@ -74,18 +66,8 @@ class ParsedStatementMetadata:
         """Parse one app statement record without repairing persisted offsets."""
 
         statement_index = statement.statement_index
-        statement_type = statement.statement_type
-        author_label = statement.author_label
-        system_number = statement.system_number
-        statement_text = statement.statement_text
         markdown_start_offset, markdown_end_offset = statement_record_source_offsets(
             statement
-        )
-        span_validation = classify_statement_span_offsets(
-            document_markdown=document_markdown,
-            statement_text=statement_text,
-            start=markdown_start_offset,
-            end=markdown_end_offset,
         )
         statement_span = TextSpan.try_from_offsets(
             markdown_start_offset,
@@ -106,19 +88,12 @@ class ParsedStatementMetadata:
         )
         protected_atoms = _protected_location_atoms(
             statement_index=statement_index,
-            canonical_statement_span=statement_span,
-            canonical_proof_span=proof_span,
+            statement_span=statement_span,
+            proof_span=proof_span,
         )
         return cls(
             index=statement_index,
-            name=_statement_display_name(
-                statement_type=statement_type,
-                author_label=author_label,
-                system_number=system_number,
-                fallback_index=statement_index,
-            ),
             statement_span=statement_span,
-            statement_span_validation=span_validation,
             proof_span=proof_span,
             protected_atoms=protected_atoms,
         )
@@ -168,28 +143,27 @@ def _atom_sort_key(atom: ProtectedLocationAtom) -> tuple[int, ...]:
         0 if atom.source_kind == "statement" else 1,
         atom.span.start,
         atom.span.end,
-        atom.source_order,
     )
 
 
 def _protected_location_atoms(
     *,
     statement_index: int,
-    canonical_statement_span: TextSpan | None,
-    canonical_proof_span: TextSpan | None,
+    statement_span: TextSpan | None,
+    proof_span: TextSpan | None,
 ) -> tuple[ProtectedLocationAtom, ...]:
     """Treat every accepted statement/proof range as one atomic semantic span."""
 
     atoms: list[ProtectedLocationAtom] = []
-    for source_kind, canonical_span in (
-        ("statement", canonical_statement_span),
-        ("proof", canonical_proof_span),
+    for source_kind, selected_span in (
+        ("statement", statement_span),
+        ("proof", proof_span),
     ):
         typed_source_kind = cast(LocationAtomSourceKind, source_kind)
-        if canonical_span is not None:
+        if selected_span is not None:
             atoms.append(
                 ProtectedLocationAtom(
-                    span=canonical_span,
+                    span=selected_span,
                     owner_statement_index=statement_index,
                     source_kind=typed_source_kind,
                 )
@@ -225,27 +199,6 @@ def _validated_text_span(
             f"RAG statement {statement_index} {field_name} must satisfy start < end"
         )
     return value
-
-
-def _validated_statement_span(
-    value: TextSpan | None,
-    validation: StatementSpanValidation,
-    *,
-    statement_index: int,
-) -> TextSpan | None:
-    """Validate an accepted product span without re-admitting extracted text."""
-
-    if not isinstance(validation, StatementSpanValidation):
-        raise ValueError(
-            f"RAG statement {statement_index} "
-            "statement_span_validation must be a StatementSpanValidation"
-        )
-    statement_span = _validated_text_span(
-        value,
-        field_name="statement_span",
-        statement_index=statement_index,
-    )
-    return statement_span
 
 
 def _proof_span_from_record_offsets(
@@ -290,18 +243,3 @@ def _proof_span_from_record_offsets(
     if text_length is not None and end_value > text_length:
         raise ValueError(f"RAG statement {statement_index} {end_field} is out of range")
     return TextSpan(start_value, end_value)
-
-
-def _statement_display_name(
-    *,
-    statement_type: str | None,
-    author_label: str | None,
-    system_number: str | None,
-    fallback_index: int,
-) -> str:
-    label = author_label or system_number
-    if statement_type and label:
-        return f"{statement_type} {label}"
-    if statement_type:
-        return f"{statement_type} {fallback_index}"
-    return f"Statement {fallback_index}"

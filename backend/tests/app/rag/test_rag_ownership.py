@@ -24,8 +24,6 @@ import app.rag.repository as rag_repository
 from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from doc_processing.layout.artifacts.pdf_line_index import PDF_LINE_INDEX_VERSION
 from tests.app.factories import AppTestFactory
@@ -38,17 +36,6 @@ def _result(document_id, *, chunk_count: int = 2) -> RagIndexingResult:
         chunker=RagChunkerSnapshot(
             version="test",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
-        ),
-        statement_span_validation=RagStatementSpanValidationSnapshot(
-            match_kind_counts=RagStatementSpanMatchCounts(
-                exact=0,
-                compact_whitespace=0,
-                fuzzy=0,
-                partial=0,
-                mismatch=0,
-                invalid_offsets=0,
-            ),
-            skipped_examples=(),
         ),
         chunks=tuple(
             RagChunkDraft(

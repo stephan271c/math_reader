@@ -21,7 +21,6 @@ from doc_processing.extraction.statement_location import (
     StatementLocationRequest,
     locate_statement_rows_joint,
 )
-from doc_processing.statement_location_contracts import MAX_PRODUCTION_TEXT_LOCATIONS
 from doc_processing.statement_span_validation import classify_statement_span_offsets
 from doc_processing.text_spans import TextSpan
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
@@ -118,7 +117,6 @@ async def test_accepted_cross_part_ranges_survive_compact_hydration_and_rag(
         membership["statement_index"]
         for membership in owner_chunk["statement_part_memberships"]
     ] == [0, 1]
-    assert result.location_diagnostics.canonical_location_count == 2
 
 
 async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
@@ -155,10 +153,10 @@ async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
         unlocated_validation,
         atoms=atoms,
     )
-    assert len(overflow_payload["text_locations"]) == MAX_PRODUCTION_TEXT_LOCATIONS
+    assert len(overflow_payload["text_locations"]) == 1
     assert [
         location["source_order"] for location in overflow_payload["text_locations"]
-    ] == list(range(MAX_PRODUCTION_TEXT_LOCATIONS))
+    ] == [0]
     neighbor_start = markdown.index(neighbor)
     admitted = app_resolved(
         {

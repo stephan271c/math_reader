@@ -7,7 +7,7 @@ chunk geometry after planning; statement rows never provide geometry fallbacks.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Callable, TypeVar
 
 from doc_processing.markdown.planning import (
@@ -16,93 +16,31 @@ from doc_processing.markdown.planning import (
     build_chunk_plan,
 )
 from doc_processing.retrieval.search_normalization import normalize_search_text
-from doc_processing.statement_span_validation import STATEMENT_SPAN_MATCH_KINDS
 from doc_processing.text_spans import SupportsSpanBounds
 
 from app.rag.chunking.parsed_statement_metadata import (
     ParsedStatementMetadata,
     ProtectedLocationAtom,
     parse_statement_metadata_from_records,
-    statement_record_proof_source_offsets,
-    statement_record_source_offsets,
 )
 from app.statement_index.schemas import RAGStatementSourceRecord, StatementIndexRecord
 
 from .contracts import (
     RagChunkerSnapshot,
     RAGChunkingConfig,
-    RagLocationDiagnosticsSnapshot,
-    RagSkippedStatementSpanExample,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 
 CHUNKER_VERSION = "1"
 _BOUNDARY_PRIORITY = DEFAULT_BOUNDARY_PRIORITY
-_SKIPPED_EXAMPLE_LIMIT = 10
 _IntervalT = TypeVar("_IntervalT")
 
 
 @dataclass(frozen=True, slots=True)
 class RAGChunkBuildResult:
-    """Versioned chunker snapshot, chunks, and run diagnostics."""
+    """Versioned chunker snapshot and chunks."""
 
     chunker: RagChunkerSnapshot
     chunks: tuple[dict[str, Any], ...]
-    statement_span_validation: RagStatementSpanValidationSnapshot
-    location_diagnostics: RagLocationDiagnosticsSnapshot = field(
-        default_factory=RagLocationDiagnosticsSnapshot.empty
-    )
-
-
-def _statement_span_validation_snapshot(
-    statement_metadata: Sequence[ParsedStatementMetadata],
-) -> RagStatementSpanValidationSnapshot:
-    match_kind_counts = {kind: 0 for kind in STATEMENT_SPAN_MATCH_KINDS}
-    skipped_examples: list[RagSkippedStatementSpanExample] = []
-
-    for metadata in statement_metadata:
-        match = metadata.statement_span_validation
-        match_kind_counts[match.kind] += 1
-        match match.kind:
-            case "exact" | "compact_whitespace" | "fuzzy":
-                continue
-            case "partial" | "mismatch" | "invalid_offsets":
-                rejected_kind = match.kind
-        skipped_examples.append(
-            RagSkippedStatementSpanExample(
-                statement_index=metadata.index,
-                name=metadata.name,
-                kind=rejected_kind,
-                span_length=match.span_length,
-                statement_length=match.statement_length,
-                reason=match.reason,
-                len_ratio=(
-                    round(match.len_ratio, 4) if match.len_ratio is not None else None
-                ),
-                char_similarity=(
-                    round(match.char_similarity, 4)
-                    if match.char_similarity is not None
-                    else None
-                ),
-                token_precision=(
-                    round(match.token_precision, 4)
-                    if match.token_precision is not None
-                    else None
-                ),
-                token_recall=(
-                    round(match.token_recall, 4)
-                    if match.token_recall is not None
-                    else None
-                ),
-            )
-        )
-
-    skipped_examples.sort(key=lambda example: (example.statement_index, example.name))
-    return RagStatementSpanValidationSnapshot(
-        match_kind_counts=RagStatementSpanMatchCounts(**match_kind_counts),
-        skipped_examples=tuple(skipped_examples[:_SKIPPED_EXAMPLE_LIMIT]),
-    )
 
 
 def _statement_location_atoms(
@@ -117,33 +55,6 @@ def _statement_location_atoms(
             atom.span.end,
             atom.owner_statement_index,
             atom.source_kind,
-        ),
-    )
-
-
-def _location_diagnostics(
-    statement_records: Sequence[StatementIndexRecord | RAGStatementSourceRecord],
-    protected_spans: Sequence[ProtectedLocationAtom],
-) -> RagLocationDiagnosticsSnapshot:
-    """Count accepted product spans without consulting discarded evidence."""
-
-    accepted_part_count = sum(
-        start is not None and end is not None
-        for statement in statement_records
-        for start, end in (
-            statement_record_source_offsets(statement),
-            statement_record_proof_source_offsets(statement),
-        )
-    )
-    return RagLocationDiagnosticsSnapshot(
-        canonical_location_count=accepted_part_count,
-        best_effort_location_count=0,
-        geometry_slice_count=0,
-        protected_span_count=len(protected_spans),
-        unlocated_row_count=sum(
-            statement_record_source_offsets(statement) == (None, None)
-            and statement_record_proof_source_offsets(statement) == (None, None)
-            for statement in statement_records
         ),
     )
 
@@ -196,28 +107,20 @@ def run_rag_chunking(
         return RAGChunkBuildResult(
             chunker=chunker,
             chunks=(),
-            statement_span_validation=_statement_span_validation_snapshot(()),
-            location_diagnostics=RagLocationDiagnosticsSnapshot.empty(),
         )
     statement_metadata = parse_statement_metadata_from_records(
         statement_records,
         document_markdown=text,
     )
     statement_atoms = _statement_location_atoms(statement_metadata)
-    location_diagnostics = _location_diagnostics(
-        statement_records,
-        statement_atoms,
-    )
-    statement_span_validation = _statement_span_validation_snapshot(statement_metadata)
     statement_protected_spans = [
         ProtectedSpan(
             atom.span.start,
             atom.span.end,
-            f"{atom.source_kind}_canonical",
+            f"selected_{atom.source_kind}",
             {
                 "statement_index": atom.owner_statement_index,
                 "source_kind": atom.source_kind,
-                "role": atom.role,
             },
         )
         for atom in statement_atoms
@@ -274,8 +177,6 @@ def run_rag_chunking(
     return RAGChunkBuildResult(
         chunker=chunker,
         chunks=tuple(chunks),
-        statement_span_validation=statement_span_validation,
-        location_diagnostics=location_diagnostics,
     )
 
 

@@ -77,6 +77,9 @@ package-level facade.
 - Markdown offsets are required zero-based half-open spans. Citation page and line
   geometry is resolved from the current alignment after retrieval and is never
   copied into chunk rows.
+- Persisted statement and proof offsets are the selected application ranges.
+  Chunking validates their structure and current-source bounds, protects them
+  atomically, and does not compare semantic `statement_text` back to the OCR slice.
 - `text` remains canonical display/citation and embedding input;
   `search_text` is a required normalized lexical representation. Retrieval
   hydrates minimal persisted metadata without silently repairing malformed rows.

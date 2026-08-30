@@ -16,7 +16,10 @@ from app.statement_index.builder import (
     build_statement_row_drafts,
     link_statement_graph,
 )
-from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    project_publishable_statements,
+)
 from doc_processing.extraction.contracts import StatementPipelineConfig
 from doc_processing.extraction.proof_assignment import proof_candidate_hazard_spans
 from doc_processing.extraction.statement_pipeline import (
@@ -140,13 +143,10 @@ def _rag_records(
             author_label=row.author_label,
             system_number=row.system_number,
             statement_text=row.statement_text,
-            statement_text_origin=row.statement_text_origin,
             markdown_start_offset=row.markdown_start_offset,
             markdown_end_offset=row.markdown_end_offset,
-            pdf_regions=row.pdf_regions,
             proof_markdown_start_offset=row.proof_markdown_start_offset,
             proof_markdown_end_offset=row.proof_markdown_end_offset,
-            proof_pdf_regions=row.proof_pdf_regions,
         )
         for row in drafts
     ]
@@ -434,9 +434,14 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
         "rag": [
             {
                 "chunk_id": chunk["chunk_id"],
-                "source_offsets": chunk["source_offsets"],
-                "statement_indices": chunk["statement_indices"],
-                "page_indices": chunk["page_indices"],
+                "source_offsets": {
+                    "start": chunk["markdown_start_offset"],
+                    "end": chunk["markdown_end_offset"],
+                },
+                "statement_indices": [
+                    membership["statement_index"]
+                    for membership in chunk["statement_part_memberships"]
+                ],
             }
             for chunk in rag.chunks
         ],
@@ -447,13 +452,6 @@ def _semantic_snapshot(run: dict[str, Any]) -> dict[str, object]:
             "reconciliation": _reconciliation_snapshot(
                 payload["resolved_statements"]["summary"]["reconciliation"]
             ),
-            "rag_statement_span_validation": {
-                key: value
-                for key, value in (
-                    rag.statement_span_validation.to_observability_fields()
-                ).items()
-                if key != "skipped_examples"
-            },
         },
     }
 
@@ -530,6 +528,7 @@ async def _run_fixture(
     app_statements = AppResolvedStatements.from_pipeline_payload(
         payload["resolved_statements"]
     )
+    app_statements = project_publishable_statements(app_statements).statements
     rag = run_rag_chunking(
         markdown_text=markdown,
         statement_records=_rag_records(app_statements, markdown=markdown),
@@ -559,7 +558,7 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     assert _semantic_snapshot(second) == golden
 
     statements = first_snapshot["statements"]
-    assert sum(row["statement_offsets"] == [None, None] for row in statements) == 2
+    assert sum(row["statement_offsets"] == [None, None] for row in statements) == 1
     assert first_snapshot["tex"]["reachable_files"] == [
         "main.tex",
         "part-a.tex",
@@ -586,23 +585,8 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     )
     assert statements[2]["proof_offsets"][1] < statements[2]["statement_offsets"][0]
     assert statements[0]["proof_offsets"] == [132, 211]
-    [first_statement_atom] = statements[0]["statement_location"]
-    assert first_statement_atom["source_kind"] == "statement"
-    assert first_statement_atom["canonical"] is True
-    assert first_statement_atom["span"] == {
-        "start_offset": 12,
-        "end_offset": 66,
-    }
-    [first_proof_atom] = statements[0]["proof_location"]
-    assert first_proof_atom["source_kind"] == "proof"
-    assert first_proof_atom["canonical"] is True
-    assert statements[3]["statement_location"] == []
-    [part_local_fallback] = statements[4]["statement_location"]
-    assert part_local_fallback["method"] == "weak_interval"
-    assert part_local_fallback["span"] == {
-        "start_offset": 471,
-        "end_offset": 531,
-    }
+    assert all(row["statement_location"] is None for row in statements)
+    assert all(row["proof_location"] is None for row in statements)
     assert first_snapshot["rag"][0]["source_offsets"]["end"] == 130
     assert first_snapshot["rag"][1]["source_offsets"]["start"] == 132
     row_evidence = first_snapshot["row_location_evidence"]
@@ -623,9 +607,9 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     }
     assert reconciliation["statement_fragment_counts"] == {
         "by_kind": {"llm": 3, "paired_containment": 4},
-        "located": 5,
+        "located": 6,
         "total": 7,
-        "unlocated": 2,
+        "unlocated": 1,
     }
     assert reconciliation["proof_admission_counts"] == {
         "by_reason": {"projection_not_exact": 1},
@@ -687,7 +671,8 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     owned_indices = {
         index for chunk in first_snapshot["rag"] for index in chunk["statement_indices"]
     }
-    assert owned_indices.isdisjoint({3, 4})
+    assert 3 not in owned_indices
+    assert 4 in owned_indices
 
 
 def _mutate_reference(payload: dict[str, Any]) -> None:

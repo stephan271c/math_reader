@@ -12,8 +12,6 @@ from app.documents.models import Document, DocumentArtifact
 from app.rag.chunking.contracts import (
     RagChunkerSnapshot,
     RAGChunkingConfig,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.chunking.rag_chunking import RAGChunkBuildResult
 from app.rag.drafts import (
@@ -47,18 +45,6 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.ocr_fixtures import canonical_ocr_payload
 from tests.rag_fixtures import rag_chunking_source_fixture
 
-_EMPTY_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
-    match_kind_counts=RagStatementSpanMatchCounts(
-        exact=0,
-        compact_whitespace=0,
-        fuzzy=0,
-        partial=0,
-        mismatch=0,
-        invalid_offsets=0,
-    ),
-    skipped_examples=(),
-)
-
 
 def _work_repository(session) -> RAGWorkRepository:
     return RAGWorkRepository(session)
@@ -91,7 +77,6 @@ def _chunking_result(
             version="test",
             config=config,
         ),
-        statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
         chunks=tuple(chunks),
     )
 
@@ -104,7 +89,6 @@ def _checkpoint_result(document_id, *, chunk_count: int = 5) -> RagIndexingResul
             version="test",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
         ),
-        statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
         chunks=tuple(
             RagChunkDraft(
                 chunk_id=f"chunk_{index:03d}",
@@ -1065,7 +1049,6 @@ async def test_source_replacement_rejects_stale_fence_before_rag_write(
             version="test",
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=0),
         ),
-        statement_span_validation=_EMPTY_STATEMENT_SPAN_VALIDATION,
         chunks=[
             RagChunkDraft(
                 chunk_id="stale_chunk",

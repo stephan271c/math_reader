@@ -704,3 +704,55 @@ class AppResolvedStatements:
 
     def statement_rows(self) -> tuple[AppStatementRow, ...]:
         return self._statement_rows
+
+
+@dataclass(frozen=True, slots=True)
+class AppStatementPublicationProjection:
+    """Compact rows that have one selected statement range."""
+
+    statements: AppResolvedStatements
+    unlocated_statement_count: int
+    omitted_proof_count: int
+
+
+def project_publishable_statements(
+    resolved: AppResolvedStatements,
+) -> AppStatementPublicationProjection:
+    """Omit unlocated rows and references that cannot enter the SQL index."""
+
+    payload = resolved.as_dict()
+    raw_rows = payload["statements"]
+    publishable_indices = {
+        row["index"]
+        for row in raw_rows
+        if row.get("markdown_start_offset") is not None
+        and row.get("markdown_end_offset") is not None
+    }
+    selected: list[dict[str, Any]] = []
+    omitted_proof_count = 0
+    for raw_row in raw_rows:
+        if raw_row["index"] not in publishable_indices:
+            continue
+        row = dict(raw_row)
+        if row.get("proof") is not None and (
+            row.get("proof_markdown_start_offset") is None
+            or row.get("proof_markdown_end_offset") is None
+        ):
+            row["proof"] = None
+            for key in tuple(row):
+                if key.startswith("proof_"):
+                    row.pop(key)
+            omitted_proof_count += 1
+        references = row.get("references")
+        if isinstance(references, list):
+            row["references"] = [
+                target for target in references if target in publishable_indices
+            ]
+        selected.append(row)
+    return AppStatementPublicationProjection(
+        statements=AppResolvedStatements.from_pipeline_payload(
+            {"statements": selected}
+        ),
+        unlocated_statement_count=len(raw_rows) - len(selected),
+        omitted_proof_count=omitted_proof_count,
+    )

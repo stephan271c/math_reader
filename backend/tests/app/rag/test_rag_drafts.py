@@ -9,10 +9,6 @@ from app.core.config import get_settings
 from app.rag.chunking.contracts import (
     RAGChunkingConfig,
     RagChunkerSnapshot,
-    RagLocationDiagnosticsSnapshot,
-    RagSkippedStatementSpanExample,
-    RagStatementSpanMatchCounts,
-    RagStatementSpanValidationSnapshot,
 )
 from app.rag.drafts import (
     RagChunkDraft,
@@ -25,17 +21,6 @@ from app.rag.drafts import (
 _DOCUMENT_ID = UUID("00000000-0000-0000-0000-000000000001")
 _CHUNKER_CONFIG = RAGChunkingConfig(max_chars=100, min_chunk_chars=0)
 _CHUNKER = RagChunkerSnapshot(version="test", config=_CHUNKER_CONFIG)
-_STATEMENT_SPAN_VALIDATION = RagStatementSpanValidationSnapshot(
-    match_kind_counts=RagStatementSpanMatchCounts(
-        exact=0,
-        compact_whitespace=0,
-        fuzzy=0,
-        partial=0,
-        mismatch=0,
-        invalid_offsets=0,
-    ),
-    skipped_examples=(),
-)
 _EMBEDDING_DIMENSIONS = get_settings().pgvector_dimensions
 
 
@@ -264,57 +249,11 @@ def test_direct_embedded_chunk_uses_configured_dimensions() -> None:
         )
 
 
-def test_statement_span_validation_derives_transient_totals() -> None:
-    diagnostics = RagStatementSpanValidationSnapshot(
-        match_kind_counts=RagStatementSpanMatchCounts(
-            exact=2,
-            compact_whitespace=1,
-            fuzzy=3,
-            partial=4,
-            mismatch=5,
-            invalid_offsets=6,
-        ),
-        skipped_examples=(
-            RagSkippedStatementSpanExample(
-                statement_index=7,
-                name="Definition 7",
-                kind="partial",
-                span_length=10,
-                statement_length=20,
-            ),
-        ),
-    )
-
-    assert diagnostics.accepted_count == 6
-    assert diagnostics.skipped_count == 15
-
-
-def test_location_diagnostics_are_strict_transient_counts() -> None:
-    diagnostics = RagLocationDiagnosticsSnapshot(
-        canonical_location_count=2,
-        best_effort_location_count=3,
-        geometry_slice_count=4,
-        protected_span_count=5,
-        unlocated_row_count=6,
-    )
-
-    assert diagnostics.model_dump(mode="json") == {
-        "canonical_location_count": 2,
-        "best_effort_location_count": 3,
-        "geometry_slice_count": 4,
-        "protected_span_count": 5,
-        "unlocated_row_count": 6,
-    }
-    with pytest.raises(ValidationError):
-        RagLocationDiagnosticsSnapshot(canonical_location_count=True)
-
-
 def test_rag_indexing_result_derives_count_and_freezes_nested_values() -> None:
     result = RagIndexingResult(
         document_id=_DOCUMENT_ID,
         ocr_revision=1,
         chunker=_CHUNKER,
-        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=(_chunk(),),
     )
 
@@ -330,7 +269,6 @@ def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> Non
         document_id=_DOCUMENT_ID,
         ocr_revision=1,
         chunker=_CHUNKER,
-        statement_span_validation=_STATEMENT_SPAN_VALIDATION,
         chunks=(
             _chunk(),
             _chunk(
@@ -348,7 +286,6 @@ def test_rag_indexing_result_with_embeddings_preserves_parent_and_order() -> Non
     assert embedded.document_id == result.document_id
     assert embedded.ocr_revision == result.ocr_revision
     assert embedded.chunker is result.chunker
-    assert embedded.statement_span_validation is result.statement_span_validation
     assert [chunk.chunk_id for chunk in embedded.chunks] == ["chunk_001", "chunk_002"]
     assert [chunk.embedding for chunk in embedded.chunks] == [
         (0.1, 0.0),

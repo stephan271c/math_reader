@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import unittest
 from typing import Literal
 
@@ -452,12 +451,6 @@ class TestRagStatementChunking(unittest.TestCase):
         for lemma in lemmas:
             lemma_chunk = next(chunk for chunk in chunks if lemma in chunk["text"])
             self.assertNotIn(45, _statement_indices(lemma_chunk))
-        self.assertEqual(
-            result.location_diagnostics.canonical_location_count,
-            6,
-        )
-        self.assertEqual(result.location_diagnostics.protected_span_count, 6)
-        self.assertEqual(result.location_diagnostics.unlocated_row_count, 0)
 
     def test_ineligible_atom_does_not_protect_or_associate(self) -> None:
         markdown = "A best-effort estimate is present but explicitly ineligible."
@@ -482,8 +475,8 @@ class TestRagStatementChunking(unittest.TestCase):
 
         self.assertTrue(all(_statement_indices(chunk) == [] for chunk in chunks))
 
-    def test_canonical_span_ignores_its_partial_geometry_snapshot(self) -> None:
-        markdown = "Canonical statement with partial geometry."
+    def test_selected_span_ignores_its_partial_geometry_snapshot(self) -> None:
+        markdown = "Selected statement with partial geometry."
         span = TextSpan(0, len(markdown))
         geometry_span = TextSpan(
             markdown.index("statement"),
@@ -527,11 +520,10 @@ class TestRagStatementChunking(unittest.TestCase):
         self.assertEqual(len(metadata.protected_atoms), 1)
         projected = metadata.protected_atoms[0]
         self.assertEqual(projected.span, span)
-        self.assertEqual(projected.role, "canonical")
         self.assertFalse(hasattr(projected, "pdf_regions"))
         self.assertFalse(hasattr(projected, "line_regions"))
 
-    def test_accepted_product_range_remains_atomic_despite_text_diagnostic(
+    def test_selected_product_range_remains_atomic_when_display_text_differs(
         self,
     ) -> None:
         markdown = "Lemma 7. Different current Markdown text."
@@ -554,10 +546,8 @@ class TestRagStatementChunking(unittest.TestCase):
             document_markdown=markdown,
         )
 
-        self.assertFalse(metadata.statement_span_validation.accepted)
         self.assertEqual(metadata.statement_span, TextSpan(0, len(markdown)))
         self.assertEqual(len(metadata.protected_atoms), 1)
-        self.assertEqual(metadata.protected_atoms[0].role, "canonical")
 
     def test_build_rag_chunks_defaults_missing_statement_metadata_lists(
         self,
@@ -669,7 +659,7 @@ class TestRagStatementChunking(unittest.TestCase):
             [],
         )
 
-    def test_run_rag_chunking_reports_statement_span_validation_diagnostics(
+    def test_run_rag_chunking_trusts_all_structurally_valid_selected_ranges(
         self,
     ) -> None:
         exact = "Lemma 1. Exact statement."
@@ -737,27 +727,6 @@ class TestRagStatementChunking(unittest.TestCase):
             config=config,
         )
 
-        diagnostics = result.statement_span_validation.to_observability_fields()
-        self.assertEqual(diagnostics["accepted_count"], 3)
-        self.assertEqual(diagnostics["skipped_count"], 2)
-        self.assertEqual(
-            diagnostics["match_kind_counts"],
-            {
-                "exact": 1,
-                "compact_whitespace": 1,
-                "fuzzy": 1,
-                "partial": 1,
-                "mismatch": 1,
-                "invalid_offsets": 0,
-            },
-        )
-        self.assertEqual(
-            [
-                (item["statement_index"], item["kind"])
-                for item in diagnostics["skipped_examples"]
-            ],
-            [(4, "partial"), (5, "mismatch")],
-        )
         self.assertEqual(_statement_indices(result.chunks[0]), [1, 2, 3, 4, 5])
         self.assertEqual(result.chunker.version, "1")
         self.assertEqual(result.chunker.config, config)
@@ -774,78 +743,4 @@ class TestRagStatementChunking(unittest.TestCase):
                 "chunker_config",
             }
             & set(result.chunks[0])
-        )
-
-    def test_statement_span_validation_examples_are_deterministic_and_bounded(
-        self,
-    ) -> None:
-        markdown = "Lemma 99. This statement has valid persisted offsets."
-        accepted_record = make_statement_record(
-            statement_index=99,
-            statement_text=markdown,
-            markdown_start_offset=0,
-            markdown_end_offset=len(markdown),
-        )
-        rejected_records = [
-            make_statement_record(
-                statement_index=index,
-                statement_type="Lemma",
-                author_label=str(index),
-                statement_text=f"Lemma {index}. Missing offsets are rejected.",
-                markdown_start_offset=0,
-                markdown_end_offset=len(markdown),
-            )
-            for index in range(9)
-        ]
-        rejected_records.extend(
-            [
-                make_statement_record(
-                    statement_index=9,
-                    statement_type="Lemma",
-                    author_label=label,
-                    statement_text=f"Lemma {label}. Missing offsets are rejected.",
-                    markdown_start_offset=0,
-                    markdown_end_offset=len(markdown),
-                )
-                for label in ("A", "B")
-            ]
-        )
-        rejected_records.append(
-            make_statement_record(
-                statement_index=10,
-                statement_type="Lemma",
-                author_label="10",
-                statement_text="Lemma 10. Missing offsets are rejected.",
-                markdown_start_offset=0,
-                markdown_end_offset=len(markdown),
-            )
-        )
-        config = RAGChunkingConfig(max_chars=500, min_chunk_chars=0)
-
-        def diagnostics_for(records: list[StatementIndexRecord]) -> dict:
-            return run_rag_chunking(
-                markdown_text=markdown,
-                statement_records=records,
-                config=config,
-            ).statement_span_validation.to_observability_fields()
-
-        forward = diagnostics_for([accepted_record, *rejected_records])
-        reordered = diagnostics_for([*reversed(rejected_records), accepted_record])
-
-        self.assertEqual(
-            json.dumps(reordered, separators=(",", ":")),
-            json.dumps(forward, separators=(",", ":")),
-        )
-        self.assertEqual(forward["accepted_count"], 1)
-        self.assertEqual(forward["skipped_count"], 12)
-        self.assertEqual(len(forward["skipped_examples"]), 10)
-        self.assertEqual(
-            [
-                (item["statement_index"], item["name"])
-                for item in forward["skipped_examples"]
-            ],
-            [
-                *((index, f"Lemma {index}") for index in range(9)),
-                (9, "Lemma A"),
-            ],
         )

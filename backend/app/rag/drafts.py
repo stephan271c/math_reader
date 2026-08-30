@@ -1,9 +1,4 @@
-"""Canonical RAG indexing results exchanged from chunking through persistence.
-
-The immutable result owns source identity and transient diagnostics. Its chunks
-own only retrieval content, Markdown citation spans, statement membership, and
-(after embedding) vectors.
-"""
+"""RAG indexing results exchanged from chunking through persistence."""
 
 from __future__ import annotations
 
@@ -154,11 +149,7 @@ class RagIndexingResult(BaseModel):
     document_id: UUID
     ocr_revision: int = Field(ge=0)
     chunker: rag_contracts.RagChunkerSnapshot
-    statement_span_validation: rag_contracts.RagStatementSpanValidationSnapshot
     chunks: tuple[RagChunkDraft, ...]
-    location_diagnostics: rag_contracts.RagLocationDiagnosticsSnapshot = Field(
-        default_factory=rag_contracts.RagLocationDiagnosticsSnapshot.empty
-    )
 
     @field_validator("ocr_revision", mode="before")
     @classmethod
@@ -184,9 +175,7 @@ class RagIndexingResult(BaseModel):
             document_id=self.document_id,
             ocr_revision=self.ocr_revision,
             chunker=self.chunker,
-            statement_span_validation=self.statement_span_validation,
             chunks=embedded_chunks,
-            location_diagnostics=self.location_diagnostics,
         )
 
 

@@ -91,9 +91,6 @@
   "rag": [
     {
       "chunk_id": "chunk_001",
-      "page_indices": [
-        0
-      ],
       "source_offsets": {
         "end": 130,
         "start": 0
@@ -105,9 +102,6 @@
     },
     {
       "chunk_id": "chunk_002",
-      "page_indices": [
-        0
-      ],
       "source_offsets": {
         "end": 272,
         "start": 132
@@ -119,22 +113,17 @@
     },
     {
       "chunk_id": "chunk_003",
-      "page_indices": [
-        0
-      ],
       "source_offsets": {
         "end": 532,
         "start": 274
       },
       "statement_indices": [
-        2
+        2,
+        4
       ]
     },
     {
       "chunk_id": "chunk_004",
-      "page_indices": [
-        0
-      ],
       "source_offsets": {
         "end": 676,
         "start": 534
@@ -145,9 +134,6 @@
     },
     {
       "chunk_id": "chunk_005",
-      "page_indices": [
-        0
-      ],
       "source_offsets": {
         "end": 813,
         "start": 678
@@ -305,32 +291,12 @@
       "author_label": "1",
       "equations": [],
       "index": 0,
-      "origin": "ocr",
+      "origin": "tex",
       "proof_identity": {
         "length": 79,
         "sha256": "9da5b0e7a552f26642b706bdad41e647918c48a9de155c11da7ac90c186ce474"
       },
-      "proof_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "proof",
-          "source_order": 0,
-          "span": {
-            "end_offset": 211,
-            "start_offset": 132
-          },
-          "tie_count": 1
-        }
-      ],
+      "proof_location": null,
       "proof_offsets": [
         132,
         211
@@ -356,27 +322,7 @@
           "page_index": 0
         }
       ],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 66,
-            "start_offset": 12
-          },
-          "tie_count": 0
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
         12,
         66
@@ -401,7 +347,7 @@
       "author_label": "2",
       "equations": [],
       "index": 1,
-      "origin": "ocr",
+      "origin": "tex",
       "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
@@ -429,27 +375,7 @@
           "page_index": 0
         }
       ],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 130,
-            "start_offset": 68
-          },
-          "tie_count": 0
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
         68,
         130
@@ -474,32 +400,12 @@
       "author_label": "3",
       "equations": [],
       "index": 2,
-      "origin": "ocr",
+      "origin": "tex",
       "proof_identity": {
         "length": 59,
         "sha256": "960773d0f646fc81c437915ac79f3d8fec08ace7cfd5730611c41f959ef000b1"
       },
-      "proof_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "proof",
-          "source_order": 0,
-          "span": {
-            "end_offset": 272,
-            "start_offset": 213
-          },
-          "tie_count": 1
-        }
-      ],
+      "proof_location": null,
       "proof_offsets": [
         213,
         272
@@ -536,27 +442,7 @@
           "page_index": 0
         }
       ],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 341,
-            "start_offset": 274
-          },
-          "tie_count": 0
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
         274,
         341
@@ -610,7 +496,7 @@
         "sha256": "e0191b4349a641a45b202d876bcd0a3f3897b6a171a77d5fdc3ed38c3501ed2f"
       },
       "statement_lines": [],
-      "statement_location": [],
+      "statement_location": null,
       "statement_offsets": [
         null,
         null
@@ -638,30 +524,10 @@
         "sha256": "3722fb1e02debf3a7f1307ef098b148d5dd7a7bb59f5e5d73d5023f3fb168733"
       },
       "statement_lines": [],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "matched_interval",
-            "start": "ordered_alignment"
-          },
-          "candidate_truncated": false,
-          "canonical": false,
-          "fragment_shape": null,
-          "method": "weak_interval",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 531,
-            "start_offset": 471
-          },
-          "tie_count": 1
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
-        null,
-        null
+        471,
+        531
       ],
       "statement_regions": [],
       "system_number": "5",
@@ -672,7 +538,7 @@
       "author_label": "6",
       "equations": [],
       "index": 5,
-      "origin": "ocr",
+      "origin": "tex",
       "proof_identity": null,
       "proof_location": null,
       "proof_offsets": [
@@ -686,27 +552,7 @@
         "sha256": "189c68ed42541f4ded885c003c9ce040edd08a001633a14d7072ce2af9359664"
       },
       "statement_lines": [],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 676,
-            "start_offset": 614
-          },
-          "tie_count": 0
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
         614,
         676
@@ -776,27 +622,7 @@
           "page_index": 0
         }
       ],
-      "statement_location": [
-        {
-          "anomalies": [],
-          "atomic_chunk_protection": true,
-          "boundary_evidence": {
-            "end": "raw_exact",
-            "start": "raw_exact"
-          },
-          "candidate_truncated": false,
-          "canonical": true,
-          "fragment_shape": null,
-          "method": "exact_raw",
-          "source_kind": "statement",
-          "source_order": 0,
-          "span": {
-            "end_offset": 813,
-            "start_offset": 678
-          },
-          "tie_count": 0
-        }
-      ],
+      "statement_location": null,
       "statement_offsets": [
         678,
         813
@@ -826,18 +652,6 @@
       "unlocated": 0
     },
     "publication_outcome": "full_tex_projection",
-    "rag_statement_span_validation": {
-      "accepted_count": 5,
-      "match_kind_counts": {
-        "compact_whitespace": 0,
-        "exact": 5,
-        "fuzzy": 0,
-        "invalid_offsets": 2,
-        "mismatch": 0,
-        "partial": 0
-      },
-      "skipped_count": 2
-    },
     "reconciliation": {
       "author_number_counts": {
         "known": 0,
@@ -912,9 +726,9 @@
           "llm": 3,
           "paired_containment": 4
         },
-        "located": 5,
+        "located": 6,
         "total": 7,
-        "unlocated": 2
+        "unlocated": 1
       },
       "statement_pair_counts": {
         "by_relationship": {
@@ -927,9 +741,9 @@
     },
     "statement_span_counts": {
       "compact_whitespace": 0,
-      "exact": 5,
+      "exact": 6,
       "fuzzy": 0,
-      "invalid_offsets": 2,
+      "invalid_offsets": 1,
       "mismatch": 0,
       "partial": 0
     }
