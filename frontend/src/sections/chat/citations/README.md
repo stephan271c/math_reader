@@ -39,9 +39,10 @@ chunk and statement targets for this directory and sibling chat tests.
 
 ## How it works
 
-1. Assistant `data-rag-sources` and `data-statement-search-source` parts are
-   normalized into citation targets. Completed messages may also contribute
-   statement targets from server-provided mention annotations.
+1. Assistant `data-rag-sources`, `data-statement-search-source`, and exact-range
+   sources nested in `data-read-file-result` parts are normalized into citation
+   targets. Completed messages may also contribute statement targets from
+   server-provided mention annotations.
 2. `CitationIndex` establishes target order, stable lookup, document labels,
    and duplicate handling.
 3. Explicit `[source:...]` or `[citation:...]` tokens are resolved into

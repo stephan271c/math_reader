@@ -389,6 +389,19 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert set(external_display["properties"]) == {"entries", "source_statuses"}
     read_display = components["PublicReadFileDisplayData"]
     assert read_display["properties"]["preview"]["maxLength"] == 800
+    assert "source" not in read_display["required"]
+    read_source = components["PublicReadFileCitationSource"]
+    assert read_source["additionalProperties"] is False
+    assert set(read_source["properties"]) == {
+        "citationId",
+        "documentId",
+        "title",
+        "startLine",
+        "endLine",
+        "regions",
+    }
+    assert set(read_source["required"]) == set(read_source["properties"])
+    assert read_source["properties"]["regions"]["minItems"] == 1
     project_documents_display = components["PublicProjectDocumentsDisplayData"]
     assert project_documents_display["properties"]["documents"]["maxItems"] == 5
     mention = components["PublicStatementMentionOccurrence"]

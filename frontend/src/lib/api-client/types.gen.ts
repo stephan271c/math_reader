@@ -1477,6 +1477,36 @@ export type PublicRagSourcesPart = {
 };
 
 /**
+ * PublicReadFileCitationSource
+ */
+export type PublicReadFileCitationSource = {
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Endline
+     */
+    endLine: number;
+    /**
+     * Regions
+     */
+    regions: Array<CitationRegionRead>;
+    /**
+     * Startline
+     */
+    startLine: number;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * PublicReadFileDisplayData
  */
 export type PublicReadFileDisplayData = {
@@ -1504,6 +1534,7 @@ export type PublicReadFileDisplayData = {
      * Show Document Label
      */
     show_document_label: boolean;
+    source?: PublicReadFileCitationSource | null;
     /**
      * Start Line
      */

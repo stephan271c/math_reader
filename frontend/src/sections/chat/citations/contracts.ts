@@ -10,6 +10,7 @@ import {
   zPublicRagCitationSource,
   zPublicRagCompanionTarget,
   zPublicRagSourcesData,
+  zPublicReadFileCitationSource,
   zPublicReadFileDisplayData,
   zPublicStatementMentionAnnotationsData,
   zPublicStatementSearchSourceData,
@@ -40,6 +41,11 @@ const publicRagCitationSourceSchema = zPublicRagCitationSource.safeExtend({
   snippet: codePointBoundedString(320).nullable(),
   title: codePointBoundedString(160),
 });
+const publicReadFileCitationSourceSchema =
+  zPublicReadFileCitationSource.safeExtend({
+    regions: z.array(citationRegionIngressSchema).min(1).max(64),
+    title: codePointBoundedString(160),
+  });
 const publicProjectDocumentDisplaySchema =
   zPublicProjectDocumentDisplay.safeExtend({
     title: codePointBoundedString(160),
@@ -137,10 +143,25 @@ export const projectDocumentsDisplayDataSchema =
   zPublicProjectDocumentsDisplayData.safeExtend({
     documents: z.array(publicProjectDocumentDisplaySchema).max(5),
   });
-export const readFileDisplayDataSchema = zPublicReadFileDisplayData.safeExtend({
-  document_title: codePointBoundedString(160),
-  preview: codePointBoundedString(800),
-});
+export const readFileDisplayDataSchema = zPublicReadFileDisplayData
+  .safeExtend({
+    document_title: codePointBoundedString(160),
+    preview: codePointBoundedString(800),
+    source: publicReadFileCitationSourceSchema.nullish(),
+  })
+  .superRefine((value, context) => {
+    if (
+      value.source &&
+      (value.source.startLine !== value.start_line ||
+        value.source.endLine !== value.end_line)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Read citation range must match the displayed range",
+        path: ["source"],
+      });
+    }
+  });
 
 /** AI SDK stream-boundary validators, keyed by UI data-part name. */
 export const pdfChatDataPartSchemas = {

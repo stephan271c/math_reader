@@ -105,7 +105,7 @@ test("tool-local source projection isolates data parts by tool call ID", () => {
   }
 });
 
-test("read projection keeps actual text when no indexed chunks overlap", () => {
+test("read projection keeps actual text without navigation geometry", () => {
   const message: AssistantChatMessage = {
     id: "assistant-read",
     role: "assistant",
@@ -132,7 +132,6 @@ test("read projection keeps actual text when no indexed chunks overlap", () => {
           preview: "00009 | actual returned text",
         },
       },
-      { type: "data-rag-sources", id: "read-1", data: { sources: [] } },
     ],
   };
   const toolPart = message.parts[0];
@@ -144,11 +143,11 @@ test("read projection keeps actual text when no indexed chunks overlap", () => {
   if (presentation?.kind === "read") {
     assert.equal(presentation.result.preview, "00009 | actual returned text");
     assert.equal(presentation.documentLabel, "Other Notes");
-    assert.deepEqual(presentation.sources, []);
+    assert.equal(presentation.target, null);
   }
 });
 
-test("read projection distinguishes overlapping chunks without navigation geometry", () => {
+test("read projection builds one exact-range navigation target", () => {
   const message: AssistantChatMessage = {
     id: "assistant-read-no-target",
     role: "assistant",
@@ -172,24 +171,14 @@ test("read projection distinguishes overlapping chunks without navigation geomet
           end_line: 5,
           total_lines: 10,
           preview: "00001 | text",
-        },
-      },
-      {
-        type: "data-rag-sources",
-        id: "read-no-target",
-        data: {
-          sources: [
-            {
-              citationId: "doc-1:chunk:chunk-1",
-              sourceRef: "chunk-1",
-              documentId: "doc-1",
-              title: "Notes",
-              chunkId: "chunk-1",
-              regions: [],
-              snippet: "Overlapping chunk",
-              companions: [],
-            },
-          ],
+          source: {
+            citationId: "doc-1:read:1-5",
+            documentId: "doc-1",
+            title: "Notes",
+            startLine: 1,
+            endLine: 5,
+            regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          },
         },
       },
     ],
@@ -201,8 +190,9 @@ test("read projection distinguishes overlapping chunks without navigation geomet
 
   assert.equal(presentation?.kind, "read");
   if (presentation?.kind === "read") {
-    assert.equal(presentation.sources.length, 1);
-    assert.equal(presentation.sources[0]?.target, null);
+    assert.equal(presentation.target?.kind, "read");
+    assert.equal(presentation.target?.label, "Lines 1–5");
+    assert.deepEqual(presentation.target?.pageIndices, [0]);
   }
 });
 

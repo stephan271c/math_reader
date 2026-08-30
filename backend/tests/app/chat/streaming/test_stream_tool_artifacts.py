@@ -17,6 +17,7 @@ from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     RagSourcesArtifact,
+    ReadFileCitationArtifact,
     StatementSearchSourcesArtifact,
     ToolOutputResult,
     tool_data_chunks,
@@ -112,6 +113,23 @@ def _rag_source(**overrides: object) -> dict[str, object]:
 
 def _rag_artifact(**overrides: object) -> dict[str, object]:
     artifact: dict[str, object] = {"sources": []}
+    return artifact | overrides
+
+
+def _read_source(**overrides: object) -> dict[str, object]:
+    source: dict[str, object] = {
+        "citationId": "doc-1:read:20-29",
+        "documentId": "doc-1",
+        "title": "Doc One",
+        "startLine": 20,
+        "endLine": 29,
+        "target": _line_target(),
+    }
+    return source | overrides
+
+
+def _read_artifact(**overrides: object) -> dict[str, object]:
+    artifact: dict[str, object] = {"source": _read_source()}
     return artifact | overrides
 
 
@@ -632,31 +650,22 @@ def test_rag_companion_targets_survive_stream_persistence_without_merging() -> N
     assert source["companions"] == companions
 
 
-def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
-    output_result = tool_output_result(
-        _read_file_message(
-            _rag_artifact(
-                sources=[_rag_source(sourceRef="chunk_002", chunkId="chunk_002")]
-            )
-        )
-    )
+def test_read_file_result_embeds_one_exact_range_citation_source() -> None:
+    output_result = tool_output_result(_read_file_message(_read_artifact()))
 
-    assert isinstance(output_result.artifact, RagSourcesArtifact)
+    assert isinstance(output_result.artifact, ReadFileCitationArtifact)
     chunks = tool_data_chunks("call-read", output_result)
 
-    assert len(chunks) == 2
+    assert len(chunks) == 1
     assert chunks[0].type == "data-read-file-result"
     assert chunks[0].id == "call-read"
-    assert chunks[0].data.model_dump(mode="json") == {
-        "document_title": "Doc One",
-        "show_document_label": False,
-        "requested_offset": 20,
-        "requested_limit": 10,
-        "start_line": 20,
-        "end_line": 29,
-        "total_lines": 30,
-        "preview": "00020 | Chunk preview",
-    }
+    assert chunks[0].data.source is not None
+    assert chunks[0].data.source.citation_id == "doc-1:read:20-29"
+    assert chunks[0].data.source.start_line == 20
+    assert chunks[0].data.source.end_line == 29
+    assert chunks[0].data.source.target.kind == "lines"
+    assert chunks[0].data.source.target.regions[0].page_index == 2
+    assert chunks[0].data.source.target.regions[0].bbox_2d == (1.0, 2.0, 3.0, 4.0)
     noncurrent_chunks = tool_data_chunks(
         "call-read-noncurrent",
         output_result,
@@ -664,13 +673,10 @@ def test_read_file_chunk_sources_use_compact_rag_source_data_part() -> None:
     )
     assert noncurrent_chunks[0].type == "data-read-file-result"
     assert noncurrent_chunks[0].data.show_document_label is True
-    assert chunks[1].type == "data-rag-sources"
-    assert chunks[1].id == "call-read"
-    assert chunks[1].data.sources[0].source_ref == "chunk_002"
 
 
 def test_checkpointed_read_file_content_type_remains_admissible() -> None:
-    message = _read_file_message({"sources": []})
+    message = _read_file_message({"source": None})
     payload = json.loads(message.content)
     payload["content_type"] = "ocr_markdown"
     message.content = json.dumps(payload)
@@ -852,7 +858,7 @@ def test_display_projection_bounds_count_non_bmp_code_points() -> None:
                 content=json.dumps(read_output),
                 name="read_file",
                 tool_call_id="call-read-unicode",
-                artifact={"sources": []},
+                artifact={"source": None},
             )
         ),
     )[0]
@@ -999,6 +1005,18 @@ def test_known_source_artifact_rejects_invalid_top_level_shape(
             ),
             id="statement-search",
         ),
+        pytest.param(
+            _read_file_message(
+                _read_artifact(
+                    source=_read_source(
+                        target=_line_target(
+                            regions=[{"page_index": 2, "bbox_2d": [1, 2, 3]}]
+                        )
+                    )
+                )
+            ),
+            id="read-file",
+        ),
     ],
 )
 def test_known_source_artifact_rejects_malformed_preferred_target(
@@ -1014,7 +1032,7 @@ def test_error_tool_output_has_no_data_chunks() -> None:
         output="bad",
         tool_name="read_file",
         error_text="bad",
-        artifact={"sources": []},
+        artifact={"source": None},
     )
 
     assert tool_data_chunks("call-error", output_result) == ()
@@ -1109,6 +1127,17 @@ def test_statement_search_no_match_allows_null_output_and_artifact() -> None:
             ),
             "parsed statement-search",
             id="statement-search-unparsed",
+        ),
+        pytest.param(
+            "call-read",
+            ToolOutputResult(
+                status="success",
+                output={"document_id": "doc-1"},
+                tool_name="read_file",
+                artifact={"source": None},
+            ),
+            "parsed read citation",
+            id="read-file-unparsed",
         ),
     ],
 )

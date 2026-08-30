@@ -2610,6 +2610,54 @@
         "title": "PublicRagSourcesPart",
         "type": "object"
       },
+      "PublicReadFileCitationSource": {
+        "additionalProperties": false,
+        "properties": {
+          "citationId": {
+            "minLength": 1,
+            "title": "Citationid",
+            "type": "string"
+          },
+          "documentId": {
+            "minLength": 1,
+            "title": "Documentid",
+            "type": "string"
+          },
+          "endLine": {
+            "minimum": 1.0,
+            "title": "Endline",
+            "type": "integer"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/CitationRegionRead"
+            },
+            "minItems": 1,
+            "title": "Regions",
+            "type": "array"
+          },
+          "startLine": {
+            "minimum": 1.0,
+            "title": "Startline",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "citationId",
+          "documentId",
+          "title",
+          "startLine",
+          "endLine",
+          "regions"
+        ],
+        "title": "PublicReadFileCitationSource",
+        "type": "object"
+      },
       "PublicReadFileDisplayData": {
         "additionalProperties": false,
         "properties": {
@@ -2641,6 +2689,16 @@
           "show_document_label": {
             "title": "Show Document Label",
             "type": "boolean"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PublicReadFileCitationSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "start_line": {
             "minimum": 1.0,

@@ -2,6 +2,7 @@ import type {
   AssistantChatMessage,
   ExternalSourceArtifactEntryData,
   RagSourceData,
+  ReadFileCitationSourceData,
   StatementSearchSourceData,
 } from "@/lib/chat/types";
 import type { DocumentStatementCitationTargetRead } from "@/lib/api-client/types.gen";
@@ -44,6 +45,13 @@ export type StatementCitationTarget = DocumentCitationTargetBase &
     name?: string;
   }>;
 
+export type ReadCitationTarget = DocumentCitationTargetBase &
+  Readonly<{
+    kind: "read";
+    startLine: number;
+    endLine: number;
+  }>;
+
 export type ExternalSourceCitationTarget = CitationTargetBase &
   Readonly<{
     kind: "external-source";
@@ -59,7 +67,10 @@ export type ExternalSourceCitationTarget = CitationTargetBase &
   }>;
 
 export type CitationTarget =
-  ChunkCitationTarget | StatementCitationTarget | ExternalSourceCitationTarget;
+  | ChunkCitationTarget
+  | ReadCitationTarget
+  | StatementCitationTarget
+  | ExternalSourceCitationTarget;
 
 export interface CitationHighlightTarget {
   documentId: string;
@@ -204,6 +215,21 @@ export function citationTargetFromStatementSearchSource(
   };
 }
 
+export function citationTargetFromReadFileSource(
+  source: ReadFileCitationSourceData,
+): ReadCitationTarget {
+  return {
+    id: source.citationId,
+    kind: "read",
+    label: `Lines ${source.startLine}–${source.endLine}`,
+    documentId: source.documentId,
+    documentTitle: source.title,
+    startLine: source.startLine,
+    endLine: source.endLine,
+    ...targetGeometry(source.regions),
+  };
+}
+
 export function citationTargetsFromMessageParts(
   parts: AssistantChatMessage["parts"],
   messageId = "assistant",
@@ -221,6 +247,11 @@ export function citationTargetsFromMessageParts(
 
     if (part.type === "data-statement-search-source") {
       targets.push(citationTargetFromStatementSearchSource(part.data));
+      continue;
+    }
+
+    if (part.type === "data-read-file-result" && part.data.source) {
+      targets.push(citationTargetFromReadFileSource(part.data.source));
       continue;
     }
 

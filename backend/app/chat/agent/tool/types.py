@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Literal, NotRequired, TypedDict
 
 from app.chat.context.model_document_status import ModelDocumentStatus
-from app.documents.regions import CitationPreferredTarget
+from app.documents.regions import CitationLineTarget, CitationPreferredTarget
 from app.external_sources.contracts import ExternalSourceEvidence
 from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
@@ -50,6 +50,23 @@ class ReadFileResult(TypedDict):
     next_offset: int | None
     truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
+
+
+class ReadFileArtifactSource(TypedDict):
+    """Exact drawable Markdown range returned by one ``read_file`` call."""
+
+    citationId: str
+    documentId: str
+    title: str
+    startLine: int
+    endLine: int
+    target: CitationLineTarget
+
+
+class ReadFileSourceArtifact(TypedDict):
+    """Optional exact-range navigation source paired with a file read."""
+
+    source: ReadFileArtifactSource | None
 
 
 class RetrievalMarkdownLocation(TypedDict):
@@ -226,6 +243,7 @@ def external_source_artifact_entry(
 # Keep this union aligned with registered tools that return UI artifacts.
 ToolArtifact = (
     RetrievalSourceArtifact
+    | ReadFileSourceArtifact
     | _StatementSearchSourceArtifact
     | ExternalSourceToolArtifact
 )
@@ -234,7 +252,9 @@ ToolArtifact = (
 __all__ = [
     "ProjectDocumentToolResult",
     "ProjectDocumentsToolResult",
+    "ReadFileArtifactSource",
     "ReadFileResult",
+    "ReadFileSourceArtifact",
     "ExternalSourceArtifactEntry",
     "ExternalSourceSearchSourceName",
     "ExternalSourceFetchModelContent",

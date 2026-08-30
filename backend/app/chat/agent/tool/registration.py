@@ -74,6 +74,7 @@ from app.chat.agent.tool.runtime import PdfChatToolRuntime
 from app.chat.agent.tool.types import (
     ProjectDocumentsToolResult,
     ReadFileResult,
+    ReadFileSourceArtifact,
     RetrievalSourceArtifact,
     ExternalSourceToolArtifact,
 )
@@ -261,7 +262,7 @@ def build_pdf_chat_tools(
         document_id: StrictStr | None = None,
         offset: PositiveStrictInt = 1,
         limit: PositiveStrictInt = DEFAULT_READ_FILE_LIMIT,
-    ) -> tuple[ReadFileResult, RetrievalSourceArtifact]:
+    ) -> tuple[ReadFileResult, ReadFileSourceArtifact]:
         """Read document text lines for a project PDF using 1-indexed pagination."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,

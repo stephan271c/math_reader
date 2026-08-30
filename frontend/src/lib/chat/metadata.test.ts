@@ -304,6 +304,14 @@ test("completed request summaries and bounded result data survive history decode
         end_line: 29,
         total_lines: 30,
         preview: "00020 | Actual returned text",
+        source: {
+          citationId: "doc-1:read:20-29",
+          documentId: "doc-1",
+          title: "Notes",
+          startLine: 20,
+          endLine: 29,
+          regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+        },
       },
     },
     {
@@ -339,6 +347,14 @@ test("completed request summaries and bounded result data survive history decode
         end_line: 29,
         total_lines: 30,
         preview: "00020 | Actual returned text",
+        source: {
+          citationId: "doc-1:read:20-29",
+          documentId: "doc-1",
+          title: "Notes",
+          startLine: 20,
+          endLine: 29,
+          regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+        },
       },
     },
     {

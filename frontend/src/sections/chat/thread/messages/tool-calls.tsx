@@ -160,31 +160,23 @@ function ToolPresentationDetails({
         <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card p-2 text-xs text-foreground/80">
           {result.preview}
         </p>
-        {presentation.sources.some((source) => source.target) ? (
+        {presentation.target ? (
           <>
             <p className="text-xs text-muted-foreground">
-              Sources mark indexed chunks that overlap the returned lines;
-              highlights may extend beyond the requested and read ranges.
+              Source marks the exact returned line range.
             </p>
             <div className="flex flex-wrap gap-1.5">
-              {presentation.sources.map((source, index) =>
-                source.target ? (
-                  <SourceMarker
-                    key={source.target.id}
-                    index={index}
-                    target={source.target}
-                    selected={selectedCitationId === source.target.id}
-                    onCitationClick={onCitationClick}
-                  />
-                ) : null,
-              )}
+              <SourceMarker
+                index={0}
+                target={presentation.target}
+                selected={selectedCitationId === presentation.target.id}
+                onCitationClick={onCitationClick}
+              />
             </div>
           </>
         ) : (
           <p className="text-xs text-muted-foreground">
-            {presentation.sources.length
-              ? "Indexed chunks overlap, but no navigable source marker is available."
-              : "No indexed chunk overlaps this line range."}
+            No navigable highlight is available for this line range.
           </p>
         )}
       </div>

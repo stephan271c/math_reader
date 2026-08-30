@@ -35,6 +35,7 @@ from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_
 from app.chat.public_metadata import (
     project_public_external_source_data,
     project_public_rag_data,
+    project_public_read_file_data,
     project_public_statement_source_data,
 )
 
@@ -196,6 +197,19 @@ class DataReadFileResultChunk(StreamChunkModel):
     id: str
     data: ReadFileDisplayData
     transient: bool | None = None
+
+    @field_serializer("data")
+    def serialize_data(
+        self,
+        value: ReadFileDisplayData,
+        info: SerializationInfo,
+    ) -> dict[str, object]:
+        return project_public_read_file_data(value).model_dump(
+            mode="json",
+            by_alias=True,
+            exclude_none=False,
+            exclude_unset=info.exclude_unset,
+        )
 
 
 class DataProjectDocumentsResultChunk(StreamChunkModel):

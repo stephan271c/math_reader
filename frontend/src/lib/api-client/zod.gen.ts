@@ -762,29 +762,6 @@ export const zPublicProjectDocumentsResultPart = z.strictObject({
 });
 
 /**
- * PublicReadFileDisplayData
- */
-export const zPublicReadFileDisplayData = z.strictObject({
-    document_title: z.string().max(160),
-    end_line: z.int().gte(1),
-    preview: z.string().max(800),
-    requested_limit: z.int().gte(1),
-    requested_offset: z.int().gte(1),
-    show_document_label: z.boolean(),
-    start_line: z.int().gte(1),
-    total_lines: z.int().gte(1)
-});
-
-/**
- * PublicReadFileResultPart
- */
-export const zPublicReadFileResultPart = z.strictObject({
-    data: zPublicReadFileDisplayData,
-    id: z.string().min(1),
-    type: z.literal('data-read-file-result')
-});
-
-/**
  * PublicReasoningPart
  */
 export const zPublicReasoningPart = z.strictObject({
@@ -1034,6 +1011,42 @@ export const zPublicRagSourcesPart = z.strictObject({
     data: zPublicRagSourcesData,
     id: z.string().min(1),
     type: z.literal('data-rag-sources')
+});
+
+/**
+ * PublicReadFileCitationSource
+ */
+export const zPublicReadFileCitationSource = z.strictObject({
+    citationId: z.string().min(1),
+    documentId: z.string().min(1),
+    endLine: z.int().gte(1),
+    regions: z.array(zCitationRegionRead).min(1),
+    startLine: z.int().gte(1),
+    title: z.string().max(160)
+});
+
+/**
+ * PublicReadFileDisplayData
+ */
+export const zPublicReadFileDisplayData = z.strictObject({
+    document_title: z.string().max(160),
+    end_line: z.int().gte(1),
+    preview: z.string().max(800),
+    requested_limit: z.int().gte(1),
+    requested_offset: z.int().gte(1),
+    show_document_label: z.boolean(),
+    source: zPublicReadFileCitationSource.nullish(),
+    start_line: z.int().gte(1),
+    total_lines: z.int().gte(1)
+});
+
+/**
+ * PublicReadFileResultPart
+ */
+export const zPublicReadFileResultPart = z.strictObject({
+    data: zPublicReadFileDisplayData,
+    id: z.string().min(1),
+    type: z.literal('data-read-file-result')
 });
 
 /**

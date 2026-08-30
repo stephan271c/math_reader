@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 
 import pymupdf
 import pytest
@@ -12,15 +11,12 @@ from app.chat.agent.tool.read_file import (
     DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
     DocumentTextUnavailableError,
     MAX_READ_FILE_LINE_CHARS,
-    MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
-    MAX_READ_FILE_SOURCE_COUNT,
     MAX_READ_FILE_TOTAL_CHARS,
     read_file_impl,
     read_file_with_sources_impl,
 )
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion, MAX_CITATION_TARGET_REGIONS
 from app.rag.models import DocumentChunk
 from doc_processing.layout.artifacts.pdf_line_index import (
@@ -551,7 +547,7 @@ async def test_read_file_allows_project_document(
     assert result["text"] == "00001 | Second document markdown."
 
 
-async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
+async def test_read_file_exposes_one_exact_range_citation_source(
     app_factory,
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -560,54 +556,26 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
     project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="paper.pdf", ocr_markdown=markdown
     )
-    spans = [
-        _line_span(markdown, start, end) for start, end in ((1, 4), (5, 8), (9, 12))
-    ]
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.status = DocumentStatus.indexed
-        session.add_all(
-            [
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="chunk_001",
-                    text="Lines one through four",
-                    search_text="lines one through four",
-                    markdown_start_offset=spans[0][0],
-                    markdown_end_offset=spans[0][1],
-                    statement_part_memberships_json=[],
-                ),
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="chunk_002",
-                    text="Lines five through eight",
-                    search_text="lines five through eight",
-                    markdown_start_offset=spans[1][0],
-                    markdown_end_offset=spans[1][1],
-                    statement_part_memberships_json=[],
-                ),
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="chunk_003",
-                    text="Lines nine through twelve",
-                    search_text="lines nine through twelve",
-                    markdown_start_offset=spans[2][0],
-                    markdown_end_offset=spans[2][1],
-                    statement_part_memberships_json=[],
-                ),
-            ]
-        )
-        await session.commit()
+    expected_span = _line_span(markdown, 4, 8)
+    observed_spans: list[tuple[int, int]] = []
 
-    async def resolve_pages(results, *, session) -> None:
+    async def resolve_range(resolved_id, spans, *, session):
         del session
-        for result in results:
-            result.page_indices = [int(result.chunk_id.rsplit("_", 1)[1]) - 1]
+        assert resolved_id == document_id
+        observed_spans.extend((span.start, span.end) for span in spans)
+        return (
+            ResolvedMarkdownGeometry(
+                span=spans[0],
+                pdf_regions=(),
+                line_regions=(
+                    AppLineRegion(page_index=1, bbox_2d=(1.0, 2.0, 3.0, 4.0)),
+                ),
+            ),
+        )
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.read_file.resolve_current_retrieval_geometry",
-        resolve_pages,
+        "app.chat.agent.tool.read_file.resolve_geometry_for_markdown_spans",
+        resolve_range,
     )
 
     result, artifact = await read_file_with_sources_impl(
@@ -620,26 +588,26 @@ async def test_read_file_exposes_overlapping_chunks_as_citation_sources(
 
     assert result["start_line"] == 4
     assert result["end_line"] == 8
-    assert set(artifact) == {"sources"}
-    assert [source["sourceRef"] for source in artifact["sources"]] == [
-        "chunk_001",
-        "chunk_002",
-    ]
-    assert [source["title"] for source in artifact["sources"]] == [
-        "paper.pdf",
-        "paper.pdf",
-    ]
-    assert [source["target"] for source in artifact["sources"]] == [
-        {"kind": "pdf", "pageIndices": [0], "regions": []},
-        {"kind": "pdf", "pageIndices": [1], "regions": []},
-    ]
-    assert (
-        len(json.dumps(artifact, ensure_ascii=True, separators=(",", ":")).encode())
-        <= MAX_READ_FILE_SOURCE_ARTIFACT_BYTES
-    )
+    assert observed_spans == [expected_span]
+    assert artifact["source"] == {
+        "citationId": f"{document_id}:read:4-8",
+        "documentId": str(document_id),
+        "title": "paper.pdf",
+        "startLine": 4,
+        "endLine": 8,
+        "target": {
+            "kind": "lines",
+            "regions": [
+                {
+                    "page_index": 1,
+                    "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+                }
+            ],
+        },
+    }
 
 
-async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
+async def test_read_file_bounds_exact_range_geometry(
     app_factory,
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -648,41 +616,27 @@ async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
         title="large-source-set.pdf",
         ocr_markdown="Only line",
     )
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.status = DocumentStatus.indexed
-        session.add_all(
-            [
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id=f"chunk_{index:03d}",
-                    text=f"Chunk {index}",
-                    search_text=f"chunk {index}",
-                    markdown_start_offset=0,
-                    markdown_end_offset=len("Only line"),
-                    statement_part_memberships_json=[],
-                )
-                for index in range(MAX_READ_FILE_SOURCE_COUNT + 5)
-            ]
-        )
-        await session.commit()
 
-    async def resolve_large_geometry(results, *, session) -> None:
+    async def resolve_large_geometry(resolved_id, spans, *, session):
         del session
-        for result in results:
-            result.line_regions = [
-                AppLineRegion(
-                    page_index=index,
-                    bbox_2d=(1.0, 2.0, 3.0, 4.0),
-                    global_line_index=index,
-                )
-                for index in range(MAX_CITATION_TARGET_REGIONS + 16)
-            ]
-            result.page_indices = list(range(MAX_CITATION_TARGET_REGIONS + 16))
+        assert resolved_id == document_id
+        return (
+            ResolvedMarkdownGeometry(
+                span=spans[0],
+                pdf_regions=(),
+                line_regions=tuple(
+                    AppLineRegion(
+                        page_index=index,
+                        bbox_2d=(1.0, 2.0, 3.0, 4.0),
+                        global_line_index=index,
+                    )
+                    for index in range(MAX_CITATION_TARGET_REGIONS + 16)
+                ),
+            ),
+        )
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.read_file.resolve_current_retrieval_geometry",
+        "app.chat.agent.tool.read_file.resolve_geometry_for_markdown_spans",
         resolve_large_geometry,
     )
 
@@ -692,21 +646,13 @@ async def test_read_file_bounds_overlapping_source_count_and_serialized_size(
         document_id=str(document_id),
     )
 
-    serialized_size = len(
-        json.dumps(artifact, ensure_ascii=True, separators=(",", ":")).encode()
-    )
-    assert len(artifact["sources"]) <= MAX_READ_FILE_SOURCE_COUNT
-    assert len(artifact["sources"]) < MAX_READ_FILE_SOURCE_COUNT
-    assert all(
-        source["target"] is not None
-        and source["target"]["kind"] == "lines"
-        and len(source["target"]["regions"]) <= MAX_CITATION_TARGET_REGIONS
-        for source in artifact["sources"]
-    )
-    assert serialized_size <= MAX_READ_FILE_SOURCE_ARTIFACT_BYTES
+    source = artifact["source"]
+    assert source is not None
+    assert source["target"]["kind"] == "lines"
+    assert len(source["target"]["regions"]) == MAX_CITATION_TARGET_REGIONS
 
 
-async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
+async def test_read_file_omits_source_when_alignment_is_unavailable(
     app_factory,
     session_factory,
 ) -> None:
@@ -714,36 +660,6 @@ async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
         title="paper.pdf",
         ocr_markdown="Alpha\nBeta",
     )
-    async with session_factory() as session:
-        document = await session.get(Document, document_id)
-        assert document is not None
-        document.status = DocumentStatus.indexing_pending
-        session.add_all(
-            [
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="embedded",
-                    text="Alpha",
-                    search_text="alpha",
-                    markdown_start_offset=0,
-                    markdown_end_offset=5,
-                    statement_part_memberships_json=[],
-                    embedding=[0.1] * 1024,
-                ),
-                DocumentChunk(
-                    document_id=document_id,
-                    chunk_id="pending",
-                    text="Beta",
-                    search_text="beta",
-                    markdown_start_offset=6,
-                    markdown_end_offset=10,
-                    statement_part_memberships_json=[],
-                    embedding=None,
-                ),
-            ]
-        )
-        await session.commit()
-
     result, artifact = await read_file_with_sources_impl(
         session_factory=session_factory,
         project_id=project_id,
@@ -751,7 +667,7 @@ async def test_read_file_hides_embedding_checkpoints_until_rag_is_published(
     )
 
     assert result["text"] == "00001 | Alpha\n00002 | Beta"
-    assert artifact["sources"] == []
+    assert artifact["source"] is None
 
 
 async def test_read_file_honors_source_line_limit_and_splits_long_lines(
@@ -1005,7 +921,7 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
     assert result["total_lines"] == 3
     assert result["has_more"] is False
     assert result["next_offset"] is None
-    assert artifact == {"sources": []}
+    assert artifact == {"source": None}
 
 
 async def test_raw_pdf_source_is_pinned_within_one_run(
@@ -1075,7 +991,7 @@ async def test_raw_pdf_fallback_skips_chunk_overlap_query_and_creates_no_chunks(
         project_id=project_id,
         document_id=str(document_id),
     )
-    assert artifact == {"sources": []}
+    assert artifact == {"source": None}
 
     async with session_factory() as session:
         chunk_count = await session.scalar(

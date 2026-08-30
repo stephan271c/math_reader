@@ -798,7 +798,6 @@ test("read and document-list cards render bounded result summaries", async () =>
           preview: "00009 | Actual returned text",
         },
       },
-      { type: "data-rag-sources", id: "read-1", data: { sources: [] } },
       {
         type: "tool-read_file",
         toolCallId: "read-no-target",
@@ -819,24 +818,6 @@ test("read and document-list cards render bounded result summaries", async () =>
           end_line: 5,
           total_lines: 10,
           preview: "00001 | Returned text",
-        },
-      },
-      {
-        type: "data-rag-sources",
-        id: "read-no-target",
-        data: {
-          sources: [
-            {
-              citationId: "doc-1:chunk:chunk-no-target",
-              sourceRef: "chunk-no-target",
-              documentId: "doc-1",
-              title: "Notes",
-              chunkId: "chunk-no-target",
-              regions: [],
-              snippet: "Overlapping indexed chunk",
-              companions: [],
-            },
-          ],
         },
       },
       {
@@ -879,9 +860,12 @@ test("read and document-list cards render bounded result summaries", async () =>
     /Requested lines 9–28; read lines 9–12 of 12\./,
   );
   assert.ok(view.getByText("00009 | Actual returned text"));
-  assert.ok(view.getByText("No indexed chunk overlaps this line range."));
+  assert.match(
+    readStatus.textContent ?? "",
+    /No navigable highlight is available for this line range\./,
+  );
   assert.equal(
-    view.queryByText(/Sources mark indexed chunks that overlap/),
+    view.queryByText(/Source marks the exact returned line range/),
     null,
   );
 
@@ -902,19 +886,19 @@ test("read and document-list cards render bounded result summaries", async () =>
   });
   await user.click(expandableSummary(noTargetCard));
   assert.ok(
-    view.getByText(
-      "Indexed chunks overlap, but no navigable source marker is available.",
-    ),
+    view.getAllByText(
+      "No navigable highlight is available for this line range.",
+    ).length >= 1,
   );
   assert.equal(
     noTargetCard.textContent?.includes(
-      "Sources mark indexed chunks that overlap the returned lines",
+      "Source marks the exact returned line range",
     ),
     false,
   );
 });
 
-test("read-file overlapping chunk markers navigate direct regions", async () => {
+test("read-file exact range renders one marker and navigates all regions", async () => {
   const highlighted: unknown[] = [];
   const message: AssistantChatMessage = {
     id: "assistant-read-source",
@@ -940,40 +924,17 @@ test("read-file overlapping chunk markers navigate direct regions", async () => 
           end_line: 29,
           total_lines: 40,
           preview: "00020 | Actual returned text",
-        },
-      },
-      {
-        type: "data-rag-sources",
-        id: "read-source-1",
-        data: {
-          sources: [
-            {
-              citationId: "doc-other:chunk:chunk-1",
-              sourceRef: "chunk-1",
-              documentId: "doc-other",
-              title: "Other Notes",
-              chunkId: "chunk-1",
-              regions: [
-                { page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
-              ],
-              snippet:
-                "A drawable indexed chunk overlapping the requested lines.",
-              companions: [],
-            },
-            {
-              citationId: "doc-other:chunk:chunk-2",
-              sourceRef: "chunk-2",
-              documentId: "doc-other",
-              title: "Other Notes",
-              chunkId: "chunk-2",
-              regions: [
-                { page_index: 5, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
-              ],
-              snippet:
-                "A larger indexed chunk overlapping the requested lines.",
-              companions: [],
-            },
-          ],
+          source: {
+            citationId: "doc-other:read:20-29",
+            documentId: "doc-other",
+            title: "Other Notes",
+            startLine: 20,
+            endLine: 29,
+            regions: [
+              { page_index: 4, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } },
+              { page_index: 5, rect: { x0: 5, y0: 6, x1: 7, y1: 8 } },
+            ],
+          },
         },
       },
     ],
@@ -1001,29 +962,21 @@ test("read-file overlapping chunk markers navigate direct regions", async () => 
   await user.click(expandableSummary(status));
   assert.ok(view.getByText("Other Notes"));
   assert.equal(
-    view.getAllByText(
-      "Sources mark indexed chunks that overlap the returned lines; highlights may extend beyond the requested and read ranges.",
-    ).length,
+    view.getAllByText("Source marks the exact returned line range.").length,
     1,
   );
-  assert.equal(
-    view.container.querySelectorAll('button[title^="Open source "]').length,
-    2,
-  );
-  await user.click(view.getByTitle("Open source 1"));
-  await user.click(view.getByTitle("Open source 2"));
+  assert.equal(view.getAllByRole("button", { name: /^Source \d+$/ }).length, 1);
+  await user.click(view.getByRole("button", { name: "Source 1" }));
 
   await waitFor(() =>
     assert.deepEqual(highlighted, [
       {
         documentId: "doc-other",
-        regions: [{ page_index: 4, bbox_2d: [1, 2, 3, 4] }],
-        pageIndices: [4],
-      },
-      {
-        documentId: "doc-other",
-        regions: [{ page_index: 5, bbox_2d: [5, 6, 7, 8] }],
-        pageIndices: [5],
+        regions: [
+          { page_index: 4, bbox_2d: [1, 2, 3, 4] },
+          { page_index: 5, bbox_2d: [5, 6, 7, 8] },
+        ],
+        pageIndices: [4, 5],
       },
     ]),
   );

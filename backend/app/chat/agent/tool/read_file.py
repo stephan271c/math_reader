@@ -11,34 +11,33 @@ from __future__ import annotations
 import asyncio
 from uuid import UUID
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.tool.artifacts import (
-    retrieval_citation_refs,
-    retrieval_source_artifact,
-)
 from app.chat.agent.tool.document_access import require_project_document
 from app.chat.agent.tool.read_file_source import (
     ReadFileSource,
     ReadFileSourceRegistry,
 )
-from app.chat.agent.tool.types import ReadFileResult, RetrievalSourceArtifact
+from app.chat.agent.tool.types import ReadFileResult, ReadFileSourceArtifact
 from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
 )
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document
+from app.documents.alignment.reader import (
+    AlignmentInvariantError,
+    AlignmentUnavailableError,
+)
+from app.documents.alignment.resolver import (
+    MarkdownGeometrySpan,
+    resolve_geometry_for_markdown_spans,
+)
+from app.documents.regions import preferred_citation_target
 from app.documents.repositories.documents import DocumentsRepository
 from app.line_window import (
     MAX_LINE_WINDOW_LINE_CHARS,
     MAX_LINE_WINDOW_TOTAL_CHARS,
     render_line_window,
 )
-from app.rag.models import DocumentChunk
-from app.rag.retrieval import resolve_current_retrieval_geometry
-from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndexBuildError,
     build_pdf_line_index,
@@ -46,9 +45,6 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 
 MAX_READ_FILE_LINE_CHARS = MAX_LINE_WINDOW_LINE_CHARS
 MAX_READ_FILE_TOTAL_CHARS = MAX_LINE_WINDOW_TOTAL_CHARS
-MAX_READ_FILE_SOURCE_COUNT = 20
-MAX_READ_FILE_SOURCE_ARTIFACT_BYTES = 32 * 1024
-
 DOCUMENT_TEXT_UNAVAILABLE_MESSAGE = "could not read this file"
 
 
@@ -214,8 +210,8 @@ async def read_file_with_sources_impl(
     offset: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
     source_registry: ReadFileSourceRegistry | None = None,
-) -> tuple[ReadFileResult, RetrievalSourceArtifact]:
-    """Read document text and enrich only OCR-backed windows with chunks."""
+) -> tuple[ReadFileResult, ReadFileSourceArtifact]:
+    """Read document text and resolve its exact OCR-backed navigation range."""
 
     result, source = await _read_file_impl(
         session_factory=session_factory,
@@ -226,7 +222,7 @@ async def read_file_with_sources_impl(
         source_registry=source_registry,
     )
     if source.kind == "raw_pdf_text":
-        return result, {"sources": []}
+        return result, {"source": None}
 
     markdown = source.markdown
     if markdown is None:
@@ -238,38 +234,41 @@ async def read_file_with_sources_impl(
             start_line=result["start_line"],
             end_line=result["end_line"],
         )
-        chunks = list(
-            (
-                await session.scalars(
-                    select(DocumentChunk)
-                    .join(Document, Document.id == DocumentChunk.document_id)
-                    .where(
-                        DocumentChunk.document_id == resolved_document_id,
-                        Document.status == DocumentStatus.indexed,
-                        DocumentChunk.markdown_start_offset < window_end,
-                        DocumentChunk.markdown_end_offset > window_start,
-                    )
-                    .order_by(
-                        DocumentChunk.markdown_start_offset,
-                        DocumentChunk.chunk_id,
-                    )
-                    .limit(MAX_READ_FILE_SOURCE_COUNT)
+        try:
+            resolved = (
+                await resolve_geometry_for_markdown_spans(
+                    resolved_document_id,
+                    [MarkdownGeometrySpan(window_start, window_end)],
+                    session=session,
                 )
-            ).all()
-        )
+            )[0]
+        except (AlignmentInvariantError, AlignmentUnavailableError):
+            return result, {"source": None}
 
-        retrieval_results = [
-            retrieval_result_from_persisted_chunk(chunk, score=0.0) for chunk in chunks
-        ]
-        await resolve_current_retrieval_geometry(retrieval_results, session=session)
-    citation_refs = retrieval_citation_refs(retrieval_results)
-    return result, retrieval_source_artifact(
-        retrieval_results,
-        document_titles={resolved_document_id: result["title"]},
-        citation_refs=citation_refs,
-        max_sources=MAX_READ_FILE_SOURCE_COUNT,
-        max_serialized_bytes=MAX_READ_FILE_SOURCE_ARTIFACT_BYTES,
+    target = preferred_citation_target(
+        page_indices=sorted(
+            {
+                region.page_index
+                for region in (*resolved.pdf_regions, *resolved.line_regions)
+            }
+        ),
+        line_regions=resolved.line_regions,
+        pdf_regions=resolved.pdf_regions,
     )
+    if target is None or target["kind"] != "lines":
+        return result, {"source": None}
+    return result, {
+        "source": {
+            "citationId": (
+                f"{resolved_document_id}:read:{result['start_line']}-{result['end_line']}"
+            ),
+            "documentId": str(resolved_document_id),
+            "title": result["title"],
+            "startLine": result["start_line"],
+            "endLine": result["end_line"],
+            "target": target,
+        }
+    }
 
 
 def _markdown_line_window_offsets(
@@ -290,8 +289,6 @@ __all__ = [
     "DOCUMENT_TEXT_UNAVAILABLE_MESSAGE",
     "DocumentTextUnavailableError",
     "MAX_READ_FILE_LINE_CHARS",
-    "MAX_READ_FILE_SOURCE_ARTIFACT_BYTES",
-    "MAX_READ_FILE_SOURCE_COUNT",
     "MAX_READ_FILE_TOTAL_CHARS",
     "read_file_impl",
     "read_file_with_sources_impl",

@@ -197,6 +197,15 @@ class PublicRagSourcesData(_PublicMetadataModel):
     sources: list[PublicRagCitationSource]
 
 
+class PublicReadFileCitationSource(_PublicMetadataModel):
+    citation_id: NonBlankStr = Field(alias="citationId")
+    document_id: NonBlankStr = Field(alias="documentId")
+    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
+    start_line: PositiveInt = Field(alias="startLine")
+    end_line: PositiveInt = Field(alias="endLine")
+    regions: list[CitationRegionRead] = Field(min_length=1)
+
+
 class PublicReadFileDisplayData(_PublicMetadataModel):
     document_title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     show_document_label: bool
@@ -206,6 +215,7 @@ class PublicReadFileDisplayData(_PublicMetadataModel):
     end_line: PositiveInt
     total_lines: PositiveInt
     preview: StrictStr = Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS)
+    source: PublicReadFileCitationSource | None = None
 
 
 class PublicProjectDocumentDisplay(_PublicMetadataModel):
@@ -504,9 +514,7 @@ def _project_ui_part(part: assistant.AssistantUiPart) -> object:
         return PublicReadFileResultPart.model_construct(
             type=part.type,
             id=part.id,
-            data=PublicReadFileDisplayData.model_construct(
-                **part.data.model_dump(mode="python")
-            ),
+            data=project_public_read_file_data(part.data),
         )
     if isinstance(part, assistant.AssistantProjectDocumentsResultPart):
         return PublicProjectDocumentsResultPart.model_construct(
@@ -701,6 +709,39 @@ def project_public_rag_data(
     """Project trusted internal retrieval artifacts to the public DTO."""
 
     return _project_rag_data(value)
+
+
+def project_public_read_file_data(
+    value: assistant.AssistantReadFileDisplayData,
+) -> PublicReadFileDisplayData:
+    """Project one exact read result and its optional navigation range."""
+
+    source = value.source
+    public_source = None
+    if source is not None:
+        public_source = PublicReadFileCitationSource.model_construct(
+            citation_id=source.citation_id,
+            document_id=source.document_id,
+            title=_bounded_public_text(
+                source.title,
+                max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+                normalize_whitespace=True,
+            ),
+            start_line=source.start_line,
+            end_line=source.end_line,
+            regions=_project_citation_regions(source.target),
+        )
+    return PublicReadFileDisplayData.model_construct(
+        document_title=value.document_title,
+        show_document_label=value.show_document_label,
+        requested_offset=value.requested_offset,
+        requested_limit=value.requested_limit,
+        start_line=value.start_line,
+        end_line=value.end_line,
+        total_lines=value.total_lines,
+        preview=value.preview,
+        source=public_source,
+    )
 
 
 def project_public_external_source_data(

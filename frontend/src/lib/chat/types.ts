@@ -50,6 +50,9 @@ export type ExternalSourceArtifactEntryData =
   ExternalSourceToolResultData["entries"][number];
 
 export type ReadFileDisplayData = PublicReadFileDisplayData;
+export type ReadFileCitationSourceData = NonNullable<
+  ReadFileDisplayData["source"]
+>;
 export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
 
 export type StatementMentionAnnotationsData = output<

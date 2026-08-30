@@ -8,6 +8,7 @@ import {
   externalSourceToolDisplayDataSchema,
   pdfChatDataPartSchemas,
   ragSourcesDataSchema,
+  readFileDisplayDataSchema,
   statementMentionAnnotationsDataSchema,
   statementSearchSourceDataSchema,
 } from "@/sections/chat/citations/contracts";
@@ -40,6 +41,43 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
     "statement-mention-annotations",
     "statement-search-source",
   ]);
+});
+
+test("read-file ingress accepts one exact-range source and rejects mismatched ranges", () => {
+  const display = {
+    document_title: "Notes",
+    show_document_label: false,
+    requested_offset: 20,
+    requested_limit: 10,
+    start_line: 20,
+    end_line: 29,
+    total_lines: 40,
+    preview: "00020 | Exact text",
+    source: {
+      citationId: "doc-1:read:20-29",
+      documentId: "doc-1",
+      title: "Notes",
+      startLine: 20,
+      endLine: 29,
+      regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+    },
+  };
+
+  assert.equal(readFileDisplayDataSchema.safeParse(display).success, true);
+  assert.equal(
+    readFileDisplayDataSchema.safeParse({
+      ...display,
+      source: { ...display.source, endLine: 30 },
+    }).success,
+    false,
+  );
+  assert.equal(
+    readFileDisplayDataSchema.safeParse({
+      ...display,
+      source: { ...display.source, regions: [] },
+    }).success,
+    false,
+  );
 });
 
 test("external citation ingress accepts bounded Markdown with trusted source identity", () => {

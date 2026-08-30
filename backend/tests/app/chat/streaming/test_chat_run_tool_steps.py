@@ -124,7 +124,7 @@ class _ToolAgent:
             name="read_file",
             tool_call_id="call-read",
             status=self.status,
-            artifact={"sources": []},
+            artifact={"source": None},
         )
         yield {
             "type": "updates",
@@ -222,12 +222,8 @@ async def test_retained_run_persists_completed_tool_state(
                         "end_line": 10,
                         "total_lines": 10,
                         "preview": "00001 | Notes",
+                        "source": None,
                     },
-                },
-                {
-                    "type": "data-rag-sources",
-                    "id": "call-read",
-                    "data": {"sources": []},
                 },
             ]
         )

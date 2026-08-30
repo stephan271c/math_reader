@@ -8,6 +8,7 @@ import type {
 } from "@/lib/chat/types";
 import {
   citationTargetFromRagSource,
+  citationTargetFromReadFileSource,
   citationTargetFromStatementSearchSource,
   type CitationTarget,
 } from "@/sections/chat/citations/targets";
@@ -26,7 +27,7 @@ export type ToolPresentation =
   | Readonly<{
       kind: "read";
       result: ReadFileDisplayData;
-      sources: readonly ToolSourcePreview[];
+      target: CitationTarget | null;
       documentLabel: string | null;
     }>
   | Readonly<{
@@ -72,11 +73,12 @@ export function buildToolPresentation(
         candidate.id === part.toolCallId,
     );
     if (!resultPart || resultPart.type !== "data-read-file-result") return null;
-    const sources = ragSourcesForCall(message.parts, part.toolCallId) ?? [];
     return {
       kind: "read",
       result: resultPart.data,
-      sources: sourcePreviews(sources, currentDocumentId),
+      target: resultPart.data.source
+        ? citationTargetFromReadFileSource(resultPart.data.source)
+        : null,
       documentLabel: resultPart.data.show_document_label
         ? resultPart.data.document_title
         : null,

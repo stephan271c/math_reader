@@ -57,6 +57,47 @@ test("RAG sources derive page indexes from direct drawable regions", () => {
   ]);
 });
 
+test("read results expose one dedicated exact-range citation target", () => {
+  const parts: AssistantChatMessage["parts"] = [
+    {
+      type: "data-read-file-result",
+      id: "call-read",
+      data: {
+        document_title: "Alpha Notes",
+        show_document_label: false,
+        requested_offset: 20,
+        requested_limit: 10,
+        start_line: 20,
+        end_line: 29,
+        total_lines: 40,
+        preview: "00020 | Exact text",
+        source: {
+          citationId: "doc-1:read:20-29",
+          documentId: "doc-1",
+          title: "Alpha Notes",
+          startLine: 20,
+          endLine: 29,
+          regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+        },
+      },
+    },
+  ];
+
+  assert.deepEqual(citationTargetsFromMessageParts(parts), [
+    {
+      id: "doc-1:read:20-29",
+      kind: "read",
+      label: "Lines 20–29",
+      documentId: "doc-1",
+      documentTitle: "Alpha Notes",
+      startLine: 20,
+      endLine: 29,
+      pageIndices: [2],
+      regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+    },
+  ]);
+});
+
 test("RAG sources ignore entries without drawable regions", () => {
   const parts: AssistantChatMessage["parts"] = [
     {

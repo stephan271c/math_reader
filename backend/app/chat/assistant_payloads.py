@@ -366,31 +366,6 @@ class AssistantDocumentMarkdownRead(AssistantPayload):
     text: StrictStr
 
 
-class AssistantReadFileDisplayData(AssistantPayload):
-    """Bounded actual-result projection for ``read_file``."""
-
-    document_title: Annotated[
-        StrictStr,
-        Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
-    ]
-    show_document_label: StrictBool
-    requested_offset: PositiveStrictInt
-    requested_limit: PositiveStrictInt
-    start_line: PositiveStrictInt
-    end_line: PositiveStrictInt
-    total_lines: PositiveStrictInt
-    preview: Annotated[
-        StrictStr,
-        Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS),
-    ]
-
-    @model_validator(mode="after")
-    def require_valid_actual_range(self) -> AssistantReadFileDisplayData:
-        if self.end_line < self.start_line or self.end_line > self.total_lines:
-            raise ValueError("read display line range must be ordered and in bounds")
-        return self
-
-
 class AssistantStatementSearchNameResolution(AssistantPayload):
     method: StrictStr
     type_match_method: StrictStr | None
@@ -755,6 +730,56 @@ type AssistantCitationPreferredTarget = Annotated[
     AssistantCitationLineTarget | AssistantCitationPdfTarget,
     Field(discriminator="kind"),
 ]
+
+
+class AssistantReadFileCitationSource(AssistantPayload):
+    """Exact drawable range returned by one ``read_file`` call."""
+
+    citation_id: StrictStr = Field(alias="citationId")
+    document_id: StrictStr = Field(alias="documentId")
+    title: Annotated[StrictStr, Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)]
+    start_line: PositiveStrictInt = Field(alias="startLine")
+    end_line: PositiveStrictInt = Field(alias="endLine")
+    target: AssistantCitationLineTarget
+
+    @model_validator(mode="after")
+    def require_ordered_range(self) -> AssistantReadFileCitationSource:
+        if self.end_line < self.start_line:
+            raise ValueError("read citation line range must be ordered")
+        if not any(region.bbox_2d is not None for region in self.target.regions):
+            raise ValueError("read citation requires drawable line geometry")
+        return self
+
+
+class AssistantReadFileDisplayData(AssistantPayload):
+    """Bounded actual-result projection for ``read_file``."""
+
+    document_title: Annotated[
+        StrictStr,
+        Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
+    ]
+    show_document_label: StrictBool
+    requested_offset: PositiveStrictInt
+    requested_limit: PositiveStrictInt
+    start_line: PositiveStrictInt
+    end_line: PositiveStrictInt
+    total_lines: PositiveStrictInt
+    preview: Annotated[
+        StrictStr,
+        Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS),
+    ]
+    source: AssistantReadFileCitationSource | None = None
+
+    @model_validator(mode="after")
+    def require_valid_actual_range(self) -> AssistantReadFileDisplayData:
+        if self.end_line < self.start_line or self.end_line > self.total_lines:
+            raise ValueError("read display line range must be ordered and in bounds")
+        if self.source is not None and (
+            self.source.start_line != self.start_line
+            or self.source.end_line != self.end_line
+        ):
+            raise ValueError("read citation range must match the displayed range")
+        return self
 
 
 class AssistantStatementSearchSourcePayload(AssistantPayload):

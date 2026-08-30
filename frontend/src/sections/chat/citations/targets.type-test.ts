@@ -1,6 +1,7 @@
 import type {
   ChunkCitationTarget,
   CitationTarget,
+  ReadCitationTarget,
   StatementCitationTarget,
 } from "@/sections/chat/citations/targets";
 
@@ -25,7 +26,18 @@ const statementTarget: StatementCitationTarget = {
   statementIndex: 4,
 };
 
-const targets: readonly CitationTarget[] = [chunkTarget, statementTarget];
+const readTarget: ReadCitationTarget = {
+  ...baseTarget,
+  kind: "read",
+  startLine: 1,
+  endLine: 5,
+};
+
+const targets: readonly CitationTarget[] = [
+  chunkTarget,
+  readTarget,
+  statementTarget,
+];
 
 if (false) {
   // @ts-expect-error chunk targets require their chunk identity.

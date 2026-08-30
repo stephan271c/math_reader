@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
@@ -8,6 +10,7 @@ from app.chat.streaming.protocol import (
     CitationLineTarget,
     CitationPdfTarget,
     DataRagSourcesChunk,
+    DataReadFileResultChunk,
     DataStatementMentionAnnotationsChunk,
     DataStatementSearchSourceChunk,
     RagCitationSource,
@@ -15,6 +18,7 @@ from app.chat.streaming.protocol import (
     ReasoningEndChunk,
     encode_ui_sse_chunk,
 )
+from app.chat.assistant_payloads import AssistantReadFileDisplayData
 from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 
 
@@ -69,6 +73,46 @@ def _statement_source_payload(**overrides: object) -> dict[str, object]:
     }
     payload.update(overrides)
     return payload
+
+
+def test_read_file_stream_projects_one_public_exact_range_source() -> None:
+    chunk = DataReadFileResultChunk(
+        id="call-read",
+        data=AssistantReadFileDisplayData.model_validate(
+            {
+                "document_title": "Paper",
+                "show_document_label": False,
+                "requested_offset": 20,
+                "requested_limit": 10,
+                "start_line": 20,
+                "end_line": 29,
+                "total_lines": 40,
+                "preview": "00020 | Exact text",
+                "source": {
+                    "citationId": "doc-1:read:20-29",
+                    "documentId": "doc-1",
+                    "title": "Paper",
+                    "startLine": 20,
+                    "endLine": 29,
+                    "target": _line_target(),
+                },
+            }
+        ),
+    )
+
+    payload = json.loads(encode_ui_sse_chunk(chunk).removeprefix("data: "))
+
+    assert payload["data"]["source"] == {
+        "citationId": "doc-1:read:20-29",
+        "documentId": "doc-1",
+        "title": "Paper",
+        "startLine": 20,
+        "endLine": 29,
+        "regions": [
+            {"page_index": 3, "rect": {"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}}
+        ],
+    }
+    assert "target" not in payload["data"]["source"]
 
 
 @pytest.mark.parametrize(

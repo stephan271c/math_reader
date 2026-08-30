@@ -116,6 +116,13 @@ function sourceTokenLabelWithDocumentLabel(
       }
       return `${displayLabel} (${descriptor})`;
     }
+    case "read": {
+      const displayLabel =
+        documentLabel?.label ??
+        target.documentTitle?.trim() ??
+        target.documentId;
+      return `${displayLabel}: lines ${target.startLine}–${target.endLine}`;
+    }
     case "external-source":
       return target.entry.section
         ? `${target.entry.title}: ${target.entry.section}`
