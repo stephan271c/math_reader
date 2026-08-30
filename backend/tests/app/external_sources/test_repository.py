@@ -9,8 +9,14 @@ from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
+from app.external_sources.indexing import (
+    ExternalSourcePublicationRaceError,
+    PreparedExternalSourceDocument,
+    external_source_publication_expectation,
+)
 from app.external_sources.models import (
     ExternalSourceCatalogIdentity,
     ExternalSourceProjectionGeneration,
@@ -21,6 +27,7 @@ from app.external_sources.models import (
     ExternalSourceReferenceEdge,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
+    ExternalSourceSetting,
     ExternalSource,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
@@ -31,6 +38,10 @@ from app.external_sources.references import (
 from app.external_sources.catalog import stored_reference_catalog
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.stored_projection import (
+    publish_stored_projection_migration,
+)
+from app.settings.external_sources import ExternalSourceSettingsService
 
 
 async def test_reconcile_loaded_document_uses_supplied_graph_without_reloading(
@@ -90,6 +101,270 @@ async def test_missing_projection_generation_fails_without_recreation(
             await ExternalSourceRepository(session).lock_projection_publication()
 
         assert await session.get(ExternalSourceProjectionGeneration, 1) is None
+
+
+async def test_stored_projection_migration_owns_only_chunks_and_fences_exact_snapshot(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    catalog = ExternalSourceReferenceCatalog()
+    catalog.add(
+        source="nlab",
+        lookup="Distinct target",
+        title="Distinct target",
+        source_key="pages/distinct-target/content.md",
+    )
+    canonical = resolve_document_links(
+        parse_nlab_document(
+            "pages/stored-migration/content.md",
+            "!redirect [[Former stored title]]\n"
+            "# Canonical section\nSee [[Distinct target]].\n",
+            title="Canonical stored title",
+            canonical_url="https://example.test/canonical-stored",
+        ),
+        catalog,
+    )
+    chunks = build_external_source_chunks(
+        canonical,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+    )
+    original_vectors = tuple((1.0,) * 1024 for _chunk in chunks)
+
+    async with session_factory() as session:
+        await ExternalSourceSettingsService(session).list()
+        setting = await session.get(ExternalSourceSetting, "nlab")
+        assert setting is not None
+        lease_token = await ExternalSourceSyncStateService(session).acquire_lease(
+            "nlab"
+        )
+        assert lease_token is not None
+        await ExternalSourceRepository(session).replace_document(
+            canonical,
+            chunks,
+            embeddings=original_vectors,
+            content_hash="canonical-content-hash",
+            index_fingerprint="stored-old-index",
+        )
+        preference_version = setting.preference_version
+        await session.commit()
+
+    def parser_owned_projection(record: ExternalSourceDocument) -> tuple[object, ...]:
+        return (
+            record.title,
+            record.normalized_title,
+            record.canonical_url,
+            record.markdown,
+            record.content_hash,
+            tuple(
+                sorted(
+                    (
+                        section.section_key,
+                        section.id,
+                        section.kind,
+                        section.title,
+                        tuple(section.heading_path),
+                        section.parent_key,
+                        section.ordinal,
+                        section.start_offset,
+                        section.end_offset,
+                        section.tag,
+                        section.label,
+                        tuple(section.linked_section_keys),
+                    )
+                    for section in record.sections
+                )
+            ),
+            tuple(
+                sorted(
+                    (
+                        identity.lookup_kind,
+                        identity.lookup_identity,
+                        identity.target_source_key,
+                        identity.target_section_key,
+                        identity.id,
+                        identity.target_source,
+                        identity.lookup_hash,
+                        identity.scope_source_key,
+                        identity.target_title,
+                    )
+                    for identity in record.catalog_identities
+                )
+            ),
+            tuple(sorted((alias.alias, alias.id) for alias in record.nlab_aliases)),
+            tuple(
+                sorted(
+                    (
+                        edge.target_source,
+                        edge.target_source_key,
+                        edge.target_section_key or "",
+                        edge.id,
+                    )
+                    for edge in record.reference_edges
+                )
+            ),
+            tuple(
+                sorted(
+                    (
+                        dependency.target_source,
+                        dependency.lookup_kind,
+                        dependency.lookup_identity,
+                        dependency.scope_source_key,
+                        dependency.id,
+                        dependency.lookup_hash,
+                    )
+                    for dependency in record.resolution_dependencies
+                )
+            ),
+        )
+
+    def owned_projection(record: ExternalSourceDocument) -> tuple[object, ...]:
+        return (
+            record.index_fingerprint,
+            tuple(
+                sorted(
+                    (
+                        chunk.chunk_key,
+                        chunk.id,
+                        tuple(chunk.represented_section_keys),
+                        chunk.kind,
+                        tuple(chunk.heading_path),
+                        chunk.model_text,
+                        chunk.display_markdown,
+                        chunk.search_text,
+                        chunk.start_offset,
+                        chunk.end_offset,
+                        tuple(float(value) for value in chunk.embedding),
+                    )
+                    for chunk in record.chunks
+                )
+            ),
+        )
+
+    async with session_factory() as session:
+        existing = await ExternalSourceRepository(
+            session
+        ).load_document_for_publication("nlab", canonical.source_key)
+        assert existing is not None
+        assert existing.sections
+        assert existing.catalog_identities
+        assert existing.nlab_aliases
+        assert existing.reference_edges
+        assert existing.resolution_dependencies
+        expectation = external_source_publication_expectation(existing)
+        preserved_projection = parser_owned_projection(existing)
+
+    migrated_document = replace(
+        canonical,
+        title="Publisher must not store this title",
+        canonical_url="https://example.test/must-not-publish",
+        sections=(),
+        link_occurrences=(),
+        resolution_dependencies=(),
+        identity_projection=None,
+    )
+    migrated_chunks = tuple(
+        replace(
+            chunk,
+            model_text=f"migration model projection {index}",
+            display_markdown=f"migration display projection {index}",
+            search_text=f"migration search projection {index}",
+        )
+        for index, chunk in enumerate(chunks)
+    )
+    migrated_vectors = tuple((2.0,) * 1024 for _chunk in migrated_chunks)
+    prepared = PreparedExternalSourceDocument(
+        document=migrated_document,
+        chunks=migrated_chunks,
+        embeddings=migrated_vectors,
+        content_hash="publisher-must-not-store-this-content-hash",
+        index_fingerprint="stored-migrated-index",
+    )
+
+    await publish_stored_projection_migration(
+        session_factory,
+        source=ExternalSource.NLAB,
+        prepared=prepared,
+        expectation=expectation,
+        lease_token=lease_token,
+        preference_version=preference_version,
+    )
+
+    async with session_factory() as session:
+        migrated = await ExternalSourceRepository(
+            session
+        ).load_document_for_publication("nlab", canonical.source_key)
+        assert migrated is not None
+        assert parser_owned_projection(migrated) == preserved_projection
+        assert migrated.index_fingerprint == "stored-migrated-index"
+        assert {
+            chunk.chunk_key: (
+                chunk.model_text,
+                chunk.display_markdown,
+                chunk.search_text,
+                tuple(float(value) for value in chunk.embedding),
+            )
+            for chunk in migrated.chunks
+        } == {
+            chunk.chunk_key: (
+                chunk.model_text,
+                chunk.display_markdown,
+                chunk.search_text,
+                vector,
+            )
+            for chunk, vector in zip(migrated_chunks, migrated_vectors, strict=True)
+        }
+        raced_expectation = external_source_publication_expectation(migrated)
+
+    async with session_factory() as session, session.begin():
+        raced = await session.scalar(
+            select(ExternalSourceSearchChunk)
+            .join(ExternalSourceDocument)
+            .where(
+                ExternalSourceDocument.source == "nlab",
+                ExternalSourceDocument.source_key == canonical.source_key,
+            )
+            .order_by(ExternalSourceSearchChunk.chunk_key)
+            .limit(1)
+        )
+        assert raced is not None
+        raced.model_text = f"{raced.model_text} raced"
+
+    async with session_factory() as session:
+        raced = await ExternalSourceRepository(session).load_document_for_publication(
+            "nlab", canonical.source_key
+        )
+        assert raced is not None
+        owned_after_race = owned_projection(raced)
+
+    rejected_chunks = tuple(
+        replace(chunk, model_text=f"rejected projection {index}")
+        for index, chunk in enumerate(migrated_chunks)
+    )
+    rejected = replace(
+        prepared,
+        chunks=rejected_chunks,
+        embeddings=tuple((3.0,) * 1024 for _chunk in rejected_chunks),
+        index_fingerprint="must-not-publish-raced-index",
+    )
+    with pytest.raises(
+        ExternalSourcePublicationRaceError,
+        match="Stored external-source inputs changed",
+    ):
+        await publish_stored_projection_migration(
+            session_factory,
+            source=ExternalSource.NLAB,
+            prepared=rejected,
+            expectation=raced_expectation,
+            lease_token=lease_token,
+            preference_version=preference_version,
+        )
+
+    async with session_factory() as session:
+        rejected_current = await ExternalSourceRepository(
+            session
+        ).load_document_for_publication("nlab", canonical.source_key)
+        assert rejected_current is not None
+        assert parser_owned_projection(rejected_current) == preserved_projection
+        assert owned_projection(rejected_current) == owned_after_race
 
 
 async def test_replace_document_is_idempotent_and_preserves_complete_projection(
