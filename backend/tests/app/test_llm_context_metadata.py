@@ -277,6 +277,39 @@ def test_refresh_preserves_provider_agnostic_bare_bundled_limit(
     )
 
 
+def test_refresh_preserves_provider_agnostic_slash_bearing_bundled_limit(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        model_context,
+        "_litellm_model_cost_snapshot",
+        {"vendor/bundled-model": {"max_input_tokens": 600_000}},
+    )
+
+    assert (
+        litellm_context_limit_tokens(
+            provider_slug="openrouter", remote_model_id="vendor/bundled-model"
+        )
+        == 600_000
+    )
+
+    publish_refreshed_litellm_model_cost(
+        {
+            "vendor/bundled-model": {
+                "litellm_provider": "vendor",
+                "max_input_tokens": 700_000,
+            }
+        }
+    )
+
+    assert (
+        litellm_context_limit_tokens(
+            provider_slug="openrouter", remote_model_id="vendor/bundled-model"
+        )
+        == 600_000
+    )
+
+
 def test_refresh_rejects_malformed_prefixed_entry_that_shadows_bare_bundled_limit(
     monkeypatch,
 ) -> None:

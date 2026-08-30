@@ -89,17 +89,25 @@ def _refreshed_collision_is_usable(
     provider_slug, remote_model_id = _litellm_model_reference(
         model_key, provider_slug=existing_provider
     )
-    if (
+    existing_entry_is_usable = (
         context_limit_tokens_from_litellm_model_cost(
             {model_key: existing_metadata},
             provider_slug=provider_slug,
             remote_model_id=remote_model_id,
         )
-        is None
+        is not None
+    )
+    refreshed_provider = _litellm_provider_from_metadata(refreshed_metadata)
+    if (
+        existing_entry_is_usable
+        and existing_provider is None
+        and refreshed_provider is not None
     ):
+        return False
+    if not existing_entry_is_usable:
         provider_slug, remote_model_id = _litellm_model_reference(
             model_key,
-            provider_slug=_litellm_provider_from_metadata(refreshed_metadata),
+            provider_slug=refreshed_provider,
         )
 
     return (

@@ -412,6 +412,21 @@ def test_unavailable_mineru_capability_rejects_successful_attempt() -> None:
         )
 
 
+def test_unavailable_mineru_capability_rejects_selected_executable() -> None:
+    with pytest.raises(ValidationError, match="availability and executable"):
+        MineruCapability(
+            available=False,
+            version=None,
+            configured_path="/opt/mineru",
+            executable="/opt/mineru/bin/mineru",
+            discovery_source="configured",
+            attempts=(
+                {"candidate": "/opt/mineru/bin/mineru", "diagnostic": "probe_failed"},
+            ),
+            diagnostic="probe_failed",
+        )
+
+
 @pytest.mark.parametrize(
     "target",
     ["/tmp/main.tex", "../main.tex", "source/../main.tex", r"source\main.tex"],
