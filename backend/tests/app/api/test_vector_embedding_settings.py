@@ -35,7 +35,7 @@ async def test_put_changes_configured_mode_until_restart(client, app) -> None:
 async def test_vector_embedding_update_preserves_ocr_preference(client) -> None:
     ocr = {
         "provider": "mineru",
-        "mineru_executable": "/opt/mineru/bin/mineru",
+        "mineru_path": "/opt/mineru/bin/mineru",
     }
     assert (await client.put("/api/v1/settings/ocr", json=ocr)).status_code == 200
 

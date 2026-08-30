@@ -109,7 +109,7 @@ test("save is enabled only while OCR settings differ from the configured value",
     putCount += 1;
     status = {
       ...status,
-      configured: { provider: "mineru", mineru_executable: null },
+      configured: { provider: "mineru", mineru_path: null },
     };
     return Response.json(status);
   };
@@ -155,12 +155,12 @@ test("an explicit MinerU path cannot be blank", async (t) => {
   const user = userEvent.setup();
   const { view } = renderPanel();
   await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
-  await user.click(view.getByRole("radio", { name: "Use an executable path" }));
+  await user.click(view.getByRole("radio", { name: "Use a configured path" }));
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
 
   assert.equal(
     (await view.findByRole("alert")).textContent,
-    "Enter an absolute MinerU executable path.",
+    "Enter an absolute MinerU path.",
   );
   assert.equal(putCount, 0);
 });
@@ -169,7 +169,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   window.localStorage.setItem(
     "lg:chat:settings",
     JSON.stringify({
-      state: { ocrProvider: "mineru", mineruExecutable: "/wrong/local/path" },
+      state: { ocrProvider: "mineru", mineruPath: "/wrong/local/path" },
       version: 3,
     }),
   );
@@ -185,7 +185,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
     }
     const configured = (await request.json()) as
       | { provider: "glmocr" }
-      | { provider: "mineru"; mineru_executable: string | null };
+      | { provider: "mineru"; mineru_path: string | null };
     putBodies.push(configured);
     status = {
       ...status,
@@ -203,17 +203,24 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.equal((glmRadio as HTMLInputElement).checked, true);
 
   await user.click(view.getByRole("radio", { name: /^MinerU/ }));
-  await user.click(view.getByRole("radio", { name: "Use an executable path" }));
-  assert.ok(view.getByText("/opt/mineru/.venv/bin/mineru"));
-  const pathInput = view.getByLabelText("Executable path") as HTMLInputElement;
-  const posixPath = "/opt/MinerU env/bin/mineru";
+  await user.click(view.getByRole("radio", { name: "Use a configured path" }));
+  assert.ok(view.getByText("/opt/mineru-project"));
+  assert.ok(view.getByText("/opt/mineru-venv"));
+  assert.ok(view.getByText("/opt/mineru-venv/bin/mineru"));
+  assert.ok(
+    view.getByText(
+      /Enter a project directory, virtual-environment directory, or exact executable/,
+    ),
+  );
+  const pathInput = view.getByLabelText(
+    "Installation or executable path",
+  ) as HTMLInputElement;
+  const posixPath = "/opt/MinerU project";
   await user.type(pathInput, posixPath);
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
 
   await view.findByText(/Please restart the app/);
-  assert.deepEqual(putBodies, [
-    { provider: "mineru", mineru_executable: posixPath },
-  ]);
+  assert.deepEqual(putBodies, [{ provider: "mineru", mineru_path: posixPath }]);
   assert.equal(
     view.getByRole("status").textContent,
     "Please restart the app for this change to take effect.",
@@ -233,17 +240,17 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
   assert.deepEqual(putBodies.at(-1), { provider: "glmocr" });
 });
 
-test("active MinerU shows executable guidance without an API status card", async (t) => {
+test("active MinerU shows installation guidance without an API status card", async (t) => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async () =>
     Response.json({
       active: {
         provider: "mineru",
-        mineru_executable: "/opt/MinerU env/bin/mineru",
+        mineru_path: "/opt/MinerU project",
       },
       configured: {
         provider: "mineru",
-        mineru_executable: "/opt/MinerU env/bin/mineru",
+        mineru_path: "/opt/MinerU project",
       },
     } satisfies OcrSettingsStatus);
   t.after(() => {
@@ -252,7 +259,7 @@ test("active MinerU shows executable guidance without an API status card", async
 
   const { view } = renderPanel();
 
-  await view.findByDisplayValue("/opt/MinerU env/bin/mineru");
+  await view.findByDisplayValue("/opt/MinerU project");
   assert.equal(
     view.queryByText(
       /OCR worker checks the selected executable when Math Reader starts/i,
@@ -268,11 +275,11 @@ test("active MinerU and failed PUT stay visible without selecting GLM", async (t
   const mineruStatus: OcrSettingsStatus = {
     active: {
       provider: "mineru",
-      mineru_executable: "/opt/mineru/bin/mineru",
+      mineru_path: "/opt/mineru/bin/mineru",
     },
     configured: {
       provider: "mineru",
-      mineru_executable: "/opt/mineru/bin/mineru",
+      mineru_path: "/opt/mineru/bin/mineru",
     },
   };
   const originalFetch = globalThis.fetch;
@@ -343,7 +350,7 @@ test("duplicate save clicks start one mutation", async (t) => {
   pendingPut.resolve(
     Response.json({
       ...glmStatus(),
-      configured: { provider: "mineru", mineru_executable: null },
+      configured: { provider: "mineru", mineru_path: null },
     }),
   );
   await view.findByText(/Please restart the app/);
@@ -371,8 +378,10 @@ test("edits made while a save is pending survive its response", async (t) => {
   const { view } = renderPanel();
   await user.click(await view.findByRole("radio", { name: /^MinerU/ }));
   await user.click(view.getByRole("button", { name: "Save OCR settings" }));
-  await user.click(view.getByRole("radio", { name: "Use an executable path" }));
-  const pathInput = view.getByLabelText("Executable path") as HTMLInputElement;
+  await user.click(view.getByRole("radio", { name: "Use a configured path" }));
+  const pathInput = view.getByLabelText(
+    "Installation or executable path",
+  ) as HTMLInputElement;
   await user.type(pathInput, "/newer/mineru");
   const savingButton = view.getByRole("button", { name: "Saving…" });
 
@@ -382,7 +391,7 @@ test("edits made while a save is pending survive its response", async (t) => {
 
   status = {
     ...status,
-    configured: { provider: "mineru", mineru_executable: null },
+    configured: { provider: "mineru", mineru_path: null },
   };
   pendingPut.resolve(Response.json(status));
 
@@ -391,7 +400,7 @@ test("edits made while a save is pending survive its response", async (t) => {
   assert.equal(
     (
       view.getByRole("radio", {
-        name: "Use an executable path",
+        name: "Use a configured path",
       }) as HTMLInputElement
     ).checked,
     true,
@@ -415,11 +424,11 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
       ...glmStatus(),
       configured: {
         provider: "mineru",
-        mineru_executable: "/canonical/mineru",
+        mineru_path: "/canonical/mineru",
       },
     } satisfies OcrSettingsStatus);
   });
-  const input = await view.findByLabelText("Executable path");
+  const input = await view.findByLabelText("Installation or executable path");
   assert.equal((input as HTMLInputElement).value, "/canonical/mineru");
 
   await user.clear(input);
@@ -429,7 +438,7 @@ test("query cache refreshes a pristine draft but preserves newer edits", async (
       ...glmStatus(),
       configured: {
         provider: "mineru",
-        mineru_executable: "/stale/cache/path",
+        mineru_path: "/stale/cache/path",
       },
     } satisfies OcrSettingsStatus);
   });
@@ -458,12 +467,14 @@ test("reopening refreshes a pristine draft from the canonical GET", async (t) =>
     ...status,
     configured: {
       provider: "mineru",
-      mineru_executable: "/canonical/after-reopen/mineru",
+      mineru_path: "/canonical/after-reopen/mineru",
     },
   };
   const reopened = renderPanel(client);
 
-  const input = await reopened.view.findByLabelText("Executable path");
+  const input = await reopened.view.findByLabelText(
+    "Installation or executable path",
+  );
   assert.equal(
     (input as HTMLInputElement).value,
     "/canonical/after-reopen/mineru",
@@ -478,7 +489,7 @@ test("an obsolete response updates the shared OCR cache and pristine draft", asy
   t.after(() => pendingBackendAPut.resolve(Response.json(glmStatus())));
   const backendAStatus: OcrSettingsStatus = {
     ...glmStatus(),
-    configured: { provider: "mineru", mineru_executable: null },
+    configured: { provider: "mineru", mineru_path: null },
   };
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {

@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO, StringIO
 import inspect
+import json
 import os
 from pathlib import Path
 import platform
@@ -257,7 +258,7 @@ def launcher_scenario(
     preference = (
         GlmOcrPreference(provider="glmocr")
         if provider == "glmocr"
-        else MineruOcrPreference(provider="mineru", mineru_executable=None)
+        else MineruOcrPreference(provider="mineru", mineru_path=None)
     )
     plan = replace(
         build_launch_plan(
@@ -356,7 +357,7 @@ def test_normal_compose_uses_the_preloaded_pinned_pg_textsearch_image() -> None:
 def test_normal_compose_and_host_launch_plan_share_fixed_postgres_port() -> None:
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
@@ -441,7 +442,7 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
 
 def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
@@ -461,9 +462,28 @@ def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:
     assert "ocr" not in plan.start_infrastructure.argv[-4:]
 
 
+def test_mineru_plan_propagates_canonical_configured_path_to_boot_snapshot() -> None:
+    configured_path = "/opt/MinerU Install"
+    plan = build_launch_plan(
+        MineruOcrPreference(provider="mineru", mineru_path=configured_path),
+        root=REPO_ROOT,
+        platform_name="linux",
+        environ={},
+        vector_embedding_preference=VectorEmbeddingPreference(device="cpu"),
+        embedding_device="cpu",
+    )
+
+    assert plan.worker.env is not None
+    assert plan.backend.env is not None
+    expected = {"provider": "mineru", "mineru_path": configured_path}
+    assert json.loads(plan.worker.env[OCR_BOOT_PREFERENCE_ENV]) == expected
+    assert json.loads(plan.backend.env[OCR_BOOT_PREFERENCE_ENV]) == expected
+    assert "mineru_executable" not in plan.worker.env[OCR_BOOT_PREFERENCE_ENV]
+
+
 def test_no_reload_plan_builds_and_starts_stable_servers() -> None:
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
@@ -480,7 +500,7 @@ def test_no_reload_plan_builds_and_starts_stable_servers() -> None:
 
 def test_default_plan_keeps_development_reload_servers() -> None:
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={},
@@ -501,7 +521,7 @@ def test_default_plan_keeps_development_reload_servers() -> None:
 
 def test_launch_plan_configures_one_public_and_internal_frontend_backend() -> None:
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={
@@ -522,7 +542,7 @@ def test_launch_plan_configures_one_public_and_internal_frontend_backend() -> No
 def test_launch_plan_propagates_one_run_id_with_bounded_component_context() -> None:
     run_id = "20260826T120000.000000Z-0123456789abcdef0123456789abcdef"
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ={
@@ -549,7 +569,7 @@ def test_launch_plan_propagates_one_run_id_with_bounded_component_context() -> N
 def test_launch_plan_rejects_invalid_run_id() -> None:
     with pytest.raises(LocalDevError, match="run ID is invalid"):
         build_launch_plan(
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
+            MineruOcrPreference(provider="mineru", mineru_path=None),
             root=REPO_ROOT,
             platform_name="linux",
             environ={},
@@ -642,7 +662,7 @@ def test_launch_plan_parses_dev_keep_compose(
     environ = {} if configured_value is None else {"DEV_KEEP_COMPOSE": configured_value}
 
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name="linux",
         environ=environ,
@@ -656,7 +676,7 @@ def test_launch_plan_parses_dev_keep_compose(
 @pytest.mark.parametrize("platform_name", ["linux", "darwin"])
 def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None:
     plan = build_launch_plan(
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         root=REPO_ROOT,
         platform_name=platform_name,
         environ={},
@@ -671,7 +691,7 @@ def test_supported_platforms_build_posix_worker_plan(platform_name: str) -> None
 def test_microsoft_linux_release_does_not_change_linux_plan(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     expected = build_launch_plan(
         preference,
         root=REPO_ROOT,
@@ -699,7 +719,7 @@ def test_microsoft_linux_release_does_not_change_linux_plan(
 def test_unsupported_platforms_fail_public_plan_boundary(platform_name: str) -> None:
     with pytest.raises(LocalDevError, match="WSL2"):
         build_launch_plan(
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
+            MineruOcrPreference(provider="mineru", mineru_path=None),
             root=REPO_ROOT,
             platform_name=platform_name,
             environ={},
@@ -1870,7 +1890,7 @@ def test_launcher_main_returns_failed_command_status(
             pass
 
         def read_ocr(self):
-            return MineruOcrPreference(provider="mineru", mineru_executable=None)
+            return MineruOcrPreference(provider="mineru", mineru_path=None)
 
         def read_vector_embeddings(self):
             return DEFAULT_VECTOR_EMBEDDING_PREFERENCE
@@ -1939,7 +1959,7 @@ def test_launcher_main_resolves_dotenv_precedence_and_disables_reload(
             pass
 
         def read_ocr(self):
-            return MineruOcrPreference(provider="mineru", mineru_executable=None)
+            return MineruOcrPreference(provider="mineru", mineru_path=None)
 
         def read_vector_embeddings(self):
             return VectorEmbeddingPreference(device="cpu")

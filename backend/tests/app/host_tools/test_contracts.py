@@ -11,6 +11,7 @@ from app.host_tools.contracts import (
     HOST_TOOL_CANCEL_PATH,
     HOST_TOOL_PROTOCOL_VERSION,
     HostToolJobResponse,
+    MineruCapability,
     MineruJobRequest,
     TexArtifactReference,
     TexJobRequest,
@@ -317,6 +318,28 @@ def test_capability_requires_version_only_when_available() -> None:
         ToolCapability(available=True)
     with pytest.raises(ValidationError):
         ToolCapability(available=False, version="3.4.0")
+
+
+def test_mineru_capability_requires_detailed_resolution_state() -> None:
+    with pytest.raises(ValidationError):
+        MineruCapability(available=False, version=None)
+
+    capability = MineruCapability(
+        available=True,
+        version="3.4.0",
+        configured_path="/opt/mineru-project",
+        executable="/opt/mineru-project/.venv/bin/mineru",
+        discovery_source="configured",
+        attempts=(
+            {
+                "candidate": "/opt/mineru-project/.venv/bin/mineru",
+                "diagnostic": "available",
+            },
+        ),
+        diagnostic=None,
+    )
+
+    assert capability.executable == "/opt/mineru-project/.venv/bin/mineru"
 
 
 @pytest.mark.parametrize(

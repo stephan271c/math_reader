@@ -880,13 +880,13 @@ export type ManualModelUpdate = {
 /**
  * MineruOcrPreference
  *
- * Select MinerU, optionally through one explicit POSIX executable path.
+ * Select MinerU, optionally through one explicit POSIX installation path.
  */
 export type MineruOcrPreference = {
     /**
-     * Mineru Executable
+     * Mineru Path
      */
-    mineru_executable: string | null;
+    mineru_path: string | null;
     /**
      * Provider
      */

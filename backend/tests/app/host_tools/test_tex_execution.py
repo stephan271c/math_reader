@@ -23,7 +23,15 @@ def _capabilities() -> AvailableHostToolSnapshot:
             {
                 "protocol_version": 1,
                 "status": "ok",
-                "mineru": {"available": False, "version": None},
+                "mineru": {
+                    "available": False,
+                    "version": None,
+                    "configured_path": None,
+                    "executable": None,
+                    "discovery_source": "path",
+                    "attempts": [],
+                    "diagnostic": "path_not_found",
+                },
                 "tex": {
                     "pdflatex": {"available": True, "version": "pdftex 1"},
                     "lualatex": {"available": False, "version": None},

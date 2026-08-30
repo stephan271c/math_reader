@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.core.config import Settings
 from app.host_tools.client import AvailableHostToolSnapshot
+from app.host_tools.contracts import describe_mineru_capability
 from app.host_tools.runtime import (
     HostToolProcessState,
     UnavailableHostToolRuntime,
@@ -49,14 +50,20 @@ def build_boot_ocr_provider(
         if host_tool_process_state is None:
             raise RuntimeError("Host-tool boot state is required in agent mode.")
         host_runtime = host_tool_process_state.runtime()
+        configured_path: str | None = None
         if isinstance(host_runtime, AvailableHostToolSnapshot):
-            if host_runtime.capabilities.mineru.available:
+            mineru_capability = host_runtime.capabilities.mineru
+            configured_path = mineru_capability.configured_path
+            if mineru_capability.available:
                 from app.ingestion.ocr_providers.mineru_host_runtime import (
                     HostMineruRawRunner,
                 )
 
                 return MineruProvider(HostMineruRawRunner(settings=settings))
-            reason = "Host-tool agent reports MinerU unavailable."
+            reason = (
+                "Host-tool agent reports MinerU unavailable: "
+                f"{describe_mineru_capability(mineru_capability)}."
+            )
         elif isinstance(host_runtime, UnavailableHostToolRuntime):
             reason = f"Host-tool agent is {host_runtime.reason}."
         else:
@@ -65,6 +72,7 @@ def build_boot_ocr_provider(
             UnavailableMineruRuntime(
                 reason=reason,
                 discovery_source="host_agent",
+                configured_path=configured_path,
             )
         )
 

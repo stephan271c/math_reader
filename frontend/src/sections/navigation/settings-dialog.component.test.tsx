@@ -936,7 +936,7 @@ test("successful pending OCR save remains visible and closing resumes after sett
   pendingPut.resolve(
     Response.json({
       ...glmStatus(),
-      configured: { provider: "mineru", mineru_executable: null },
+      configured: { provider: "mineru", mineru_path: null },
     }),
   );
   await view.findByText(/Please restart the app/);

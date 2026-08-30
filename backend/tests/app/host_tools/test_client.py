@@ -27,7 +27,15 @@ def _capabilities() -> dict[str, object]:
     return {
         "protocol_version": 1,
         "status": "ok",
-        "mineru": {"available": False, "version": None},
+        "mineru": {
+            "available": False,
+            "version": None,
+            "configured_path": None,
+            "executable": None,
+            "discovery_source": "path",
+            "attempts": [],
+            "diagnostic": "path_not_found",
+        },
         "tex": {
             "pdflatex": {"available": True, "version": "pdfTeX 3.14"},
             "lualatex": {"available": False, "version": None},

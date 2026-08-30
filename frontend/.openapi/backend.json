@@ -1560,9 +1560,9 @@
       },
       "MineruOcrPreference": {
         "additionalProperties": false,
-        "description": "Select MinerU, optionally through one explicit POSIX executable path.",
+        "description": "Select MinerU, optionally through one explicit POSIX installation path.",
         "properties": {
-          "mineru_executable": {
+          "mineru_path": {
             "anyOf": [
               {
                 "type": "string"
@@ -1571,7 +1571,7 @@
                 "type": "null"
               }
             ],
-            "title": "Mineru Executable"
+            "title": "Mineru Path"
           },
           "provider": {
             "const": "mineru",
@@ -1581,7 +1581,7 @@
         },
         "required": [
           "provider",
-          "mineru_executable"
+          "mineru_path"
         ],
         "title": "MineruOcrPreference",
         "type": "object"

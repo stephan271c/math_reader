@@ -30,6 +30,7 @@ from host_tool_agent.http import (  # noqa: E402
 from host_tool_agent.process import (  # noqa: E402
     ActiveJob,
     JobRegistry,
+    ProcessOutcome,
     ProcessReapError,
     _terminate_and_reap,
 )
@@ -125,12 +126,24 @@ def _configuration(
             ToolCapability(str(path), "1.2.3") if path else ToolCapability(None, None)
         )
 
+    mineru_capability = (
+        ToolCapability(
+            str(mineru),
+            "1.2.3",
+            str(mineru),
+            "configured",
+            ((str(mineru), "available"),),
+        )
+        if mineru
+        else ToolCapability(None, None)
+    )
+
     return Configuration(
         "127.0.0.1",
         0,
         "t" * 32,
         spool,
-        capability(mineru),
+        mineru_capability,
         capability(pdflatex),
         capability(lualatex),
         capability(synctex),
@@ -239,8 +252,20 @@ def test_health_and_capabilities_require_bearer_authentication(running_server) -
     assert health == {"protocol_version": 1, "status": "ok"}
     status, capabilities = _request(base_url, "/v1/capabilities")
     assert status == 200
-    assert capabilities["mineru"] == {"available": True, "version": "1.2.3"}
-    assert "executable" not in json.dumps(capabilities)
+    assert capabilities["mineru"] == {
+        "available": True,
+        "version": "1.2.3",
+        "configured_path": str(_server.configuration.mineru.configured_path),
+        "executable": _server.configuration.mineru.executable,
+        "discovery_source": "configured",
+        "attempts": [
+            {
+                "candidate": _server.configuration.mineru.executable,
+                "diagnostic": "available",
+            }
+        ],
+        "diagnostic": None,
+    }
 
 
 def test_mineru_job_publishes_only_complete_fixed_result(running_server) -> None:
@@ -865,32 +890,202 @@ def test_load_configuration_recovers_stale_restart_state(tmp_path: Path) -> None
     assert not nested_result.exists()
 
 
-def test_configured_mineru_must_be_absolute_executable_and_path_is_not_exposed(
+def test_configured_mineru_project_root_resolves_and_reports_exact_executable(
     tmp_path: Path,
 ) -> None:
     spool = tmp_path / "spool"
     invalid_environment = {
         "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
         "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(spool),
-        "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE": "relative/mineru",
+        "MATH_READER_HOST_TOOL_MINERU_PATH": "relative/mineru",
         "PATH": "",
     }
     with pytest.raises(ConfigurationError):
         load_configuration(invalid_environment)
 
+    project = tmp_path / "MinerU project with spaces"
+    (project / ".venv" / "bin").mkdir(parents=True)
     mineru = _executable(
-        tmp_path / "mineru",
+        project / ".venv" / "bin" / "mineru",
         """#!/usr/bin/python3
 print('MinerU version 3.4.2')
 """,
     )
     valid_environment = {
         **invalid_environment,
-        "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE": str(mineru),
+        "MATH_READER_HOST_TOOL_MINERU_PATH": str(project),
     }
     configuration = load_configuration(valid_environment)
     assert configuration.mineru.version == "3.4.2"
-    assert configuration.mineru.response() == {"available": True, "version": "3.4.2"}
+    assert configuration.mineru.executable == str(mineru)
+    assert configuration.mineru.response() == {
+        "available": True,
+        "version": "3.4.2",
+        "configured_path": str(project),
+        "executable": str(mineru),
+        "discovery_source": "configured",
+        "attempts": [{"candidate": str(mineru), "diagnostic": "available"}],
+        "diagnostic": None,
+    }
+
+
+def test_configured_mineru_directory_uses_bounded_candidate_precedence(
+    tmp_path: Path,
+) -> None:
+    spool = tmp_path / "spool"
+    installation = tmp_path / "installation"
+    for environment_name in (".venv", "venv"):
+        (installation / environment_name / "bin").mkdir(parents=True)
+    rejected = _executable(
+        installation / ".venv" / "bin" / "mineru",
+        "#!/usr/bin/python3\nprint('not a version')\n",
+    )
+    accepted = _executable(
+        installation / "venv" / "bin" / "mineru",
+        "#!/usr/bin/python3\nprint('MinerU 7.8.9')\n",
+    )
+
+    configuration = load_configuration(
+        {
+            "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(spool),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(installation),
+            "PATH": "",
+        }
+    )
+
+    assert configuration.mineru.executable == str(accepted)
+    assert configuration.mineru.attempts == (
+        (str(rejected), "version_unrecognized"),
+        (str(accepted), "available"),
+    )
+
+
+def test_configured_mineru_venv_root_and_exact_file_are_supported(
+    tmp_path: Path,
+) -> None:
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents=True)
+    mineru = _executable(
+        venv / "bin" / "mineru",
+        "#!/usr/bin/python3\nprint('MinerU 2.3.4')\n",
+    )
+    base_environment = {
+        "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+        "PATH": "",
+    }
+
+    from_venv = load_configuration(
+        {
+            **base_environment,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool-venv"),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(venv),
+        }
+    )
+    exact = load_configuration(
+        {
+            **base_environment,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool-exact"),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(mineru),
+        }
+    )
+
+    assert from_venv.mineru.executable == str(mineru)
+    assert exact.mineru.executable == str(mineru)
+    assert exact.mineru.attempts == ((str(mineru), "available"),)
+
+
+def test_null_mineru_path_discovers_exact_executable_from_path(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "bin").mkdir()
+    executable = _executable(
+        tmp_path / "bin" / "mineru",
+        "#!/usr/bin/python3\nprint('MinerU 4.5.6')\n",
+    )
+
+    configuration = load_configuration(
+        {
+            "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool"),
+            "PATH": str(executable.parent),
+        }
+    )
+
+    assert configuration.mineru.executable == str(executable)
+    assert configuration.mineru.version == "4.5.6"
+    assert configuration.mineru.configured_path is None
+    assert configuration.mineru.discovery_source == "path"
+
+
+def test_existing_unsupported_mineru_path_is_reported_without_candidates(
+    tmp_path: Path,
+) -> None:
+    unsupported = tmp_path / "mineru.fifo"
+    os.mkfifo(unsupported)
+
+    configuration = load_configuration(
+        {
+            "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool"),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(unsupported),
+            "PATH": "",
+        }
+    )
+
+    assert configuration.mineru.executable is None
+    assert configuration.mineru.diagnostic == "configured_path_unsupported"
+    assert configuration.mineru.attempts == ()
+
+
+def test_mineru_missing_empty_and_non_executable_paths_have_distinct_diagnostics(
+    tmp_path: Path,
+) -> None:
+    def resolve(path: Path, name: str) -> ToolCapability:
+        return load_configuration(
+            {
+                "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+                "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / name),
+                "MATH_READER_HOST_TOOL_MINERU_PATH": str(path),
+                "PATH": "",
+            }
+        ).mineru
+
+    missing = resolve(tmp_path / "missing", "spool-missing")
+    empty_directory = tmp_path / "empty"
+    empty_directory.mkdir()
+    empty = resolve(empty_directory, "spool-empty")
+    non_executable_path = tmp_path / "mineru"
+    non_executable_path.write_text("#!/usr/bin/python3\n", encoding="utf-8")
+    non_executable = resolve(non_executable_path, "spool-non-executable")
+
+    assert missing.diagnostic == "configured_path_missing"
+    assert empty.diagnostic == "no_supported_candidate"
+    assert non_executable.diagnostic == "not_executable"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        (ProcessOutcome(None, timed_out=True), "probe_timed_out"),
+        (ProcessOutcome(9, output=b"MinerU 1.2.3"), "probe_failed"),
+        (ProcessOutcome(0, output=b"unknown"), "version_unrecognized"),
+        (ProcessOutcome(None), "launch_error"),
+    ],
+)
+def test_mineru_probe_failures_have_distinct_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: ProcessOutcome,
+    expected: str,
+) -> None:
+    mineru = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
+    monkeypatch.setattr(tools_module, "_run_process", lambda *args, **kwargs: outcome)
+
+    diagnostic, version = tools_module._probe_mineru_candidate(mineru, environment={})
+
+    assert diagnostic == expected
+    assert version is None
 
 
 @pytest.mark.parametrize(

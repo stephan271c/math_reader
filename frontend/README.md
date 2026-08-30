@@ -156,9 +156,13 @@ shows the active boot provider separately from the saved provider. Saving
 GLM-OCR or MinerU can set `restart required`, but neither the browser nor an API
 request switches the running worker. Stop and restart the full application to
 activate the change. MinerU must be installed independently; select `PATH`
-discovery or enter its full POSIX executable path. The panel preserves that path
-exactly; the backend invokes MinerU as a trusted synchronous host CLI and keeps
-provider selection out of document and Celery task payloads.
+discovery or enter an absolute POSIX path to a MinerU project, virtual
+environment, or exact executable. The panel preserves that configured path
+exactly. On the execution host, Math Reader resolves only `.venv/bin/mineru`,
+`venv/bin/mineru`, and `bin/mineru` beneath a directory, in that order, then
+invokes the resolved executable as a trusted synchronous host CLI. It does not
+activate the external environment or search recursively. Provider selection
+remains out of document and Celery task payloads.
 
 Typical local workflow:
 

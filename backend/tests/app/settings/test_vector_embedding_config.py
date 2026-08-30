@@ -33,7 +33,7 @@ def test_embedding_write_preserves_ocr_and_round_trips(tmp_path: Path) -> None:
     repository = ApplicationPreferencesRepository(tmp_path / "config.json")
     ocr = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     repository.write_ocr(ocr)
 
@@ -54,7 +54,7 @@ def test_ocr_write_preserves_embedding_preference(tmp_path: Path) -> None:
     cpu = VectorEmbeddingPreference(device="cpu")
     repository.write_vector_embeddings(cpu)
 
-    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
 
     assert repository.read_vector_embeddings() == cpu
 

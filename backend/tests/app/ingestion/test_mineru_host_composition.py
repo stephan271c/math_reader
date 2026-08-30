@@ -19,6 +19,7 @@ from app.settings.application_preferences import (
 
 
 def _capabilities(*, mineru: bool) -> HostToolCapabilities:
+    executable = "/usr/local/bin/mineru" if mineru else None
     return HostToolCapabilities.model_validate(
         {
             "protocol_version": 1,
@@ -26,6 +27,15 @@ def _capabilities(*, mineru: bool) -> HostToolCapabilities:
             "mineru": {
                 "available": mineru,
                 "version": "3.4.0" if mineru else None,
+                "configured_path": None,
+                "executable": executable,
+                "discovery_source": "path",
+                "attempts": (
+                    [{"candidate": executable, "diagnostic": "available"}]
+                    if executable is not None
+                    else []
+                ),
+                "diagnostic": None if mineru else "path_not_found",
             },
             "tex": {
                 name: {"available": False, "version": None}
@@ -55,7 +65,7 @@ async def test_agent_composition_uses_captured_mineru_capability(
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
+            MineruOcrPreference(provider="mineru", mineru_path=None)
         ),
     )
     get_process_boot_ocr_preference.cache_clear()
@@ -79,23 +89,27 @@ async def test_agent_composition_uses_captured_mineru_capability(
 
 
 @pytest.mark.parametrize(
-    "runtime",
+    ("runtime", "message"),
     [
-        UnavailableHostToolRuntime("unreachable"),
-        AvailableHostToolSnapshot(_capabilities(mineru=False)),
+        (UnavailableHostToolRuntime("unreachable"), "Host-tool agent is unreachable"),
+        (
+            AvailableHostToolSnapshot(_capabilities(mineru=False)),
+            "diagnostic=path_not_found; source=path",
+        ),
     ],
 )
 async def test_agent_composition_preserves_unavailable_provider_contract(
     tmp_path,
     monkeypatch,
     runtime,
+    message,
 ) -> None:
     state = HostToolProcessState()
     state.capture(runtime)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
+            MineruOcrPreference(provider="mineru", mineru_path=None)
         ),
     )
     get_process_boot_ocr_preference.cache_clear()
@@ -108,5 +122,5 @@ async def test_agent_composition_preserves_unavailable_provider_contract(
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
-    with pytest.raises(OcrProviderUnavailableError, match="Host-tool agent"):
+    with pytest.raises(OcrProviderUnavailableError, match=message):
         await provider.ensure_ready()

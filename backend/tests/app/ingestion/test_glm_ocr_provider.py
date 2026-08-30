@@ -204,9 +204,7 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
             Settings(_env_file=None),
             mineru_process_state=MineruProcessState(),
         )
-        repository.write_ocr(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
-        )
+        repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
         second = build_boot_ocr_provider(
             Settings(_env_file=None),
             mineru_process_state=MineruProcessState(),
@@ -229,7 +227,7 @@ def test_ocr_composition_never_imports_or_falls_back_to_glm_for_mineru(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", guarded_import)
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     readiness = UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
         discovery_source="path",

@@ -19,8 +19,5 @@ export function ocrPreferencesEqual(
   if (left.provider === "glmocr") {
     return true;
   }
-  return (
-    right.provider === "mineru" &&
-    left.mineru_executable === right.mineru_executable
-  );
+  return right.provider === "mineru" && left.mineru_path === right.mineru_path;
 }

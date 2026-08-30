@@ -101,7 +101,7 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
     )
     active = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     repository.write_ocr(active)
     monkeypatch.setenv(
@@ -135,15 +135,13 @@ async def test_lifespan_captures_only_active_ocr_preference_without_mineru_probe
         service = app.state.ocr_settings_service
         assert service.active == active
 
-        repository.write_ocr(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
-        )
+        repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
         status = service.status()
 
         assert status.active == active
         assert status.configured == MineruOcrPreference(
             provider="mineru",
-            mineru_executable=None,
+            mineru_path=None,
         )
         assert "active_mineru_runtime" not in status.model_dump()
 
@@ -154,7 +152,7 @@ async def test_lifespan_keeps_saved_mineru_pending_without_discovery_when_glm_ac
     active = GlmOcrPreference(provider="glmocr")
     configured = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     ApplicationPreferencesRepository(
         resolve_process_application_preferences_path()

@@ -495,19 +495,113 @@ def _probe_tool(
     return ToolCapability(executable, version)
 
 
-def _configured_mineru(raw_value: str, *, search_path: str | None) -> str | None:
+def _probe_mineru_candidate(
+    executable: Path, *, environment: dict[str, str]
+) -> tuple[str, str | None]:
+    if not executable.is_file():
+        return "missing", None
+    if not os.access(executable, os.X_OK):
+        return "not_executable", None
+    with tempfile.TemporaryDirectory(
+        prefix="math-reader-host-tool-probe-"
+    ) as workspace:
+        outcome = _run_process(
+            (str(executable), "--version"),
+            cwd=Path(workspace),
+            environment=environment,
+            deadline=time.monotonic() + 5.0,
+            capture_limit=MAX_VERSION_OUTPUT_BYTES,
+        )
+    if outcome.timed_out:
+        return "probe_timed_out", None
+    if outcome.output_limited:
+        return "version_output_too_large", None
+    if outcome.returncode is None:
+        return "launch_error", None
+    if outcome.returncode != 0:
+        return "probe_failed", None
+    version = _version_from_output(outcome.output)
+    if version is None:
+        return "version_unrecognized", None
+    return "available", version
+
+
+def _configured_mineru_candidates(
+    raw_value: str, *, search_path: str | None
+) -> tuple[str | None, str, tuple[Path, ...], str | None]:
     if not raw_value:
-        return shutil.which("mineru", path=search_path)
+        discovered = shutil.which("mineru", path=search_path)
+        if discovered is None:
+            return None, "path", (), "path_not_found"
+        return None, "path", (Path(discovered),), None
+
     selected = Path(raw_value)
-    if not selected.is_absolute() or not _is_regular_file(selected):
+    if not selected.is_absolute():
         raise ConfigurationError(
-            "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE must be an absolute executable file"
+            "MATH_READER_HOST_TOOL_MINERU_PATH must be an absolute path"
         )
-    if not os.access(selected, os.X_OK):
-        raise ConfigurationError(
-            "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE must be an absolute executable file"
+    if selected.is_file():
+        return raw_value, "configured", (selected,), None
+    if selected.is_dir():
+        return (
+            raw_value,
+            "configured",
+            tuple(
+                selected / relative
+                for relative in (
+                    Path(".venv/bin/mineru"),
+                    Path("venv/bin/mineru"),
+                    Path("bin/mineru"),
+                )
+            ),
+            None,
         )
-    return str(selected)
+    if selected.exists():
+        return raw_value, "configured", (), "configured_path_unsupported"
+    return raw_value, "configured", (), "configured_path_missing"
+
+
+def _resolve_mineru(
+    raw_value: str, *, search_path: str | None, environment: dict[str, str]
+) -> ToolCapability:
+    configured_path, source, candidates, diagnostic = _configured_mineru_candidates(
+        raw_value, search_path=search_path
+    )
+    attempts: list[tuple[str, str]] = []
+    for candidate in candidates:
+        outcome, version = _probe_mineru_candidate(candidate, environment=environment)
+        attempts.append((str(candidate), outcome))
+        if version is not None:
+            return ToolCapability(
+                str(candidate),
+                version,
+                configured_path,
+                source,
+                tuple(attempts),
+                None,
+            )
+        # An exact configured file names the only authoritative candidate. A
+        # configured directory may continue through its three bounded layouts.
+        if raw_value and Path(raw_value).is_file():
+            break
+
+    if diagnostic is None:
+        if not attempts:
+            diagnostic = "no_supported_candidate"
+        elif all(outcome == "missing" for _candidate, outcome in attempts):
+            diagnostic = "no_supported_candidate"
+        elif len(attempts) == 1:
+            diagnostic = attempts[0][1]
+        else:
+            diagnostic = "no_usable_candidate"
+    return ToolCapability(
+        None,
+        None,
+        configured_path,
+        source,
+        tuple(attempts),
+        diagnostic,
+    )
 
 
 def load_configuration(environment: dict[str, str] | None = None) -> Configuration:
@@ -551,10 +645,6 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
         os.close(spool_fd)
     _recover_stale_spool(spool_root)
 
-    mineru_executable = _configured_mineru(
-        selected.get("MATH_READER_HOST_TOOL_MINERU_EXECUTABLE", ""),
-        search_path=selected.get("PATH"),
-    )
     probe_workspace = Path(tempfile.gettempdir())
     mineru_environment = {
         "PATH": selected.get("PATH", _SAFE_PATH),
@@ -565,7 +655,11 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
         "TZ": "UTC",
     }
     tex_environment = _scrubbed_tex_environment(probe_workspace)
-    mineru = _probe_tool(mineru_executable, environment=mineru_environment)
+    mineru = _resolve_mineru(
+        selected.get("MATH_READER_HOST_TOOL_MINERU_PATH", ""),
+        search_path=selected.get("PATH"),
+        environment=mineru_environment,
+    )
     pdflatex = _probe_tool(
         shutil.which("pdflatex", path=selected.get("PATH")), environment=tex_environment
     )

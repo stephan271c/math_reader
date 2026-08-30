@@ -11,27 +11,26 @@ import { getOcrSettings, updateOcrSettings } from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 
-export type MineruExecutableMode = "discover" | "path";
+export type MineruPathMode = "discover" | "path";
 
 export interface OcrSettingsDraft {
-  mineruExecutable: string;
-  mineruExecutableMode: MineruExecutableMode;
+  mineruPath: string;
+  mineruPathMode: MineruPathMode;
   provider: OcrPreference["provider"];
 }
 
 function draftFromPreference(preference: OcrPreference): OcrSettingsDraft {
   if (preference.provider === "glmocr") {
     return {
-      mineruExecutable: "",
-      mineruExecutableMode: "discover",
+      mineruPath: "",
+      mineruPathMode: "discover",
       provider: "glmocr",
     };
   }
 
   return {
-    mineruExecutable: preference.mineru_executable ?? "",
-    mineruExecutableMode:
-      preference.mineru_executable === null ? "discover" : "path",
+    mineruPath: preference.mineru_path ?? "",
+    mineruPathMode: preference.mineru_path === null ? "discover" : "path",
     provider: "mineru",
   };
 }
@@ -42,8 +41,7 @@ function preferenceFromDraft(draft: OcrSettingsDraft): OcrPreference {
   }
   return {
     provider: "mineru",
-    mineru_executable:
-      draft.mineruExecutableMode === "discover" ? null : draft.mineruExecutable,
+    mineru_path: draft.mineruPathMode === "discover" ? null : draft.mineruPath,
   };
 }
 
@@ -67,10 +65,10 @@ export function useOcrSettings({ apiUrl }: { apiUrl: string }) {
     mutationFn: (submittedDraft: OcrSettingsDraft) => {
       if (
         submittedDraft.provider === "mineru" &&
-        submittedDraft.mineruExecutableMode === "path" &&
-        !submittedDraft.mineruExecutable.trim()
+        submittedDraft.mineruPathMode === "path" &&
+        !submittedDraft.mineruPath.trim()
       ) {
-        throw new Error("Enter an absolute MinerU executable path.");
+        throw new Error("Enter an absolute MinerU path.");
       }
       return updateOcrSettings({
         body: preferenceFromDraft(submittedDraft),

@@ -29,12 +29,15 @@ from app.external_sources.task_names import (
     EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
     EXTERNAL_SOURCE_SYNC_TASK_NAME,
 )
+from app.host_tools.client import AvailableHostToolSnapshot
+from app.host_tools.contracts import describe_mineru_capability
 from app.host_tools.runtime import (
     HostToolProcessState,
     UnavailableHostToolRuntime,
     capture_host_tool_runtime,
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
+    AvailableMineruRuntime,
     MineruExecutableResolver,
     MineruProcessState,
     UnavailableMineruRuntime,
@@ -48,7 +51,7 @@ settings = get_settings()
 validate_production_embedding_dimensions(settings.pgvector_dimensions)
 logger = logging.getLogger(__name__)
 mineru_process_state = MineruProcessState()
-mineru_executable_resolver = MineruExecutableResolver()
+mineru_runtime_resolver = MineruExecutableResolver()
 host_tool_process_state = HostToolProcessState()
 embedding_runtime = EmbeddingModelCache(settings)
 _late_ack_visibility_timeout_seconds = (
@@ -112,13 +115,33 @@ class _CaptureWorkerBootOcrPreference(bootsteps.Step):
             None
             if preference.provider != "mineru"
             or settings.host_tool_execution_mode == "agent"
-            else asyncio.run(mineru_executable_resolver.resolve(preference))
+            else asyncio.run(mineru_runtime_resolver.resolve(preference))
         )
         mineru_process_state.capture(readiness)
         if isinstance(host_runtime, UnavailableHostToolRuntime):
             logger.warning(
                 "Optional host-tool execution is unavailable: %s.",
                 host_runtime.reason,
+            )
+        if (
+            preference.provider == "mineru"
+            and isinstance(host_runtime, AvailableHostToolSnapshot)
+            and settings.host_tool_execution_mode == "agent"
+        ):
+            host_mineru = host_runtime.capabilities.mineru
+            log = logger.info if host_mineru.available else logger.warning
+            log(
+                "MinerU OCR host readiness for this worker: %s",
+                describe_mineru_capability(host_mineru),
+            )
+        if isinstance(readiness, AvailableMineruRuntime):
+            logger.info(
+                "MinerU OCR is available for this worker: version=%s; "
+                "executable=%r; configured_path=%r; discovery_source=%s",
+                readiness.version,
+                readiness.executable,
+                readiness.configured_path,
+                readiness.discovery_source,
             )
         if isinstance(readiness, UnavailableMineruRuntime):
             logger.warning(

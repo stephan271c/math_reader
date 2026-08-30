@@ -28,7 +28,7 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
         "/api/v1/settings/ocr",
         json={
             "provider": "mineru",
-            "mineru_executable": executable,
+            "mineru_path": executable,
         },
     )
 
@@ -37,7 +37,7 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
         "active": {"provider": "glmocr"},
         "configured": {
             "provider": "mineru",
-            "mineru_executable": executable,
+            "mineru_path": executable,
         },
     }
     reread = await client.get("/api/v1/settings/ocr")
@@ -58,13 +58,13 @@ async def test_put_changes_configured_without_changing_active_and_can_revert(
 async def test_put_preserves_mineru_null_discovery(client) -> None:
     response = await client.put(
         "/api/v1/settings/ocr",
-        json={"provider": "mineru", "mineru_executable": None},
+        json={"provider": "mineru", "mineru_path": None},
     )
 
     assert response.status_code == 200
     assert response.json()["configured"] == {
         "provider": "mineru",
-        "mineru_executable": None,
+        "mineru_path": None,
     }
     assert "active_mineru_runtime" not in response.json()
 
@@ -77,7 +77,7 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
     existing_service = app.state.ocr_settings_service
     active = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/MinerU Install/bin/mineru",
+        mineru_path="/opt/MinerU Install/bin/mineru",
     )
     existing_service.repository.write_ocr(active)
     app.state.ocr_settings_service = OcrSettingsService(
@@ -92,7 +92,7 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
     current = await client.get("/api/v1/settings/ocr")
     changed = await client.put(
         "/api/v1/settings/ocr",
-        json={"provider": "mineru", "mineru_executable": None},
+        json={"provider": "mineru", "mineru_path": None},
     )
 
     assert current.status_code == 200
@@ -120,13 +120,21 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
             id="status-response",
         ),
         pytest.param(
-            {"provider": "glmocr", "mineru_executable": None},
+            {"provider": "glmocr", "mineru_path": None},
             id="glm-with-mineru-field",
         ),
-        pytest.param({"provider": "mineru"}, id="mineru-missing-executable"),
+        pytest.param({"provider": "mineru"}, id="mineru-missing-path"),
         pytest.param(
-            {"provider": "mineru", "mineru_executable": "relative/mineru"},
-            id="relative-executable",
+            {"provider": "mineru", "mineru_path": "relative/mineru"},
+            id="relative-path",
+        ),
+        pytest.param(
+            {
+                "provider": "mineru",
+                "mineru_path": "/opt/mineru-project",
+                "mineru_executable": "/opt/mineru-project/.venv/bin/mineru",
+            },
+            id="legacy-executable-field",
         ),
         pytest.param({"provider": "unknown"}, id="unknown-provider"),
     ],
@@ -139,7 +147,7 @@ async def test_invalid_put_preserves_existing_config_bytes_and_status(
     service = app.state.ocr_settings_service
     existing = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/Existing MinerU/bin/mineru",
+        mineru_path="/opt/Existing MinerU/bin/mineru",
     )
     service.repository.write_ocr(existing)
     config_path = Path(service.repository.path)

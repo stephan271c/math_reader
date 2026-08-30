@@ -42,6 +42,51 @@ class MineruRuntimeTimeoutError(MineruRuntimeError):
 
 
 type MineruDiscoverySource = Literal["configured", "path", "host_agent"]
+type MineruCandidateFailure = Literal[
+    "missing",
+    "not_regular_file",
+    "not_executable",
+    "probe_timeout",
+    "probe_nonzero",
+    "probe_malformed_output",
+    "launch_error",
+]
+type MineruResolutionFailure = Literal[
+    "path_not_found",
+    "configured_path_missing",
+    "configured_path_unsupported",
+    "candidate_not_executable",
+    "no_supported_candidate",
+    "probe_timeout",
+    "probe_nonzero",
+    "probe_malformed_output",
+    "launch_error",
+]
+
+_SUPPORTED_DIRECTORY_LAYOUTS = (
+    Path(".venv/bin/mineru"),
+    Path("venv/bin/mineru"),
+    Path("bin/mineru"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MineruCandidateDiagnostic:
+    """One bounded executable candidate rejected during runtime resolution."""
+
+    executable: str
+    failure: MineruCandidateFailure
+    returncode: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.executable.strip():
+            raise ValueError("MinerU candidate diagnostic requires an executable.")
+        if self.failure == "probe_nonzero" and self.returncode is None:
+            raise ValueError(
+                "A nonzero MinerU probe diagnostic requires a return code."
+            )
+        if self.failure != "probe_nonzero" and self.returncode is not None:
+            raise ValueError("Only a nonzero MinerU probe may retain a return code.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +96,20 @@ class AvailableMineruRuntime:
     executable: str
     version: str
     discovery_source: MineruDiscoverySource
+    configured_path: str | None = None
+    candidate_diagnostics: tuple[MineruCandidateDiagnostic, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.executable.strip():
             raise ValueError("Available MinerU runtime requires an executable.")
         if not self.version.strip():
             raise ValueError("Available MinerU runtime requires a version.")
+
+    @property
+    def attempted_executables(self) -> tuple[str, ...]:
+        """Return higher-precedence candidates rejected before resolution."""
+
+        return tuple(item.executable for item in self.candidate_diagnostics)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,18 +118,29 @@ class UnavailableMineruRuntime:
 
     reason: str
     discovery_source: MineruDiscoverySource
-    attempted_executable: str | None = None
+    failure: MineruResolutionFailure | None = None
+    configured_path: str | None = None
+    candidate_diagnostics: tuple[MineruCandidateDiagnostic, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.reason.strip():
             raise ValueError("Unavailable MinerU runtime requires an error reason.")
-        if (
-            self.attempted_executable is not None
-            and not self.attempted_executable.strip()
-        ):
-            raise ValueError(
-                "Attempted MinerU executable must be nonblank when present."
-            )
+        if self.configured_path is not None and not self.configured_path.strip():
+            raise ValueError("Configured MinerU path must be nonblank when present.")
+
+    @property
+    def attempted_executables(self) -> tuple[str, ...]:
+        """Return the bounded candidates considered for this resolution."""
+
+        return tuple(item.executable for item in self.candidate_diagnostics)
+
+    @property
+    def attempted_executable(self) -> str | None:
+        """Retain the previous single-attempt view for diagnostic consumers."""
+
+        if not self.candidate_diagnostics:
+            return None
+        return self.candidate_diagnostics[-1].executable
 
 
 type MineruRuntime = AvailableMineruRuntime | UnavailableMineruRuntime
@@ -245,7 +309,7 @@ async def _run_process(
 
 
 class MineruExecutableResolver:
-    """Resolve and validate the executable selected by one boot preference."""
+    """Resolve a bounded MinerU layout and validate its exact executable."""
 
     def __init__(
         self,
@@ -255,19 +319,110 @@ class MineruExecutableResolver:
         self.version_timeout_seconds = version_timeout_seconds
 
     async def resolve(self, preference: MineruOcrPreference) -> MineruRuntime:
-        source: MineruDiscoverySource
-        if preference.mineru_executable is not None:
-            executable = preference.mineru_executable
-            source = "configured"
-        else:
-            source = "path"
+        configured_path = preference.mineru_path
+        if configured_path is None:
             executable = shutil.which(MINERU_PROVIDER_NAME)
             if executable is None:
                 return UnavailableMineruRuntime(
                     reason="MinerU executable was not found on PATH.",
-                    discovery_source=source,
+                    discovery_source="path",
+                    failure="path_not_found",
                 )
+            return await self._resolve_candidates(
+                (Path(executable),),
+                source="path",
+                configured_path=None,
+                directory_input=False,
+            )
 
+        configured = Path(configured_path)
+        if configured.is_file():
+            return await self._resolve_candidates(
+                (configured,),
+                source="configured",
+                configured_path=configured_path,
+                directory_input=False,
+            )
+        if configured.is_dir():
+            return await self._resolve_candidates(
+                tuple(configured / layout for layout in _SUPPORTED_DIRECTORY_LAYOUTS),
+                source="configured",
+                configured_path=configured_path,
+                directory_input=True,
+            )
+        if not configured.exists():
+            return UnavailableMineruRuntime(
+                reason=f"Configured MinerU path does not exist: {configured_path!r}.",
+                discovery_source="configured",
+                failure="configured_path_missing",
+                configured_path=configured_path,
+            )
+        return UnavailableMineruRuntime(
+            reason=(
+                "Configured MinerU path is neither a regular file nor a directory: "
+                f"{configured_path!r}."
+            ),
+            discovery_source="configured",
+            failure="configured_path_unsupported",
+            configured_path=configured_path,
+        )
+
+    async def _resolve_candidates(
+        self,
+        candidates: tuple[Path, ...],
+        *,
+        source: MineruDiscoverySource,
+        configured_path: str | None,
+        directory_input: bool,
+    ) -> MineruRuntime:
+        diagnostics: list[MineruCandidateDiagnostic] = []
+        for candidate in candidates:
+            diagnostic = self._preflight_candidate(candidate)
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+                continue
+
+            version, diagnostic = await self._probe_candidate(str(candidate))
+            if diagnostic is not None:
+                diagnostics.append(diagnostic)
+                if directory_input:
+                    continue
+                return self._unavailable_from_diagnostics(
+                    diagnostics,
+                    source=source,
+                    configured_path=configured_path,
+                    directory_input=False,
+                )
+            assert version is not None
+            return AvailableMineruRuntime(
+                executable=str(candidate),
+                version=version,
+                discovery_source=source,
+                configured_path=configured_path,
+                candidate_diagnostics=tuple(diagnostics),
+            )
+
+        return self._unavailable_from_diagnostics(
+            diagnostics,
+            source=source,
+            configured_path=configured_path,
+            directory_input=directory_input,
+        )
+
+    @staticmethod
+    def _preflight_candidate(candidate: Path) -> MineruCandidateDiagnostic | None:
+        executable = str(candidate)
+        if not candidate.exists():
+            return MineruCandidateDiagnostic(executable, "missing")
+        if not candidate.is_file():
+            return MineruCandidateDiagnostic(executable, "not_regular_file")
+        if not os.access(candidate, os.X_OK):
+            return MineruCandidateDiagnostic(executable, "not_executable")
+        return None
+
+    async def _probe_candidate(
+        self, executable: str
+    ) -> tuple[str | None, MineruCandidateDiagnostic | None]:
         try:
             result = await _run_process(
                 (executable, "--version"),
@@ -276,35 +431,94 @@ class MineruExecutableResolver:
                 kill_grace_seconds=MINERU_KILL_GRACE_SECONDS,
             )
         except MineruRuntimeTimeoutError:
-            return UnavailableMineruRuntime(
-                reason="MinerU version probe timed out.",
-                discovery_source=source,
-                attempted_executable=executable,
-            )
+            return None, MineruCandidateDiagnostic(executable, "probe_timeout")
         except OSError:
-            return UnavailableMineruRuntime(
-                reason="MinerU executable could not be started.",
-                discovery_source=source,
-                attempted_executable=executable,
-            )
+            # The launch boundary remains authoritative after the preflight checks:
+            # the file may be replaced, unmounted, or otherwise become unusable.
+            return None, MineruCandidateDiagnostic(executable, "launch_error")
 
         if result.returncode != 0:
-            return UnavailableMineruRuntime(
-                reason="MinerU version probe exited unsuccessfully.",
-                discovery_source=source,
-                attempted_executable=executable,
+            return None, MineruCandidateDiagnostic(
+                executable,
+                "probe_nonzero",
+                returncode=result.returncode,
             )
         version_match = _VERSION_PATTERN.search(result.output_tail)
         if version_match is None:
-            return UnavailableMineruRuntime(
-                reason="MinerU version output was not recognized.",
-                discovery_source=source,
-                attempted_executable=executable,
+            return None, MineruCandidateDiagnostic(
+                executable,
+                "probe_malformed_output",
             )
-        return AvailableMineruRuntime(
-            executable=executable,
-            version=version_match.group(1),
+        return version_match.group(1), None
+
+    @staticmethod
+    def _unavailable_from_diagnostics(
+        diagnostics: list[MineruCandidateDiagnostic],
+        *,
+        source: MineruDiscoverySource,
+        configured_path: str | None,
+        directory_input: bool,
+    ) -> UnavailableMineruRuntime:
+        probe_failures: dict[
+            MineruCandidateFailure, tuple[MineruResolutionFailure, str]
+        ] = {
+            "probe_timeout": (
+                "probe_timeout",
+                "MinerU version probe timed out.",
+            ),
+            "probe_nonzero": (
+                "probe_nonzero",
+                "MinerU version probe exited unsuccessfully.",
+            ),
+            "probe_malformed_output": (
+                "probe_malformed_output",
+                "MinerU version output was not recognized.",
+            ),
+            "launch_error": (
+                "launch_error",
+                "MinerU executable could not be launched.",
+            ),
+        }
+        first_probe_failure = next(
+            (
+                diagnostic
+                for diagnostic in diagnostics
+                if diagnostic.failure in probe_failures
+            ),
+            None,
+        )
+        if first_probe_failure is not None:
+            failure, reason = probe_failures[first_probe_failure.failure]
+        elif any(item.failure == "not_executable" for item in diagnostics):
+            failure = "candidate_not_executable"
+            reason = "A supported MinerU candidate is not executable."
+        elif directory_input:
+            failure = "no_supported_candidate"
+            reason = (
+                "Configured MinerU directory has no supported regular executable "
+                "candidate."
+            )
+        else:
+            failure = "configured_path_unsupported"
+            reason = "MinerU executable is not a regular file."
+
+        diagnostic_summary = "; ".join(
+            (
+                f"{item.executable!r} ({item.failure}, status={item.returncode})"
+                if item.returncode is not None
+                else f"{item.executable!r} ({item.failure})"
+            )
+            for item in diagnostics
+        )
+        if diagnostic_summary:
+            reason = f"{reason} Candidates: {diagnostic_summary}."
+
+        return UnavailableMineruRuntime(
+            reason=reason,
             discovery_source=source,
+            failure=failure,
+            configured_path=configured_path,
+            candidate_diagnostics=tuple(diagnostics),
         )
 
 

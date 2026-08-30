@@ -9,7 +9,9 @@ import pytest
 from pydantic import ValidationError
 
 import app.settings.application_preferences as application_preferences_module
+from app.host_tools.runtime import HostToolProcessState
 from app.ingestion.ocr_providers.mineru_runtime import (
+    AvailableMineruRuntime,
     MineruProcessState,
     UnavailableMineruRuntime,
 )
@@ -117,10 +119,14 @@ def test_missing_config_defaults_to_glm_without_writing(tmp_path: Path) -> None:
     "preference",
     [
         GlmOcrPreference(provider="glmocr"),
-        MineruOcrPreference(provider="mineru", mineru_executable=None),
+        MineruOcrPreference(provider="mineru", mineru_path=None),
         MineruOcrPreference(
             provider="mineru",
-            mineru_executable="/opt/mineru/.venv/bin/mineru",
+            mineru_path="/opt/mineru-project",
+        ),
+        MineruOcrPreference(
+            provider="mineru",
+            mineru_path="/opt/mineru-project/.venv/bin/mineru",
         ),
     ],
 )
@@ -140,6 +146,7 @@ def test_valid_config_round_trip_preserves_versioned_schema(
         "ocr": preference.model_dump(mode="json"),
         "vector_embeddings": {"device": "gpu"},
     }
+    assert "mineru_executable" not in payload["ocr"]
 
 
 def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
@@ -150,13 +157,13 @@ def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
             "schema_version": 1,
             "ocr": {
                 "provider": "mineru",
-                "mineru_executable": executable,
+                "mineru_path": executable,
             },
         }
     )
 
-    assert config.ocr.mineru_executable == executable
-    assert config.model_dump(mode="json")["ocr"]["mineru_executable"] == executable
+    assert config.ocr.mineru_path == executable
+    assert config.model_dump(mode="json")["ocr"]["mineru_path"] == executable
 
 
 @pytest.mark.parametrize(
@@ -166,32 +173,46 @@ def test_posix_mineru_path_with_spaces_is_preserved_exactly() -> None:
         "Applications/MinerU/mineru",
     ],
 )
-def test_mineru_rejects_relative_posix_executable(executable: str) -> None:
+def test_mineru_rejects_relative_posix_path(executable: str) -> None:
     with pytest.raises(ValidationError, match="absolute POSIX path"):
         ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
                     "provider": "mineru",
-                    "mineru_executable": executable,
+                    "mineru_path": executable,
                 },
             }
         )
 
 
-def test_mineru_rejects_blank_executable() -> None:
+def test_mineru_rejects_blank_path() -> None:
     with pytest.raises(ValidationError, match="nonblank"):
-        MineruOcrPreference(provider="mineru", mineru_executable=" \t")
+        MineruOcrPreference(provider="mineru", mineru_path=" \t")
 
 
-def test_mineru_rejects_nul_in_executable_path() -> None:
+def test_mineru_rejects_nul_in_path() -> None:
     with pytest.raises(ValidationError, match="NUL characters"):
         ApplicationPreferencesFile.model_validate(
             {
                 "schema_version": 1,
                 "ocr": {
                     "provider": "mineru",
-                    "mineru_executable": "/opt/mineru/bin/min\x00eru",
+                    "mineru_path": "/opt/mineru/bin/min\x00eru",
+                },
+            }
+        )
+
+
+def test_mineru_rejects_legacy_executable_field() -> None:
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        ApplicationPreferencesFile.model_validate(
+            {
+                "schema_version": 1,
+                "ocr": {
+                    "provider": "mineru",
+                    "mineru_path": "/opt/mineru-project",
+                    "mineru_executable": "/opt/mineru-project/.venv/bin/mineru",
                 },
             }
         )
@@ -204,7 +225,7 @@ def test_glm_variant_rejects_mineru_only_field() -> None:
                 "schema_version": 1,
                 "ocr": {
                     "provider": "glmocr",
-                    "mineru_executable": None,
+                    "mineru_path": None,
                 },
             }
         )
@@ -302,9 +323,7 @@ def test_failed_atomic_replace_preserves_previous_config_and_cleans_temporary(
     monkeypatch.setattr(application_preferences_module.os, "replace", fail_replace)
 
     with pytest.raises(ApplicationPreferencesError, match="replace failed"):
-        repository.write_ocr(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
-        )
+        repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
 
     assert path.read_bytes() == previous_payload
     assert list(path.parent.glob(f".{path.name}.*.tmp")) == []
@@ -329,7 +348,7 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     repository = ApplicationPreferencesRepository(path)
     active = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     service = OcrSettingsService(
         repository,
@@ -337,7 +356,7 @@ def test_service_update_persists_and_returns_preference_without_rereading(
     )
     configured = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/srv/mineru/bin/mineru",
+        mineru_path="/srv/mineru/bin/mineru",
     )
 
     def fail_on_read() -> None:
@@ -380,21 +399,29 @@ def test_runtime_status_is_not_part_of_preference_or_config_file() -> None:
                 "schema_version": 1,
                 "ocr": {
                     "provider": "mineru",
-                    "mineru_executable": executable,
+                    "mineru_path": executable,
                     "active_mineru_runtime": runtime_payload,
                 },
             }
         )
 
 
+@pytest.mark.parametrize(
+    "configured_path",
+    [
+        "/opt/MinerU Install",
+        "/opt/MinerU Install/bin/mineru",
+    ],
+)
 def test_boot_preference_snapshot_wins_over_later_repository_edits(
     tmp_path: Path,
+    configured_path: str,
 ) -> None:
     repository = ApplicationPreferencesRepository(tmp_path / "config.json")
     repository.write_ocr(GlmOcrPreference(provider="glmocr"))
     active = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/MinerU Install/bin/mineru",
+        mineru_path=configured_path,
     )
     payload = serialize_ocr_boot_preference(active)
 
@@ -403,7 +430,7 @@ def test_boot_preference_snapshot_wins_over_later_repository_edits(
         == active
     )
 
-    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
 
     assert (
         resolve_boot_ocr_preference(environ={OCR_BOOT_PREFERENCE_ENV: payload})
@@ -433,9 +460,7 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
     )
     try:
         celery_module.celery_app.Worker(pool="solo")
-        repository.write_ocr(
-            MineruOcrPreference(provider="mineru", mineru_executable=None)
-        )
+        repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
 
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
     finally:
@@ -450,7 +475,7 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
 
     preference = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
@@ -465,11 +490,11 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
             return UnavailableMineruRuntime(
                 reason="MinerU executable could not be started.",
                 discovery_source="configured",
-                attempted_executable=active_preference.mineru_executable,
+                configured_path=active_preference.mineru_path,
             )
 
     monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
-    monkeypatch.setattr(celery_module, "mineru_executable_resolver", _Resolver())
+    monkeypatch.setattr(celery_module, "mineru_runtime_resolver", _Resolver())
     warnings: list[str] = []
     monkeypatch.setattr(
         celery_module.logger,
@@ -485,6 +510,55 @@ def test_worker_initialization_captures_active_mineru_readiness_once(
     assert warnings == [
         "MinerU OCR is unavailable for this worker: "
         "MinerU executable could not be started."
+    ]
+
+
+def test_worker_initialization_reports_resolved_mineru_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.celery_app as celery_module
+
+    preference = MineruOcrPreference(
+        provider="mineru",
+        mineru_path="/opt/mineru-project",
+    )
+    runtime = AvailableMineruRuntime(
+        configured_path=preference.mineru_path,
+        executable="/opt/mineru-project/.venv/bin/mineru",
+        version="3.4.2",
+        discovery_source="configured",
+    )
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV,
+        serialize_ocr_boot_preference(preference),
+    )
+    get_process_boot_ocr_preference.cache_clear()
+
+    class _Resolver:
+        async def resolve(self, active_preference):
+            assert active_preference == preference
+            return runtime
+
+    monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
+    monkeypatch.setattr(
+        celery_module, "host_tool_process_state", HostToolProcessState()
+    )
+    monkeypatch.setattr(celery_module, "mineru_runtime_resolver", _Resolver())
+    messages: list[str] = []
+    monkeypatch.setattr(
+        celery_module.logger,
+        "info",
+        lambda message, *args: messages.append(message % args),
+    )
+    try:
+        celery_module.celery_app.Worker(pool="solo")
+    finally:
+        get_process_boot_ocr_preference.cache_clear()
+
+    assert messages == [
+        "MinerU OCR is available for this worker: version=3.4.2; "
+        "executable='/opt/mineru-project/.venv/bin/mineru'; "
+        "configured_path='/opt/mineru-project'; discovery_source=configured"
     ]
 
 
@@ -529,7 +603,7 @@ def test_boot_preference_missing_environment_never_reads_configured_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repository = ApplicationPreferencesRepository(tmp_path / "config.json")
-    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_executable=None))
+    repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
     monkeypatch.setenv("MATH_READER_CONFIG_PATH", str(repository.path))
 
     with pytest.raises(

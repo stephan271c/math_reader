@@ -376,10 +376,10 @@ export const zManualModelUpdate = z.strictObject({
 /**
  * MineruOcrPreference
  *
- * Select MinerU, optionally through one explicit POSIX executable path.
+ * Select MinerU, optionally through one explicit POSIX installation path.
  */
 export const zMineruOcrPreference = z.strictObject({
-    mineru_executable: z.string().nullable(),
+    mineru_path: z.string().nullable(),
     provider: z.literal('mineru')
 });
 

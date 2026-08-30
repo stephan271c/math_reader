@@ -534,7 +534,7 @@ def test_mineru_up_uses_compose_worker_when_host_agent_is_unavailable(launcher) 
     executable = "/opt/mineru/bin/mineru"
     _write_preference(
         config,
-        {"provider": "mineru", "mineru_executable": executable},
+        {"provider": "mineru", "mineru_path": executable},
     )
     environment["COMPOSE_PROFILES"] = "glmocr"
 
@@ -579,12 +579,14 @@ def test_mineru_optional_host_agent_lifecycle_is_separate_from_compose_worker(
     launcher,
 ) -> None:
     root, config, events, worker_records, environment = launcher
-    mineru = root / "fake-bin" / "mineru"
+    mineru_root = root / "MinerU installation"
+    mineru = mineru_root / ".venv" / "bin" / "mineru"
+    mineru.parent.mkdir(parents=True)
     mineru.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
     mineru.chmod(0o755)
     _write_preference(
         config,
-        {"provider": "mineru", "mineru_executable": str(mineru)},
+        {"provider": "mineru", "mineru_path": str(mineru_root)},
     )
     agent_entrypoint = root / "scripts" / "host_tool_agent.py"
     shutil.copy2(REPOSITORY_ROOT / "scripts" / "host_tool_agent.py", agent_entrypoint)
@@ -610,7 +612,7 @@ if [[ "${1:-}" == *"host_tool_agent.py" ]]; then
   [[ "$MATH_READER_HOST_TOOL_BIND" == "0.0.0.0" ]]
   [[ "$MATH_READER_HOST_TOOL_PORT" == "8765" ]]
   [[ "$MATH_READER_HOST_TOOL_SPOOL_ROOT" == "$FAKE_HOST_TOOL_SPOOL" ]]
-  [[ "$MATH_READER_HOST_TOOL_MINERU_EXECUTABLE" == "$FAKE_EXPECT_MINERU_EXECUTABLE" ]]
+  [[ "$MATH_READER_HOST_TOOL_MINERU_PATH" == "$FAKE_EXPECT_MINERU_PATH" ]]
   sleep "${FAKE_HOST_AGENT_READY_DELAY:-0}"
 fi
 exec "$REAL_PYTHON" "$@"
@@ -622,7 +624,7 @@ exec "$REAL_PYTHON" "$@"
         {
             "FAKE_EXPECT_HOST_AGENT": "1",
             "FAKE_HOST_TOOL_SPOOL": str(root / ".runtime" / "host-tool-jobs"),
-            "FAKE_EXPECT_MINERU_EXECUTABLE": str(mineru),
+            "FAKE_EXPECT_MINERU_PATH": str(mineru_root),
             "FAKE_HOST_AGENT_READY_DELAY": "0.35",
         }
     )
@@ -646,7 +648,7 @@ def test_failed_host_agent_readiness_degrades_without_blocking_compose(
     launcher,
 ) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     agent_entrypoint = root / "scripts" / "host_tool_agent.py"
     agent_entrypoint.write_text("# never reached by fake python3\n", encoding="utf-8")
     python3 = root / "fake-bin" / "python3"
@@ -678,7 +680,7 @@ exec "$REAL_PYTHON" "$@"
 
 def test_detected_cuda_profile_reaches_compose_worker(launcher) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     nvidia_smi = root / "fake-bin" / "nvidia-smi"
     nvidia_smi.write_text(
         "#!/usr/bin/env bash\nprintf 'GPU 0: test\\n'\n", encoding="utf-8"
@@ -702,7 +704,7 @@ def test_cpu_preference_keeps_detected_cuda_build_off_the_gpu(launcher) -> None:
     root, config, events, worker_records, environment = launcher
     _write_preference(
         config,
-        {"provider": "mineru", "mineru_executable": None},
+        {"provider": "mineru", "mineru_path": None},
         embedding_device="cpu",
     )
     nvidia_smi = root / "fake-bin" / "nvidia-smi"
@@ -754,7 +756,7 @@ def test_rocm_uses_actual_distinct_or_shared_device_groups(
     overlay: str,
 ) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     nvidia_smi = root / "fake-bin" / "nvidia-smi"
     nvidia_smi.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
     nvidia_smi.chmod(0o755)
@@ -806,7 +808,7 @@ def test_missing_rocm_top_level_nodes_fall_back_to_cpu(
     requested: str | None,
 ) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     nvidia_smi = root / "fake-bin" / "nvidia-smi"
     nvidia_smi.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
     nvidia_smi.chmod(0o755)
@@ -1124,7 +1126,7 @@ def test_mineru_up_aborts_when_obsolete_glm_service_cannot_stop(
     launcher,
 ) -> None:
     root, config, events, worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     environment["FAKE_COMPOSE_STOP_STATUS"] = "17"
 
     result = _run(root, environment, "up")
@@ -1150,7 +1152,7 @@ def test_glmocr_to_mineru_up_stops_incompatible_ocr_service_before_compose(
     glm_started = _run(root, environment, "up")
     assert glm_started.returncode == 0, glm_started.stderr
 
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
     mineru_started = _run(root, environment, "up")
 
     assert mineru_started.returncode == 0, mineru_started.stderr
@@ -1171,7 +1173,7 @@ def test_restart_stops_the_complete_stack_before_selecting_saved_mineru_mode(
     launcher,
 ) -> None:
     root, config, events, _worker_records, environment = launcher
-    _write_preference(config, {"provider": "mineru", "mineru_executable": None})
+    _write_preference(config, {"provider": "mineru", "mineru_path": None})
 
     result = _run(root, environment, "restart")
 

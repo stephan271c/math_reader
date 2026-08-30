@@ -524,13 +524,13 @@ def test_prod_launcher_owns_one_compose_document_worker_for_both_providers() -> 
     assert "start_host_worker" not in source
     assert "transition_legacy_host_worker\n" in source
     assert "MATH_READER_HOST_TOOL_BASE_URL" in source
-    assert "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE" in source
+    assert "MATH_READER_HOST_TOOL_MINERU_PATH" in source
     assert "host.docker.internal:8765" in source
     assert 'if [[ "$provider" == "mineru" ]]; then\n    compose_all stop ocr' in source
 
     services = _render_compose()["services"]
     assert (
-        "MATH_READER_HOST_TOOL_MINERU_EXECUTABLE"
+        "MATH_READER_HOST_TOOL_MINERU_PATH"
         not in services["document-worker"]["environment"]
     )
     consumers = [

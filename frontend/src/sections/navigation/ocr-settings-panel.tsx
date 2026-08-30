@@ -95,52 +95,57 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
 
           {draft.provider === "mineru" ? (
             <fieldset className="space-y-3 rounded-lg border p-4">
-              <legend className="px-1 text-sm font-medium">
-                MinerU executable
-              </legend>
+              <legend className="px-1 text-sm font-medium">MinerU path</legend>
               <label className="flex cursor-pointer items-center gap-3 text-sm">
                 <input
                   type="radio"
-                  name="mineru-executable-mode"
+                  name="mineru-path-mode"
                   value="discover"
-                  checked={draft.mineruExecutableMode === "discover"}
-                  onChange={() =>
-                    updateDraft({ mineruExecutableMode: "discover" })
-                  }
+                  checked={draft.mineruPathMode === "discover"}
+                  onChange={() => updateDraft({ mineruPathMode: "discover" })}
                 />
                 Discover from PATH
               </label>
               <label className="flex cursor-pointer items-center gap-3 text-sm">
                 <input
                   type="radio"
-                  name="mineru-executable-mode"
+                  name="mineru-path-mode"
                   value="path"
-                  checked={draft.mineruExecutableMode === "path"}
-                  onChange={() => updateDraft({ mineruExecutableMode: "path" })}
+                  checked={draft.mineruPathMode === "path"}
+                  onChange={() => updateDraft({ mineruPathMode: "path" })}
                 />
-                Use an executable path
+                Use a configured path
               </label>
-              {draft.mineruExecutableMode === "path" ? (
+              {draft.mineruPathMode === "path" ? (
                 <div className="grid gap-2 pt-1">
-                  <Label htmlFor="mineruExecutable">Executable path</Label>
+                  <Label htmlFor="mineruPath">
+                    Installation or executable path
+                  </Label>
                   <Input
-                    id="mineruExecutable"
-                    value={draft.mineruExecutable}
+                    id="mineruPath"
+                    value={draft.mineruPath}
                     aria-invalid={Boolean(saveError)}
-                    placeholder="/path/to/mineru/.venv/bin/mineru"
+                    placeholder="/path/to/mineru-project"
                     onChange={(event) =>
-                      updateDraft({ mineruExecutable: event.target.value })
+                      updateDraft({ mineruPath: event.target.value })
                     }
                   />
                 </div>
               ) : null}
               <div className="space-y-1 text-xs text-muted-foreground">
                 <p>
-                  POSIX example: <code>/opt/mineru/.venv/bin/mineru</code>
+                  Enter a project directory, virtual-environment directory, or
+                  exact executable.
                 </p>
                 <p>
-                  Install MinerU independently. Math Reader only invokes the
-                  selected executable.
+                  Examples: <code>/opt/mineru-project</code>,{" "}
+                  <code>/opt/mineru-venv</code>, or{" "}
+                  <code>/opt/mineru-venv/bin/mineru</code>.
+                </p>
+                <p>
+                  Math Reader checks directories for .venv/bin/mineru,
+                  venv/bin/mineru, or bin/mineru, in that order, without
+                  activating the environment.
                 </p>
               </div>
             </fieldset>

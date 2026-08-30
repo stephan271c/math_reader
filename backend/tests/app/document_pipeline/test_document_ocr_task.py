@@ -241,7 +241,7 @@ def test_existing_task_payload_uses_the_provider_selected_after_restart(
         GlmOcrPreference(provider="glmocr"),
         MineruOcrPreference(
             provider="mineru",
-            mineru_executable="/opt/mineru/bin/mineru",
+            mineru_path="/opt/mineru/bin/mineru",
         ),
     )
     repository = ApplicationPreferencesRepository(
@@ -327,7 +327,7 @@ def test_unavailable_mineru_task_fails_inside_ocr_service_boundary(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = asyncio.run(app_factory.create_ocr_pending_document())
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     readiness = UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
         discovery_source="path",
@@ -409,10 +409,10 @@ def test_ready_mineru_task_reaches_provider_boundary_and_continues(
     )
     preference = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru/bin/mineru",
+        mineru_path="/opt/mineru/bin/mineru",
     )
     readiness = AvailableMineruRuntime(
-        executable=preference.mineru_executable,
+        executable=preference.mineru_path,
         version="3.4.0",
         discovery_source="configured",
     )

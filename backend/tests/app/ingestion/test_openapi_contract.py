@@ -69,11 +69,11 @@ def test_openapi_ocr_settings_uses_preference_only_request_union(
     assert schemas["MineruOcrPreference"]["additionalProperties"] is False
     assert set(schemas["MineruOcrPreference"]["properties"]) == {
         "provider",
-        "mineru_executable",
+        "mineru_path",
     }
     assert set(schemas["MineruOcrPreference"]["required"]) == {
         "provider",
-        "mineru_executable",
+        "mineru_path",
     }
 
     for method in ("get", "put"):

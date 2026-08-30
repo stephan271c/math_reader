@@ -119,6 +119,91 @@ class ToolCapability(_StrictModel):
         return self
 
 
+class MineruProbeAttempt(_StrictModel):
+    candidate: str = Field(max_length=4096)
+    diagnostic: Literal[
+        "available",
+        "missing",
+        "not_executable",
+        "probe_timed_out",
+        "version_output_too_large",
+        "launch_error",
+        "probe_failed",
+        "version_unrecognized",
+    ]
+
+
+class MineruCapability(ToolCapability):
+    configured_path: str | None = Field(max_length=4096)
+    executable: str | None = Field(max_length=4096)
+    discovery_source: Literal["configured", "path"]
+    attempts: tuple[MineruProbeAttempt, ...] = Field(max_length=3)
+    diagnostic: (
+        Literal[
+            "path_not_found",
+            "configured_path_missing",
+            "configured_path_unsupported",
+            "no_supported_candidate",
+            "missing",
+            "not_executable",
+            "probe_timed_out",
+            "version_output_too_large",
+            "launch_error",
+            "probe_failed",
+            "version_unrecognized",
+            "no_usable_candidate",
+        ]
+        | None
+    )
+
+    @field_validator("attempts", mode="before")
+    @classmethod
+    def _freeze_attempts(cls, value: object) -> object:
+        if isinstance(value, list):
+            return tuple(value)
+        return value
+
+    @model_validator(mode="after")
+    def _require_coherent_resolution(self) -> Self:
+        if self.discovery_source == "configured" and self.configured_path is None:
+            raise ValueError("configured MinerU discovery requires its input path")
+        if self.discovery_source == "path" and self.configured_path is not None:
+            raise ValueError("PATH MinerU discovery cannot have a configured path")
+        if self.available != (self.executable is not None):
+            raise ValueError("MinerU availability and executable must agree")
+        if self.available != (self.diagnostic is None):
+            raise ValueError("MinerU availability and diagnostic must disagree")
+        if self.available and (
+            not self.attempts
+            or self.attempts[-1].diagnostic != "available"
+            or self.attempts[-1].candidate != self.executable
+        ):
+            raise ValueError("available MinerU must identify its successful candidate")
+        return self
+
+
+def describe_mineru_capability(capability: MineruCapability) -> str:
+    """Render one bounded execution-host MinerU readiness summary."""
+
+    source = f"source={capability.discovery_source}"
+    configured = (
+        ""
+        if capability.configured_path is None
+        else f"; configured_path={capability.configured_path!r}"
+    )
+    if capability.available:
+        return (
+            f"version={capability.version}; executable={capability.executable!r}; "
+            f"{source}{configured}"
+        )
+    attempts = "; ".join(
+        f"{attempt.candidate!r} ({attempt.diagnostic})"
+        for attempt in capability.attempts
+    )
+    attempted = "" if not attempts else f"; candidates: {attempts}"
+    return f"diagnostic={capability.diagnostic}; {source}{configured}{attempted}"
+
+
 class TexCapabilities(_StrictModel):
     pdflatex: ToolCapability
     lualatex: ToolCapability
@@ -128,7 +213,7 @@ class TexCapabilities(_StrictModel):
 class HostToolCapabilities(_StrictModel):
     protocol_version: HostToolProtocolVersion
     status: Literal["ok"]
-    mineru: ToolCapability
+    mineru: MineruCapability
     tex: TexCapabilities
 
 

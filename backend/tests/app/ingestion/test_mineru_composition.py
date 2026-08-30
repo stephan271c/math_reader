@@ -33,7 +33,7 @@ from app.settings.application_preferences import (
         (
             MineruOcrPreference(
                 provider="mineru",
-                mineru_executable="/opt/mineru",
+                mineru_path="/opt/mineru",
             ),
             AvailableMineruRuntime(
                 executable="/opt/mineru",
@@ -42,7 +42,7 @@ from app.settings.application_preferences import (
             ),
         ),
         (
-            MineruOcrPreference(provider="mineru", mineru_executable=None),
+            MineruOcrPreference(provider="mineru", mineru_path=None),
             AvailableMineruRuntime(
                 executable="/usr/local/bin/mineru",
                 version="3.4.0",
@@ -89,7 +89,7 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
 ) -> None:
     preference = MineruOcrPreference(
         provider="mineru",
-        mineru_executable="/opt/mineru",
+        mineru_path="/opt/mineru",
     )
     readiness = AvailableMineruRuntime(
         executable="/opt/mineru",
@@ -142,7 +142,7 @@ async def test_repeated_mineru_composition_reuses_worker_snapshot_without_reprob
 def test_mineru_composition_requires_captured_worker_readiness(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -164,7 +164,7 @@ async def test_mineru_composition_rejects_glm_worker_snapshot(
 ) -> None:
     process_state = MineruProcessState()
     process_state.capture(None)
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -184,7 +184,7 @@ async def test_mineru_composition_rejects_glm_worker_snapshot(
 async def test_mineru_composition_builds_captured_unavailable_provider(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preference = MineruOcrPreference(provider="mineru", mineru_executable=None)
+    preference = MineruOcrPreference(provider="mineru", mineru_path=None)
     readiness = UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
         discovery_source="path",

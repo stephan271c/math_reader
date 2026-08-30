@@ -49,27 +49,25 @@ class GlmOcrPreference(_StrictFrozenModel):
 
 
 class MineruOcrPreference(_StrictFrozenModel):
-    """Select MinerU, optionally through one explicit POSIX executable path."""
+    """Select MinerU, optionally through one explicit POSIX installation path."""
 
     provider: Literal["mineru"]
-    mineru_executable: str | None
+    mineru_path: str | None
 
-    @field_validator("mineru_executable")
+    @field_validator("mineru_path")
     @classmethod
-    def validate_mineru_executable(
+    def validate_mineru_path(
         cls,
         value: str | None,
     ) -> str | None:
         if value is None:
             return None
         if not value.strip():
-            raise ValueError("MinerU executable must be nonblank when present.")
+            raise ValueError("MinerU path must be nonblank when present.")
         if "\x00" in value:
-            raise ValueError("MinerU executable must not contain NUL characters.")
+            raise ValueError("MinerU path must not contain NUL characters.")
         if not PurePosixPath(value).is_absolute():
-            raise ValueError(
-                "MinerU executable must be an absolute POSIX path when present."
-            )
+            raise ValueError("MinerU path must be an absolute POSIX path when present.")
         return value
 
 

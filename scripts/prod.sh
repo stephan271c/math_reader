@@ -313,26 +313,17 @@ load_preferences() {
   printf '%s OCR mode: %s\n' "$PROD_PREFIX" "$provider"
 }
 
-configure_host_tool_mineru_executable() {
-  host_tool_mineru_executable=""
+configure_host_tool_mineru_path() {
+  host_tool_mineru_path=""
   [[ "$provider" == "mineru" ]] || return 0
 
-  local configured_executable
-  if ! configured_executable="$(printf '%s' "$boot_preference" \
+  if ! host_tool_mineru_path="$(printf '%s' "$boot_preference" \
     | docker run --rm --interactive "$BACKEND_IMAGE" python -c \
-      'import json, sys; print(json.load(sys.stdin).get("mineru_executable") or "")')"; then
-    printf '%s Could not resolve the validated MinerU startup policy.\n' \
+      'import json, sys; print(json.load(sys.stdin).get("mineru_path") or "")')"; then
+    printf '%s Could not read the validated MinerU startup policy.\n' \
       "$PROD_PREFIX" >&2
     return 1
   fi
-  [[ -n "$configured_executable" ]] || return 0
-  if [[ "$configured_executable" != /* \
-    || ! -f "$configured_executable" || ! -x "$configured_executable" ]]; then
-    printf '%s Configured MinerU executable is unavailable on the host; the optional agent will try PATH discovery.\n' \
-      "$PROD_PREFIX" >&2
-    return 0
-  fi
-  host_tool_mineru_executable="$configured_executable"
 }
 
 apply_embedding_preference() {
@@ -569,7 +560,7 @@ start_optional_host_tool_agent() {
     MATH_READER_HOST_TOOL_PORT=8765 \
     MATH_READER_HOST_TOOL_TOKEN="$MATH_READER_HOST_TOOL_TOKEN" \
     MATH_READER_HOST_TOOL_SPOOL_ROOT="$HOST_TOOL_SPOOL_DIR" \
-    MATH_READER_HOST_TOOL_MINERU_EXECUTABLE="$host_tool_mineru_executable" \
+    MATH_READER_HOST_TOOL_MINERU_PATH="$host_tool_mineru_path" \
     python3 "$HOST_TOOL_AGENT" >"$HOST_TOOL_AGENT_LOG_FILE" 2>&1 &
   local agent_pid=$!
   if ! python3 "$HOST_TOOL_PROCESS_OWNERSHIP" write-agent \
@@ -613,7 +604,7 @@ up() {
   configure_embedding_runtime
   build_backend_image
   load_preferences
-  configure_host_tool_mineru_executable
+  configure_host_tool_mineru_path
   apply_embedding_preference
 
   ensure_host_config_dir
