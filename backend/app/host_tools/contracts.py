@@ -45,6 +45,15 @@ from host_tool_wire import (
     validate_recorder_spelling,
     validate_source_member as _validate_wire_source_member,
 )
+from host_tool_wire.mineru_discovery import (
+    MAX_MINERU_ATTEMPTS,
+    MAX_MINERU_PATH_LENGTH,
+    MineruDiscoverySource,
+    MineruProbeOutcome,
+    MineruTerminalDiagnostic,
+    no_attempt_diagnostic_is_valid,
+    terminal_diagnostic,
+)
 
 
 HostToolJobId = Annotated[
@@ -120,42 +129,16 @@ class ToolCapability(_StrictModel):
 
 
 class MineruProbeAttempt(_StrictModel):
-    candidate: str = Field(max_length=4096)
-    diagnostic: Literal[
-        "available",
-        "missing",
-        "not_executable",
-        "probe_timed_out",
-        "version_output_too_large",
-        "launch_error",
-        "probe_failed",
-        "version_unrecognized",
-    ]
+    candidate: str = Field(min_length=1, max_length=MAX_MINERU_PATH_LENGTH)
+    diagnostic: MineruProbeOutcome
 
 
 class MineruCapability(ToolCapability):
-    configured_path: str | None = Field(max_length=4096)
-    executable: str | None = Field(max_length=4096)
-    discovery_source: Literal["configured", "path"]
-    attempts: tuple[MineruProbeAttempt, ...] = Field(max_length=3)
-    diagnostic: (
-        Literal[
-            "path_not_found",
-            "configured_path_missing",
-            "configured_path_unsupported",
-            "no_supported_candidate",
-            "missing",
-            "not_executable",
-            "probe_timed_out",
-            "version_output_too_large",
-            "launch_error",
-            "probe_failed",
-            "version_unrecognized",
-            "probe_budget_exhausted",
-            "no_usable_candidate",
-        ]
-        | None
-    )
+    configured_path: str | None = Field(min_length=1, max_length=MAX_MINERU_PATH_LENGTH)
+    executable: str | None = Field(min_length=1, max_length=MAX_MINERU_PATH_LENGTH)
+    discovery_source: MineruDiscoverySource
+    attempts: tuple[MineruProbeAttempt, ...] = Field(max_length=MAX_MINERU_ATTEMPTS)
+    diagnostic: MineruTerminalDiagnostic | None
 
     @field_validator("attempts", mode="before")
     @classmethod
@@ -178,8 +161,36 @@ class MineruCapability(ToolCapability):
             not self.attempts
             or self.attempts[-1].diagnostic != "available"
             or self.attempts[-1].candidate != self.executable
+            or any(attempt.diagnostic == "available" for attempt in self.attempts[:-1])
         ):
             raise ValueError("available MinerU must identify its successful candidate")
+        if not self.available and any(
+            attempt.diagnostic == "available" for attempt in self.attempts
+        ):
+            raise ValueError("unavailable MinerU cannot retain a successful attempt")
+        if (
+            not self.available
+            and not self.attempts
+            and not no_attempt_diagnostic_is_valid(
+                self.discovery_source, self.diagnostic
+            )
+        ):
+            raise ValueError(
+                "MinerU terminal diagnostic disagrees with its discovery source"
+            )
+        if (
+            not self.available
+            and self.attempts
+            and self.diagnostic
+            not in {
+                "probe_budget_exhausted",
+                terminal_diagnostic(
+                    [attempt.diagnostic for attempt in self.attempts],
+                    directory_input=len(self.attempts) > 1,
+                ),
+            }
+        ):
+            raise ValueError("MinerU terminal diagnostic disagrees with its attempts")
         return self
 
 

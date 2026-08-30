@@ -36,6 +36,15 @@ from host_tool_wire import (
     MIN_AUTH_TOKEN_LENGTH,
     version_from_output as _version_from_output,
 )
+from host_tool_wire.mineru_discovery import (
+    MINERU_EXECUTABLE_NAME,
+    MineruCandidatePlan,
+    MineruProbeOutcome,
+    candidate_plan,
+    classify_candidate,
+    classify_probe_result,
+    terminal_diagnostic,
+)
 
 from .process import (
     ActiveJob,
@@ -64,7 +73,12 @@ from .spool import (
     _read_regular_bounded,
     _validate_query_spelling,
 )
-from .types import Configuration, ConfigurationError, ToolCapability
+from .types import (
+    Configuration,
+    ConfigurationError,
+    MineruCapability,
+    ToolCapability,
+)
 
 
 DEFAULT_BIND = "127.0.0.1"
@@ -500,11 +514,15 @@ def _probe_tool(
 
 def _probe_mineru_candidate(
     executable: Path, *, environment: dict[str, str], deadline: float
-) -> tuple[str, str | None]:
-    if not executable.is_file():
-        return "missing", None
-    if not os.access(executable, os.X_OK):
-        return "not_executable", None
+) -> tuple[MineruProbeOutcome, str | None]:
+    exists = executable.exists()
+    preflight = classify_candidate(
+        exists=exists,
+        is_regular_file=exists and executable.is_file(),
+        is_executable=exists and os.access(executable, os.X_OK),
+    )
+    if preflight is not None:
+        return preflight, None
     with tempfile.TemporaryDirectory(
         prefix="math-reader-host-tool-probe-"
     ) as workspace:
@@ -523,53 +541,37 @@ def _probe_mineru_candidate(
             termination_grace_seconds=settlement_grace,
             kill_grace_seconds=settlement_grace,
         )
-    if outcome.timed_out:
-        return "probe_timed_out", None
-    if outcome.output_limited:
-        return "version_output_too_large", None
-    if outcome.returncode is None:
-        return "launch_error", None
-    if outcome.returncode != 0:
-        return "probe_failed", None
-    version = _version_from_output(outcome.output)
-    if version is None:
-        return "version_unrecognized", None
-    return "available", version
+    return classify_probe_result(
+        returncode=outcome.returncode,
+        output=outcome.output,
+        timed_out=outcome.timed_out,
+        output_limited=outcome.output_limited,
+    )
 
 
 def _configured_mineru_candidates(
     raw_value: str, *, search_path: str | None
-) -> tuple[str | None, str, tuple[Path, ...], str | None]:
+) -> MineruCandidatePlan:
     if not raw_value:
-        discovered = shutil.which("mineru", path=search_path)
-        if discovered is None:
-            return None, "path", (), "path_not_found"
-        return None, "path", (Path(discovered),), None
-
-    selected = Path(raw_value)
-    if not selected.is_absolute():
-        raise ConfigurationError(
-            "MATH_READER_HOST_TOOL_MINERU_PATH must be an absolute path"
-        )
-    if selected.is_file():
-        return raw_value, "configured", (selected,), None
-    if selected.is_dir():
-        return (
-            raw_value,
-            "configured",
-            tuple(
-                selected / relative
-                for relative in (
-                    Path(".venv/bin/mineru"),
-                    Path("venv/bin/mineru"),
-                    Path("bin/mineru"),
-                )
-            ),
+        plan = candidate_plan(
             None,
+            path_executable=shutil.which(
+                MINERU_EXECUTABLE_NAME, path=search_path
+            ),
         )
-    if selected.exists():
-        return raw_value, "configured", (), "configured_path_unsupported"
-    return raw_value, "configured", (), "configured_path_missing"
+    else:
+        selected = Path(raw_value)
+        if not selected.is_absolute():
+            raise ConfigurationError(
+                "MATH_READER_HOST_TOOL_MINERU_PATH must be an absolute path"
+            )
+        plan = candidate_plan(
+            raw_value,
+            configured_exists=selected.exists(),
+            configured_is_file=selected.is_file(),
+            configured_is_directory=selected.is_dir(),
+        )
+    return plan
 
 
 def _resolve_mineru(
@@ -579,11 +581,11 @@ def _resolve_mineru(
     environment: dict[str, str],
     deadline: float,
     monotonic: Callable[[], float] = time.monotonic,
-) -> ToolCapability:
-    configured_path, source, candidates, diagnostic = _configured_mineru_candidates(
-        raw_value, search_path=search_path
-    )
-    attempts: list[tuple[str, str]] = []
+) -> MineruCapability:
+    plan = _configured_mineru_candidates(raw_value, search_path=search_path)
+    candidates = tuple(Path(candidate) for candidate in plan.candidates)
+    diagnostic = plan.diagnostic
+    attempts: list[tuple[str, MineruProbeOutcome]] = []
     for candidate_index, candidate in enumerate(candidates):
         now = monotonic()
         remaining = deadline - now
@@ -599,38 +601,34 @@ def _resolve_mineru(
         )
         attempts.append((str(candidate), outcome))
         if version is not None:
-            return ToolCapability(
-                str(candidate),
-                version,
-                configured_path,
-                source,
-                tuple(attempts),
-                None,
+            return MineruCapability(
+                configured_path=plan.configured_path,
+                executable=str(candidate),
+                version=version,
+                discovery_source=plan.discovery_source,
+                attempts=tuple(attempts),
+                diagnostic=None,
             )
         # An exact configured file names the only authoritative candidate. A
         # configured directory may continue through its three bounded layouts.
-        if raw_value and Path(raw_value).is_file():
+        if plan.exact_file_input:
             break
         if monotonic() >= deadline:
             diagnostic = "probe_budget_exhausted"
             break
 
     if diagnostic is None:
-        if not attempts:
-            diagnostic = "no_supported_candidate"
-        elif all(outcome == "missing" for _candidate, outcome in attempts):
-            diagnostic = "no_supported_candidate"
-        elif len(attempts) == 1:
-            diagnostic = attempts[0][1]
-        else:
-            diagnostic = "no_usable_candidate"
-    return ToolCapability(
-        None,
-        None,
-        configured_path,
-        source,
-        tuple(attempts),
-        diagnostic,
+        diagnostic = terminal_diagnostic(
+            [outcome for _candidate, outcome in attempts],
+            directory_input=plan.directory_input,
+        )
+    return MineruCapability(
+        configured_path=plan.configured_path,
+        executable=None,
+        version=None,
+        discovery_source=plan.discovery_source,
+        attempts=tuple(attempts),
+        diagnostic=diagnostic,
     )
 
 

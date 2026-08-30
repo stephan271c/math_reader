@@ -360,6 +360,109 @@ def test_mineru_capability_requires_detailed_resolution_state() -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "configured_path", "diagnostic", "accepted"),
+    [
+        ("path", None, "path_not_found", True),
+        ("path", None, "probe_budget_exhausted", True),
+        ("path", None, "configured_path_missing", False),
+        ("path", None, "no_supported_candidate", False),
+        ("configured", "/opt/mineru", "configured_path_missing", True),
+        ("configured", "/opt/mineru", "configured_path_unsupported", True),
+        ("configured", "/opt/mineru", "probe_budget_exhausted", True),
+        ("configured", "/opt/mineru", "path_not_found", False),
+        ("configured", "/opt/mineru", "no_supported_candidate", False),
+    ],
+)
+def test_backend_no_attempt_mineru_diagnostics_match_discovery_source(
+    source: str,
+    configured_path: str | None,
+    diagnostic: str,
+    accepted: bool,
+) -> None:
+    payload = {
+        "available": False,
+        "version": None,
+        "configured_path": configured_path,
+        "executable": None,
+        "discovery_source": source,
+        "attempts": (),
+        "diagnostic": diagnostic,
+    }
+
+    if accepted:
+        assert MineruCapability(**payload).diagnostic == diagnostic
+    else:
+        with pytest.raises(ValidationError, match="discovery source"):
+            MineruCapability(**payload)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        {"available": False, "executable": "/opt/mineru/bin/mineru"},
+        {"discovery_source": "path", "configured_path": "/opt/mineru"},
+        {"diagnostic": "probe_failed"},
+        {"attempts": ({"candidate": "/opt/mineru/other", "diagnostic": "available"},)},
+        {
+            "attempts": (
+                {"candidate": "/opt/mineru/first", "diagnostic": "available"},
+                {
+                    "candidate": "/opt/mineru/bin/mineru",
+                    "diagnostic": "available",
+                },
+            )
+        },
+    ],
+)
+def test_available_mineru_capability_rejects_incoherent_wire_states(
+    mutation: dict[str, object],
+) -> None:
+    payload: dict[str, object] = {
+        "available": True,
+        "version": "3.4.0",
+        "configured_path": "/opt/mineru",
+        "executable": "/opt/mineru/bin/mineru",
+        "discovery_source": "configured",
+        "attempts": (
+            {"candidate": "/opt/mineru/bin/mineru", "diagnostic": "available"},
+        ),
+        "diagnostic": None,
+    }
+    payload.update(mutation)
+
+    with pytest.raises(ValidationError):
+        MineruCapability.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("attempts", "diagnostic"),
+    [
+        (
+            ({"candidate": "/opt/mineru/bin/mineru", "diagnostic": "available"},),
+            "probe_failed",
+        ),
+        (
+            ({"candidate": "/opt/mineru/bin/mineru", "diagnostic": "probe_failed"},),
+            "version_unrecognized",
+        ),
+    ],
+)
+def test_unavailable_mineru_capability_rejects_attempt_disagreement(
+    attempts: tuple[dict[str, str], ...], diagnostic: str
+) -> None:
+    with pytest.raises(ValidationError):
+        MineruCapability(
+            available=False,
+            version=None,
+            configured_path="/opt/mineru",
+            executable=None,
+            discovery_source="configured",
+            attempts=attempts,
+            diagnostic=diagnostic,
+        )
+
+
+@pytest.mark.parametrize(
     "target",
     ["/tmp/main.tex", "../main.tex", "source/../main.tex", r"source\main.tex"],
 )

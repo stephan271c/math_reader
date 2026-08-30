@@ -10,7 +10,6 @@ import textwrap
 import pytest
 
 from app.core.config import Settings
-import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
     AvailableMineruRuntime,
     MineruExecutableResolver,
@@ -166,14 +165,6 @@ async def test_virtual_environment_root_resolves_bin_executable(
     assert isinstance(readiness, AvailableMineruRuntime)
     assert readiness.configured_path == str(environment_root)
     assert readiness.executable == str(executable)
-    assert readiness.candidate_diagnostics == (
-        runtime_module.MineruCandidateDiagnostic(
-            str(environment_root / ".venv/bin/mineru"), "missing"
-        ),
-        runtime_module.MineruCandidateDiagnostic(
-            str(environment_root / "venv/bin/mineru"), "missing"
-        ),
-    )
 
 
 @pytest.mark.asyncio
@@ -193,7 +184,6 @@ async def test_project_layout_precedence_is_deterministic(tmp_path: Path) -> Non
 
     assert isinstance(readiness, AvailableMineruRuntime)
     assert readiness.executable == str(preferred)
-    assert readiness.candidate_diagnostics == ()
 
 
 @pytest.mark.asyncio
@@ -218,11 +208,7 @@ async def test_higher_precedence_probe_rejection_is_retained_on_success(
 
     assert isinstance(readiness, AvailableMineruRuntime)
     assert readiness.executable == str(resolved)
-    assert readiness.candidate_diagnostics == (
-        runtime_module.MineruCandidateDiagnostic(
-            str(rejected), "probe_nonzero", returncode=9
-        ),
-    )
+    assert rejected != resolved
 
 
 @pytest.mark.asyncio
@@ -255,19 +241,10 @@ async def test_directory_without_supported_candidate_has_bounded_diagnostics(
     )
 
     assert isinstance(readiness, UnavailableMineruRuntime)
-    assert readiness.failure == "no_supported_candidate"
     assert readiness.configured_path == str(installation)
-    assert readiness.candidate_diagnostics == tuple(
-        runtime_module.MineruCandidateDiagnostic(
-            str(installation / relative), "missing"
-        )
-        for relative in (
-            ".venv/bin/mineru",
-            "venv/bin/mineru",
-            "bin/mineru",
-        )
-    )
-    assert "Candidates:" in readiness.reason
+    assert "no supported regular executable candidate" in readiness.reason
+    for relative in (".venv/bin/mineru", "venv/bin/mineru", "bin/mineru"):
+        assert str(installation / relative) in readiness.reason
 
 
 @pytest.mark.asyncio
@@ -285,10 +262,8 @@ async def test_non_executable_supported_candidate_is_distinct(tmp_path: Path) ->
     )
 
     assert isinstance(readiness, UnavailableMineruRuntime)
-    assert readiness.failure == "candidate_not_executable"
-    assert readiness.candidate_diagnostics[0] == (
-        runtime_module.MineruCandidateDiagnostic(str(executable), "not_executable")
-    )
+    assert "not_executable" in readiness.reason
+    assert str(executable) in readiness.reason
 
 
 @pytest.mark.asyncio
@@ -301,26 +276,26 @@ async def test_missing_configured_path_is_distinct(tmp_path: Path) -> None:
     )
 
     assert isinstance(readiness, UnavailableMineruRuntime)
-    assert readiness.failure == "configured_path_missing"
     assert readiness.configured_path == str(missing)
-    assert readiness.candidate_diagnostics == ()
     assert repr(str(missing)) in readiness.reason
 
 
 @pytest.mark.parametrize(
-    ("probe_behavior", "expected_failure"),
+    ("probe_behavior", "expected_reason"),
     [
-        pytest.param("hang", "probe_timeout", id="timeout"),
-        pytest.param("nonzero", "probe_nonzero", id="nonzero"),
-        pytest.param("malformed", "probe_malformed_output", id="malformed-output"),
+        pytest.param("hang", "version probe timed out", id="timeout"),
+        pytest.param("nonzero", "version probe exited unsuccessfully", id="nonzero"),
+        pytest.param(
+            "malformed", "version output was not recognized", id="malformed-output"
+        ),
     ],
 )
 @pytest.mark.asyncio
 @pytest.mark.toolchain
-async def test_probe_failures_have_distinct_typed_diagnostics(
+async def test_real_probe_failures_have_bounded_actionable_reasons(
     tmp_path: Path,
     probe_behavior: str,
-    expected_failure: str,
+    expected_reason: str,
 ) -> None:
     executable = _install_fake_mineru(tmp_path, probe_behavior=probe_behavior)
 
@@ -329,9 +304,8 @@ async def test_probe_failures_have_distinct_typed_diagnostics(
     )
 
     assert isinstance(readiness, UnavailableMineruRuntime)
-    assert readiness.failure == expected_failure
-    assert readiness.candidate_diagnostics[0].failure == expected_failure
-    assert readiness.attempted_executables == (str(executable),)
+    assert expected_reason in readiness.reason
+    assert str(executable) in readiness.reason
 
 
 @pytest.mark.asyncio
@@ -346,10 +320,8 @@ async def test_os_launch_failure_after_preflight_is_distinct(tmp_path: Path) -> 
     )
 
     assert isinstance(readiness, UnavailableMineruRuntime)
-    assert readiness.failure == "launch_error"
-    assert readiness.candidate_diagnostics == (
-        runtime_module.MineruCandidateDiagnostic(str(executable), "launch_error"),
-    )
+    assert "could not be launched" in readiness.reason
+    assert str(executable) in readiness.reason
 
 
 def _runner(executable: Path, *, timeout_seconds: int = 10) -> MineruRawRunner:

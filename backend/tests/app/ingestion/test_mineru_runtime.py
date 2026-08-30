@@ -200,7 +200,6 @@ async def test_path_discovery_and_stable_missing_status(
     assert missing == UnavailableMineruRuntime(
         reason="MinerU executable was not found on PATH.",
         discovery_source="path",
-        failure="path_not_found",
     )
 
 
@@ -227,10 +226,43 @@ async def test_configured_failure_never_falls_back_to_path(
     )
 
     assert isinstance(status, UnavailableMineruRuntime)
-    assert status.attempted_executable == str(probe_target)
-    assert status.failure == "launch_error"
     assert status.reason.startswith("MinerU executable could not be launched.")
+    assert repr(str(probe_target)) in status.reason
     assert "host detail" not in status.reason
+
+
+async def test_path_candidate_disappearance_is_not_reported_as_configured_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    vanished = tmp_path / "vanished-mineru"
+    monkeypatch.setattr(runtime_module.shutil, "which", lambda _name: str(vanished))
+
+    status = await MineruExecutableResolver().resolve(
+        MineruOcrPreference(provider="mineru", mineru_path=None)
+    )
+
+    assert isinstance(status, UnavailableMineruRuntime)
+    assert status.discovery_source == "path"
+    assert status.configured_path is None
+    assert "candidate disappeared" in status.reason
+    assert "Configured MinerU path" not in status.reason
+
+
+async def test_direct_version_probe_rejects_oversized_output(
+    monkeypatch: pytest.MonkeyPatch, probe_target: Path
+) -> None:
+    async def oversized(*args, **kwargs):
+        del args, kwargs
+        return runtime_module._CommandResult(0, "MinerU 9.8.7", output_limited=True)
+
+    monkeypatch.setattr(runtime_module, "_run_process", oversized)
+
+    status = await MineruExecutableResolver().resolve(
+        MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
+    )
+
+    assert isinstance(status, UnavailableMineruRuntime)
+    assert "exceeded the capture limit" in status.reason
 
 
 @pytest.mark.parametrize(
@@ -437,6 +469,7 @@ async def test_direct_process_reads_only_a_bounded_command_output_tail(
     assert len(result.output_tail.encode()) <= MINERU_OUTPUT_TAIL_BYTES
     assert "prefix-must-not-be-read" not in result.output_tail
     assert result.output_tail.endswith("tail")
+    assert result.output_limited
     assert output_stream.read_sizes == [MINERU_OUTPUT_TAIL_BYTES]
 
 

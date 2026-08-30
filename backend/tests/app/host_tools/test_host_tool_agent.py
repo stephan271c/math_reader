@@ -14,6 +14,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 import host_tool_wire
+from app.host_tools.contracts import MineruCapability
 
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -54,6 +55,7 @@ from host_tool_agent.tools import (  # noqa: E402
 from host_tool_agent.types import (  # noqa: E402
     Configuration,
     ConfigurationError,
+    MineruCapability as ProducedMineruCapability,
     ToolCapability,
 )
 from host_tool_wire import decode_tex_request as _parse_tex_request  # noqa: E402
@@ -140,15 +142,23 @@ def _configuration(
         )
 
     mineru_capability = (
-        ToolCapability(
-            str(mineru),
-            "1.2.3",
-            str(mineru),
-            "configured",
-            ((str(mineru), "available"),),
+        ProducedMineruCapability(
+            configured_path=str(mineru),
+            executable=str(mineru),
+            version="1.2.3",
+            discovery_source="configured",
+            attempts=((str(mineru), "available"),),
+            diagnostic=None,
         )
         if mineru
-        else ToolCapability(None, None)
+        else ProducedMineruCapability(
+            configured_path=None,
+            executable=None,
+            version=None,
+            discovery_source="path",
+            attempts=(),
+            diagnostic="path_not_found",
+        )
     )
 
     return Configuration(
@@ -161,6 +171,60 @@ def _configuration(
         capability(lualatex),
         capability(synctex),
     )
+
+
+def test_agent_capability_value_objects_have_fixed_coherent_shapes() -> None:
+    assert ToolCapability(None, None).response() == {
+        "available": False,
+        "version": None,
+    }
+    with pytest.raises(ValueError, match="executable and version"):
+        ToolCapability("/usr/bin/pdflatex", None)
+    with pytest.raises(ValueError, match="terminal diagnostic"):
+        ProducedMineruCapability(
+            configured_path="/opt/mineru",
+            executable=None,
+            version=None,
+            discovery_source="configured",
+            attempts=(("/opt/mineru/bin/mineru", "probe_failed"),),
+            diagnostic="version_unrecognized",
+        )
+
+
+@pytest.mark.parametrize(
+    ("source", "configured_path", "diagnostic", "accepted"),
+    [
+        ("path", None, "path_not_found", True),
+        ("path", None, "probe_budget_exhausted", True),
+        ("path", None, "configured_path_missing", False),
+        ("path", None, "no_supported_candidate", False),
+        ("configured", "/opt/mineru", "configured_path_missing", True),
+        ("configured", "/opt/mineru", "configured_path_unsupported", True),
+        ("configured", "/opt/mineru", "probe_budget_exhausted", True),
+        ("configured", "/opt/mineru", "path_not_found", False),
+        ("configured", "/opt/mineru", "no_supported_candidate", False),
+    ],
+)
+def test_agent_no_attempt_mineru_diagnostics_match_discovery_source(
+    source: str,
+    configured_path: str | None,
+    diagnostic: str,
+    accepted: bool,
+) -> None:
+    payload = {
+        "configured_path": configured_path,
+        "executable": None,
+        "version": None,
+        "discovery_source": source,
+        "attempts": (),
+        "diagnostic": diagnostic,
+    }
+
+    if accepted:
+        assert ProducedMineruCapability(**payload).diagnostic == diagnostic
+    else:
+        with pytest.raises(ValueError, match="discovery source"):
+            ProducedMineruCapability(**payload)
 
 
 @pytest.fixture
@@ -265,19 +329,15 @@ def test_health_and_capabilities_require_bearer_authentication(running_server) -
     assert health == {"protocol_version": 1, "status": "ok"}
     status, capabilities = _request(base_url, "/v1/capabilities")
     assert status == 200
-    assert capabilities["mineru"] == {
-        "available": True,
-        "version": "1.2.3",
-        "configured_path": str(_server.configuration.mineru.configured_path),
-        "executable": _server.configuration.mineru.executable,
-        "discovery_source": "configured",
-        "attempts": [
-            {
-                "candidate": _server.configuration.mineru.executable,
-                "diagnostic": "available",
-            }
-        ],
-        "diagnostic": None,
+    mineru = MineruCapability.model_validate(capabilities["mineru"])
+    assert mineru.available
+    assert mineru.version == "1.2.3"
+    assert mineru.configured_path == str(_server.configuration.mineru.configured_path)
+    assert mineru.executable == _server.configuration.mineru.executable
+    assert mineru.attempts[-1].candidate == mineru.executable
+    assert capabilities["tex"] == {
+        name: {"available": False, "version": None}
+        for name in ("pdflatex", "lualatex", "synctex")
     }
 
 
@@ -1252,6 +1312,69 @@ def test_mineru_candidate_loop_cannot_exceed_total_boot_budget(
     assert len(capability.attempts) == 3
 
 
+def test_configured_mineru_directory_plan_survives_path_mutation_during_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    moved = tmp_path / "installation-moved"
+    probes = 0
+
+    def mutate_then_miss(
+        candidate: Path, *, environment: dict[str, str], deadline: float
+    ) -> tuple[str, None]:
+        nonlocal probes
+        probes += 1
+        if probes == 1:
+            installation.rename(moved)
+        return "missing", None
+
+    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", mutate_then_miss)
+
+    capability = tools_module._resolve_mineru(
+        str(installation),
+        search_path="",
+        environment={},
+        deadline=time.monotonic() + 1.0,
+    )
+
+    assert probes == 3
+    assert capability.diagnostic == "no_supported_candidate"
+    assert capability.attempts == tuple(
+        (str(installation / relative), "missing")
+        for relative in host_tool_wire.mineru_discovery.MINERU_RELATIVE_LAYOUTS
+    )
+
+
+def test_configured_mineru_exact_file_plan_survives_path_mutation_during_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    executable = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
+    probes = 0
+
+    def mutate_then_miss(
+        candidate: Path, *, environment: dict[str, str], deadline: float
+    ) -> tuple[str, None]:
+        nonlocal probes
+        probes += 1
+        executable.unlink()
+        executable.mkdir()
+        return "missing", None
+
+    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", mutate_then_miss)
+
+    capability = tools_module._resolve_mineru(
+        str(executable),
+        search_path="",
+        environment={},
+        deadline=time.monotonic() + 1.0,
+    )
+
+    assert probes == 1
+    assert capability.diagnostic == "missing"
+    assert capability.attempts == ((str(executable), "missing"),)
+
+
 def test_configured_mineru_venv_root_and_exact_file_are_supported(
     tmp_path: Path,
 ) -> None:
@@ -1332,7 +1455,7 @@ def test_existing_unsupported_mineru_path_is_reported_without_candidates(
 def test_mineru_missing_empty_and_non_executable_paths_have_distinct_diagnostics(
     tmp_path: Path,
 ) -> None:
-    def resolve(path: Path, name: str) -> ToolCapability:
+    def resolve(path: Path, name: str) -> ProducedMineruCapability:
         return load_configuration(
             {
                 "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
