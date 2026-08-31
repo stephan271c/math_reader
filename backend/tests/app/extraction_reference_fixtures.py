@@ -20,5 +20,6 @@ def emergency_extraction_reference(
             remote_model_id="gpt-test",
         ),
         chunk_limit=chunk_limit,
+        api_protocol="chat_completions",
         reasoning_effort=reasoning_effort,
     )

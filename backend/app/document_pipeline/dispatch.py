@@ -25,7 +25,7 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReference,
     ExtractionConfigReferencePayload,
-    parse_extraction_config_reference,
+    admit_statement_extraction_reference,
 )
 import app.observability.pipeline as pipeline_observability
 
@@ -208,6 +208,4 @@ def _extraction_config_reference_arg(
 
     if reference is None:
         return None
-    if isinstance(reference, ExtractionConfigReference):
-        return reference.to_task_arg()
-    return parse_extraction_config_reference(reference).to_task_arg()
+    return admit_statement_extraction_reference(reference).to_task_arg()

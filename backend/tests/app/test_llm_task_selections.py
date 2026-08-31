@@ -6,7 +6,7 @@ import pytest
 from app.core.config import Settings
 from app.core.exceptions import ConflictError, UnprocessableEntityError
 from app.llm_registry.contracts import ProviderModelRef
-from app.llm_registry.models import LlmTaskSelection
+from app.llm_registry.models import LlmProviderModel, LlmTaskSelection
 from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
@@ -25,6 +25,17 @@ def _chat_environment(**overrides) -> Settings:
         "llm_api_key": "environment-secret",
         "llm_provider": "openai",
         "llm_base_url": "https://environment.example/v1",
+    }
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
+
+
+def _extraction_environment(**overrides) -> Settings:
+    values = {
+        "app_extraction_llm_model": "environment-extraction-model",
+        "app_extraction_llm_api_key": "environment-secret",
+        "app_extraction_llm_provider": "openai-compatible",
+        "app_extraction_llm_base_url": "https://environment.example/v1",
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
@@ -58,6 +69,76 @@ async def test_environment_route_is_default_without_persisted_selection(
     assert route.reasoning_effort == "high"
     assert route.model_context is None
     assert "environment-secret" not in repr(route)
+
+
+@pytest.mark.asyncio
+async def test_environment_extraction_selection_rejects_matching_responses_model(
+    session_factory,
+) -> None:
+    settings = _extraction_environment()
+    async with session_factory() as session:
+        session.add(
+            LlmProviderModel(
+                provider_slug="openai-compatible",
+                remote_model_id="environment-extraction-model",
+                display_name="Responses extraction model",
+                api_protocol="responses",
+                capability_hints={"schema_version": 1, "reasoning_control": None},
+                discovery_source="manual",
+                enabled=True,
+            )
+        )
+        await session.commit()
+        service = LlmRegistryService(session)
+
+        selection = await service.get_task_selection(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+        with pytest.raises(
+            UnprocessableEntityError,
+            match="supports only Chat Completions models",
+        ):
+            await service.resolve_route(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                settings=settings,
+            )
+
+    assert selection.configured is True
+    assert selection.available is False
+
+
+@pytest.mark.asyncio
+async def test_environment_extraction_selection_accepts_matching_chat_model(
+    session_factory,
+) -> None:
+    settings = _extraction_environment()
+    async with session_factory() as session:
+        session.add(
+            LlmProviderModel(
+                provider_slug="openai-compatible",
+                remote_model_id="environment-extraction-model",
+                display_name="Chat extraction model",
+                api_protocol="chat_completions",
+                capability_hints={"schema_version": 1, "reasoning_control": None},
+                discovery_source="manual",
+                enabled=True,
+            )
+        )
+        await session.commit()
+        service = LlmRegistryService(session)
+
+        selection = await service.get_task_selection(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+        route = await service.resolve_route(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+
+    assert selection.available is True
+    assert route.api_protocol == "chat_completions"
 
 
 @pytest.mark.asyncio
@@ -242,6 +323,7 @@ async def test_explicit_symbolic_ref_resolves_against_current_connection(
             ref,
             task_kind=LlmTaskKind.STATEMENT_EXTRACTION,
             settings=Settings(_env_file=None),
+            captured_api_protocol="chat_completions",
         )
         await service.put_connection(
             "openai-compatible",
@@ -254,6 +336,7 @@ async def test_explicit_symbolic_ref_resolves_against_current_connection(
             ref,
             task_kind=LlmTaskKind.STATEMENT_EXTRACTION,
             settings=Settings(_env_file=None),
+            captured_api_protocol="chat_completions",
         )
 
     assert first.model_ref == ref
@@ -282,6 +365,7 @@ async def test_request_override_requires_current_catalog_but_worker_ref_does_not
             ref,
             task_kind=LlmTaskKind.STATEMENT_EXTRACTION,
             settings=settings,
+            captured_api_protocol="chat_completions",
         )
         with pytest.raises(ConflictError, match="current catalog"):
             await service.resolve_route(

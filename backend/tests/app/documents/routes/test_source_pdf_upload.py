@@ -312,6 +312,7 @@ async def test_untouched_upload_uses_current_environment_reference(
     assert reference.to_task_arg() == {
         "provider_slug": "openai",
         "remote_model_id": "env-model",
+        "api_protocol": "chat_completions",
         "reasoning_effort": None,
         "chunk_limit": 41_000,
     }

@@ -38,7 +38,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 HTTP admission
   -> validate source/config and stage document status
   -> commit worker-visible state
-  -> publish one compact symbolic provider/model reference with the Celery task
+  -> publish one compact symbolic provider/model/protocol reference with the
+     Celery task
   -> OCR provider -> canonical OCR + PDF line index + alignment cache
   -> statement runner -> checkpointed chunks + optional TeX reconciliation
   -> source-fenced statement publication
@@ -46,9 +47,10 @@ HTTP admission
 ```
 
 Request handlers resolve extraction settings and ask `DocumentIngestService` whether
-work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolution to
-a compact symbolic provider/model identity, then calls the pipeline publisher. The
-same closed reference shape is stored on a pending document and sent through Celery.
+work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolution
+to a compact symbolic provider/model/protocol identity, then calls the pipeline
+publisher. The same closed reference shape is stored on a pending document and sent
+through Celery.
 Task runners in `app.document_pipeline.tasks` resolve it against the provider's current
 connection, endpoint, catalog facts, and credential immediately before invoking the
 services here.
@@ -79,8 +81,11 @@ their own sessions.
   Initial admission and OCR/RAG retries avoid duplicate work. Statement resume
   republishes `statements_pending` work only after its renewable task lease is
   absent or expired, under the ownership contract in `app.document_pipeline`.
-- Request credentials never cross the task boundary. The one symbolic provider/model
-  reference resolves current provider state and its secret only at worker execution.
+- Request credentials never cross the task boundary. The one symbolic
+  provider/model/protocol reference resolves current provider state and its secret
+  only at worker execution. The captured protocol must match a surviving model row;
+  a legacy reference without a protocol resolves only from an unambiguous exact
+  catalog or environment route and otherwise fails closed.
 - The pending document retains its symbolic extraction reference while statement work
   may still be published or repaired. The reference is cleared when that pending work
   settles; there is no separate handoff row or handoff cleanup lifecycle.

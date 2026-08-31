@@ -33,9 +33,11 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
             task_kind,
             settings,
             reasoning_effort,
+            captured_api_protocol,
         ):
             del settings
             calls.append((model_ref, task_kind, reasoning_effort))
+            assert captured_api_protocol == "chat_completions"
             return SimpleNamespace(
                 api_key=provider_state["api_key"],
                 remote_model_id=model_ref.remote_model_id,
@@ -43,6 +45,7 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
                 adapter_family="openai",
                 base_url=provider_state["base_url"],
                 reasoning_effort=reasoning_effort,
+                api_protocol="chat_completions",
             )
 
     monkeypatch.setattr(
@@ -55,6 +58,7 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
             remote_model_id="stable-model",
         ),
         chunk_limit=12_000,
+        api_protocol="chat_completions",
         reasoning_effort="high",
     ).to_task_arg()
     resolver = ExtractionConfigResolver(session_factory, settings=get_settings())

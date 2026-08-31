@@ -5,6 +5,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+import app.document_pipeline.tasks as pipeline_tasks
+from app.core.exceptions import UnprocessableEntityError
 from app.document_pipeline.flow import (
     DocumentPipelineFlow,
     PipelinePhase,
@@ -15,6 +17,7 @@ from app.documents.models import Document, DocumentTexSourceCheckpoint
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import PipelineTaskOutcome
+from tests.app.apply_async_capture import ApplyAsyncCapture
 from tests.app.observability.persistence_fakes import BrokenSessionFactory
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
@@ -76,11 +79,22 @@ class _PreparedRAGDispatcher:
 
 async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    statement_publisher = _StatementPublisher()
+    apply_async = ApplyAsyncCapture()
+    monkeypatch.setattr(
+        pipeline_tasks.process_document_statements_task,
+        "apply_async",
+        apply_async,
+    )
+    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+        session_factory,
+        pipeline_tasks.settings,
+    )
     rag_dispatcher = _PreparedRAGDispatcher()
-    document_id = uuid4()
-    generation_id = uuid4()
+    document_id = await app_factory.create_ocr_ready_document()
+    generation_id = await _document_generation(session_factory, document_id)
     reference = emergency_extraction_reference().to_task_arg()
 
     outcome = await DocumentPipelineFlow(
@@ -96,15 +110,101 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     )
 
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert statement_publisher.calls == [
-        {
-            "document_id": document_id,
-            "extraction_config_reference": reference,
-            "pipeline_generation_id": generation_id,
-            "parent_request_id": "req_parent",
-        }
-    ]
+    assert apply_async.calls == ["apply_async"]
+    assert apply_async.args == [document_id, reference]
     assert rag_dispatcher.calls == []
+    await _assert_document_status(
+        session_factory,
+        document_id=document_id,
+        status=DocumentStatus.statements_pending,
+    )
+
+
+async def test_continue_after_ocr_rejects_responses_and_records_failure(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    apply_async = ApplyAsyncCapture()
+    monkeypatch.setattr(
+        pipeline_tasks.process_document_statements_task,
+        "apply_async",
+        apply_async,
+    )
+    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+        session_factory,
+        pipeline_tasks.settings,
+    )
+    rag_dispatcher = _PreparedRAGDispatcher()
+    document_id = await app_factory.create_ocr_ready_document()
+    generation_id = await _document_generation(session_factory, document_id)
+    reference = emergency_extraction_reference().to_task_arg()
+    reference["api_protocol"] = "responses"
+
+    with pytest.raises(
+        UnprocessableEntityError,
+        match="API protocol 'responses' is unsupported",
+    ):
+        await DocumentPipelineFlow(
+            session_factory,
+            statement_publisher,
+            rag_dispatcher,
+        ).continue_after(
+            PipelinePhase.OCR,
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            extraction_config_reference=reference,
+            correlation=CorrelationSnapshot(parent_request_id="req_parent"),
+        )
+
+    assert apply_async.calls == []
+    assert rag_dispatcher.calls == []
+    await _assert_document_status(
+        session_factory,
+        document_id=document_id,
+        status=DocumentStatus.statement_failed,
+    )
+
+
+async def test_continue_after_ocr_rejects_malformed_reference_and_records_failure(
+    session_factory,
+    app_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    apply_async = ApplyAsyncCapture()
+    monkeypatch.setattr(
+        pipeline_tasks.process_document_statements_task,
+        "apply_async",
+        apply_async,
+    )
+    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+        session_factory,
+        pipeline_tasks.settings,
+    )
+    document_id = await app_factory.create_ocr_ready_document()
+    generation_id = await _document_generation(session_factory, document_id)
+    reference = emergency_extraction_reference().to_task_arg()
+    reference["api_key"] = "must-not-be-queued"
+
+    with pytest.raises(ValueError, match="unsupported fields"):
+        await DocumentPipelineFlow(
+            session_factory,
+            statement_publisher,
+            _PreparedRAGDispatcher(),
+        ).continue_after(
+            PipelinePhase.OCR,
+            document_id=document_id,
+            expected_generation_id=generation_id,
+            extraction_config_reference=reference,
+            correlation=CorrelationSnapshot(),
+        )
+
+    assert apply_async.calls == []
+    await _assert_document_status(
+        session_factory,
+        document_id=document_id,
+        status=DocumentStatus.statement_failed,
+    )
 
 
 @pytest.mark.parametrize(
@@ -265,6 +365,32 @@ async def test_continue_after_enqueue_failure_skips_when_document_was_deleted(
     )
 
     assert outcome == PipelineTaskOutcome.SKIPPED
+
+
+async def test_continue_after_enqueue_failure_skips_for_stale_generation(
+    session_factory,
+    app_factory,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document()
+
+    outcome = await DocumentPipelineFlow(
+        session_factory,
+        _StatementPublisher(fail=True),
+        _PreparedRAGDispatcher(),
+    ).continue_after(
+        PipelinePhase.OCR,
+        document_id=document_id,
+        expected_generation_id=uuid4(),
+        extraction_config_reference=(emergency_extraction_reference().to_task_arg()),
+        correlation=CorrelationSnapshot(),
+    )
+
+    assert outcome == PipelineTaskOutcome.SKIPPED
+    await _assert_document_status(
+        session_factory,
+        document_id=document_id,
+        status=DocumentStatus.ocr_ready,
+    )
 
 
 async def test_failure_status_error_preserves_original_dispatch_exception(

@@ -20,6 +20,7 @@ _REFERENCE = ExtractionConfigReference(
         remote_model_id="gpt-test",
     ),
     chunk_limit=1000,
+    api_protocol="chat_completions",
 )
 _REFERENCE_KEY = "openai:gpt-test"
 

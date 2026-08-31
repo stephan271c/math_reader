@@ -13,6 +13,7 @@ from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReference,
     reference_from_admitted_config,
+    require_statement_extraction_protocol,
 )
 from app.ingestion.schemas import AdmittedExtractionPipelineConfig
 
@@ -88,6 +89,7 @@ class ExtractionConfigHandoffDispatcher:
             extraction_config=None,
             expected_generation_id=expected_generation_id,
         )
+        require_statement_extraction_protocol(extraction_config_reference.api_protocol)
         return await self.publisher.dispatch_statements(
             document_id,
             extraction_config_reference,

@@ -26,7 +26,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigResolver,
 )
 from app.core.config import get_settings
-from app.core.exceptions import UnprocessableEntityError
+from app.core.exceptions import ConflictError, UnprocessableEntityError
 from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
 from app.llm_registry.models import (
     LlmProvider,
@@ -109,6 +109,7 @@ async def _model_reference(
                 remote_model_id=model_row.remote_model_id,
             ),
             chunk_limit=chunk_limit,
+            api_protocol=api_protocol,
         ).to_task_arg()
 
 
@@ -134,6 +135,35 @@ async def test_manual_openai_compatible_reference_lowers_to_litellm_provider(
     assert resolved.model == "private/model"
 
 
+async def test_captured_reference_ignores_unrelated_malformed_environment_route(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="captured/manual-model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_provider": "openai-compatible",
+            "app_extraction_llm_model": "unrelated/environment-model",
+            "app_extraction_llm_api_key": "unused-environment-key",
+            "app_extraction_llm_reasoning_effort": "invalid-effort",
+        }
+    )
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=settings,
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.model == "captured/manual-model"
+    assert resolved.api_key == "manual-key"
+
+
 async def test_worker_rejects_stale_responses_extraction_reference(
     session_factory,
 ) -> None:
@@ -146,6 +176,14 @@ async def test_worker_rejects_stale_responses_extraction_reference(
         chunk_limit=10_000,
         api_protocol="responses",
     )
+    async with session_factory() as session:
+        model = await session.get(
+            LlmProviderModel,
+            ("openai-compatible", "responses/model"),
+        )
+        assert model is not None
+        await session.delete(model)
+        await session.commit()
 
     with pytest.raises(
         UnprocessableEntityError,
@@ -154,6 +192,194 @@ async def test_worker_rejects_stale_responses_extraction_reference(
         await ExtractionConfigResolver(
             session_factory,
             settings=get_settings(),
+        ).resolve_task_reference(reference, document_id=uuid4())
+
+
+async def test_worker_resolves_captured_chat_protocol_after_model_deletion(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="deleted/chat-model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+    async with session_factory() as session:
+        model = await session.get(
+            LlmProviderModel,
+            ("openai-compatible", "deleted/chat-model"),
+        )
+        assert model is not None
+        await session.delete(model)
+        await session.commit()
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=get_settings(),
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.model == "deleted/chat-model"
+    assert resolved.provider == "custom_openai"
+
+
+async def test_worker_rejects_ambiguous_legacy_reference_after_model_deletion(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="deleted/legacy-model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+    reference.pop("api_protocol")
+    async with session_factory() as session:
+        model = await session.get(
+            LlmProviderModel,
+            ("openai-compatible", "deleted/legacy-model"),
+        )
+        assert model is not None
+        await session.delete(model)
+        await session.commit()
+
+    with pytest.raises(ConflictError, match="API protocol is unknown"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=get_settings(),
+        ).resolve_task_reference(reference, document_id=uuid4())
+
+
+async def test_worker_derives_legacy_protocol_from_current_model(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="current/legacy-model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+    reference.pop("api_protocol")
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=get_settings(),
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.model == "current/legacy-model"
+
+
+async def test_worker_derives_legacy_protocol_from_matching_environment_route(
+    session_factory,
+) -> None:
+    reference = {
+        "provider_slug": "openai-compatible",
+        "remote_model_id": "legacy-environment-model",
+        "reasoning_effort": None,
+        "chunk_limit": 10_000,
+    }
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_provider": "openai-compatible",
+            "app_extraction_llm_model": "legacy-environment-model",
+            "app_extraction_llm_api_key": "environment-key",
+            "app_extraction_llm_base_url": "https://environment.example.test/v1",
+        }
+    )
+
+    resolved = await ExtractionConfigResolver(
+        session_factory,
+        settings=settings,
+    ).resolve_task_reference(reference, document_id=uuid4())
+
+    assert resolved.model == "legacy-environment-model"
+    assert resolved.api_key == "environment-key"
+
+
+async def test_worker_rejects_legacy_reference_with_nonmatching_environment_route(
+    session_factory,
+) -> None:
+    reference = {
+        "provider_slug": "openai-compatible",
+        "remote_model_id": "legacy-queued-model",
+        "reasoning_effort": None,
+        "chunk_limit": 10_000,
+    }
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_provider": "openai-compatible",
+            "app_extraction_llm_model": "different-environment-model",
+            "app_extraction_llm_api_key": "environment-key",
+            "app_extraction_llm_base_url": "https://environment.example.test/v1",
+        }
+    )
+
+    with pytest.raises(ConflictError, match="API protocol is unknown"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=settings,
+        ).resolve_task_reference(reference, document_id=uuid4())
+
+
+async def test_worker_rejects_malformed_exact_legacy_environment_route(
+    session_factory,
+) -> None:
+    reference = {
+        "provider_slug": "openai-compatible",
+        "remote_model_id": "legacy-environment-model",
+        "reasoning_effort": None,
+        "chunk_limit": 10_000,
+    }
+    settings = get_settings().model_copy(
+        update={
+            "app_extraction_llm_provider": "openai-compatible",
+            "app_extraction_llm_model": "legacy-environment-model",
+            "app_extraction_llm_api_key": "environment-key",
+            "app_extraction_llm_base_url": "https://environment.example.test/v1",
+            "app_extraction_llm_reasoning_effort": "invalid-effort",
+        }
+    )
+
+    with pytest.raises(ValueError, match="Unsupported reasoning effort"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=settings,
+        ).resolve_task_reference(reference, document_id=uuid4())
+
+
+async def test_worker_rejects_captured_protocol_that_conflicts_with_current_model(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="changed/protocol-model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+    )
+    async with session_factory() as session:
+        model = await session.get(
+            LlmProviderModel,
+            ("openai-compatible", "changed/protocol-model"),
+        )
+        assert model is not None
+        model.api_protocol = "responses"
+        await session.commit()
+
+    with pytest.raises(ConflictError, match="conflicts with current model protocol"):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=get_settings().model_copy(
+                update={
+                    "app_extraction_llm_model": "unrelated/environment-model",
+                    "app_extraction_llm_reasoning_effort": "invalid-effort",
+                }
+            ),
         ).resolve_task_reference(reference, document_id=uuid4())
 
 

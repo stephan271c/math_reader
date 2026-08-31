@@ -24,6 +24,15 @@ selection admits only `chat_completions` models, and resolution rejects a stale
 stored Responses selection with a validation error. Responses models remain valid
 chat routes because chat delegates their invocation to `ChatOpenAI`.
 
+Queued statement-extraction identity includes the admitted API protocol alongside
+the symbolic provider/model pair, reasoning effort, and chunk limit. Workers require
+that captured protocol to agree with any current matching model row. If the row was
+deleted, the captured protocol still decides whether execution is supported; it is
+never reinterpreted from provider or URL metadata. Legacy queue payloads without a
+protocol are accepted only when the exact current catalog or environment route
+establishes one unambiguously. An unknown legacy protocol fails closed before an
+executable extraction configuration or LiteLLM request is produced.
+
 LangGraph checkpoints retain the framework messages required for replay. The
 independent durable product transcript is the versioned ordered parts document in
 `app.chat.message_parts`; SQL does not store raw provider responses, LangChain

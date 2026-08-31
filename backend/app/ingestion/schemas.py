@@ -5,6 +5,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 
+from app.llm_registry.contracts import ApiProtocol, admit_api_protocol
 from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
@@ -26,6 +27,7 @@ class AdmittedExtractionPipelineConfig(BaseModel):
 
     provider_slug: str = Field(min_length=1, max_length=64)
     remote_model_id: str = Field(min_length=1, max_length=512)
+    api_protocol: ApiProtocol
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
 
@@ -43,6 +45,11 @@ class AdmittedExtractionPipelineConfig(BaseModel):
     @classmethod
     def _validate_reasoning_effort(cls, value: str | None) -> str | None:
         return _validate_reasoning_effort_value(value)
+
+    @field_validator("api_protocol", mode="before")
+    @classmethod
+    def _validate_api_protocol(cls, value: object) -> ApiProtocol:
+        return admit_api_protocol(value)
 
 
 class ResolvedExtractionPipelineConfig(BaseModel):

@@ -51,6 +51,7 @@ async def resolve_request_extraction_config(
         return AdmittedExtractionPipelineConfig(
             remote_model_id=route.remote_model_id,
             provider_slug=route.provider_slug,
+            api_protocol=route.api_protocol,
             chunk_limit=(
                 chunk_override
                 if has_chunk_override

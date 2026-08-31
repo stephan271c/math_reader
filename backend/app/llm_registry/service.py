@@ -27,6 +27,7 @@ from app.llm_registry.contracts import (
     DiscoveredModel,
     DiscoveryCredential,
     ProviderModelRef,
+    admit_api_protocol,
     admit_http_base_url,
     admit_remote_model_id,
 )
@@ -79,7 +80,7 @@ from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_
 
 _STATEMENT_EXTRACTION_PROTOCOL_ERROR = (
     "Statement extraction supports only Chat Completions models; "
-    "choose a model whose API protocol is Chat Completions."
+    "API protocol 'responses' is unsupported."
 )
 
 
@@ -87,6 +88,7 @@ _STATEMENT_EXTRACTION_PROTOCOL_ERROR = (
 class _EnvironmentRoute:
     model_ref: ProviderModelRef
     reasoning_effort: ReasoningEffort | None
+    api_protocol: ApiProtocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -812,8 +814,28 @@ class LlmRegistryService:
             provider = await self.session.get(
                 LlmProvider, environment.model_ref.provider_slug
             )
+            model = await self.session.get(
+                LlmProviderModel,
+                (
+                    environment.model_ref.provider_slug,
+                    environment.model_ref.remote_model_id,
+                ),
+            )
             available = False
-            if provider is not None:
+            protocol_available = not (
+                task_kind == LlmTaskKind.STATEMENT_EXTRACTION
+                and model is not None
+                and self._effective_model_protocol(
+                    model,
+                    litellm_catalog_snapshot().find_model(
+                        model.provider_slug,
+                        model.remote_model_id,
+                        include_deprecated=True,
+                    ),
+                )
+                != "chat_completions"
+            )
+            if provider is not None and protocol_available:
                 try:
                     await self._resolve_provider_state(
                         provider,
@@ -966,16 +988,19 @@ class LlmRegistryService:
         settings: Settings,
         reasoning_effort: ReasoningEffort | None = None,
         persist_missing_context: bool = True,
+        captured_api_protocol: ApiProtocol | None = None,
     ) -> ResolvedLlmRoute:
-        """Resolve a captured symbolic reference using current provider state."""
+        """Resolve symbolic identity while preserving any captured protocol."""
 
-        provider = await self._provider(model_ref.provider_slug)
+        if captured_api_protocol is not None:
+            captured_api_protocol = admit_api_protocol(captured_api_protocol)
+            self._require_task_protocol(task_kind, captured_api_protocol)
         model = await self.session.get(
             LlmProviderModel,
             (model_ref.provider_slug, model_ref.remote_model_id),
         )
-        api_protocol = (
-            "chat_completions"
+        current_api_protocol = (
+            None
             if model is None
             else self._effective_model_protocol(
                 model,
@@ -986,7 +1011,37 @@ class LlmRegistryService:
                 ),
             )
         )
+        if captured_api_protocol is not None:
+            if (
+                current_api_protocol is not None
+                and current_api_protocol != captured_api_protocol
+            ):
+                raise ConflictError(
+                    f"{_task_display_name(task_kind)} queued API protocol "
+                    f"'{captured_api_protocol}' conflicts with current model "
+                    f"protocol '{current_api_protocol}'."
+                )
+            api_protocol = captured_api_protocol
+        elif current_api_protocol is not None:
+            api_protocol = current_api_protocol
+        else:
+            environment = self._environment_route_or_none(
+                task_kind,
+                settings=settings,
+            )
+            if environment is not None and environment.model_ref == model_ref:
+                api_protocol = environment.api_protocol
+            elif task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
+                raise ConflictError(
+                    "Statement extraction API protocol is unknown for this legacy "
+                    "execution reference."
+                )
+            else:
+                # Non-extraction symbolic callers retain the pre-protocol route
+                # contract.
+                api_protocol = "chat_completions"
         self._require_task_protocol(task_kind, api_protocol)
+        provider = await self._provider(model_ref.provider_slug)
         base_url, api_key = await self._resolve_provider_state(
             provider,
             task_kind=task_kind,
@@ -1245,6 +1300,7 @@ class LlmRegistryService:
                 remote_model_id=str(model),
             ),
             reasoning_effort=validate_reasoning_effort(reasoning),
+            api_protocol="chat_completions",
         )
 
     @staticmethod
@@ -1606,6 +1662,12 @@ def _valid_base_url_or_none(value: object) -> str | None:
         return admit_http_base_url(value)
     except ValueError:
         return None
+
+
+def _task_display_name(task_kind: LlmTaskKind) -> str:
+    if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
+        return "Statement extraction"
+    return task_kind.value
 
 
 def _encode_discovery_overlay(
