@@ -71,6 +71,7 @@ def build_mention_annotations_from_registry(
                     overlap_group=occurrence.overlap_group,
                     statement_index=resolution.statement_index,
                     statement_name=statement_display_name(target),
+                    snippet=target.statement_text,
                 )
             )
     return AssistantStatementMentionAnnotationsPart(

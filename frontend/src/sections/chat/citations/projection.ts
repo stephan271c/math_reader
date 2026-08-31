@@ -52,6 +52,7 @@ export function buildAssistantCitationProjection(
           documentId: statementMentionDocumentId,
           statementIndex: occurrence.statement_index,
           statementName: occurrence.statement_name,
+          snippet: occurrence.snippet,
         }),
       )
     : [];

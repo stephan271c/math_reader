@@ -22,7 +22,6 @@ from app.chat.assistant_payloads import (
     AssistantStatementMentionOccurrence,
     EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES,
     EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
-    RAG_SOURCE_PREVIEW_MAX_CHARS,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
@@ -41,7 +40,7 @@ from app.chat.context.message_metadata_types import (
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
-    DecodedMessagePartsDocument,
+    MessagePartsDocumentV2,
     assistant_ui_parts_from_message_parts,
 )
 from app.documents.schemas import CitationRegionRead
@@ -175,10 +174,7 @@ class PublicStatementSearchSourceData(_PublicMetadataModel):
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     regions: list[CitationRegionRead]
-    snippet: StrictStr | None | MISSING = Field(
-        default=MISSING,
-        max_length=TOOL_RESULT_PREVIEW_MAX_CHARS,
-    )
+    snippet: StrictStr | None | MISSING = MISSING
 
 
 class PublicRagCompanionTarget(_PublicMetadataModel):
@@ -198,7 +194,7 @@ class PublicRagCitationSource(_PublicMetadataModel):
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     regions: list[CitationRegionRead]
     companions: list[PublicRagCompanionTarget] = Field(default_factory=list)
-    snippet: StrictStr | None = Field(max_length=RAG_SOURCE_PREVIEW_MAX_CHARS)
+    snippet: StrictStr | None
 
 
 class PublicRagSourcesData(_PublicMetadataModel):
@@ -469,7 +465,7 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
 
 
 def project_public_message_parts(
-    document: DecodedMessagePartsDocument,
+    document: MessagePartsDocumentV2,
 ) -> list[PublicUiPart]:
     """Project the stable storage contract through the public allowlist."""
 
@@ -703,14 +699,7 @@ def _project_statement_source_data(
     }
     values.update(_tool_correlation(value))
     if "snippet" in value.model_fields_set:
-        values["snippet"] = (
-            None
-            if value.snippet is None
-            else _bounded_public_text(
-                value.snippet,
-                max_chars=TOOL_RESULT_PREVIEW_MAX_CHARS,
-            )
-        )
+        values["snippet"] = None if value.snippet is None else value.snippet
     return PublicStatementSearchSourceData.model_construct(
         **values,
     )
@@ -757,14 +746,7 @@ def _project_rag_source(
             )
             for companion in value.companions
         ],
-        "snippet": (
-            None
-            if value.snippet is None
-            else _bounded_public_text(
-                value.snippet,
-                max_chars=RAG_SOURCE_PREVIEW_MAX_CHARS,
-            )
-        ),
+        "snippet": (None if value.snippet is None else value.snippet),
     }
     return PublicRagCitationSource.model_construct(**values)
 

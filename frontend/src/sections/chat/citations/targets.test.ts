@@ -274,6 +274,7 @@ test("statement-search citation and highlight share the preferred target", () =>
     statementIndex: 4,
     name: "Lemma 4.4",
     regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+    snippet: "**Lemma 4.4.** Every compact object is finite.",
   };
   const parts: AssistantChatMessage["parts"] = [
     {
@@ -294,7 +295,7 @@ test("statement-search citation and highlight share the preferred target", () =>
       name: "Lemma 4.4",
       pageIndices: [2],
       regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
-      snippet: null,
+      snippet: "**Lemma 4.4.** Every compact object is finite.",
     },
   ]);
   assert.deepEqual(highlightsFromSearchSource(source), [

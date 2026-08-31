@@ -809,6 +809,7 @@ export const zPublicReasoningPart = z.strictObject({
 export const zPublicStatementMentionOccurrence = z.strictObject({
     end_utf16: z.int().gte(1),
     overlap_group: z.string().nullable(),
+    snippet: z.string().min(1).nullish(),
     start_utf16: z.int().gte(0),
     statement_index: z.int().gte(0),
     statement_name: z.string().min(1),
@@ -1091,7 +1092,7 @@ export const zPublicRagCitationSource = z.strictObject({
     companions: z.array(zPublicRagCompanionTarget),
     documentId: z.string().min(1),
     regions: z.array(zCitationRegionRead),
-    snippet: z.string().max(320).nullable(),
+    snippet: z.string().nullable(),
     sourceRef: z.string().min(1),
     title: z.string().max(160)
 });
@@ -1158,7 +1159,7 @@ export const zPublicStatementSearchSourceData = z.strictObject({
     documentId: z.string().min(1),
     name: z.string().max(160),
     regions: z.array(zCitationRegionRead),
-    snippet: z.string().max(800).nullish(),
+    snippet: z.string().nullish(),
     statementIndex: z.int().gte(0),
     title: z.string().max(160),
     toolCallId: z.string().min(1).optional()

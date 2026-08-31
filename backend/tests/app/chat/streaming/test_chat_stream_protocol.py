@@ -4,7 +4,6 @@ import json
 
 import pytest
 from pydantic import ValidationError
-from pydantic_core import PydanticSerializationError
 
 from app.chat.streaming.protocol import (
     CitationLineTarget,
@@ -227,12 +226,13 @@ def test_statement_mention_chunk_omits_resolution_diagnostics() -> None:
                     "overlap_group": "2:13",
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
+                    "snippet": None,
                 }
             ]
         }
     )
 
-    assert chunk.model_dump(mode="json", by_alias=True) == {
+    assert chunk.model_dump(mode="json", by_alias=True, exclude_none=True) == {
         "type": "data-statement-mention-annotations",
         "data": {
             "occurrences": [
@@ -243,6 +243,7 @@ def test_statement_mention_chunk_omits_resolution_diagnostics() -> None:
                     "overlap_group": "2:13",
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
+                    "snippet": None,
                 }
             ]
         },
@@ -280,7 +281,7 @@ def test_rag_sources_sse_uses_outer_id_and_retains_required_nullable_snippet() -
     )
 
 
-def test_rag_sources_sse_rejects_zero_area_internal_geometry() -> None:
+def test_rag_sources_sse_omits_zero_area_internal_geometry() -> None:
     chunk = DataRagSourcesChunk(
         id="call-rag",
         data={
@@ -294,8 +295,9 @@ def test_rag_sources_sse_rejects_zero_area_internal_geometry() -> None:
         },
     )
 
-    with pytest.raises(PydanticSerializationError, match="positive area"):
-        encode_ui_sse_chunk(chunk)
+    payload = json.loads(encode_ui_sse_chunk(chunk).removeprefix("data: "))
+
+    assert payload["data"]["sources"][0]["regions"] == []
 
 
 def test_statement_source_sse_projects_missing_target_to_empty_regions() -> None:
@@ -448,9 +450,10 @@ def test_source_chunks_require_canonical_outer_id(
         ),
     ],
 )
-def test_source_chunks_reject_nested_tool_call_id(
+def test_source_chunks_preserve_nested_tool_call_id(
     model_cls: type[DataRagSourcesChunk] | type[DataStatementSearchSourceChunk],
     payload: dict[str, object],
 ) -> None:
-    with pytest.raises(ValidationError):
-        model_cls.model_validate(payload)
+    admitted = model_cls.model_validate(payload)
+
+    assert admitted.data.tool_call_id == payload["data"]["toolCallId"]  # type: ignore[index]

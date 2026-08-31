@@ -144,6 +144,7 @@ test("assistant citation projection exposes render-ready citation and highlight 
           statementIndex: 4,
           name: "Lemma 4.4",
           regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          snippet: "**Lemma 4.4.** Every compact object is finite.",
         },
       },
       { type: "text", text: "Use [source:chunk_001].", state: "done" },
@@ -381,6 +382,7 @@ test("backend mention annotations reuse a richer tool-derived statement target",
           statementIndex: 4,
           name: "Lemma 4.4",
           regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+          snippet: "**Lemma 4.4.** Every compact object is finite.",
         },
       },
       { type: "text", text: "Use Lemma 4.4.", state: "done" },
@@ -410,6 +412,10 @@ test("backend mention annotations reuse a richer tool-derived statement target",
   assert.equal(matchingTargets.length, 1);
   assert.deepEqual(matchingTargets[0]?.pageIndices, [2]);
   assert.equal(
+    matchingTargets[0]?.snippet,
+    "**Lemma 4.4.** Every compact object is finite.",
+  );
+  assert.equal(
     projection.annotations[1]?.markdown,
     "Use Lemma 4.4 [1](citation:doc-1%3Astatement%3A4).",
   );
@@ -435,6 +441,7 @@ test("backend mention annotations create targets from annotation identity alone"
               overlap_group: null,
               statement_index: 4,
               statement_name: "Theorem 4.5",
+              snippet: "**Theorem 4.5.** Every object $X$ is compact.",
             },
           ],
         },
@@ -458,7 +465,7 @@ test("backend mention annotations create targets from annotation identity alone"
       name: "Theorem 4.5",
       pageIndices: [],
       regions: [],
-      snippet: null,
+      snippet: "**Theorem 4.5.** Every object $X$ is compact.",
     },
   ]);
 });

@@ -429,7 +429,8 @@ test("completed request summaries and bounded result data survive history decode
 test("backend-valid non-BMP display text survives history adaptation", () => {
   const symbol = "𝛑";
   const title = symbol.repeat(160);
-  const preview = symbol.repeat(800);
+  const preview = symbol.repeat(2_000);
+  const readPreview = symbol.repeat(800);
   const adapted = adaptPublicUiParts([
     {
       type: "data-statement-search-source",
@@ -457,7 +458,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
             chunkId: "chunk-1",
             regions: [{ page_index: 0, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
             companions: [],
-            snippet: symbol.repeat(320),
+            snippet: symbol.repeat(2_000),
           },
         ],
       },
@@ -473,7 +474,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
         start_line: 1,
         end_line: 1,
         total_lines: 1,
-        preview,
+        preview: readPreview,
       },
     },
   ] as unknown as PublicUiParts);
@@ -486,10 +487,10 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
     assert.equal(adapted[0].data.snippet, preview);
   }
   if (adapted[1]?.type === "data-rag-sources") {
-    assert.equal(adapted[1].data.sources[0]?.snippet, symbol.repeat(320));
+    assert.equal(adapted[1].data.sources[0]?.snippet, symbol.repeat(2_000));
   }
   if (adapted[2]?.type === "data-read-file-result") {
-    assert.equal(adapted[2].data.preview, preview);
+    assert.equal(adapted[2].data.preview, readPreview);
   }
 });
 

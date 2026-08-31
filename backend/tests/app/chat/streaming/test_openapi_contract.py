@@ -360,7 +360,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert "snippet" in components["PublicRagCitationSource"]["required"]
     assert "companions" in components["PublicRagCitationSource"]["required"]
     assert rag_source["properties"]["title"]["maxLength"] == 160
-    assert rag_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 320
+    assert "maxLength" not in rag_source["properties"]["snippet"]["anyOf"][0]
     companion = components["PublicRagCompanionTarget"]
     assert companion["additionalProperties"] is False
     assert set(companion["properties"]) == {
@@ -385,8 +385,9 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "name",
         "regions",
         "snippet",
+        "toolCallId",
     }
-    assert statement_source["properties"]["snippet"]["anyOf"][0]["maxLength"] == 800
+    assert "maxLength" not in statement_source["properties"]["snippet"]["anyOf"][0]
     assert statement_source["properties"]["title"]["maxLength"] == 160
     assert statement_source["properties"]["name"]["maxLength"] == 160
     citation_region = components["CitationRegionRead"]
@@ -429,7 +430,11 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert external_entry["properties"]["previewMarkdown"]["maxLength"] == 50_000
     external_display = components["PublicExternalSourceToolDisplayData"]
     assert external_display["additionalProperties"] is False
-    assert set(external_display["properties"]) == {"entries", "source_statuses"}
+    assert set(external_display["properties"]) == {
+        "entries",
+        "source_statuses",
+        "toolCallId",
+    }
     read_display = components["PublicReadFileDisplayData"]
     assert read_display["properties"]["preview"]["maxLength"] == 800
     assert "source" not in read_display["required"]

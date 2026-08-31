@@ -41,7 +41,6 @@ from app.external_sources.errors import ExternalSourceInvariantError
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
     PublicChatMessageMetadata,
-    PublicCitationGeometryError,
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
@@ -669,7 +668,7 @@ def test_source_geometry_projects_only_drawable_regions() -> None:
     }.isdisjoint(source)
 
 
-def test_source_geometry_rejects_zero_area_internal_rectangles() -> None:
+def test_source_geometry_omits_zero_area_internal_rectangles() -> None:
     payload = _rag_source().model_dump(mode="json", by_alias=True)
     payload["target"]["regions"][0]["bbox_2d"] = [1, 2, 1, 4]  # type: ignore[index]
     source = AssistantRagCitationSource.model_validate(payload)
@@ -684,13 +683,14 @@ def test_source_geometry_rejects_zero_area_internal_rectangles() -> None:
         checkpoint_id=_checkpoint_id(),
     )
 
-    with pytest.raises(PublicCitationGeometryError, match="positive area"):
-        project_public_message_parts(
-            assistant_message_parts(
-                message_id=ASSISTANT_MESSAGE_ID,
-                ui_parts=metadata.ui_parts,
-            )
+    [projected] = project_public_message_parts(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=metadata.ui_parts,
         )
+    )
+
+    assert projected.data.sources[0].regions == []
 
 
 def test_rag_companions_project_as_separate_closed_public_targets() -> None:
@@ -759,7 +759,7 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
     ]
 
 
-def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> None:
+def test_historical_long_sources_bound_labels_but_keep_complete_markdown() -> None:
     source = _rag_source().model_copy(
         update={
             "title": "t" * 200,
@@ -782,8 +782,7 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
 
     assert len(projected["title"]) == 160
     assert projected["title"].endswith("…")
-    assert len(projected["snippet"]) == 320
-    assert projected["snippet"].endswith("…")
+    assert projected["snippet"] == "s" * 400
 
 
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
@@ -791,7 +790,7 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
     annotations_part_id = f"part-{ASSISTANT_MESSAGE_ID}-1"
     document = message_parts_from_storage(
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "parts": [
                 {
                     "id": text_part_id,
@@ -811,6 +810,7 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                                 "overlap_group": None,
                                 "statement_index": 4,
                                 "statement_name": "Theorem 4.5",
+                                "snippet": "**Theorem 4.5.** Every object is compact.",
                             }
                         ]
                     },
@@ -837,6 +837,7 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                     "overlap_group": None,
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
+                    "snippet": "**Theorem 4.5.** Every object is compact.",
                 }
             ]
         },

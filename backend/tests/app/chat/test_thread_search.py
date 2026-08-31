@@ -10,7 +10,7 @@ import app.db.models  # noqa: F401 - registers cross-module ORM relationships
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
     MESSAGE_PARTS_SCHEMA_VERSION,
-    MessagePartsDocument,
+    MessagePartsDocumentV2,
     StoredReasoningPart,
     StoredTextPart,
     human_message_parts,
@@ -100,7 +100,7 @@ def test_excerpt_is_literal_canonical_text_and_omits_reasoning() -> None:
     message_id = uuid4()
     original = r"**Proof.** Since $\alpha \leq \beta$, the claim follows."
     storage = message_parts_to_storage(
-        MessagePartsDocument(
+        MessagePartsDocumentV2(
             schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
             parts=(
                 StoredReasoningPart(

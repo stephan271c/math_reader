@@ -243,6 +243,10 @@ test("statement projection retains its preview and hydratable target", () => {
     );
     assert.equal(presentation.target?.id, "doc-1:statement:4");
     assert.deepEqual(presentation.target?.pageIndices, []);
+    assert.equal(
+      presentation.target?.snippet,
+      "Every compact object is finite.",
+    );
   }
 });
 

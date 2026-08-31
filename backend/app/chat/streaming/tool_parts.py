@@ -38,7 +38,6 @@ from app.chat.assistant_payloads import (
     AssistantToolInput,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
-    RAG_SOURCE_PREVIEW_MAX_CHARS,
     TOOL_RESULT_PREVIEW_MAX_CHARS,
     compact_tool_input_summary,
     safe_tool_error_text,
@@ -176,7 +175,7 @@ class StatementSearchSourcesArtifact:
     ) -> DataStatementSearchSourceChunk:
         values = {
             **self.data.__dict__,
-            "snippet": _bounded_preview(output.statement),
+            "snippet": output.statement,
             "name_resolution": output.name_resolution,
         }
         data = AssistantStatementSearchSourceData.model_construct(
@@ -674,12 +673,6 @@ def _bounded_rag_source(value: object) -> object:
         bounded["title"] = _bounded_display_text(
             title,
             max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
-        )
-    snippet = bounded.get("snippet")
-    if isinstance(snippet, str):
-        bounded["snippet"] = _bounded_preview(
-            snippet,
-            max_chars=RAG_SOURCE_PREVIEW_MAX_CHARS,
         )
     return bounded
 

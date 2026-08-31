@@ -18,13 +18,10 @@ from app.chat.agent.tool.types import (
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
 )
-from app.chat.assistant_payloads import RAG_SOURCE_PREVIEW_MAX_CHARS
 from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import preferred_citation_target
 from app.statement_index.types import StatementRetrievalMetadataResult
 from app.statement_index.context import StatementRetrievalCompanion
-
-RETRIEVAL_SNIPPET_MAX_CHARS = RAG_SOURCE_PREVIEW_MAX_CHARS
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +184,7 @@ def retrieval_artifact_source(
             for companion in companions or []
             for target in retrieval_artifact_companion_targets(companion)
         ],
-        "snippet": _retrieval_snippet(item.text),
+        "snippet": item.text or None,
     }
 
 
@@ -234,12 +231,3 @@ def _serialized_artifact_size(sources: list[RetrievalArtifactSource]) -> int:
             separators=(",", ":"),
         ).encode("utf-8")
     )
-
-
-def _retrieval_snippet(text: str) -> str | None:
-    if not text:
-        return None
-    normalized = " ".join(text.split())
-    if len(normalized) <= RETRIEVAL_SNIPPET_MAX_CHARS:
-        return normalized
-    return f"{normalized[: RETRIEVAL_SNIPPET_MAX_CHARS - 3].rstrip()}..."

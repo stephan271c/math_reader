@@ -169,6 +169,7 @@ async def test_live_final_parts_equal_history_reload_parts(
     assert text_end_index < annotation_index < finish_index
     occurrence = annotation.data.occurrences[0]
     assert (occurrence.start_utf16, occurrence.end_utf16) == (7, 18)
+    assert occurrence.snippet == "Theorem 4.5."
     text_utf16 = text.encode("utf-16-le")
     assert (
         text_utf16[occurrence.start_utf16 * 2 : occurrence.end_utf16 * 2].decode(

@@ -1808,6 +1808,10 @@ export type PublicStatementMentionOccurrence = {
      */
     overlap_group: string | null;
     /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
      * Start Utf16
      */
     start_utf16: number;

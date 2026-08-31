@@ -211,7 +211,7 @@ export function citationTargetFromStatementSearchSource(
     statementIndex: source.statementIndex,
     name: stringValue(source.name),
     ...targetGeometry(source.regions),
-    snippet: null,
+    snippet: source.snippet ?? null,
   };
 }
 
@@ -319,6 +319,7 @@ export function citationTargetFromStatementMention(options: {
   documentId: string;
   statementIndex: number;
   statementName: string;
+  snippet?: string | null;
 }): StatementCitationTarget {
   return {
     id: `${options.documentId}:statement:${options.statementIndex}`,
@@ -329,7 +330,7 @@ export function citationTargetFromStatementMention(options: {
     name: options.statementName,
     pageIndices: [],
     regions: [],
-    snippet: null,
+    snippet: options.snippet ?? null,
   };
 }
 

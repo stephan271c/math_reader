@@ -1,19 +1,13 @@
-"""Versioned, application-owned codecs for durable product chat transcripts.
+"""Application-owned codec for durable product chat transcripts.
 
 This module is deliberately independent of LangChain and frontend SDK types.  The
 streaming layer may build ``AssistantUiPart`` values, but those values cross the SQL
 boundary only through the explicit adapter below.
-
-Schema version 1 is the exact pre-7fa layout: provider tool IDs were stripped and
-structured data had no explicit correlation field.  Schema version 2 owns the
-opaque-correlation layout introduced by 7fa.  The briefly broadened development v1
-writer is not accepted as a second meaning of v1: no deployed-row evidence exists,
-and present-invalid rows must continue failing loudly instead of being salvaged.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import cast
 from uuid import UUID
 
@@ -39,43 +33,23 @@ from app.chat.context.assistant_metadata import (
     AssistantToolOutputPart,
     AssistantUiPart,
 )
-from app.chat.message_parts_v1 import (
-    MessagePartsDocumentV1,
-    StoredExternalSourceToolResultPart as StoredExternalSourceToolResultPartV1,
-    StoredProjectDocumentsResultPart as StoredProjectDocumentsResultPartV1,
-    StoredRagSourcesPart as StoredRagSourcesPartV1,
-    StoredReadFileResultPart as StoredReadFileResultPartV1,
+from app.chat.message_parts_v2 import (
+    MESSAGE_PART_ADAPTER,
+    MessagePart,
+    MessagePartsDocumentV2,
+    StoredExternalSourceToolResultPart,
+    StoredProjectDocumentsResultPart,
+    StoredRagSourcesPart,
+    StoredReadFileResultPart,
     StoredReasoningPart,
     StoredStatementMentionAnnotationsPart,
-    StoredStatementSearchSourcePart as StoredStatementSearchSourcePartV1,
+    StoredStatementSearchSourcePart,
     StoredTextPart,
-    StoredToolErrorPart as StoredToolErrorPartV1,
-    StoredToolOutputPart as StoredToolOutputPartV1,
-)
-from app.chat.message_parts_v2 import (
-    MESSAGE_PART_V2_ADAPTER,
-    MessagePartV2,
-    MessagePartsDocumentV2,
-    StoredExternalSourceToolResultPartV2,
-    StoredProjectDocumentsResultPartV2,
-    StoredRagSourcesPartV2,
-    StoredReadFileResultPartV2,
-    StoredStatementSearchSourcePartV2,
-    StoredToolErrorPartV2,
-    StoredToolOutputPartV2,
+    StoredToolErrorPart,
+    StoredToolOutputPart,
 )
 
 MESSAGE_PARTS_SCHEMA_VERSION = 2
-MessagePartsDocument = MessagePartsDocumentV2
-MessagePart = MessagePartV2
-StoredExternalSourceToolResultPart = StoredExternalSourceToolResultPartV2
-StoredProjectDocumentsResultPart = StoredProjectDocumentsResultPartV2
-StoredRagSourcesPart = StoredRagSourcesPartV2
-StoredReadFileResultPart = StoredReadFileResultPartV2
-StoredStatementSearchSourcePart = StoredStatementSearchSourcePartV2
-StoredToolErrorPart = StoredToolErrorPartV2
-StoredToolOutputPart = StoredToolOutputPartV2
-DecodedMessagePartsDocument = MessagePartsDocumentV1 | MessagePartsDocumentV2
 
 
 class MessagePartsDecodeError(ValueError):
@@ -83,7 +57,7 @@ class MessagePartsDecodeError(ValueError):
 
 
 def message_parts_to_storage(
-    document: DecodedMessagePartsDocument,
+    document: MessagePartsDocumentV2,
 ) -> dict[str, object]:
     return cast(
         dict[str, object],
@@ -95,26 +69,17 @@ def message_parts_from_storage(
     raw: object,
     *,
     message_id: UUID,
-) -> DecodedMessagePartsDocument:
+) -> MessagePartsDocumentV2:
     try:
-        if not isinstance(raw, Mapping) or not all(isinstance(k, str) for k in raw):
-            raise ValueError("expected a JSON object")
-        version = raw.get("schema_version")
-        if isinstance(version, bool) or not isinstance(version, int):
-            raise TypeError("message parts schema version must be an integer")
-        if version == 1:
-            return MessagePartsDocumentV1.model_validate(raw)
-        if version == 2:
-            return MessagePartsDocumentV2.model_validate(raw)
-        raise ValueError("unsupported message parts schema version")
+        return MessagePartsDocumentV2.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise MessagePartsDecodeError(
             f"Stored chat message {message_id} parts are undecodable."
         ) from exc
 
 
-def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocument:
-    return MessagePartsDocument(
+def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocumentV2:
+    return MessagePartsDocumentV2(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
         parts=(
             StoredTextPart(
@@ -127,7 +92,7 @@ def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocument:
     )
 
 
-def human_text_from_message_parts(document: DecodedMessagePartsDocument) -> str:
+def human_text_from_message_parts(document: MessagePartsDocumentV2) -> str:
     if len(document.parts) != 1 or not isinstance(document.parts[0], StoredTextPart):
         raise MessagePartsDecodeError(
             "Stored human message must contain exactly one terminal text part."
@@ -135,14 +100,14 @@ def human_text_from_message_parts(document: DecodedMessagePartsDocument) -> str:
     return document.parts[0].text
 
 
-def validate_human_message_parts(document: DecodedMessagePartsDocument) -> None:
+def validate_human_message_parts(document: MessagePartsDocumentV2) -> None:
     """Enforce the current exactly-one-text human transcript shape."""
 
     human_text_from_message_parts(document)
 
 
 def validate_assistant_message_parts(
-    document: DecodedMessagePartsDocument,
+    document: MessagePartsDocumentV2,
     *,
     current_pdf_document_id: str | None,
     activity_duration_ms: int | None,
@@ -165,7 +130,7 @@ def assistant_message_parts(
     *,
     message_id: UUID,
     ui_parts: Sequence[AssistantUiPart],
-) -> MessagePartsDocument:
+) -> MessagePartsDocumentV2:
     """Admit completed stream parts into the stable storage contract."""
 
     raw_parts: list[dict[str, object]] = []
@@ -208,16 +173,14 @@ def assistant_message_parts(
                 occurrences.append(occurrence_value)
             dumped["data"] = {"occurrences": occurrences}
         raw_parts.append(dumped)
-    return MessagePartsDocument(
+    return MessagePartsDocumentV2(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
-        parts=tuple(
-            MESSAGE_PART_V2_ADAPTER.validate_python(part) for part in raw_parts
-        ),
+        parts=tuple(MESSAGE_PART_ADAPTER.validate_python(part) for part in raw_parts),
     )
 
 
 def assistant_ui_parts_from_message_parts(
-    document: DecodedMessagePartsDocument,
+    document: MessagePartsDocumentV2,
 ) -> tuple[AssistantUiPart, ...]:
     """Project stored parts to the existing application UI-part domain."""
 
@@ -231,39 +194,24 @@ def assistant_ui_parts_from_message_parts(
         elif isinstance(part, StoredReasoningPart):
             common["state"] = "done"
             projected.append(AssistantReasoningPart.model_validate(common))
-        elif isinstance(part, (StoredToolOutputPartV1, StoredToolOutputPartV2)):
+        elif isinstance(part, StoredToolOutputPart):
             common["state"] = "output-available"
             common["toolCallId"] = common.pop("tool_call_id")
             projected.append(AssistantToolOutputPart.model_validate(common))
-        elif isinstance(part, (StoredToolErrorPartV1, StoredToolErrorPartV2)):
+        elif isinstance(part, StoredToolErrorPart):
             common["state"] = "output-error"
             common["toolCallId"] = common.pop("tool_call_id")
             common["errorText"] = common.pop("error_text")
             projected.append(AssistantToolErrorPart.model_validate(common))
-        elif isinstance(
-            part,
-            (StoredStatementSearchSourcePartV1, StoredStatementSearchSourcePartV2),
-        ):
+        elif isinstance(part, StoredStatementSearchSourcePart):
             projected.append(AssistantStatementSearchSourcePart.model_validate(common))
-        elif isinstance(part, (StoredRagSourcesPartV1, StoredRagSourcesPartV2)):
+        elif isinstance(part, StoredRagSourcesPart):
             projected.append(AssistantRagSourcesPart.model_validate(common))
-        elif isinstance(
-            part,
-            (StoredReadFileResultPartV1, StoredReadFileResultPartV2),
-        ):
+        elif isinstance(part, StoredReadFileResultPart):
             projected.append(AssistantReadFileResultPart.model_validate(common))
-        elif isinstance(
-            part,
-            (StoredProjectDocumentsResultPartV1, StoredProjectDocumentsResultPartV2),
-        ):
+        elif isinstance(part, StoredProjectDocumentsResultPart):
             projected.append(AssistantProjectDocumentsResultPart.model_validate(common))
-        elif isinstance(
-            part,
-            (
-                StoredExternalSourceToolResultPartV1,
-                StoredExternalSourceToolResultPartV2,
-            ),
-        ):
+        elif isinstance(part, StoredExternalSourceToolResultPart):
             projected.append(
                 AssistantExternalSourceToolResultPart.model_validate(common)
             )
@@ -303,7 +251,7 @@ __all__ = [
     "MESSAGE_PARTS_SCHEMA_VERSION",
     "MessagePart",
     "MessagePartsDecodeError",
-    "MessagePartsDocument",
+    "MessagePartsDocumentV2",
     "StoredExternalSourceToolResultPart",
     "StoredProjectDocumentsResultPart",
     "StoredRagSourcesPart",

@@ -37,7 +37,7 @@ const publicRagCompanionTargetSchema = zPublicRagCompanionTarget.safeExtend({
 const publicRagCitationSourceSchema = zPublicRagCitationSource.safeExtend({
   companions: z.array(publicRagCompanionTargetSchema),
   regions: z.array(citationRegionIngressSchema),
-  snippet: codePointBoundedString(320).nullable(),
+  snippet: z.string().nullable(),
   title: codePointBoundedString(160),
 });
 const publicReadFileCitationSourceSchema =
@@ -83,7 +83,7 @@ export const statementSearchSourceDataSchema =
   zPublicStatementSearchSourceData.safeExtend({
     name: codePointBoundedString(160),
     regions: z.array(citationRegionIngressSchema),
-    snippet: codePointBoundedString(800).nullish(),
+    snippet: z.string().nullish(),
     title: codePointBoundedString(160),
   });
 export const ragSourcesDataSchema = zPublicRagSourcesData.safeExtend({

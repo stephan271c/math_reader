@@ -86,7 +86,6 @@ CITATION_TARGET_MAX_REGIONS = 64
 TOOL_RESULT_PREVIEW_MAX_CHARS = 800
 TOOL_DOCUMENT_TITLE_MAX_CHARS = 160
 TOOL_DOCUMENT_DISPLAY_MAX_COUNT = 5
-RAG_SOURCE_PREVIEW_MAX_CHARS = 320
 
 
 class AssistantPayload(BaseModel):
@@ -711,11 +710,50 @@ class AssistantLineRegion(AssistantPayload):
         return payload
 
 
+def _is_degenerate_bbox(value: object) -> bool:
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return False
+    if not all(
+        isinstance(item, (int, float)) and not isinstance(item, bool) for item in value
+    ):
+        return False
+    x0, y0, x1, y1 = value
+    return x0 == x1 or y0 == y1
+
+
 class AssistantCitationLineTarget(AssistantPayload):
     kind: Literal["lines"]
     regions: tuple[AssistantLineRegion, ...] = Field(
         max_length=CITATION_TARGET_MAX_REGIONS
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def omit_degenerate_geometry(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping) or not isinstance(
+            value.get("regions"), (list, tuple)
+        ):
+            return value
+        regions: list[object] = []
+        for region in value["regions"]:
+            parsed = (
+                region
+                if isinstance(region, AssistantLineRegion)
+                else AssistantLineRegion.model_validate(region)
+            )
+            if not _is_degenerate_bbox(parsed.bbox_2d):
+                regions.append(parsed)
+                continue
+            if any(
+                identity is not None
+                for identity in (
+                    parsed.global_line_index,
+                    parsed.block_index,
+                    parsed.line_index,
+                )
+            ):
+                regions.append(parsed.model_copy(update={"bbox_2d": None}))
+        return {**value, "regions": regions}
 
 
 class AssistantCitationPdfTarget(AssistantPayload):
@@ -727,6 +765,26 @@ class AssistantCitationPdfTarget(AssistantPayload):
     regions: tuple[AssistantPdfRegion, ...] = Field(
         max_length=CITATION_TARGET_MAX_REGIONS
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def omit_degenerate_geometry(cls, value: Any) -> Any:
+        if not isinstance(value, Mapping) or not isinstance(
+            value.get("regions"), (list, tuple)
+        ):
+            return value
+        regions = [
+            region
+            if isinstance(region, AssistantPdfRegion)
+            else AssistantPdfRegion.model_validate(region)
+            for region in value["regions"]
+        ]
+        return {
+            **value,
+            "regions": [
+                region for region in regions if not _is_degenerate_bbox(region.bbox_2d)
+            ],
+        }
 
 
 type AssistantCitationPreferredTarget = Annotated[
@@ -798,16 +856,10 @@ class AssistantStatementSearchSourcePayload(AssistantPayload):
 
 
 class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
-    """Statement target plus an independently bounded display projection."""
+    """Statement target plus its complete stored Markdown source."""
 
     tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
-    snippet: (
-        Annotated[
-            StrictStr,
-            Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS),
-        ]
-        | None
-    ) = None
+    snippet: StrictStr | None = None
     name_resolution: AssistantStatementSearchNameResolution | None = None
 
 

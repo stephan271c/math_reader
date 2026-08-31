@@ -1,26 +1,28 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import get_args
 from uuid import UUID
 
 import pytest
-from pydantic import BaseModel
 
-import app.chat.message_parts_v1 as message_parts_v1
 import app.chat.message_parts_v2 as message_parts_v2
-import app.documents.regions as runtime_regions
 
 from app.chat.assistant_payloads import (
+    AssistantCitationPdfTarget,
+    AssistantPdfRegion,
     AssistantProjectDocumentDisplay,
     AssistantProjectDocumentsDisplayData,
+    AssistantRagCitationSource,
+    AssistantRagSourcesData,
     AssistantStatementMentionAnnotationsData,
     AssistantStatementMentionOccurrence,
-    AssistantStatementSearchSourceData,
 )
 from app.chat.context.assistant_metadata import (
+    AssistantMessageMetadata,
     AssistantProjectDocumentsResultPart,
     AssistantReasoningPart,
+    AssistantRagSourcesPart,
+    AssistantStatementSearchSourcePart,
     AssistantStatementMentionAnnotationsPart,
     AssistantTextPart,
     AssistantToolOutputPart,
@@ -208,6 +210,18 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
             id="unknown-schema-version",
         ),
         pytest.param(
+            lambda raw: raw.pop("schema_version"),
+            id="missing-schema-version",
+        ),
+        pytest.param(
+            lambda raw: raw.update({"schema_version": "2"}),
+            id="non-integer-schema-version",
+        ),
+        pytest.param(
+            lambda raw: raw.update({"schema_version": True}),
+            id="boolean-schema-version",
+        ),
+        pytest.param(
             lambda raw: raw.update({"provider_response": {"id": "resp-secret"}}),
             id="provider-extra-on-envelope",
         ),
@@ -281,9 +295,9 @@ def test_public_projection_contains_only_application_owned_fields() -> None:
         assert provider_field not in serialized
 
 
-def _representative_v1_document() -> dict[str, object]:
+def _representative_v2_document() -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "parts": [
             {
                 "id": "tool-part-1",
@@ -319,8 +333,7 @@ def _representative_v1_document() -> dict[str, object]:
 
 
 def _representative_v2_statement_document(*, snippet: str) -> dict[str, object]:
-    stored = deepcopy(_representative_v1_document())
-    stored["schema_version"] = 2
+    stored = deepcopy(_representative_v2_document())
     stored["parts"][0]["tool_call_id"] = "  provider/call:" + ("x" * 600) + "  "
     stored["parts"][1]["data"].update(  # type: ignore[index]
         {
@@ -331,37 +344,8 @@ def _representative_v2_statement_document(*, snippet: str) -> dict[str, object]:
     return stored
 
 
-def test_pre_change_v1_fixture_round_trips_identically() -> None:
-    stored = _representative_v1_document()
-    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-
-    assert message_parts_to_storage(hydrated) == stored
-
-
-def test_v1_rejects_whitespace_provider_ids_new_correlation_and_snake_aliases() -> None:
-    mutations = (
-        lambda raw: raw["parts"][0].update({"tool_call_id": " call-1 "}),
-        lambda raw: raw["parts"][1]["data"].update({"toolCallId": "call-1"}),
-        lambda raw: raw["parts"][1]["data"].update(
-            {"citation_id": raw["parts"][1]["data"].pop("citationId")}
-        ),
-    )
-    for mutate in mutations:
-        stored = _representative_v1_document()
-        mutate(stored)  # type: ignore[operator]
-        with pytest.raises(
-            MessagePartsDecodeError,
-            match=str(ASSISTANT_MESSAGE_ID),
-        ):
-            message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-
-
-@pytest.mark.parametrize("schema_version", [1, 2])
-def test_geometry_integer_overflow_fails_with_message_identity(
-    schema_version: int,
-) -> None:
-    stored = _representative_v1_document()
-    stored["schema_version"] = schema_version
+def test_geometry_integer_overflow_fails_with_message_identity() -> None:
+    stored = _representative_v2_document()
     stored["parts"][1]["data"]["target"]["regions"][0]["bbox_2d"][0] = 10**10_000
 
     with pytest.raises(
@@ -371,97 +355,260 @@ def test_geometry_integer_overflow_fails_with_message_identity(
         message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
 
 
-@pytest.mark.parametrize("schema_version", [1, 2])
-def test_versioned_decode_ignores_statement_live_model_and_runtime_geometry(
-    schema_version: int,
-    monkeypatch,
+@pytest.mark.parametrize(
+    "bbox_2d",
+    ([1.0, 2.0, 1.0, 4.0], [1.0, 2.0, 3.0, 2.0]),
+)
+def test_stored_pdf_zero_area_geometry_fails_with_message_identity(
+    bbox_2d: list[float],
 ) -> None:
-    stored = _representative_v1_document()
-    stored["schema_version"] = schema_version
+    stored = _representative_v2_document()
+    stored["parts"][1]["data"]["target"]["regions"][0]["bbox_2d"] = bbox_2d
 
-    def reject_live_decode(*_args, **_kwargs):
-        raise AssertionError("stored decoding must not use live payload models")
+    with pytest.raises(
+        MessagePartsDecodeError,
+        match=str(ASSISTANT_MESSAGE_ID),
+    ):
+        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
 
-    monkeypatch.setattr(
-        AssistantStatementSearchSourceData,
-        "model_validate",
-        reject_live_decode,
-    )
-    monkeypatch.setattr(
-        runtime_regions,
-        "normalize_pdf_regions_for_app",
-        reject_live_decode,
-    )
 
-    hydrated = message_parts_from_storage(
-        stored,
-        message_id=ASSISTANT_MESSAGE_ID,
-    )
+def test_stored_line_zero_area_geometry_fails_even_with_complete_identity() -> None:
+    stored = _representative_v2_document()
+    stored["parts"][1]["data"]["target"] = {
+        "kind": "lines",
+        "regions": [
+            {
+                "page_index": 2,
+                "bbox_2d": [1.0, 2.0, 1.0, 4.0],
+                "global_line_index": 7,
+            }
+        ],
+    }
+
+    with pytest.raises(
+        MessagePartsDecodeError,
+        match=str(ASSISTANT_MESSAGE_ID),
+    ):
+        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+
+def test_stored_line_identity_without_geometry_survives_history_chain() -> None:
+    stored = _representative_v2_document()
+    stored["parts"][1]["data"]["target"] = {
+        "kind": "lines",
+        "regions": [
+            {
+                "page_index": 2,
+                "bbox_2d": None,
+                "global_line_index": 7,
+            }
+        ],
+    }
+
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+    [_, ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+    [_, public_source] = project_public_message_parts(hydrated)
 
     assert message_parts_to_storage(hydrated) == stored
+    assert cloned == stored
+    assert ui_source.data.target.regions[0].bbox_2d is None
+    assert ui_source.data.target.regions[0].global_line_index == 7
+    assert public_source.data.regions == []
 
 
-def _nested_pydantic_models(root: type[BaseModel]) -> set[type[BaseModel]]:
-    models: set[type[BaseModel]] = set()
-    pending = [root]
-    while pending:
-        model = pending.pop()
-        if model in models:
-            continue
-        models.add(model)
-        annotations = [field.annotation for field in model.model_fields.values()]
-        while annotations:
-            annotation = annotations.pop()
-            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-                pending.append(annotation)
-            else:
-                annotations.extend(get_args(annotation))
-    return models
-
-
-def test_versioned_dto_graph_contains_only_frozen_codec_models() -> None:
-    codec_modules = {message_parts_v1.__name__, message_parts_v2.__name__}
-
-    for document_type in (
-        message_parts_v1.MessagePartsDocumentV1,
+def test_current_codec_does_not_inherit_or_declare_live_assistant_models() -> None:
+    codec_types = (
         message_parts_v2.MessagePartsDocumentV2,
-    ):
-        nested_models = _nested_pydantic_models(document_type)
-        assert any(
-            "StatementSearchSourceData" in model.__name__ for model in nested_models
+        message_parts_v2.StoredPart,
+        message_parts_v2.StoredStatementSearchSourceData,
+    )
+
+    assert all(
+        not any(base.__name__.startswith("Assistant") for base in codec_type.__mro__)
+        for codec_type in codec_types
+    )
+    assert "Assistant" not in repr(
+        message_parts_v2.MessagePartsDocumentV2.model_fields["parts"].annotation
+    )
+
+
+def test_current_writer_long_statement_source_decodes_clones_and_projects() -> None:
+    source = AssistantStatementSearchSourcePart.model_validate(
+        {
+            "id": "statement-source",
+            "type": "data-statement-search-source",
+            "data": {
+                "citationId": "citation-1",
+                "documentId": "document-1",
+                "title": "Topology",
+                "statementIndex": 4,
+                "name": "Theorem 4",
+                "target": None,
+                "snippet": "s" * 2_000,
+            },
+        }
+    )
+    stored = message_parts_to_storage(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=(source,),
         )
-        assert all(model.__module__ in codec_modules for model in nested_models)
-        assert not any(
-            model.__name__.startswith("Assistant") for model in nested_models
-        )
-        for model in nested_models:
-            assert all(
-                base is object
-                or base.__module__ in codec_modules
-                or base.__module__.startswith("pydantic.")
-                for base in model.__mro__
-            )
-
-
-def test_v2_supported_statement_snippet_decodes_and_projects() -> None:
-    stored = _representative_v2_statement_document(snippet="s" * 800)
-
+    )
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
     ui_parts = assistant_ui_parts_from_message_parts(hydrated)
     public_parts = project_public_message_parts(hydrated)
+    cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
 
     assert message_parts_to_storage(hydrated) == stored
-    assert ui_parts[1].data.snippet == "s" * 800
-    assert public_parts[1].data.snippet == "s" * 800
+    assert cloned == stored
+    assert ui_parts[0].data.snippet == "s" * 2_000
+    assert public_parts[0].data.snippet == "s" * 2_000
 
 
-def test_v2_oversized_statement_snippet_fails_before_hydration_or_clone() -> None:
-    stored = _representative_v2_statement_document(snippet="s" * 801)
+@pytest.mark.parametrize(
+    "bbox_2d",
+    ([1, 2, 1, 4], [1, 2, 3, 2]),
+)
+def test_current_writer_omits_degenerate_citation_rectangles(
+    bbox_2d: list[int],
+) -> None:
+    source = AssistantRagCitationSource.model_validate(
+        {
+            "citationId": "citation-1",
+            "sourceRef": "chunk-1",
+            "documentId": "document-1",
+            "title": "Topology",
+            "chunkId": "chunk-1",
+            "target": {
+                "kind": "pdf",
+                "pageIndices": [2],
+                "regions": [{"page_index": 2, "bbox_2d": bbox_2d}],
+            },
+            "snippet": "Useful source text",
+        }
+    )
+    document = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=(
+            AssistantRagSourcesPart(
+                id="rag-source",
+                type="data-rag-sources",
+                data=AssistantRagSourcesData(sources=(source,)),
+            ),
+        ),
+    )
+    stored = message_parts_to_storage(document)
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
 
-    with pytest.raises(MessagePartsDecodeError, match=str(ASSISTANT_MESSAGE_ID)):
-        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-    with pytest.raises(MessagePartsDecodeError, match=str(ASSISTANT_MESSAGE_ID)):
-        clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+    assert stored["parts"][0]["data"]["sources"][0]["target"] == {
+        "kind": "pdf",
+        "pageIndices": [2],
+        "regions": [],
+    }
+    assert project_public_message_parts(hydrated)[0].data.sources[0].regions == []
+
+
+def test_current_writer_retains_line_identity_and_clears_degenerate_geometry() -> None:
+    source = AssistantRagCitationSource.model_validate(
+        {
+            "citationId": "citation-1",
+            "sourceRef": "chunk-1",
+            "documentId": "document-1",
+            "title": "Topology",
+            "chunkId": "chunk-1",
+            "target": {
+                "kind": "lines",
+                "regions": [
+                    {
+                        "page_index": 2,
+                        "bbox_2d": [1, 2, 1, 4],
+                        "global_line_index": 7,
+                    }
+                ],
+            },
+            "snippet": "Useful source text",
+        }
+    )
+    stored = message_parts_to_storage(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=(
+                AssistantRagSourcesPart(
+                    id="rag-source",
+                    type="data-rag-sources",
+                    data=AssistantRagSourcesData(sources=(source,)),
+                ),
+            ),
+        )
+    )
+
+    assert stored["parts"][0]["data"]["sources"][0]["target"] == {
+        "kind": "lines",
+        "regions": [
+            {
+                "page_index": 2,
+                "bbox_2d": None,
+                "global_line_index": 7,
+            }
+        ],
+    }
+
+
+def test_positive_area_geometry_survives_complete_history_chain() -> None:
+    source = AssistantRagCitationSource.model_validate(
+        {
+            "citationId": "citation-1",
+            "sourceRef": "chunk-1",
+            "documentId": "document-1",
+            "title": "Topology",
+            "chunkId": "chunk-1",
+            "target": {
+                "kind": "pdf",
+                "pageIndices": [2],
+                "regions": [{"page_index": 2, "bbox_2d": [1, 2.5, 3, 4.5]}],
+            },
+            "snippet": "Useful source text",
+        }
+    )
+    document = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=(
+            AssistantRagSourcesPart(
+                id="rag-source",
+                type="data-rag-sources",
+                data=AssistantRagSourcesData(sources=(source,)),
+            ),
+        ),
+    )
+    stored = message_parts_to_storage(document)
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+    [ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+    [public_source] = project_public_message_parts(hydrated)
+
+    assert message_parts_to_storage(hydrated) == stored
+    assert cloned == stored
+    assert ui_source.data.sources[0].target.regions[0].bbox_2d == (
+        1.0,
+        2.5,
+        3.0,
+        4.5,
+    )
+    assert public_source.data.sources[0].regions[0].model_dump(mode="json") == {
+        "page_index": 2,
+        "rect": {"x0": 1.0, "y0": 2.5, "x1": 3.0, "y1": 4.5},
+    }
+
+
+def test_citation_target_omits_typed_degenerate_region() -> None:
+    target = AssistantCitationPdfTarget(
+        kind="pdf",
+        pageIndices=(2,),
+        regions=(AssistantPdfRegion(page_index=2, bbox_2d=(1.0, 2.0, 1.0, 4.0)),),
+    )
+
+    assert target.regions == ()
 
 
 def test_representative_v2_documents_decode_hydrate_and_project() -> None:
@@ -487,22 +634,110 @@ def test_representative_v2_documents_decode_hydrate_and_project() -> None:
         assert len(public_parts) == len(hydrated.parts)
 
 
-def test_equivalent_v1_and_v2_documents_project_identically() -> None:
-    v1 = message_parts_from_storage(
-        _representative_v1_document(),
-        message_id=ASSISTANT_MESSAGE_ID,
-    )
-    raw_v2 = deepcopy(_representative_v1_document())
-    raw_v2["schema_version"] = 2
-    v2 = message_parts_from_storage(raw_v2, message_id=ASSISTANT_MESSAGE_ID)
+def test_current_writer_part_families_survive_the_full_history_chain() -> None:
+    base_parts = _assistant_ui_parts()
+    additional = AssistantMessageMetadata.model_validate(
+        {
+            "ui_parts": [
+                {
+                    "type": "tool-read_file",
+                    "toolCallId": "  provider/error:opaque  ",
+                    "state": "output-error",
+                    "title": "Reading file",
+                    "errorText": "Read failed",
+                    "input": {"summary": "Read one file"},
+                },
+                {
+                    "id": "statement-source",
+                    "type": "data-statement-search-source",
+                    "data": {
+                        "toolCallId": "call-statement",
+                        "citationId": "citation-statement",
+                        "documentId": "document-1",
+                        "title": "Topology",
+                        "statementIndex": 4,
+                        "name": "Theorem 4",
+                        "target": None,
+                        "snippet": "Complete statement source",
+                    },
+                },
+                {
+                    "id": "rag-source",
+                    "type": "data-rag-sources",
+                    "data": {
+                        "toolCallId": "call-rag",
+                        "sources": [
+                            {
+                                "citationId": "citation-rag",
+                                "sourceRef": "chunk-1",
+                                "documentId": "document-1",
+                                "title": "Topology",
+                                "chunkId": "chunk-1",
+                                "target": None,
+                                "snippet": "Complete RAG source",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "id": "read-source",
+                    "type": "data-read-file-result",
+                    "data": {
+                        "toolCallId": "call-read",
+                        "document_title": "Topology",
+                        "show_document_label": False,
+                        "requested_offset": 1,
+                        "requested_limit": 1,
+                        "start_line": 1,
+                        "end_line": 1,
+                        "total_lines": 1,
+                        "preview": "00001 | Source",
+                        "source": None,
+                    },
+                },
+                {
+                    "id": "external-source",
+                    "type": "data-external-source-tool-result",
+                    "data": {
+                        "toolCallId": "call-external",
+                        "result_kind": "fetch",
+                        "source_statuses": [],
+                        "entries": [
+                            {
+                                "source": "wikipedia",
+                                "article_id": "wikipedia:fixture-topology",
+                                "upstream_source_key": "Fixture_Topology_Article",
+                                "title": "Fixture Topology Article",
+                                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Topology_Article",
+                                "section_label_or_tag": None,
+                                "exact_model_visible_text": "Exact source",
+                                "canonical_text": "Exact source",
+                                "display_markdown": "Exact source",
+                                "result_kind": "fetch",
+                            }
+                        ],
+                    },
+                },
+            ]
+        }
+    ).ui_parts
+    ui_parts = (*base_parts[:-1], *additional, base_parts[-1])
 
-    assert [
-        part.model_dump(mode="json", by_alias=True)
-        for part in project_public_message_parts(v1)
-    ] == [
-        part.model_dump(mode="json", by_alias=True)
-        for part in project_public_message_parts(v2)
-    ]
+    admitted = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=ui_parts,
+    )
+    stored = message_parts_to_storage(admitted)
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+    projected_ui = assistant_ui_parts_from_message_parts(hydrated)
+    public_parts = project_public_message_parts(hydrated)
+
+    assert stored["schema_version"] == 2
+    assert cloned == stored
+    assert [part.type for part in projected_ui] == [part.type for part in ui_parts]
+    assert [part.type for part in public_parts] == [part.type for part in ui_parts]
+    assert stored["parts"][5]["tool_call_id"] == "  provider/error:opaque  "
 
 
 def test_opaque_provider_ids_cannot_control_durable_part_identity() -> None:

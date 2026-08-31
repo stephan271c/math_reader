@@ -25,13 +25,13 @@ const locatedEntry = {
 };
 
 test("citation data boundaries are composed from generated OpenAPI validators", () => {
-  assert.equal(
+  assert.notEqual(
     statementMentionAnnotationsDataSchema,
     zPublicStatementMentionAnnotationsData,
   );
   assert.equal(
     pdfChatDataPartSchemas["statement-mention-annotations"],
-    zPublicStatementMentionAnnotationsData,
+    statementMentionAnnotationsDataSchema,
   );
   assert.deepEqual(Object.keys(pdfChatDataPartSchemas).toSorted(), [
     "external-source-tool-result",
@@ -177,6 +177,7 @@ test("external citation ingress accepts bounded Markdown with trusted source ide
 });
 
 test("current statement annotations parse", () => {
+  const completeStatement = `**Lemma 4.4.** ${"Complete Markdown statement. ".repeat(80)}`;
   const currentOccurrence = {
     text_part_index: 0,
     start_utf16: 0,
@@ -184,6 +185,7 @@ test("current statement annotations parse", () => {
     overlap_group: null,
     statement_index: 4,
     statement_name: "Lemma 4.4",
+    snippet: completeStatement,
   };
 
   assert.equal(
@@ -192,6 +194,40 @@ test("current statement annotations parse", () => {
     }).success,
     true,
   );
+  const parsed = statementMentionAnnotationsDataSchema.parse({
+    occurrences: [currentOccurrence],
+  });
+  assert.equal(parsed.occurrences[0]?.snippet, completeStatement);
+});
+
+test("statement and RAG citation ingress preserve complete Markdown", () => {
+  const completeMarkdown = `**Source.** ${"Unbounded Markdown content. ".repeat(80)}`;
+  const statement = statementSearchSourceDataSchema.parse({
+    citationId: "doc-1:statement:1",
+    documentId: "doc-1",
+    title: "Notes",
+    statementIndex: 1,
+    name: "Lemma 1",
+    regions: [],
+    snippet: completeMarkdown,
+  });
+  const rag = ragSourcesDataSchema.parse({
+    sources: [
+      {
+        citationId: "doc-1:chunk:chunk-1",
+        sourceRef: "chunk-1",
+        documentId: "doc-1",
+        title: "Notes",
+        chunkId: "chunk-1",
+        regions: [],
+        snippet: completeMarkdown,
+        companions: [],
+      },
+    ],
+  });
+
+  assert.equal(statement.snippet, completeMarkdown);
+  assert.equal(rag.sources[0]?.snippet, completeMarkdown);
 });
 
 test("generated statement citation validation rejects malformed geometry", () => {

@@ -114,7 +114,7 @@ def test_checkpoint_identity_is_reconstructed_from_owning_assistant_row() -> Non
         thread_id=thread_id,
         role=ChatMessageRole.ai,
         parts_json={
-            "schema_version": 1,
+            "schema_version": 2,
             "parts": [
                 {
                     "id": f"part-{assistant_id}-0",
@@ -349,7 +349,7 @@ async def test_regeneration_input_is_loaded_from_checkpoint_messages() -> None:
         thread_id=thread_id,
         role=ChatMessageRole.ai,
         parts_json={
-            "schema_version": 1,
+            "schema_version": 2,
             "parts": [
                 {
                     "id": f"part-{assistant_id}-0",
@@ -432,7 +432,7 @@ async def test_unanswered_noninitial_retry_rejects_truncated_ancestry() -> None:
         thread_id=thread_id,
         role=ChatMessageRole.human,
         parts_json={
-            "schema_version": 1,
+            "schema_version": 2,
             "parts": [
                 {
                     "id": f"part-{human_id}-0",

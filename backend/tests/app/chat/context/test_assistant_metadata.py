@@ -274,7 +274,7 @@ def test_completed_tool_storage_rejects_broad_payload_fields(raw_field: str) -> 
     }
     with pytest.raises(MessagePartsDecodeError):
         message_parts_from_storage(
-            {"schema_version": 1, "parts": [part]},
+            {"schema_version": 2, "parts": [part]},
             message_id=uuid4(),
         )
 
@@ -283,7 +283,7 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
     with pytest.raises(MessagePartsDecodeError):
         message_parts_from_storage(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "parts": [
                     {
                         "id": "tool-part-1",
@@ -300,7 +300,7 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
 
 def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
     message_id = uuid4()
-    stored = {"schema_version": 1, "parts": _data_parts()}
+    stored = {"schema_version": 2, "parts": _data_parts()}
     hydrated = message_parts_from_storage(stored, message_id=message_id)
     hydrated_ui_parts = assistant_ui_parts_from_message_parts(hydrated)
 
@@ -407,7 +407,7 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
     with pytest.raises(MessagePartsDecodeError):
         message_parts_from_storage(
             {
-                "schema_version": 1,
+                "schema_version": 2,
                 "parts": [
                     {
                         "id": "answer-text",
