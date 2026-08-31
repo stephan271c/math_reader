@@ -32,7 +32,8 @@ LangChain output through that same product-part boundary.
 
 ## Catalog and selection ownership
 
-- application provider descriptors own the admitted configuration shape,
+- application provider descriptors are the sole configuration-policy authority:
+  they own catalog strategy, live-discovery and manual-model admission,
   credential fields, default URL, adapter family, and presentation order;
 - the installed LiteLLM version owns the immutable bundled baseline facts shown
   after a credential is saved: identity, protocol, output limit, estimated
@@ -48,6 +49,14 @@ LangChain output through that same product-part boundary.
 - task selections retain their symbolic provider/model identity independently of
   current availability; and
 - route resolution captures the immutable invocation snapshot used by a run.
+
+The `llm_providers` row remains a durable relational identity. Its historical
+adapter, default-URL, and discovery-capability columns are legacy seed data and are
+not read as current policy. Live-discovery descriptors are bound to their adapters
+once at process import, so a missing static registration fails before requests are
+served. Aggregate route options use one enabled-model read, one provider-identity
+read, and one enabled-connection read; each distinct provider credential is opened
+once and reused for every enabled model under that provider.
 
 Catalog reads never create context-preference rows. Context lookup and explicit
 context overrides remain a separate sparse runtime concern. Estimated catalog costs

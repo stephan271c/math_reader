@@ -26,12 +26,11 @@ from app.llm_registry.contracts import (
     ApiKeySecret,
     DiscoveredModel,
     DiscoveryCredential,
-    ModelDiscoveryAdapter,
     ProviderModelRef,
     admit_http_base_url,
     admit_remote_model_id,
 )
-from app.llm_registry.discovery import UnsupportedDiscoveryError, adapters
+from app.llm_registry.discovery import UnsupportedDiscoveryError, discovery_adapter
 from app.llm_registry.models import (
     LlmModelContextPreference,
     LlmProvider,
@@ -565,17 +564,38 @@ class LlmRegistryService:
                 )
             ).all()
         )
+        provider_slugs = {model.provider_slug for model in rows}
+        providers_by_slug = {
+            provider.slug: provider
+            for provider in (
+                await self.session.scalars(
+                    select(LlmProvider).where(LlmProvider.slug.in_(provider_slugs))
+                )
+            ).all()
+        }
+        connections_by_slug = {
+            connection.provider_slug: connection
+            for connection in (
+                await self.session.scalars(
+                    select(LlmProviderConnection)
+                    .where(
+                        LlmProviderConnection.provider_slug.in_(provider_slugs),
+                        LlmProviderConnection.enabled.is_(True),
+                    )
+                    .options(undefer(LlmProviderConnection.api_key_ciphertext))
+                )
+            ).all()
+        }
+        routable_provider_slugs = {
+            provider_slug
+            for provider_slug, connection in connections_by_slug.items()
+            if (provider := providers_by_slug.get(provider_slug)) is not None
+            and self._connection_status(provider, connection).configured
+        }
+
         options: list[RouteOptionRead] = []
         for model in rows:
-            provider = await self.session.get(LlmProvider, model.provider_slug)
-            if provider is None:
-                continue
-            connection = await self._connection_or_none(
-                model.provider_slug, with_secret=True
-            )
-            if connection is None or not connection.enabled:
-                continue
-            if not self._connection_status(provider, connection).configured:
+            if model.provider_slug not in routable_provider_slugs:
                 continue
             catalog_model = snapshot.find_model(
                 model.provider_slug,
@@ -591,7 +611,7 @@ class LlmRegistryService:
                 RouteOptionRead(
                     provider_slug=model.provider_slug,
                     provider_display_name=provider_descriptor(
-                        provider.slug
+                        model.provider_slug
                     ).display_name,
                     remote_model_id=model.remote_model_id,
                     model_display_name=model.display_name,
@@ -711,25 +731,18 @@ class LlmRegistryService:
         return self._model_context_read(preference)
 
     async def refresh_models(self, provider_slug: str) -> CatalogRead:
-        return await self._discover_models(provider_slug, allow_openai_compatible=False)
+        return await self._discover_models(provider_slug)
 
     async def try_models(self, provider_slug: str) -> CatalogRead:
-        return await self._discover_models(provider_slug, allow_openai_compatible=True)
+        return await self._discover_models(provider_slug)
 
-    async def _discover_models(
-        self,
-        provider_slug: str,
-        *,
-        allow_openai_compatible: bool,
-    ) -> CatalogRead:
+    async def _discover_models(self, provider_slug: str) -> CatalogRead:
         provider = await self._provider(provider_slug)
+        descriptor = provider_descriptor(provider.slug)
         connection = await self.get_connection(provider_slug, with_secret=True)
         if not connection.enabled:
             raise ConflictError("Disabled provider connections cannot be refreshed.")
-        compatible_attempt = (
-            allow_openai_compatible and provider_slug == "openai-compatible"
-        )
-        if provider.discovery_capability != "remote" and not compatible_attempt:
+        if not descriptor.supports_live_discovery:
             raise UnprocessableEntityError(
                 "This provider does not support model discovery."
             )
@@ -744,7 +757,7 @@ class LlmRegistryService:
             connection.enabled,
         )
 
-        adapter = cast(ModelDiscoveryAdapter, adapters()[provider_slug])
+        adapter = discovery_adapter(provider_slug)
         owned_client = self.client is None
         client = self.client or httpx.AsyncClient(timeout=30)
         try:
@@ -758,11 +771,9 @@ class LlmRegistryService:
             )
             prepared = self._prepare_discovered_models(provider_slug, discovered)
         except UnsupportedDiscoveryError as exc:
-            if provider_slug == "openai-compatible":
-                raise ServiceUnavailableError(
-                    "Remote model discovery is unavailable; the cached catalog was retained."
-                ) from exc
-            raise UnprocessableEntityError(str(exc)) from None
+            raise ServiceUnavailableError(
+                "Remote model discovery is unavailable; the cached catalog was retained."
+            ) from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise ServiceUnavailableError(
                 "Remote model discovery is unavailable; the cached catalog was retained."
@@ -1314,7 +1325,7 @@ class LlmRegistryService:
     def _require_manual_catalog(
         provider: LlmProvider, connection: LlmProviderConnection
     ) -> None:
-        if provider.discovery_capability != "manual":
+        if not provider_descriptor(provider.slug).supports_manual_models:
             raise UnprocessableEntityError(
                 "This provider does not accept manual model entries."
             )

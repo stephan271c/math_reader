@@ -634,12 +634,6 @@ function ModelCatalog({
           onChange={(event) => onSearchChange(event.currentTarget.value)}
         />
       </div>
-      {catalog.data?.discovery_warning ? (
-        <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
-          {catalog.data.discovery_warning} The bundled catalog remains
-          available.
-        </p>
-      ) : null}
       {catalog.isPending ? (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           <LoaderCircle className="h-4 w-4 animate-spin" /> Loading models…
@@ -859,21 +853,9 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const discover = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () => tryDiscoverLlmModels(apiUrl, selectedProviderSlug),
-    onSuccess: async (nextCatalog) => {
-      queryClient.setQueryData(
-        queryKeys.llmProviderCatalog(
-          selectedProviderSlug,
-          deferredSearch,
-          offset,
-        ),
-        nextCatalog,
-      );
-      if (nextCatalog.discovery_warning) {
-        toast.warning("Live discovery could not be completed.", {
-          description: nextCatalog.discovery_warning,
-        });
-      }
+    onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmModels(selectedProviderSlug),
         queryKeys.llmRouteOptions(),
         queryKeys.llmTaskSelections(),
       ]);

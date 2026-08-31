@@ -14,6 +14,13 @@ from doc_processing.llm_io.reasoning import ReasoningEffort
 
 
 class LlmProvider(Base):
+    """Durable provider identity with legacy policy columns.
+
+    Current configuration policy comes exclusively from ``ProviderDescriptor``.
+    The adapter, URL, and discovery columns remain only to avoid a disproportionate
+    migration of established relational seed data.
+    """
+
     __tablename__ = "llm_providers"
 
     slug: Mapped[str] = mapped_column(NulStrippingString(64), primary_key=True)

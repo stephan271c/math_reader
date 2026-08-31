@@ -2,28 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from types import MappingProxyType
 import httpx
 
 from app.llm_registry.contracts import (
     DiscoveredModel,
     DiscoveryCredential,
+    ModelDiscoveryAdapter,
     ProviderReasoningHints,
     admit_remote_model_id,
 )
-from app.llm_registry.provider_catalog import provider_descriptors
+from app.llm_registry.provider_catalog import ProviderDescriptor, provider_descriptors
 
 
 class UnsupportedDiscoveryError(RuntimeError):
     pass
-
-
-class ManualCatalogAdapter:
-    async def discover(
-        self, credential: DiscoveryCredential, *, client: httpx.AsyncClient
-    ) -> tuple[DiscoveredModel, ...]:
-        del credential, client
-        raise UnsupportedDiscoveryError("This provider uses a curated manual catalog.")
 
 
 class OpenAICompatibleDiscoveryAdapter:
@@ -52,17 +46,52 @@ class AnthropicDiscoveryAdapter:
         return _normalize_models_payload(response.json())
 
 
-def adapters() -> dict[str, object]:
-    openai = OpenAICompatibleDiscoveryAdapter()
-    return {
-        descriptor.slug: (
-            AnthropicDiscoveryAdapter()
-            if descriptor.adapter_family == "anthropic"
-            else openai
+def build_discovery_adapter_registry(
+    descriptors: Iterable[ProviderDescriptor],
+    adapters_by_family: Mapping[str, ModelDiscoveryAdapter],
+) -> Mapping[str, ModelDiscoveryAdapter]:
+    """Bind live-discovery descriptors to adapters at process construction."""
+
+    registry: dict[str, ModelDiscoveryAdapter] = {}
+    missing: list[str] = []
+    for descriptor in descriptors:
+        if not descriptor.supports_live_discovery:
+            continue
+        adapter = adapters_by_family.get(descriptor.adapter_family)
+        if adapter is None:
+            missing.append(f"{descriptor.slug} ({descriptor.adapter_family})")
+            continue
+        registry[descriptor.slug] = adapter
+    if missing:
+        raise RuntimeError(
+            "Live-discovery provider descriptors lack registered adapters: "
+            + ", ".join(sorted(missing))
         )
-        for descriptor in provider_descriptors()
-        if descriptor.supports_live_discovery
-    }
+    return MappingProxyType(registry)
+
+
+_OPENAI_COMPATIBLE_ADAPTER = OpenAICompatibleDiscoveryAdapter()
+DISCOVERY_ADAPTERS = build_discovery_adapter_registry(
+    provider_descriptors(),
+    {
+        "zai": _OPENAI_COMPATIBLE_ADAPTER,
+        "openai": _OPENAI_COMPATIBLE_ADAPTER,
+        "openai_compatible": _OPENAI_COMPATIBLE_ADAPTER,
+        "openrouter": _OPENAI_COMPATIBLE_ADAPTER,
+        "anthropic": AnthropicDiscoveryAdapter(),
+    },
+)
+
+
+def discovery_adapter(provider_slug: str) -> ModelDiscoveryAdapter:
+    """Return the statically registered adapter for one live provider."""
+
+    try:
+        return DISCOVERY_ADAPTERS[provider_slug]
+    except KeyError:
+        raise UnsupportedDiscoveryError(
+            "This provider does not support model discovery."
+        ) from None
 
 
 def _normalize_models_payload(payload: object) -> tuple[DiscoveredModel, ...]:

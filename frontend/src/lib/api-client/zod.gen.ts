@@ -973,7 +973,6 @@ export const zModelRead = z.strictObject({
  * CatalogRead
  */
 export const zCatalogRead = z.strictObject({
-    discovery_warning: z.string().nullish(),
     limit: z.int().gte(1).lte(100),
     models: z.array(zModelRead),
     offset: z.int().gte(0),

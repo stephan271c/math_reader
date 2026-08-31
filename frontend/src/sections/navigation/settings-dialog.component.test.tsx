@@ -12,6 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { toast } from "sonner";
 
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import { useSettingsStore } from "@/lib/settings-store";
@@ -101,7 +102,6 @@ function catalog(models: unknown[], overrides: Record<string, unknown> = {}) {
     total: models.length,
     offset: 0,
     limit: 50,
-    discovery_warning: null,
     ...overrides,
   };
 }
@@ -471,9 +471,11 @@ test("provider connection reveals a searchable credential-gated model checklist"
   const client = createQueryClient();
   const originalFetch = globalThis.fetch;
   const requests: string[] = [];
+  const warning = t.mock.method(toast, "warning");
   let connected = false;
   let enabled = false;
   let legacyEnabled = true;
+  let discoveryAttempts = 0;
   const knownModel = () =>
     catalogModel({
       remote_model_id: "gpt-5",
@@ -535,10 +537,20 @@ test("provider connection reveals a searchable credential-gated model checklist"
       });
     }
     if (request.url.includes("/models/try-discovery")) {
+      discoveryAttempts += 1;
+      if (discoveryAttempts === 1) {
+        return Response.json(
+          catalog([
+            catalogModel({
+              remote_model_id: "unfiltered-page-zero",
+              display_name: "Unfiltered page zero",
+            }),
+          ]),
+        );
+      }
       return Response.json(
-        catalog([knownModel()], {
-          discovery_warning: "Provider discovery timed out.",
-        }),
+        { detail: "Discovery unavailable" },
+        { status: 503 },
       );
     }
     if (request.url.includes("/models/gpt-5/enable")) {
@@ -553,15 +565,22 @@ test("provider connection reveals a searchable credential-gated model checklist"
       return new Response(null, { status: 204 });
     }
     if (new URL(request.url).pathname.endsWith("/models")) {
+      const requestUrl = new URL(request.url);
       return Response.json(
-        catalog([
-          knownModel(),
-          legacyModel(),
-          catalogModel({
-            remote_model_id: "unknown-model",
-            display_name: "Unknown model",
-          }),
-        ]),
+        catalog(
+          [
+            knownModel(),
+            legacyModel(),
+            catalogModel({
+              remote_model_id: "unknown-model",
+              display_name: "Unknown model",
+            }),
+          ],
+          {
+            total: 60,
+            offset: Number(requestUrl.searchParams.get("offset") ?? 0),
+          },
+        ),
       );
     }
     throw new Error(
@@ -633,8 +652,42 @@ test("provider connection reveals a searchable credential-gated model checklist"
       true,
     ),
   );
+  await user.type(view.getByLabelText("Search models"), "gpt");
+  await waitFor(() =>
+    assert.ok(requests.some((request) => request.includes("q=gpt"))),
+  );
+  await user.click(view.getByRole("button", { name: "Next" }));
+  await waitFor(() =>
+    assert.ok(
+      requests.some(
+        (request) => request.includes("q=gpt") && request.includes("offset=50"),
+      ),
+    ),
+  );
+
+  const beforeDiscovery = requests.length;
   await user.click(view.getByRole("button", { name: "Try live discovery" }));
-  assert.ok(await view.findByText(/Provider discovery timed out/));
+  await waitFor(() =>
+    assert.ok(
+      requests
+        .slice(beforeDiscovery)
+        .some(
+          (request) =>
+            request.startsWith("GET ") &&
+            request.includes("q=gpt") &&
+            request.includes("offset=50"),
+        ),
+    ),
+  );
+  assert.equal(view.queryByText("Unfiltered page zero"), null);
+  assert.ok(view.getByText("GPT-5"));
+
+  await user.click(view.getByRole("button", { name: "Try live discovery" }));
+  await waitFor(() => assert.equal(warning.mock.callCount(), 1));
+  assert.equal(
+    warning.mock.calls[0]?.arguments[0],
+    "Live discovery could not be completed.",
+  );
   assert.ok(view.getByText("GPT-5"));
 });
 

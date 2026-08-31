@@ -82,10 +82,6 @@ export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrie
  */
 export type CatalogRead = {
     /**
-     * Discovery Warning
-     */
-    discovery_warning?: string | null;
-    /**
      * Limit
      */
     limit: number;

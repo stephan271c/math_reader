@@ -130,17 +130,6 @@
       "CatalogRead": {
         "additionalProperties": false,
         "properties": {
-          "discovery_warning": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Discovery Warning"
-          },
           "limit": {
             "maximum": 100.0,
             "minimum": 1.0,

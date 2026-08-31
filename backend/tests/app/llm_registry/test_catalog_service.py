@@ -1,23 +1,31 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, UnprocessableEntityError
 from app.llm_registry.litellm_catalog import build_litellm_catalog_snapshot
 from app.llm_registry.models import (
     LlmModelContextPreference,
+    LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
     LlmTaskSelection,
 )
-from app.llm_registry.schemas import ConnectionUpdate, ConnectionUpsert
+from app.llm_registry.provider_catalog import ProviderDescriptor, provider_descriptor
+from app.llm_registry.schemas import (
+    ConnectionUpdate,
+    ConnectionUpsert,
+    ManualModelCreate,
+)
 from app.llm_registry.service import LlmRegistryService
 
 
@@ -78,7 +86,6 @@ async def test_disconnected_provider_lists_summary_but_hides_catalog(client) -> 
         "total": 0,
         "offset": 0,
         "limit": 50,
-        "discovery_warning": None,
     }
     assert _OPENAI_MODEL not in catalog_response.text
 
@@ -477,6 +484,161 @@ async def test_discovery_overlay_is_sparse_and_unknown_model_can_be_enabled(
 
 
 @pytest.mark.asyncio
+async def test_descriptor_policy_ignores_legacy_provider_capability_columns(
+    session_factory,
+) -> None:
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, json={"data": [{"id": "observed"}]})
+    )
+    async with (
+        session_factory() as session,
+        httpx.AsyncClient(transport=transport) as discovery_client,
+    ):
+        openai = await session.get(LlmProvider, "openai")
+        compatible = await session.get(LlmProvider, "openai-compatible")
+        assert openai is not None and compatible is not None
+        openai.discovery_capability = "manual"
+        compatible.discovery_capability = "remote"
+        await session.commit()
+
+        service = LlmRegistryService(session, client=discovery_client)
+        await service.put_connection("openai", ConnectionUpsert(api_key=_API_KEY))
+        discovered = await service.refresh_models("openai")
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key=_API_KEY,
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        manual = await service.create_manual_model(
+            "openai-compatible",
+            ManualModelCreate(remote_model_id="manual/model"),
+        )
+
+    assert "observed" in {model.remote_model_id for model in discovered.models}
+    assert manual.remote_model_id == "manual/model"
+
+
+@pytest.mark.asyncio
+async def test_descriptor_capability_changes_govern_admission(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection("openai", ConnectionUpsert(api_key=_API_KEY))
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key=_API_KEY,
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        original_descriptor = provider_descriptor
+
+        def changed_descriptor(provider_slug: str) -> ProviderDescriptor:
+            descriptor = original_descriptor(provider_slug)
+            if provider_slug == "openai":
+                return replace(descriptor, supports_live_discovery=False)
+            if provider_slug == "openai-compatible":
+                return replace(descriptor, supports_manual_models=False)
+            return descriptor
+
+        monkeypatch.setattr(
+            "app.llm_registry.service.provider_descriptor", changed_descriptor
+        )
+
+        with pytest.raises(UnprocessableEntityError, match="model discovery"):
+            await service.refresh_models("openai")
+        with pytest.raises(UnprocessableEntityError, match="manual model"):
+            await service.create_manual_model(
+                "openai-compatible",
+                ManualModelCreate(remote_model_id="manual/rejected"),
+            )
+
+        openai = await session.get(LlmProvider, "openai")
+        compatible = await session.get(LlmProvider, "openai-compatible")
+        assert openai is not None and openai.discovery_capability == "remote"
+        assert compatible is not None and compatible.discovery_capability == "manual"
+
+
+@pytest.mark.asyncio
+async def test_route_options_bulk_reads_and_opens_each_provider_secret_once(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with session_factory() as session:
+        setup = LlmRegistryService(session)
+        await setup.put_connection("openai", ConnectionUpsert(api_key=_API_KEY))
+        await setup.put_connection("openrouter", ConnectionUpsert(api_key=_API_KEY))
+        models = [
+            LlmProviderModel(
+                provider_slug=provider_slug,
+                remote_model_id=f"bulk-{index}",
+                display_name=f"Model {index:02d}",
+                api_protocol="chat_completions",
+                capability_hints={
+                    "schema_version": 1,
+                    "reasoning_control": None,
+                },
+                discovery_source="manual",
+                enabled=True,
+            )
+            for provider_slug in ("openai", "openrouter")
+            for index in range(10)
+        ]
+        session.add(models[0])
+        await session.commit()
+
+        service = LlmRegistryService(session)
+        opened: list[str] = []
+        original_open = service._open_connection_secret
+
+        def count_open(connection: LlmProviderConnection):
+            opened.append(connection.provider_slug)
+            return original_open(connection)
+
+        monkeypatch.setattr(service, "_open_connection_secret", count_open)
+        assert session.bind is not None
+        engine = session.bind.sync_engine
+
+        async def measured_route_options():
+            selects: list[str] = []
+
+            def capture_sql(_conn, _cursor, statement, _parameters, _context, _many):
+                if statement.lstrip().lower().startswith("select"):
+                    selects.append(statement)
+
+            opened.clear()
+            event.listen(engine, "before_cursor_execute", capture_sql)
+            try:
+                options = await service.list_route_options()
+            finally:
+                event.remove(engine, "before_cursor_execute", capture_sql)
+            return len(selects), Counter(opened), options
+
+        single_selects, single_opens, single_options = await measured_route_options()
+        session.add_all(models[1:])
+        await session.commit()
+        expanded_selects, expanded_opens, route_options = await measured_route_options()
+
+    assert single_selects == expanded_selects == 3
+    assert single_opens == {"openai": 1}
+    assert expanded_opens == {"openai": 1, "openrouter": 1}
+    assert len(single_options.models) == 1
+    assert len(route_options.models) == 20
+    assert route_options.models == sorted(
+        route_options.models,
+        key=lambda item: (
+            item.provider_display_name.casefold(),
+            item.model_display_name.casefold(),
+            item.remote_model_id,
+        ),
+    )
+
+
+@pytest.mark.asyncio
 async def test_connection_identity_changes_clear_account_discovery_overlay(
     session_factory,
 ) -> None:
@@ -565,7 +727,6 @@ def test_catalog_openapi_is_closed_and_secret_free(openapi_schema: dict) -> None
         "total",
         "offset",
         "limit",
-        "discovery_warning",
     }
     assert set(schemas["RouteOptionsRead"]["properties"]) == {"models"}
     assert set(schemas["RouteOptionRead"]["properties"]) == {

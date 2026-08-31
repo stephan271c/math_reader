@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+from app.llm_registry.discovery import build_discovery_adapter_registry
 from app.llm_registry.litellm_catalog import (
     build_litellm_catalog_snapshot,
     litellm_catalog_snapshot,
@@ -68,6 +69,14 @@ def test_provider_registry_and_descriptors_are_immutable() -> None:
         PROVIDER_DESCRIPTORS["other"] = provider_descriptor("openai")  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
         provider_descriptor("openai").display_name = "Changed"  # type: ignore[misc]
+
+
+def test_live_discovery_descriptor_requires_static_adapter_registration() -> None:
+    with pytest.raises(
+        RuntimeError,
+        match=r"openai \(openai\)",
+    ):
+        build_discovery_adapter_registry((provider_descriptor("openai"),), {})
 
 
 def test_snapshot_normalizes_one_prefix_and_deduplicates_independent_of_order() -> None:
