@@ -260,6 +260,114 @@ def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
             )
 
 
+def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0004_llm_model_api_protocol")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO llm_provider_models "
+                    "(provider_slug, remote_model_id, display_name, "
+                    "capability_hints, discovery_source, api_protocol) "
+                    "VALUES ('openai', 'legacy-enabled', 'Legacy', "
+                    "CAST(:facts AS jsonb), 'remote', 'chat_completions')"
+                ),
+                {"facts": '{"schema_version":1,"reasoning_control":null}'},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO llm_provider_models "
+                    "(provider_slug, remote_model_id, display_name, "
+                    "capability_hints, discovery_source, api_protocol) "
+                    "VALUES ('openai', 'gpt-5-pro', 'GPT-5 Pro', "
+                    "CAST(:facts AS jsonb), 'remote', 'chat_completions')"
+                ),
+                {"facts": '{"schema_version":1,"reasoning_control":null}'},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO llm_task_selections "
+                    "(task_kind, provider_slug, remote_model_id, reasoning_effort) "
+                    "VALUES ('agent_chat', 'deepseek', 'deepseek-chat', NULL)"
+                )
+            )
+
+        command.upgrade(config, "0005_llm_model_enablement")
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT enabled FROM llm_provider_models "
+                        "WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'legacy-enabled'"
+                    )
+                )
+                is True
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT api_protocol FROM llm_provider_models "
+                        "WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'gpt-5-pro'"
+                    )
+                )
+                == "responses"
+            )
+            assert set(
+                connection.scalars(
+                    text(
+                        "SELECT slug FROM llm_providers WHERE slug IN "
+                        "('deepseek', 'xai', 'groq', 'mistral', "
+                        "'together_ai', 'cerebras')"
+                    )
+                )
+            ) == {
+                "deepseek",
+                "xai",
+                "groq",
+                "mistral",
+                "together_ai",
+                "cerebras",
+            }
+            retained = connection.execute(
+                text(
+                    "SELECT discovery_source, enabled FROM llm_provider_models "
+                    "WHERE provider_slug = 'deepseek' "
+                    "AND remote_model_id = 'deepseek-chat'"
+                )
+            ).one()
+            assert tuple(retained) == ("retained", True)
+
+        command.downgrade(config, "0004_llm_model_api_protocol")
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT count(*) FROM llm_task_selections "
+                        "WHERE provider_slug = 'deepseek'"
+                    )
+                )
+                == 0
+            )
+            assert (
+                connection.scalar(
+                    text("SELECT count(*) FROM llm_providers WHERE slug = 'deepseek'")
+                )
+                == 0
+            )
+            assert "enabled" not in {
+                column["name"]
+                for column in inspect(engine).get_columns("llm_provider_models")
+            }
+            assert "discovery_overlay_json" not in {
+                column["name"]
+                for column in inspect(engine).get_columns("llm_provider_connections")
+            }
+
+
 def test_llm_model_protocol_migration_preserves_model_and_task_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

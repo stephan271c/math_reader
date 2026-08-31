@@ -21,6 +21,30 @@ _BUILTIN_LLM_PROVIDERS = (
         "remote",
     ),
     ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "remote"),
+    ("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com", "remote"),
+    ("xai", "xAI", "openai_compatible", "https://api.x.ai/v1", "remote"),
+    ("groq", "Groq", "openai_compatible", "https://api.groq.com/openai/v1", "remote"),
+    (
+        "mistral",
+        "Mistral AI",
+        "openai_compatible",
+        "https://api.mistral.ai/v1",
+        "remote",
+    ),
+    (
+        "together_ai",
+        "Together AI",
+        "openai_compatible",
+        "https://api.together.xyz/v1",
+        "remote",
+    ),
+    (
+        "cerebras",
+        "Cerebras",
+        "openai_compatible",
+        "https://api.cerebras.ai/v1",
+        "remote",
+    ),
 )
 
 if TYPE_CHECKING:

@@ -43,6 +43,23 @@ class ProviderRead(BaseModel):
     supports_manual_models: bool
 
 
+class CredentialFieldRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: Literal["api_key", "base_url"]
+    label: str
+    secret: bool
+    required: bool
+
+
+class ProviderSummaryRead(ProviderRead):
+    credential_fields: list[CredentialFieldRead]
+    connected: bool
+    connection_enabled: bool
+    enabled_model_count: int = Field(ge=0)
+    catalog_model_count: int = Field(ge=0)
+
+
 class ConnectionUpsert(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     base_url_override: str | None = Field(default=None, max_length=2048)
@@ -225,6 +242,19 @@ class ModelRead(BaseModel):
     display_name: str
     api_protocol: ApiProtocol
     editable: bool
+    enabled: bool
+    available: bool
+    deprecated: bool
+    max_output_tokens: int | None = Field(default=None, ge=1)
+    input_cost_per_token: float | None = Field(default=None, ge=0)
+    output_cost_per_token: float | None = Field(default=None, ge=0)
+    cache_read_input_cost_per_token: float | None = Field(default=None, ge=0)
+    cache_creation_input_cost_per_token: float | None = Field(default=None, ge=0)
+    cost_unit: Literal["usd_per_token"]
+    input_modalities: list[Literal["text", "image", "audio", "video"]] | None
+    output_modalities: list[Literal["text", "image", "audio", "video"]] | None
+    catalog_source: Literal["litellm", "discovery", "manual"]
+    catalog_revision: str
     reasoning_control: ReasoningControlRead | None
     context: ModelContextRead
 
@@ -233,6 +263,27 @@ class CatalogRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     models: list[ModelRead]
+    total: int = Field(ge=0)
+    offset: int = Field(ge=0)
+    limit: int = Field(ge=1, le=100)
+    discovery_warning: str | None = None
+
+
+class RouteOptionRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_slug: str
+    provider_display_name: str
+    remote_model_id: str
+    model_display_name: str
+    api_protocol: ApiProtocol
+    reasoning_control: ReasoningControlRead | None
+
+
+class RouteOptionsRead(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    models: list[RouteOptionRead]
 
 
 class ProviderModelRefSchema(BaseModel):

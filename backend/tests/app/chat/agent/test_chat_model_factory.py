@@ -356,6 +356,58 @@ def test_responses_route_constructs_openai_adapter_with_protocol_options() -> No
     assert model.model_kwargs == {}
 
 
+@pytest.mark.parametrize(
+    ("provider", "base_url"),
+    (
+        ("deepseek", "https://api.deepseek.com"),
+        ("xai", "https://api.x.ai/v1"),
+        ("groq", "https://api.groq.com/openai/v1"),
+        ("mistral", "https://api.mistral.ai/v1"),
+        ("together_ai", "https://api.together.xyz/v1"),
+        ("cerebras", "https://api.cerebras.ai/v1"),
+    ),
+)
+async def test_key_based_catalog_provider_reaches_lazy_chat_completions_boundary(
+    provider: str, base_url: str
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class ProviderClient:
+        async def acompletion(self, **kwargs):
+            calls.append(kwargs)
+
+            async def stream():
+                yield {"choices": []}
+
+            return stream()
+
+    model = create_chat_model(
+        route=_resolved_route(
+            provider=provider,
+            adapter_family="openai_compatible",
+            base_url=base_url,
+            api_protocol="chat_completions",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.custom_llm_provider == provider
+    assert model.api_base == base_url
+    assert model.streaming is True
+    assert model.max_retries == 0
+    model.client = ProviderClient()
+
+    [chunk async for chunk in model._astream([HumanMessage(content="test")])]
+
+    assert len(calls) == 1
+    assert calls[0]["model"] == "test-model"
+    assert calls[0]["api_base"] == base_url
+    assert calls[0]["custom_llm_provider"] == provider
+    assert calls[0]["stream"] is True
+    assert calls[0]["max_retries"] == 0
+
+
 def test_responses_route_rejects_non_openai_adapter_before_request() -> None:
     with pytest.raises(ValueError, match="OpenAI or OpenAI-compatible"):
         create_chat_model(

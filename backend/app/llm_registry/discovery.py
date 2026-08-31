@@ -11,6 +11,7 @@ from app.llm_registry.contracts import (
     ProviderReasoningHints,
     admit_remote_model_id,
 )
+from app.llm_registry.provider_catalog import provider_descriptors
 
 
 class UnsupportedDiscoveryError(RuntimeError):
@@ -54,11 +55,13 @@ class AnthropicDiscoveryAdapter:
 def adapters() -> dict[str, object]:
     openai = OpenAICompatibleDiscoveryAdapter()
     return {
-        "zai": openai,
-        "openai": openai,
-        "openai-compatible": openai,
-        "openrouter": openai,
-        "anthropic": AnthropicDiscoveryAdapter(),
+        descriptor.slug: (
+            AnthropicDiscoveryAdapter()
+            if descriptor.adapter_family == "anthropic"
+            else openai
+        )
+        for descriptor in provider_descriptors()
+        if descriptor.supports_live_discovery
     }
 
 

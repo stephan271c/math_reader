@@ -215,7 +215,7 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "durable singleton per indexed source",
     ),
     "llm_provider_connections": TableAuthority(
-        "Current encrypted provider credential and protocol-neutral base URL",
+        "Current encrypted provider credential, protocol-neutral base URL, and bounded account discovery observation",
         "LLM registry execution",
         "connection service",
         "provider lifetime; rotated in place",
@@ -227,10 +227,10 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "provider lifetime; manual-model deletion removes its exact preference",
     ),
     "llm_provider_models": TableAuthority(
-        "Current replaceable model catalog cache, durable manual entries, and explicit inference protocol",
+        "Sparse enabled, selected, manual, or account-discovered model identities and explicit inference protocol",
         "model picker, task selection validation, and adapter construction",
-        "explicit discovery/manual model commands",
-        "remote entries until replacement; manual entries for provider lifetime",
+        "model enablement and explicit discovery/manual model commands",
+        "provider lifetime; disconnected entries remain dormant",
     ),
     "llm_providers": TableAuthority(
         "Global provider product identity and adapter definition",
@@ -323,6 +323,11 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
         "app.llm_registry.reasoning_capabilities.ModelExecutionFactsV1",
         "current {schema_version: 1, reasoning_control: null | {kind, options, default}} catalog hints",
         "validated before atomic cache replacement and strictly decoded at runtime",
+    ),
+    "llm_provider_connections.discovery_overlay_json": JsonContract(
+        "app.llm_registry.service discovery overlay V1",
+        "bounded secret-free account model identity/display/execution-facts observation",
+        "strict versioned document; cleared on credential identity changes",
     ),
 }
 

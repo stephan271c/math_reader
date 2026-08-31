@@ -1821,6 +1821,16 @@
       "type": "boolean"
     },
     {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "discovery_overlay_json",
+      "nullable": true,
+      "table": "llm_provider_connections",
+      "type": "jsonb"
+    },
+    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -1879,6 +1889,16 @@
       "nullable": false,
       "table": "llm_provider_models",
       "type": "character varying(32)"
+    },
+    {
+      "collation": null,
+      "default": "false",
+      "generated": "",
+      "identity": "",
+      "name": "enabled",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "boolean"
     },
     {
       "collation": "pg_catalog.default",

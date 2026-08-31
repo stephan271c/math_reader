@@ -17,6 +17,7 @@ from app.llm_registry.contracts import (
     admit_http_base_url,
 )
 from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
+from app.llm_registry.litellm_catalog import build_litellm_catalog_snapshot
 from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
 from app.llm_registry.model_context import (
     MAX_CONTEXT_LIMIT_TOKENS,
@@ -47,6 +48,14 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
         response = self.responses.pop(0)
         response.request = request
         return response
+
+
+@pytest.fixture
+def empty_litellm_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = build_litellm_catalog_snapshot({}, revision="litellm-test")
+    monkeypatch.setattr(
+        "app.llm_registry.service.litellm_catalog_snapshot", lambda: snapshot
+    )
 
 
 @pytest.mark.parametrize(
@@ -447,6 +456,7 @@ async def test_discovery_falls_back_only_when_display_metadata_is_absent_or_null
 @pytest.mark.asyncio
 async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation(
     session_factory,
+    empty_litellm_catalog,
 ) -> None:
     transport = _SequencedTransport(
         [
@@ -524,12 +534,13 @@ async def test_remote_refresh_atomically_replaces_mutable_cache_after_validation
 
     assert preserved_context.effective_compaction_threshold_tokens == 77_000
     assert preserved_context.compaction_threshold_source == "override"
-    assert preference_ids == {"first", "removed", "new"}
+    assert preference_ids == {"first"}
 
 
 @pytest.mark.asyncio
 async def test_discovery_ignores_irrelevant_malformed_token_limit_metadata(
     session_factory,
+    empty_litellm_catalog,
 ) -> None:
     payload = {
         "data": [
@@ -566,6 +577,7 @@ async def test_discovery_ignores_irrelevant_malformed_token_limit_metadata(
 @pytest.mark.asyncio
 async def test_discovery_still_rejects_malformed_consumed_model_facts_atomically(
     session_factory,
+    empty_litellm_catalog,
 ) -> None:
     transport = _SequencedTransport(
         [
@@ -604,6 +616,7 @@ async def test_discovery_still_rejects_malformed_consumed_model_facts_atomically
 @pytest.mark.asyncio
 async def test_connection_mutation_invalidates_only_remote_cache(
     session_factory,
+    empty_litellm_catalog,
 ) -> None:
     async with (
         session_factory() as session,
@@ -766,6 +779,7 @@ def test_registry_orm_uses_symbolic_composite_model_identity() -> None:
         "api_protocol",
         "capability_hints",
         "discovery_source",
+        "enabled",
     }
     assert tuple(column.key for column in inspect(LlmProviderModel).primary_key) == (
         "provider_slug",

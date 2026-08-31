@@ -51,17 +51,35 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
 ) -> None:
     schemas = openapi_schema["components"]["schemas"]
     assert schemas["ConnectionUpsert"]["properties"]["api_key"]["writeOnly"] is True
-    assert set(schemas["ProviderRead"]["properties"]) == {
+    assert set(schemas["ProviderSummaryRead"]["properties"]) == {
         "slug",
         "display_name",
         "default_base_url",
         "supports_manual_models",
+        "credential_fields",
+        "connected",
+        "connection_enabled",
+        "enabled_model_count",
+        "catalog_model_count",
     }
     assert set(schemas["ModelRead"]["properties"]) == {
         "remote_model_id",
         "display_name",
         "api_protocol",
         "editable",
+        "enabled",
+        "available",
+        "deprecated",
+        "max_output_tokens",
+        "input_cost_per_token",
+        "output_cost_per_token",
+        "cache_read_input_cost_per_token",
+        "cache_creation_input_cost_per_token",
+        "cost_unit",
+        "input_modalities",
+        "output_modalities",
+        "catalog_source",
+        "catalog_revision",
         "reasoning_control",
         "context",
     }

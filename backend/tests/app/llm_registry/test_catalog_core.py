@@ -1,0 +1,207 @@
+from __future__ import annotations
+
+from dataclasses import FrozenInstanceError
+from datetime import date
+
+import pytest
+
+from app.llm_registry.litellm_catalog import (
+    build_litellm_catalog_snapshot,
+    litellm_catalog_snapshot,
+)
+from app.llm_registry.provider_catalog import (
+    PROVIDER_DESCRIPTORS,
+    provider_descriptor,
+    provider_descriptors,
+)
+
+
+def _record(**overrides: object) -> dict[str, object]:
+    record: dict[str, object] = {
+        "litellm_provider": "openrouter",
+        "mode": "chat",
+        "max_output_tokens": 32_768,
+        "input_cost_per_token": 0.000_001,
+        "output_cost_per_token": 0.000_003,
+        "cache_read_input_token_cost": 0.000_000_1,
+        "cache_creation_input_token_cost": 0.000_001_25,
+        "supported_modalities": ["text", "image"],
+        "supported_output_modalities": ["text"],
+    }
+    record.update(overrides)
+    return record
+
+
+def test_provider_registry_preserves_only_curated_key_based_providers() -> None:
+    descriptors = provider_descriptors()
+
+    assert tuple(item.slug for item in descriptors) == (
+        "zai",
+        "openai",
+        "openai-compatible",
+        "openrouter",
+        "anthropic",
+        "deepseek",
+        "xai",
+        "groq",
+        "mistral",
+        "together_ai",
+        "cerebras",
+    )
+    assert provider_descriptor("openrouter").litellm_provider == "openrouter"
+    assert provider_descriptor("openrouter").catalog_strategy == "litellm"
+    custom = provider_descriptor("openai-compatible")
+    assert custom.litellm_provider is None
+    assert custom.supports_manual_models is True
+    assert tuple(field.kind for field in custom.credential_fields) == (
+        "base_url",
+        "api_key",
+    )
+    assert {field.kind for item in descriptors for field in item.credential_fields} == {
+        "api_key",
+        "base_url",
+    }
+
+
+def test_provider_registry_and_descriptors_are_immutable() -> None:
+    with pytest.raises(TypeError):
+        PROVIDER_DESCRIPTORS["other"] = provider_descriptor("openai")  # type: ignore[index]
+    with pytest.raises(FrozenInstanceError):
+        provider_descriptor("openai").display_name = "Changed"  # type: ignore[misc]
+
+
+def test_snapshot_normalizes_one_prefix_and_deduplicates_independent_of_order() -> None:
+    prefixed = _record(max_output_tokens=1_024)
+    unprefixed = _record(max_output_tokens=2_048)
+    metadata = {
+        "openrouter/openai/gpt-5": prefixed,
+        "openai/gpt-5": unprefixed,
+        "openrouter/openrouter/openai/gpt-5": _record(max_output_tokens=4_096),
+    }
+
+    first = build_litellm_catalog_snapshot(
+        metadata,
+        revision="test",
+        as_of=date(2026, 1, 1),
+    )
+    second = build_litellm_catalog_snapshot(
+        dict(reversed(tuple(metadata.items()))),
+        revision="test",
+        as_of=date(2026, 1, 1),
+    )
+
+    assert first.models_for_provider("openrouter") == second.models_for_provider(
+        "openrouter"
+    )
+    assert tuple(
+        (item.remote_model_id, item.maximum_output_tokens)
+        for item in first.models_for_provider("openrouter")
+    ) == (("openai/gpt-5", 2_048), ("openrouter/openai/gpt-5", 4_096))
+
+
+def test_snapshot_projects_only_closed_catalog_metadata() -> None:
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            "openrouter/openai/gpt-5": _record(
+                supports_reasoning=True,
+                supports_function_calling=True,
+                knowledge_cutoff="private sentinel",
+            )
+        },
+        revision="litellm-test",
+        as_of=date(2026, 1, 1),
+    )
+
+    model = snapshot.models_for_provider("openrouter")[0]
+    assert model.provider_slug == "openrouter"
+    assert model.remote_model_id == "openai/gpt-5"
+    assert model.api_protocol == "chat_completions"
+    assert model.maximum_output_tokens == 32_768
+    assert model.costs.unit == "usd_per_token"
+    assert model.costs.input == 0.000_001
+    assert model.costs.output == 0.000_003
+    assert model.costs.cache_read_input == 0.000_000_1
+    assert model.costs.cache_creation_input == 0.000_001_25
+    assert model.input_modalities == ("image", "text")
+    assert model.output_modalities == ("text",)
+    assert not hasattr(model, "supports_reasoning")
+    assert not hasattr(model, "knowledge_cutoff")
+    assert snapshot.source == "litellm"
+    assert snapshot.revision == "litellm-test"
+
+
+def test_snapshot_keeps_missing_limits_prices_and_modalities_unknown() -> None:
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            "gpt-test": {
+                "litellm_provider": "openai",
+                "mode": "responses",
+                "max_tokens": 2_000_000,
+            }
+        },
+        revision="test",
+        as_of=date(2026, 1, 1),
+    )
+
+    model = snapshot.models_for_provider("openai")[0]
+    assert model.api_protocol == "responses"
+    assert model.maximum_output_tokens is None
+    assert model.costs.input is None
+    assert model.costs.output is None
+    assert model.costs.cache_read_input is None
+    assert model.costs.cache_creation_input is None
+    assert model.input_modalities is None
+    assert model.output_modalities is None
+
+
+def test_snapshot_excludes_non_chat_non_text_deprecated_and_malformed_entries() -> None:
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            "openrouter/embed": _record(mode="embedding"),
+            "openrouter/image-only": _record(
+                supported_modalities=["image"],
+                supported_output_modalities=["text"],
+            ),
+            "openrouter/audio-only": _record(
+                supported_modalities=["text"],
+                supported_output_modalities=["audio"],
+            ),
+            "openrouter/deprecated": _record(deprecation_date="2025-12-31"),
+            "openrouter/future-deprecation": _record(deprecation_date="2027-01-01"),
+            "openrouter/malformed": _record(max_output_tokens="many"),
+            "openrouter/meta-llama/llama-prompt-guard-2-86m": _record(),
+            "openrouter/openai/gpt-oss-safeguard-20b": _record(),
+            "openrouter/valid": _record(),
+            None: _record(),
+        },
+        revision="test",
+        as_of=date(2026, 1, 1),
+    )
+
+    assert tuple(
+        item.remote_model_id for item in snapshot.models_for_provider("openrouter")
+    ) == ("future-deprecation", "valid")
+    assert (
+        snapshot.models_for_provider("openrouter", include_deprecated=True)[
+            0
+        ].remote_model_id
+        == "deprecated"
+    )
+    assert (
+        snapshot.find_model(
+            "openrouter",
+            "deprecated",
+            include_deprecated=True,
+        ).deprecated
+        is True
+    )
+
+
+def test_snapshot_is_deeply_immutable_and_loaded_once_per_process() -> None:
+    snapshot = build_litellm_catalog_snapshot({}, revision="test")
+    with pytest.raises(TypeError):
+        snapshot.models_by_provider["openai"] = ()  # type: ignore[index]
+
+    loaded = litellm_catalog_snapshot()
+    assert loaded is litellm_catalog_snapshot()
+    assert loaded.models_for_provider("openai")

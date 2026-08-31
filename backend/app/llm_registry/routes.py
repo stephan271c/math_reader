@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_session
@@ -18,7 +18,8 @@ from app.llm_registry.schemas import (
     ModelContextRead,
     ModelContextUpdate,
     ModelRead,
-    ProviderRead,
+    ProviderSummaryRead,
+    RouteOptionsRead,
     TaskSelectionRead,
     TaskSelectionUpdate,
 )
@@ -31,18 +32,12 @@ Session = Annotated[AsyncSession, Depends(get_session)]
 
 
 @router.get(
-    "/providers", response_model=list[ProviderRead], operation_id="listLlmProviders"
+    "/providers",
+    response_model=list[ProviderSummaryRead],
+    operation_id="listLlmProviders",
 )
-async def list_providers(session: Session) -> list[ProviderRead]:
-    return [
-        ProviderRead(
-            slug=row.slug,
-            display_name=row.display_name,
-            default_base_url=row.default_base_url,
-            supports_manual_models=row.discovery_capability == "manual",
-        )
-        for row in await LlmRegistryService(session).list_providers()
-    ]
+async def list_providers(session: Session) -> list[ProviderSummaryRead]:
+    return await LlmRegistryService(session).list_provider_summaries()
 
 
 @router.get(
@@ -93,8 +88,50 @@ async def delete_connection(provider_slug: str, session: Session) -> Response:
     response_model=CatalogRead,
     operation_id="listLlmModels",
 )
-async def list_models(provider_slug: str, session: Session) -> CatalogRead:
-    return await LlmRegistryService(session).list_models(provider_slug)
+async def list_models(
+    provider_slug: str,
+    session: Session,
+    q: Annotated[str | None, Query(max_length=200)] = None,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+) -> CatalogRead:
+    return await LlmRegistryService(session).list_models(
+        provider_slug, query=q, offset=offset, limit=limit
+    )
+
+
+@router.put(
+    "/providers/{provider_slug}/models/{remote_model_id:path}/enable",
+    response_model=ModelRead,
+    operation_id="enableLlmModel",
+)
+async def enable_model(
+    provider_slug: str, remote_model_id: str, session: Session
+) -> ModelRead:
+    return await LlmRegistryService(session).enable_model(
+        provider_slug, remote_model_id
+    )
+
+
+@router.delete(
+    "/providers/{provider_slug}/models/{remote_model_id:path}/enable",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="disableLlmModel",
+)
+async def disable_model(
+    provider_slug: str, remote_model_id: str, session: Session
+) -> Response:
+    await LlmRegistryService(session).disable_model(provider_slug, remote_model_id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/route-options",
+    response_model=RouteOptionsRead,
+    operation_id="listLlmRouteOptions",
+)
+async def list_route_options(session: Session) -> RouteOptionsRead:
+    return await LlmRegistryService(session).list_route_options()
 
 
 @router.get(

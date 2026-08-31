@@ -47,11 +47,14 @@ class LlmProviderConnection(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    discovery_overlay_json: Mapped[dict[str, object] | None] = mapped_column(
+        NulStrippingJSON()
+    )
     provider: Mapped[LlmProvider] = relationship(back_populates="connection")
 
 
 class LlmProviderModel(Base):
-    """One mutable current catalog entry for a provider's remote model ID."""
+    """One sparse user-enabled, selected, manual, or discovered model identity."""
 
     __tablename__ = "llm_provider_models"
     __table_args__ = (
@@ -81,6 +84,9 @@ class LlmProviderModel(Base):
     )
     discovery_source: Mapped[str] = mapped_column(
         NulStrippingString(32), nullable=False
+    )
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
     )
     provider: Mapped[LlmProvider] = relationship(back_populates="models")
 
