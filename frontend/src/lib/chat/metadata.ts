@@ -15,6 +15,7 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
   const base = {
     type: part.type,
     toolCallId: part.toolCallId,
+    callProviderMetadata: { mathReader: { partId: part.id } },
     ...(part.title ? { title: part.title } : {}),
   };
   switch (part.state) {
@@ -43,12 +44,20 @@ function compactToolPart(part: PublicToolPart): PdfChatPart {
   }
 }
 
-function toPdfChatPart(part: PublicUiPart): PdfChatPart {
+function toPdfChatPart(
+  part: PublicUiPart,
+  partIndexById: ReadonlyMap<string, number>,
+): PdfChatPart {
   switch (part.type) {
     case "text":
       switch (part.state) {
         case "done":
-          return part;
+          return {
+            type: "text",
+            text: part.text,
+            state: "done",
+            providerMetadata: { mathReader: { partId: part.id } },
+          };
         default:
           return impossiblePublicUiPart(part);
       }
@@ -56,13 +65,21 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
       switch (part.state) {
         case "done":
           return part.duration_ms === undefined
-            ? { type: "reasoning", text: part.text, state: "done" }
+            ? {
+                type: "reasoning",
+                text: part.text,
+                state: "done",
+                providerMetadata: { mathReader: { partId: part.id } },
+              }
             : {
                 type: "reasoning",
                 text: part.text,
                 state: "done",
                 providerMetadata: {
-                  mathReader: { durationMs: part.duration_ms },
+                  mathReader: {
+                    durationMs: part.duration_ms,
+                    partId: part.id,
+                  },
                 },
               };
         default:
@@ -90,7 +107,19 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
     case "data-statement-mention-annotations":
       return {
         type: part.type,
-        data: part.data,
+        id: part.id,
+        data: {
+          occurrences: part.data.occurrences.map((occurrence) => {
+            const textPartIndex = partIndexById.get(occurrence.text_part_id);
+            if (textPartIndex === undefined) {
+              throw new Error(
+                "Statement mention references an unknown stored text part",
+              );
+            }
+            const { text_part_id: _textPartId, ...rest } = occurrence;
+            return { ...rest, text_part_index: textPartIndex };
+          }),
+        },
       };
     case "tool-list_project_documents":
     case "tool-retrieve_project_context":
@@ -107,7 +136,13 @@ function toPdfChatPart(part: PublicUiPart): PdfChatPart {
 }
 
 export function validatedAssistantHistoryToPdfChatParts(
-  message: ValidatedAssistantHistoryMessage,
+  message: Pick<ValidatedAssistantHistoryMessage, "parts">,
 ): PdfChatMessage["parts"] {
-  return message.parts.map(toPdfChatPart);
+  const partIndexById = new Map(
+    message.parts.map((part, index) => {
+      if (!part.id) throw new Error("Persisted chat part is missing its ID");
+      return [part.id, index] as const;
+    }),
+  );
+  return message.parts.map((part) => toPdfChatPart(part, partIndexById));
 }

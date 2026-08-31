@@ -12,6 +12,13 @@ from app.chat.context.assistant_metadata import (
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
 )
+from app.chat.message_parts import (
+    MessagePartsDecodeError,
+    assistant_message_parts,
+    assistant_ui_parts_from_message_parts,
+    message_parts_from_storage,
+    message_parts_to_storage,
+)
 
 
 def _location() -> dict[str, int | None]:
@@ -148,11 +155,6 @@ def _tool_parts() -> list[dict[str, object]]:
             (
                 {
                     **common,
-                    "state": "input-available",
-                    "input": {"summary": title},
-                },
-                {
-                    **common,
                     "state": "output-available",
                     "input": {"summary": title},
                 },
@@ -230,7 +232,7 @@ def _annotation_part() -> dict[str, object]:
     }
 
 
-def test_every_durable_ui_variant_and_tool_state_round_trips_exactly() -> None:
+def test_assistant_metadata_storage_round_trips_only_message_level_fields() -> None:
     raw_parts = [
         {"type": "reasoning", "text": " exact reasoning ", "state": "done"},
         {"type": "text", "text": " exact answer\n", "state": "done"},
@@ -249,39 +251,45 @@ def test_every_durable_ui_variant_and_tool_state_round_trips_exactly() -> None:
 
     hydrated = assistant_metadata_from_storage(stored, message_id=producer_id)
 
-    assert hydrated == admitted
-    assert assistant_metadata_to_storage(hydrated) == raw
-    assert [part.type for part in hydrated.ui_parts] == [
-        part["type"] for part in raw_parts
-    ]
+    assert stored == {
+        "citation_context": {"current_pdf_document_id": "doc-1"},
+        "checkpoint_id": "checkpoint-1",
+    }
+    assert hydrated.ui_parts == ()
+    assert hydrated.citation_context == admitted.citation_context
+    assert hydrated.checkpoint_id == admitted.checkpoint_id
+    assert assistant_metadata_to_storage(hydrated) == stored
 
 
 @pytest.mark.parametrize("raw_field", ["input", "output"])
 def test_completed_tool_storage_rejects_broad_payload_fields(raw_field: str) -> None:
     part: dict[str, object] = {
+        "id": "tool-part-1",
         "type": "tool-retrieve_project_context",
-        "toolCallId": "retrieve-1",
-        "state": "output-available",
+        "tool_call_id": "retrieve-1",
+        "state": "completed",
         "title": "Retrieving context",
         "input": {"summary": "Query: theorem"},
         raw_field: {"raw": "payload"},
     }
-    with pytest.raises(AssistantMetadataDecodeError):
-        assistant_metadata_from_storage(
-            {"ui_parts": [part]},
+    with pytest.raises(MessagePartsDecodeError):
+        message_parts_from_storage(
+            {"schema_version": 1, "parts": [part]},
             message_id=uuid4(),
         )
 
 
 def test_current_completed_tool_storage_requires_input_summary() -> None:
-    with pytest.raises(AssistantMetadataDecodeError):
-        assistant_metadata_from_storage(
+    with pytest.raises(MessagePartsDecodeError):
+        message_parts_from_storage(
             {
-                "ui_parts": [
+                "schema_version": 1,
+                "parts": [
                     {
+                        "id": "tool-part-1",
                         "type": "tool-retrieve_project_context",
-                        "toolCallId": "retrieve-1",
-                        "state": "output-available",
+                        "tool_call_id": "retrieve-1",
+                        "state": "completed",
                         "title": "Retrieving context",
                     }
                 ],
@@ -291,19 +299,19 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
 
 
 def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
-    raw = {
-        "ui_parts": _data_parts(),
-    }
+    message_id = uuid4()
+    stored = {"schema_version": 1, "parts": _data_parts()}
+    hydrated = message_parts_from_storage(stored, message_id=message_id)
+    hydrated_ui_parts = assistant_ui_parts_from_message_parts(hydrated)
 
-    hydrated = assistant_metadata_from_storage(raw, message_id=uuid4())
-
-    statement_part = hydrated.ui_parts[0]
-    rag_part = hydrated.ui_parts[1]
+    statement_part = hydrated_ui_parts[0]
+    rag_part = hydrated_ui_parts[1]
     assert isinstance(rag_part, AssistantRagSourcesPart)
     assert rag_part.data.sources[0].target is not None
     assert "id" in statement_part.model_fields_set
     assert "id" in rag_part.model_fields_set
-    assert assistant_metadata_to_storage(hydrated) == raw
+    assert [part.id for part in hydrated.parts] == ["statement-1", "retrieve-1"]
+    assert message_parts_to_storage(hydrated) == stored
 
 
 def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
@@ -316,36 +324,49 @@ def test_data_part_explicit_null_id_is_rejected_at_admission() -> None:
 
 
 def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None:
-    raw = {
-        "ui_parts": [
-            {
-                "type": "data-external-source-tool-result",
-                "id": "reference-1",
-                "data": {
-                    "result_kind": "fetch",
-                    "source_statuses": [],
-                    "entries": [
-                        {
-                            "source": "wikipedia",
-                            "article_id": "wikipedia:signed-article",
-                            "upstream_source_key": "A/Zeta_widget_(fixture)",
-                            "title": "Zeta widget (fixture)",
-                            "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
-                            "section_label_or_tag": "Definition",
-                            "exact_model_visible_text": "Exact historical Wikipedia text.",
-                            "canonical_text": "Exact historical Wikipedia text.",
-                            "display_markdown": "Exact historical Wikipedia text.",
-                            "result_kind": "fetch",
-                        }
-                    ],
-                },
-            }
-        ],
-    }
+    message_id = uuid4()
+    admitted_metadata = AssistantMessageMetadata.model_validate(
+        {
+            "ui_parts": [
+                {
+                    "type": "data-external-source-tool-result",
+                    "id": "reference-1",
+                    "data": {
+                        "result_kind": "fetch",
+                        "source_statuses": [],
+                        "entries": [
+                            {
+                                "source": "wikipedia",
+                                "article_id": "wikipedia:signed-article",
+                                "upstream_source_key": "A/Fixture_Zeta_widget_(fixture)",
+                                "title": "Fixture Zeta widget (fixture)",
+                                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)",
+                                "section_label_or_tag": "Definition",
+                                "exact_model_visible_text": "Exact historical Wikipedia text.",
+                                "canonical_text": "Exact historical Wikipedia text.",
+                                "display_markdown": "Exact historical Wikipedia text.",
+                                "result_kind": "fetch",
+                            }
+                        ],
+                    },
+                }
+            ],
+        }
+    )
+    stored = message_parts_to_storage(
+        assistant_message_parts(
+            message_id=message_id,
+            ui_parts=admitted_metadata.ui_parts,
+        )
+    )
+    hydrated = message_parts_from_storage(stored, message_id=message_id)
 
-    hydrated = assistant_metadata_from_storage(raw, message_id=uuid4())
-
-    assert assistant_metadata_to_storage(hydrated) == raw
+    assert message_parts_to_storage(hydrated) == stored
+    entry = stored["parts"][0]["data"]["entries"][0]
+    assert entry["exact_model_visible_text"] == "Exact historical Wikipedia text."
+    assert entry["canonical_url"] == (
+        "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -382,16 +403,33 @@ def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> N
     occurrence["end_utf16"] = 11  # type: ignore[index]
     occurrence["statement_name"] = "   "  # type: ignore[index]
 
-    with pytest.raises(AssistantMetadataDecodeError):
-        assistant_metadata_from_storage(
+    message_id = uuid4()
+    with pytest.raises(MessagePartsDecodeError):
+        message_parts_from_storage(
             {
-                "ui_parts": [
-                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
-                    annotation,
+                "schema_version": 1,
+                "parts": [
+                    {
+                        "id": "answer-text",
+                        "type": "text",
+                        "text": "Theorem 4.5",
+                        "state": "completed",
+                    },
+                    {
+                        "id": "annotations",
+                        "type": "data-statement-mention-annotations",
+                        "data": {
+                            "occurrences": [
+                                {
+                                    **occurrence,
+                                    "text_part_id": "answer-text",
+                                }
+                            ]
+                        },
+                    },
                 ],
-                "citation_context": {"current_pdf_document_id": "doc-1"},
             },
-            message_id=uuid4(),
+            message_id=message_id,
         )
 
 
@@ -466,6 +504,6 @@ def test_malformed_supported_version_fails_with_message_context() -> None:
         match=rf"Stored assistant message {message_id} metadata is undecodable",
     ):
         assistant_metadata_from_storage(
-            {"ui_parts": [{}]},
+            {"checkpoint_id": []},
             message_id=message_id,
         )

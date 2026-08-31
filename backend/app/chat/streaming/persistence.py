@@ -87,6 +87,7 @@ async def persist_assistant_message(
                 session=session,
                 document_id=UUID(citation_context.current_pdf_document_id),
                 ui_parts=finalized_ui_parts,
+                part_id=f"part-{assistant_message_id}-{len(finalized_ui_parts)}",
             )
         canonical_revision = await repository.advance_canonical_revision(thread_id)
         context_snapshot = (

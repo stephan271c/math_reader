@@ -537,24 +537,29 @@ test(
     );
     const canonicalAssistant = {
       ...historyMessage(threadA, ASSISTANT_MESSAGE_ID, "ai", "Answer"),
-      metadata_json: {
-        ui_parts: [
-          { type: "text" as const, text: "Answer", state: "done" as const },
-          {
-            type: "reasoning" as const,
-            text: "Checking",
-            state: "done" as const,
-          },
-          {
-            type: "tool-statement_search" as const,
-            toolCallId: "tool-1",
-            state: "output-available" as const,
-            input: { summary: "Search statements" },
-            output: null,
-            title: "Search statements",
-          },
-        ],
-      },
+      parts: [
+        {
+          id: `${ASSISTANT_MESSAGE_ID}:text:0`,
+          type: "text" as const,
+          text: "Answer",
+          state: "done" as const,
+        },
+        {
+          id: `${ASSISTANT_MESSAGE_ID}:reasoning:0`,
+          type: "reasoning" as const,
+          text: "Checking",
+          state: "done" as const,
+        },
+        {
+          id: `${ASSISTANT_MESSAGE_ID}:tool:0`,
+          type: "tool-statement_search" as const,
+          toolCallId: "tool-1",
+          state: "output-available" as const,
+          input: { summary: "Search statements" },
+          output: null,
+          title: "Search statements",
+        },
+      ],
     };
     await act(async () => {
       harness.setThreadObservation(threadA, {
@@ -575,7 +580,7 @@ test(
       );
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.[1]?.parts,
-        canonicalAssistant.metadata_json.ui_parts,
+        canonicalAssistant.parts,
       );
       const runtimeContent = runtime.observation.getThread(threadA).messages[1]
         ?.content as readonly {

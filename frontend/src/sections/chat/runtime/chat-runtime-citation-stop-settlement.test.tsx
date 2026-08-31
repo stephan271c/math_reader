@@ -82,31 +82,31 @@ test(
         "ai",
         "Canonical Theorem 4.5 answer.",
       ),
-      metadata_json: {
-        citation_context: { current_pdf_document_id: "doc-1" },
-        ui_parts: [
-          {
-            type: "text" as const,
-            text: "Canonical Theorem 4.5 answer.",
-            state: "done" as const,
+      citation_context: { current_pdf_document_id: "doc-1" },
+      parts: [
+        {
+          id: "canonical-assistant:text:0",
+          type: "text" as const,
+          text: "Canonical Theorem 4.5 answer.",
+          state: "done" as const,
+        },
+        {
+          id: "canonical-assistant:annotations:0",
+          type: "data-statement-mention-annotations" as const,
+          data: {
+            occurrences: [
+              {
+                text_part_id: "canonical-assistant:text:0",
+                start_utf16: 10,
+                end_utf16: 21,
+                overlap_group: null,
+                statement_index: 4,
+                statement_name: "Theorem 4.5",
+              },
+            ],
           },
-          {
-            type: "data-statement-mention-annotations" as const,
-            data: {
-              occurrences: [
-                {
-                  text_part_index: 0,
-                  start_utf16: 10,
-                  end_utf16: 21,
-                  overlap_group: null,
-                  statement_index: 4,
-                  statement_name: "Theorem 4.5",
-                },
-              ],
-            },
-          },
-        ],
-      },
+        },
+      ],
     };
     await act(async () => {
       harness.setThreadObservation(threadA, {

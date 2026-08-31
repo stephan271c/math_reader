@@ -120,7 +120,7 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
           ? { selections: message.selections }
           : {}),
       },
-      parts: [{ type: "text", text: message.text }],
+      parts: validatedAssistantHistoryToPdfChatParts(message),
     };
   }
   const currentPdfDocumentId =

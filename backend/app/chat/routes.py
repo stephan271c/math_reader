@@ -18,8 +18,14 @@ from app.api.dependencies import get_session
 from app.chat.exceptions import ChatStreamCursorInvalidError, ThreadNotFoundError
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
+from app.chat.message_parts import (
+    message_parts_from_storage,
+    validate_assistant_message_parts,
+    validate_human_message_parts,
+)
 from app.chat.public_metadata import (
     project_public_chat_message_metadata,
+    project_public_message_parts,
 )
 from app.chat.context.snapshot import (
     ChatContextUnavailable,
@@ -833,24 +839,39 @@ def _serialize_workspace_state(
 def _serialize_public_message(
     message: Any,
 ) -> ChatHistoryMessageRead:
+    part_document = message_parts_from_storage(
+        message.parts_json,
+        message_id=message.id,
+    )
+    parts = project_public_message_parts(part_document)
     metadata = project_public_chat_message_metadata(
         message_id=message.id,
         role=message.role,
         metadata=message.metadata_json,
     )
     if message.role.value == "human":
+        validate_human_message_parts(part_document)
         values: dict[str, Any] = {
             "id": message.id,
             "role": "human",
-            "text": message.content,
+            "parts": parts,
         }
         if metadata is not None and "selections" in metadata.model_fields_set:
             values["selections"] = metadata.selections
         return ChatHumanHistoryMessageRead.model_construct(**values)
 
-    parts: list[Any] = []
-    if metadata is not None and "ui_parts" in metadata.model_fields_set:
-        parts.extend(metadata.ui_parts)
+    citation_document_id = None
+    activity_duration_ms = None
+    if metadata is not None:
+        if "citation_context" in metadata.model_fields_set:
+            citation_document_id = metadata.citation_context.current_pdf_document_id
+        if "activity_duration_ms" in metadata.model_fields_set:
+            activity_duration_ms = metadata.activity_duration_ms
+    validate_assistant_message_parts(
+        part_document,
+        current_pdf_document_id=citation_document_id,
+        activity_duration_ms=activity_duration_ms,
+    )
     values = {"id": message.id, "role": "ai", "parts": parts}
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context

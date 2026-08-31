@@ -1,20 +1,20 @@
 data: {"type":"start","messageId":"00000000-0000-4000-8000-000000000005","messageMetadata":{"citation_context":{"current_pdf_document_id":"doc-1"}}}
 
-data: {"type":"reasoning-start","id":"reasoning-assistant-statement-annotations"}
+data: {"type":"reasoning-start","id":"reasoning-assistant-statement-annotations","providerMetadata":{"mathReader":{"partId":"reasoning-0"}}}
 
 data: {"type":"reasoning-delta","id":"reasoning-assistant-statement-annotations","delta":"Checking sources"}
 
-data: {"type":"reasoning-end","id":"reasoning-assistant-statement-annotations","providerMetadata":{"mathReader":{"durationMs":17}}}
+data: {"type":"reasoning-end","id":"reasoning-assistant-statement-annotations","providerMetadata":{"mathReader":{"durationMs":17,"partId":"reasoning-0"}}}
 
-data: {"type":"text-start","id":"text-assistant-statement-annotations-preface"}
+data: {"type":"text-start","id":"text-assistant-statement-annotations-preface","providerMetadata":{"mathReader":{"partId":"text-1"}}}
 
 data: {"type":"text-delta","id":"text-assistant-statement-annotations-preface","delta":"I will check."}
 
 data: {"type":"text-end","id":"text-assistant-statement-annotations-preface"}
 
-data: {"type":"tool-input-available","toolCallId":"tool-rag","toolName":"retrieve_project_context","input":{"summary":"Retrieve context"},"title":"Retrieve context"}
+data: {"type":"tool-input-available","toolCallId":"tool-rag","toolName":"retrieve_project_context","input":{"summary":"Retrieve context"},"title":"Retrieve context","providerMetadata":{"mathReader":{"partId":"tool-part-2"}}}
 
-data: {"type":"tool-input-available","toolCallId":"tool-list","toolName":"list_project_documents","input":{"summary":"List documents"},"title":"List documents"}
+data: {"type":"tool-input-available","toolCallId":"tool-list","toolName":"list_project_documents","input":{"summary":"List documents"},"title":"List documents","providerMetadata":{"mathReader":{"partId":"tool-part-3"}}}
 
 data: {"type":"tool-output-available","toolCallId":"tool-list","output":null}
 
@@ -24,13 +24,13 @@ data: {"type":"tool-output-available","toolCallId":"tool-rag","output":null}
 
 data: {"type":"data-rag-sources","id":"tool-rag","data":{"sources":[{"citationId":"doc-1:chunk:chunk-1","sourceRef":"chunk-1","documentId":"doc-1","chunkId":"chunk-1","title":"Notes","regions":[{"page_index":0,"rect":{"x0":1.0,"y0":2.0,"x1":3.0,"y1":4.0}}],"companions":[],"snippet":"Theorem 4.5 source"}]}}
 
-data: {"type":"text-start","id":"text-assistant-statement-annotations"}
+data: {"type":"text-start","id":"text-assistant-statement-annotations","providerMetadata":{"mathReader":{"partId":"text-6"}}}
 
 data: {"type":"text-delta","id":"text-assistant-statement-annotations","delta":"😀 See Theorem 4.5."}
 
 data: {"type":"text-end","id":"text-assistant-statement-annotations"}
 
-data: {"type":"data-statement-mention-annotations","data":{"occurrences":[{"text_part_index":6,"start_utf16":7,"end_utf16":18,"overlap_group":null,"statement_index":4,"statement_name":"Theorem 4.5"}]}}
+data: {"type":"data-statement-mention-annotations","id":"annotations-7","data":{"occurrences":[{"text_part_index":6,"start_utf16":7,"end_utf16":18,"overlap_group":null,"statement_index":4,"statement_name":"Theorem 4.5","snippet":null}]}}
 
 data: {"type":"finish","finishReason":"stop"}
 

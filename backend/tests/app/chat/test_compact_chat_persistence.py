@@ -23,6 +23,7 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
 )
 from app.chat.context.assistant_metadata import (
+    AssistantMetadataDecodeError,
     AssistantTextPart,
     assistant_message_metadata,
     assistant_metadata_from_storage,
@@ -38,7 +39,10 @@ from app.chat.context.selection_types import (
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.documents.models import DocumentChatAnchor
-from app.chat.public_metadata import project_public_chat_message_metadata
+from app.chat.public_metadata import (
+    CurrentChatMessageMetadataInvalidError,
+    project_public_chat_message_metadata,
+)
 from tests.app.chat_message_test_support import stage_synthetic_chat_message
 from tests.app.factories import AppTestFactory
 
@@ -97,7 +101,6 @@ def test_assistant_metadata_has_one_display_authority_and_id_only_checkpoint() -
     )
 
     assert assistant_metadata_to_storage(metadata) == {
-        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
         "checkpoint_id": "checkpoint-1",
     }
 
@@ -110,7 +113,17 @@ def test_checkpoint_identity_is_reconstructed_from_owning_assistant_row() -> Non
         id=assistant_id,
         thread_id=thread_id,
         role=ChatMessageRole.ai,
-        content="",
+        parts_json={
+            "schema_version": 1,
+            "parts": [
+                {
+                    "id": f"part-{assistant_id}-0",
+                    "type": "text",
+                    "text": "answer",
+                    "state": "completed",
+                }
+            ],
+        },
         canonical_index=1,
         metadata_json={"checkpoint_id": "checkpoint-1"},
         turn_id=turn_id,
@@ -123,20 +136,17 @@ def test_checkpoint_identity_is_reconstructed_from_owning_assistant_row() -> Non
     }
 
 
-def test_missing_checkpoint_reference_does_not_block_history_projection() -> None:
+def test_transcript_parts_are_rejected_from_message_metadata() -> None:
     message_id = uuid4()
     stored = {"ui_parts": [{"type": "text", "text": "still readable", "state": "done"}]}
-    assert (
-        assistant_metadata_from_storage(stored, message_id=message_id).checkpoint_id
-        is None
-    )
-    projected = project_public_chat_message_metadata(
-        message_id=message_id,
-        role=ChatMessageRole.ai,
-        metadata=stored,
-    )
-    assert projected is not None
-    assert projected.ui_parts[0].text == "still readable"  # type: ignore[union-attr]
+    with pytest.raises(AssistantMetadataDecodeError):
+        assistant_metadata_from_storage(stored, message_id=message_id)
+    with pytest.raises(CurrentChatMessageMetadataInvalidError):
+        project_public_chat_message_metadata(
+            message_id=message_id,
+            role=ChatMessageRole.ai,
+            metadata=stored,
+        )
 
 
 @pytest.mark.asyncio
@@ -337,7 +347,17 @@ async def test_regeneration_input_is_loaded_from_checkpoint_messages() -> None:
         id=assistant_id,
         thread_id=thread_id,
         role=ChatMessageRole.ai,
-        content="",
+        parts_json={
+            "schema_version": 1,
+            "parts": [
+                {
+                    "id": f"part-{assistant_id}-0",
+                    "type": "text",
+                    "text": "answer",
+                    "state": "completed",
+                }
+            ],
+        },
         canonical_index=1,
         metadata_json={"checkpoint_id": checkpoint_id},
         turn_id=turn_id,
@@ -409,7 +429,17 @@ async def test_unanswered_noninitial_retry_rejects_truncated_ancestry() -> None:
         id=human_id,
         thread_id=thread_id,
         role=ChatMessageRole.human,
-        content="retry",
+        parts_json={
+            "schema_version": 1,
+            "parts": [
+                {
+                    "id": f"part-{human_id}-0",
+                    "type": "text",
+                    "text": "retry",
+                    "state": "completed",
+                }
+            ],
+        },
         canonical_index=2,
         metadata_json=None,
         turn_id=turn_id,

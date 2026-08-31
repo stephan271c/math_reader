@@ -287,6 +287,7 @@
                 }
               ]
             },
+            "minItems": 1,
             "title": "Parts",
             "type": "array"
           },
@@ -631,12 +632,21 @@
       },
       "ChatHumanHistoryMessageRead": {
         "additionalProperties": false,
-        "description": "Consumer-shaped human history row with one prose representation.",
+        "description": "Consumer-shaped human history row with ordered application parts.",
         "properties": {
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "parts": {
+            "items": {
+              "$ref": "#/components/schemas/PublicTextPart"
+            },
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
           },
           "role": {
             "const": "human",
@@ -649,16 +659,12 @@
             },
             "title": "Selections",
             "type": "array"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
           }
         },
         "required": [
           "id",
           "role",
-          "text"
+          "parts"
         ],
         "title": "ChatHumanHistoryMessageRead",
         "type": "object"
@@ -2758,6 +2764,11 @@
             "title": "Duration Ms",
             "type": "integer"
           },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
           "state": {
             "const": "done",
             "title": "State",
@@ -2775,6 +2786,7 @@
         },
         "required": [
           "type",
+          "id",
           "text",
           "state"
         ],
@@ -2804,6 +2816,11 @@
           "data": {
             "$ref": "#/components/schemas/PublicStatementMentionAnnotationsData"
           },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
           "type": {
             "const": "data-statement-mention-annotations",
             "title": "Type",
@@ -2812,6 +2829,7 @@
         },
         "required": [
           "type",
+          "id",
           "data"
         ],
         "title": "PublicStatementMentionAnnotationsPart",
@@ -2851,14 +2869,14 @@
             "title": "Statement Name",
             "type": "string"
           },
-          "text_part_index": {
-            "minimum": 0.0,
-            "title": "Text Part Index",
-            "type": "integer"
+          "text_part_id": {
+            "minLength": 1,
+            "title": "Text Part Id",
+            "type": "string"
           }
         },
         "required": [
-          "text_part_index",
+          "text_part_id",
           "start_utf16",
           "end_utf16",
           "overlap_group",
@@ -2955,6 +2973,11 @@
       "PublicTextPart": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
           "state": {
             "const": "done",
             "default": "done",
@@ -2973,6 +2996,7 @@
         },
         "required": [
           "type",
+          "id",
           "text",
           "state"
         ],
@@ -2986,6 +3010,11 @@
             "maxLength": 200,
             "minLength": 1,
             "title": "Errortext",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
             "type": "string"
           },
           "input": {
@@ -3011,6 +3040,7 @@
           }
         },
         "required": [
+          "id",
           "type",
           "toolCallId",
           "title",
@@ -3024,6 +3054,11 @@
       "PublicToolInputPart": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
           "input": {
             "$ref": "#/components/schemas/PublicToolInputSummary"
           },
@@ -3047,6 +3082,7 @@
           }
         },
         "required": [
+          "id",
           "type",
           "toolCallId",
           "title",
@@ -3075,6 +3111,11 @@
       "PublicToolOutputPart": {
         "additionalProperties": false,
         "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
           "input": {
             "$ref": "#/components/schemas/PublicToolInputSummary"
           },
@@ -3098,6 +3139,7 @@
           }
         },
         "required": [
+          "id",
           "type",
           "toolCallId",
           "title",

@@ -353,13 +353,19 @@ export type ChatHistoryPageRead = {
 /**
  * ChatHumanHistoryMessageRead
  *
- * Consumer-shaped human history row with one prose representation.
+ * Consumer-shaped human history row with ordered application parts.
  */
 export type ChatHumanHistoryMessageRead = {
     /**
      * Id
      */
     id: string;
+    /**
+     * Parts
+     */
+    parts: [
+        PublicTextPart
+    ];
     /**
      * Role
      */
@@ -368,10 +374,6 @@ export type ChatHumanHistoryMessageRead = {
      * Selections
      */
     selections?: Array<PublicChatSelection>;
-    /**
-     * Text
-     */
-    text: string;
 };
 
 /**
@@ -1569,6 +1571,10 @@ export type PublicReasoningPart = {
      */
     duration_ms?: number;
     /**
+     * Id
+     */
+    id: string;
+    /**
      * State
      */
     state: 'done';
@@ -1597,6 +1603,10 @@ export type PublicStatementMentionAnnotationsData = {
  */
 export type PublicStatementMentionAnnotationsPart = {
     data: PublicStatementMentionAnnotationsData;
+    /**
+     * Id
+     */
+    id: string;
     /**
      * Type
      */
@@ -1628,9 +1638,9 @@ export type PublicStatementMentionOccurrence = {
      */
     statement_name: string;
     /**
-     * Text Part Index
+     * Text Part Id
      */
-    text_part_index: number;
+    text_part_id: string;
 };
 
 /**
@@ -1687,6 +1697,10 @@ export type PublicStatementSearchSourcePart = {
  */
 export type PublicTextPart = {
     /**
+     * Id
+     */
+    id: string;
+    /**
      * State
      */
     state: 'done';
@@ -1708,6 +1722,10 @@ export type PublicToolErrorPart = {
      * Errortext
      */
     errorText: string;
+    /**
+     * Id
+     */
+    id: string;
     input: PublicToolInputSummary;
     /**
      * State
@@ -1728,6 +1746,10 @@ export type PublicToolErrorPart = {
  * PublicToolInputPart
  */
 export type PublicToolInputPart = {
+    /**
+     * Id
+     */
+    id: string;
     input: PublicToolInputSummary;
     /**
      * State
@@ -1758,6 +1780,10 @@ export type PublicToolInputSummary = {
  * PublicToolOutputPart
  */
 export type PublicToolOutputPart = {
+    /**
+     * Id
+     */
+    id: string;
     input: PublicToolInputSummary;
     /**
      * State

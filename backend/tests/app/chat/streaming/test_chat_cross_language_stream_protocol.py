@@ -150,16 +150,24 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
             messageId="00000000-0000-4000-8000-000000000005",
             messageMetadata=message_metadata,
         ),
-        ReasoningStartChunk(id="reasoning-assistant-statement-annotations"),
+        ReasoningStartChunk(
+            id="reasoning-assistant-statement-annotations",
+            providerMetadata={"mathReader": {"partId": "reasoning-0"}},
+        ),
         ReasoningDeltaChunk(
             id="reasoning-assistant-statement-annotations",
             delta="Checking sources",
         ),
         ReasoningEndChunk(
             id="reasoning-assistant-statement-annotations",
-            providerMetadata={"mathReader": {"durationMs": 17}},
+            providerMetadata={
+                "mathReader": {"durationMs": 17, "partId": "reasoning-0"}
+            },
         ),
-        TextStartChunk(id="text-assistant-statement-annotations-preface"),
+        TextStartChunk(
+            id="text-assistant-statement-annotations-preface",
+            providerMetadata={"mathReader": {"partId": "text-1"}},
+        ),
         TextDeltaChunk(
             id="text-assistant-statement-annotations-preface",
             delta="I will check.",
@@ -170,12 +178,14 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
             toolName="retrieve_project_context",
             input={"summary": "Retrieve context"},
             title="Retrieve context",
+            providerMetadata={"mathReader": {"partId": "tool-part-2"}},
         ),
         ToolInputAvailableChunk(
             toolCallId="tool-list",
             toolName="list_project_documents",
             input={"summary": "List documents"},
             title="List documents",
+            providerMetadata={"mathReader": {"partId": "tool-part-3"}},
         ),
         ToolOutputAvailableChunk(toolCallId="tool-list", output=None),
         DataProjectDocumentsResultChunk(
@@ -207,13 +217,17 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
                 ],
             },
         ),
-        TextStartChunk(id="text-assistant-statement-annotations"),
+        TextStartChunk(
+            id="text-assistant-statement-annotations",
+            providerMetadata={"mathReader": {"partId": "text-6"}},
+        ),
         TextDeltaChunk(
             id="text-assistant-statement-annotations",
             delta="😀 See Theorem 4.5.",
         ),
         TextEndChunk(id="text-assistant-statement-annotations"),
         DataStatementMentionAnnotationsChunk(
+            id="annotations-7",
             data={
                 "occurrences": [
                     {
@@ -225,7 +239,7 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
                         "statement_name": "Theorem 4.5",
                     }
                 ]
-            }
+            },
         ),
         FinishChunk(finishReason="stop"),
     ]

@@ -603,48 +603,38 @@ export function renderRuntimeHarness(
     if (message.role === "human") {
       return {
         id: message.id,
+        parts: message.parts,
         role: "human" as const,
         ...(metadata?.selections?.length
           ? { selections: metadata.selections }
           : {}),
-        text: message.content,
       };
     }
-    const parts = metadata?.ui_parts?.length
-      ? metadata.ui_parts.map((part) => {
-          if (
-            part.type.startsWith("tool-") &&
-            "state" in part &&
-            part.state === "output-available" &&
-            "input" in part &&
-            "title" in part &&
-            "toolCallId" in part
-          ) {
-            return {
-              input: part.input,
-              state: part.state,
-              title: part.title,
-              toolCallId: part.toolCallId,
-              type: part.type,
-            };
-          }
-          return part;
-        })
-      : message.content
-        ? [
-            {
-              type: "text" as const,
-              text: message.content,
-              state: "done" as const,
-            },
-          ]
-        : [];
+    const parts = message.parts.map((part) => {
+      if (
+        part.type.startsWith("tool-") &&
+        "state" in part &&
+        part.state === "output-available" &&
+        "input" in part &&
+        "title" in part &&
+        "toolCallId" in part
+      ) {
+        return {
+          input: part.input,
+          state: part.state,
+          title: part.title,
+          toolCallId: part.toolCallId,
+          type: part.type,
+        };
+      }
+      return part;
+    });
     return {
       id: message.id,
       parts,
       role: "ai" as const,
-      ...(metadata?.citation_context
-        ? { citation_context: metadata.citation_context }
+      ...(message.citation_context
+        ? { citation_context: message.citation_context }
         : {}),
     };
   };

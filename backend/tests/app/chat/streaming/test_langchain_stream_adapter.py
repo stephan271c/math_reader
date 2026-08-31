@@ -12,6 +12,7 @@ from langchain_core.messages import (
 from app.chat.streaming.langchain_adapter import (
     AGENT_RUNTIME_STEP_METADATA_KEY,
     content_parts_from_message_stream_part,
+    content_to_text,
     messages_from_update,
     stream_part,
 )
@@ -147,9 +148,9 @@ def test_message_stream_adapter_parses_text_reasoning_and_thinking_blocks() -> N
     ]
 
 
-def test_message_stream_adapter_parses_non_standard_and_unknown_blocks_as_text() -> (
-    None
-):
+def test_message_stream_adapter_parses_admitted_non_standard_reasoning_and_rejects_unknown(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     assert content_parts_from_message_stream_part(
         (
             AIMessageChunk(
@@ -165,8 +166,56 @@ def test_message_stream_adapter_parses_non_standard_and_unknown_blocks_as_text()
         )
     ) == [
         {"type": "reasoning", "text": "wrapped thought"},
-        {"type": "text", "text": "x = 1"},
     ]
+    assert "Ignoring unsupported chat content block type 'code'" in caplog.text
+
+
+def test_provider_extras_and_tool_blocks_do_not_change_visible_part_semantics(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert content_parts_from_message_stream_part(
+        (
+            AIMessageChunk(
+                content=[
+                    {
+                        "type": "reasoning",
+                        "reasoning": "visible thought",
+                        "extras": {"encrypted_content": "opaque"},
+                    },
+                    {
+                        "type": "server_tool_call",
+                        "id": "call-search",
+                        "name": "web_search",
+                        "args": {"query": "hidden from answer text"},
+                    },
+                    {
+                        "type": "server_tool_result",
+                        "tool_call_id": "call-search",
+                        "status": "success",
+                        "output": {"provider": "payload"},
+                    },
+                    {
+                        "type": "provider_debug",
+                        "text": "must not become answer text",
+                        "raw_response": {"id": "response-secret"},
+                    },
+                    {
+                        "type": "text",
+                        "text": "Public answer",
+                        "extras": {"provider_response_id": "response-secret"},
+                    },
+                ]
+            ),
+            {AGENT_RUNTIME_STEP_METADATA_KEY: "agent"},
+        )
+    ) == [
+        {"type": "reasoning", "text": "visible thought"},
+        {"type": "text", "text": "Public answer"},
+    ]
+    assert (
+        "Ignoring unsupported chat content block type 'provider_debug'" in caplog.text
+    )
+    assert "response-secret" not in caplog.text
 
 
 def test_message_stream_adapter_parses_string_and_list_content_shapes() -> None:
@@ -206,3 +255,8 @@ def test_message_stream_adapter_ignores_empty_and_unknown_blocks() -> None:
         )
         == []
     )
+
+
+def test_content_to_text_does_not_stringify_unknown_payloads() -> None:
+    assert content_to_text({"provider": "payload"}) == ""
+    assert content_to_text(42) == ""

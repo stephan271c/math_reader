@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+import json
+from uuid import uuid4
 
 from alembic import command
 from alembic.config import Config
@@ -86,3 +88,182 @@ def test_schema_baseline_rejects_non_postgresql_connections(
 
     with pytest.raises(RuntimeError, match="baseline requires PostgreSQL"):
         revision.module.upgrade()
+
+
+def _seed_legacy_chat_rows(
+    engine: Engine,
+    *,
+    malformed: bool = False,
+    malformed_data: bool = False,
+) -> tuple[str, str]:
+    project_id = str(uuid4())
+    thread_id = str(uuid4())
+    human_id = str(uuid4())
+    assistant_id = str(uuid4())
+    assistant_parts = [
+        {"type": "text", "text": "First $x^2$", "state": "done"},
+        {
+            "type": "reasoning",
+            "text": "Check it",
+            "state": "done",
+            "duration_ms": 3,
+        },
+        {
+            "type": "tool-read_file",
+            "toolCallId": "call-1",
+            "state": "output-available",
+            "title": "Read file",
+            "input": {"summary": "Lines 1–2"},
+        },
+        {"type": "text", "text": "Second", "state": "done"},
+        {
+            "type": "data-statement-mention-annotations",
+            "data": {
+                "occurrences": [
+                    {
+                        "text_part_index": 3,
+                        "start_utf16": 0,
+                        "end_utf16": 6,
+                        "overlap_group": None,
+                        "statement_index": 1,
+                        "statement_name": "Lemma 1",
+                    }
+                ]
+            },
+        },
+    ]
+    if malformed:
+        assistant_parts[0].pop("text")
+    if malformed_data:
+        assistant_parts[-1] = {
+            "type": "data-rag-sources",
+            "id": "malformed-rag",
+            "data": {},
+        }
+    with engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO projects (id, name) VALUES (:id, :name)"),
+            {"id": project_id, "name": f"Migration {project_id}"},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO chat_threads (id, project_id, title) "
+                "VALUES (:id, :project_id, 'Migration thread')"
+            ),
+            {"id": thread_id, "project_id": project_id},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO chat_messages "
+                "(id, thread_id, role, content, canonical_index, metadata_json) "
+                "VALUES (:id, :thread_id, 'human', :content, 0, NULL)"
+            ),
+            {"id": human_id, "thread_id": thread_id, "content": "  $x$\r\n"},
+        )
+        connection.execute(
+            text(
+                "INSERT INTO chat_messages "
+                "(id, thread_id, role, content, canonical_index, metadata_json) "
+                "VALUES (:id, :thread_id, 'ai', '', 1, CAST(:metadata AS jsonb))"
+            ),
+            {
+                "id": assistant_id,
+                "thread_id": thread_id,
+                "metadata": json.dumps(
+                    {"checkpoint_id": "cp-1", "ui_parts": assistant_parts}
+                ),
+            },
+        )
+    return human_id, assistant_id
+
+
+def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        human_id, assistant_id = _seed_legacy_chat_rows(engine)
+
+        command.upgrade(config, "0002_promote_chat_message_parts")
+
+        with engine.connect() as connection:
+            rows = {
+                str(row.id): row
+                for row in connection.execute(
+                    text(
+                        "SELECT id, parts_json, metadata_json FROM chat_messages "
+                        "ORDER BY canonical_index"
+                    )
+                ).mappings()
+            }
+            human = rows[human_id]
+            assistant = rows[assistant_id]
+            assert human.parts_json["parts"][0]["text"] == "  $x$\r\n"
+            assert [part["type"] for part in assistant.parts_json["parts"]] == [
+                "text",
+                "reasoning",
+                "tool-read_file",
+                "text",
+                "data-statement-mention-annotations",
+            ]
+            text_id = assistant.parts_json["parts"][3]["id"]
+            occurrence = assistant.parts_json["parts"][-1]["data"]["occurrences"][0]
+            assert occurrence["text_part_id"] == text_id
+            assert assistant.parts_json["parts"][2]["tool_call_id"] == "call-1"
+            assert assistant.metadata_json == {"checkpoint_id": "cp-1"}
+            assert "content" not in {
+                column["name"]
+                for column in inspect(engine).get_columns("chat_messages")
+            }
+
+
+def test_ordered_chat_parts_migration_aborts_on_malformed_legacy_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        _seed_legacy_chat_rows(engine, malformed=True)
+
+        with pytest.raises(RuntimeError, match="non-string text"):
+            command.upgrade(config, "0002_promote_chat_message_parts")
+
+
+def test_ordered_chat_parts_migration_aborts_on_malformed_nested_data(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        _seed_legacy_chat_rows(engine, malformed_data=True)
+
+        with pytest.raises(RuntimeError, match="admitted deep codec"):
+            command.upgrade(config, "0002_promote_chat_message_parts")
+
+
+def test_ordered_chat_parts_migration_downgrade_restores_legacy_spelling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        human_id, assistant_id = _seed_legacy_chat_rows(engine)
+        command.upgrade(config, "0002_promote_chat_message_parts")
+
+        command.downgrade(config, "0001_current_schema")
+
+        with engine.connect() as connection:
+            rows = {
+                str(row.id): row
+                for row in connection.execute(
+                    text(
+                        "SELECT id, content, metadata_json FROM chat_messages "
+                        "ORDER BY canonical_index"
+                    )
+                ).mappings()
+            }
+        assert rows[human_id].content == "  $x$\r\n"
+        restored = rows[assistant_id].metadata_json["ui_parts"]
+        assert restored[0]["state"] == "done"
+        assert restored[2]["state"] == "output-available"
+        assert restored[2]["toolCallId"] == "call-1"
+        assert "tool_call_id" not in restored[2]
+        assert restored[-1]["data"]["occurrences"][0]["text_part_index"] == 3
+        assert "id" not in restored[-1]

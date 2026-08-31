@@ -68,12 +68,14 @@ class AssistantCitationContext(_CanonicalAssistantValue):
 
 
 class AssistantTextPart(_CanonicalAssistantValue):
+    id: StrictStr | None = None
     type: Literal["text"]
     text: StrictStr
     state: Literal["done"]
 
 
 class AssistantReasoningPart(_CanonicalAssistantValue):
+    id: StrictStr | None = None
     type: Literal["reasoning"]
     text: StrictStr
     state: Literal["done"]
@@ -101,6 +103,7 @@ type AssistantToolPartType = Literal[
 
 
 class _AssistantToolPart(_CanonicalAssistantValue):
+    id: StrictStr | None = None
     type: AssistantToolPartType
     tool_call_id: StrictStr = Field(alias="toolCallId")
     title: StrictStr
@@ -164,6 +167,7 @@ class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     """Application-owned finalization data, independent of tool call state."""
 
     type: Literal["data-statement-mention-annotations"]
+    id: StrictStr | None = None
     data: AssistantStatementMentionAnnotationsData
 
 
@@ -225,9 +229,16 @@ def _validate_statement_mention_part_references(
 
 
 class AssistantMessageMetadata(_CanonicalAssistantValue):
-    """Product-owned assistant display state plus one compact checkpoint id."""
+    """Message-level assistant state plus one compact checkpoint identity.
 
-    ui_parts: tuple[AssistantUiPart, ...] = Field(default=(), min_length=1)
+    ``ui_parts`` is a transient construction field retained for the stream adapter;
+    it is deliberately excluded from SQL metadata.  Durable transcript parts live
+    only in ``chat_messages.parts_json``.
+    """
+
+    ui_parts: tuple[AssistantUiPart, ...] = Field(
+        default=(), min_length=1, exclude=True
+    )
     citation_context: AssistantCitationContext | None = None
     checkpoint_id: StrictStr | None = None
     # Optional only for text-only responses and duration-free legacy rows.
@@ -250,6 +261,16 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
 
     @model_validator(mode="after")
     def validate_statement_mention_part_references(self) -> AssistantMessageMetadata:
+        # SQL hydration intentionally omits the transient construction parts. Their
+        # own versioned document is decoded separately at the repository/history
+        # boundary, so cross-part validation belongs only to ingress values that
+        # explicitly carry ``ui_parts``.
+        if "ui_parts" not in self.model_fields_set:
+            if self.activity_duration_ms is not None:
+                _validate_duration_value(
+                    "activity_duration_ms", self.activity_duration_ms
+                )
+            return self
         _validate_statement_mention_part_references(
             ui_parts=self.ui_parts,
             citation_context=self.citation_context,
@@ -336,6 +357,7 @@ def assistant_metadata_to_storage(
             mode="json",
             by_alias=True,
             exclude_unset=True,
+            exclude={"ui_parts"},
         ),
     )
 
@@ -350,6 +372,8 @@ def assistant_metadata_from_storage(
     try:
         if not isinstance(raw, Mapping) or not all(isinstance(key, str) for key in raw):
             raise ValueError("expected a JSON object")
+        if "ui_parts" in raw:
+            raise ValueError("transcript parts do not belong in assistant metadata")
         return AssistantMessageMetadata.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise AssistantMetadataDecodeError(

@@ -660,18 +660,6 @@ export const zPublicChatSelection = z.strictObject({
 });
 
 /**
- * ChatHumanHistoryMessageRead
- *
- * Consumer-shaped human history row with one prose representation.
- */
-export const zChatHumanHistoryMessageRead = z.strictObject({
-    id: z.uuid(),
-    role: z.literal('human'),
-    selections: z.array(zPublicChatSelection).optional(),
-    text: z.string()
-});
-
-/**
  * PublicCitationContext
  */
 export const zPublicCitationContext = z.strictObject({
@@ -766,6 +754,7 @@ export const zPublicProjectDocumentsResultPart = z.strictObject({
  */
 export const zPublicReasoningPart = z.strictObject({
     duration_ms: z.int().gte(0).lte(604800000).optional(),
+    id: z.string().min(1),
     state: z.literal('done'),
     text: z.string(),
     type: z.literal('reasoning')
@@ -780,7 +769,7 @@ export const zPublicStatementMentionOccurrence = z.strictObject({
     start_utf16: z.int().gte(0),
     statement_index: z.int().gte(0),
     statement_name: z.string().min(1),
-    text_part_index: z.int().gte(0)
+    text_part_id: z.string().min(1)
 });
 
 /**
@@ -795,6 +784,7 @@ export const zPublicStatementMentionAnnotationsData = z.strictObject({
  */
 export const zPublicStatementMentionAnnotationsPart = z.strictObject({
     data: zPublicStatementMentionAnnotationsData,
+    id: z.string().min(1),
     type: z.literal('data-statement-mention-annotations')
 });
 
@@ -802,9 +792,22 @@ export const zPublicStatementMentionAnnotationsPart = z.strictObject({
  * PublicTextPart
  */
 export const zPublicTextPart = z.strictObject({
+    id: z.string().min(1),
     state: z.literal('done').default('done'),
     text: z.string(),
     type: z.literal('text')
+});
+
+/**
+ * ChatHumanHistoryMessageRead
+ *
+ * Consumer-shaped human history row with ordered application parts.
+ */
+export const zChatHumanHistoryMessageRead = z.strictObject({
+    id: z.uuid(),
+    parts: z.tuple([zPublicTextPart]),
+    role: z.literal('human'),
+    selections: z.array(zPublicChatSelection).optional()
 });
 
 /**
@@ -819,6 +822,7 @@ export const zPublicToolInputSummary = z.strictObject({
  */
 export const zPublicToolErrorPart = z.strictObject({
     errorText: z.string().min(1).max(200),
+    id: z.string().min(1),
     input: zPublicToolInputSummary,
     state: z.literal('output-error'),
     title: z.string().max(160),
@@ -830,6 +834,7 @@ export const zPublicToolErrorPart = z.strictObject({
  * PublicToolInputPart
  */
 export const zPublicToolInputPart = z.strictObject({
+    id: z.string().min(1),
     input: zPublicToolInputSummary,
     state: z.literal('input-available'),
     title: z.string().max(160),
@@ -841,6 +846,7 @@ export const zPublicToolInputPart = z.strictObject({
  * PublicToolOutputPart
  */
 export const zPublicToolOutputPart = z.strictObject({
+    id: z.string().min(1),
     input: zPublicToolInputSummary,
     state: z.literal('output-available'),
     title: z.string().max(160),
@@ -1091,7 +1097,7 @@ export const zChatAssistantHistoryMessageRead = z.strictObject({
         zPublicProjectDocumentsResultPart,
         zPublicExternalSourceToolResultPart,
         zPublicStatementMentionAnnotationsPart
-    ])),
+    ])).min(1),
     role: z.literal('ai')
 });
 

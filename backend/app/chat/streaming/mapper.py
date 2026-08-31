@@ -79,6 +79,7 @@ class _PersistedContentPartBuilder:
     """Ordered delta accumulator finalized only at a content-part boundary."""
 
     part_type: Literal["text", "reasoning"]
+    part_id: str
     fragments: list[str] = field(default_factory=list)
     closed: bool = False
     started_at: float | None = None
@@ -108,10 +109,13 @@ class _PersistedContentPartBuilder:
         if not text:
             return None
         if self.part_type == "text":
-            return AssistantTextPart(type="text", text=text, state="done")
+            return AssistantTextPart(
+                id=self.part_id, type="text", text=text, state="done"
+            )
         if self.duration_ms is None:
             raise RuntimeError("Completed reasoning is missing its duration.")
         return AssistantReasoningPart(
+            id=self.part_id,
             type="reasoning",
             text=text,
             state="done",
@@ -160,7 +164,14 @@ class AssistantStreamState:
         text_part_id = self.text_part_id
         if text_part_id is None:
             text_part_id = self._start_text_part()
-            events.append(TextStartChunk(id=text_part_id))
+            events.append(
+                TextStartChunk(
+                    id=text_part_id,
+                    providerMetadata=ReasoningProviderMetadata(
+                        mathReader=ReasoningTimingMetadata(partId=text_part_id)
+                    ),
+                )
+            )
         if text:
             self._text_fragments.append(text)
         active_part = self._active_text_part
@@ -180,7 +191,14 @@ class AssistantStreamState:
         reasoning_part_id = self.reasoning_part_id
         if reasoning_part_id is None:
             reasoning_part_id = self._start_reasoning_part(perf_counter())
-            events.append(ReasoningStartChunk(id=reasoning_part_id))
+            events.append(
+                ReasoningStartChunk(
+                    id=reasoning_part_id,
+                    providerMetadata=ReasoningProviderMetadata(
+                        mathReader=ReasoningTimingMetadata(partId=reasoning_part_id)
+                    ),
+                )
+            )
         active_part = self._active_reasoning_part
         if active_part is None:
             raise RuntimeError(
@@ -215,6 +233,8 @@ class AssistantStreamState:
                 tool_call_id=tool_call_id,
                 tool_input=tool_input,
                 title=title,
+            ).model_copy(
+                update={"id": _tool_part_id(self.assistant_message_id, tool_call_id)}
             )
         )
         return True
@@ -353,7 +373,8 @@ class AssistantStreamState:
                     id=self.reasoning_part_id,
                     providerMetadata=ReasoningProviderMetadata(
                         mathReader=ReasoningTimingMetadata(
-                            durationMs=reasoning_duration_ms
+                            durationMs=reasoning_duration_ms,
+                            partId=self.reasoning_part_id,
                         )
                     ),
                 )
@@ -386,7 +407,9 @@ class AssistantStreamState:
         self.text_part_count += 1
         suffix = "" if self.text_part_count == 1 else f"-{self.text_part_count}"
         self.text_part_id = f"text-{self.assistant_message_id}{suffix}"
-        active_part = _PersistedContentPartBuilder(part_type="text")
+        active_part = _PersistedContentPartBuilder(
+            part_type="text", part_id=self.text_part_id
+        )
         self._ordered_ui_parts.append(active_part)
         self._active_text_part = active_part
         return self.text_part_id
@@ -400,6 +423,7 @@ class AssistantStreamState:
         self._resume_activity()
         active_part = _PersistedContentPartBuilder(
             part_type="reasoning",
+            part_id=self.reasoning_part_id,
             started_at=started_at,
         )
         self._ordered_ui_parts.append(active_part)
@@ -473,6 +497,10 @@ class StreamEventMapper:
                     tool_name=tool_name,
                     tool_input=tool_input,
                     title=title,
+                    part_id=_tool_part_id(
+                        self.state.assistant_message_id,
+                        tool_call_id,
+                    ),
                 )
             )
         return events
@@ -534,6 +562,10 @@ def _bounded_duration_ms(started_at: float, finished_at: float) -> int:
             "Assistant activity duration exceeds the persisted timing bound."
         )
     return elapsed_ms
+
+
+def _tool_part_id(assistant_message_id: UUID, tool_call_id: str) -> str:
+    return f"tool-{assistant_message_id}-{tool_call_id}"
 
 
 def _required_tool_call_id(tool_call: ToolCall) -> str:

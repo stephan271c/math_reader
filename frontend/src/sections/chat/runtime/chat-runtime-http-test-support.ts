@@ -62,6 +62,14 @@ export function historyMessage(
           ],
         }
       : null,
+    parts: [
+      {
+        id: `${id}:text:0`,
+        state: "done",
+        text: content,
+        type: "text",
+      },
+    ],
     role,
     thread_id: threadId,
     updated_at: now,
@@ -69,14 +77,15 @@ export function historyMessage(
 }
 
 export type ChatHistoryFixtureMessage = Readonly<{
+  citation_context?: ChatAssistantHistoryMessageRead["citation_context"];
   content: string;
   created_at: string;
   id: string;
   metadata_json: Readonly<{
     citation_context?: ChatAssistantHistoryMessageRead["citation_context"];
     selections?: PublicChatSelection[];
-    ui_parts?: ChatAssistantHistoryMessageRead["parts"];
   }> | null;
+  parts: ChatAssistantHistoryMessageRead["parts"];
   role: "ai" | "human";
   thread_id: string;
   updated_at: string;

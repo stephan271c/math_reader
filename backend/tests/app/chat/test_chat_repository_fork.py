@@ -19,7 +19,11 @@ from app.chat.context.selection_types import (
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    decoded_chat_message_parts,
+    list_persisted_chat_messages,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -99,16 +103,22 @@ async def test_fork_copies_only_visible_prefix_and_explicit_workspace(
         fork_messages = await list_persisted_chat_messages(session, fork_thread_id)
         fork_workspace = await repository.get_thread_workspace_read(fork_thread_id)
 
-    assert [(message.role, message.content) for message in fork_messages] == [
-        (ChatMessageRole.human, "First question"),
-        (ChatMessageRole.ai, ""),
+    assert [
+        (message.role, chat_message_text_parts(message)) for message in fork_messages
+    ] == [
+        (ChatMessageRole.human, ("First question",)),
+        (ChatMessageRole.ai, ("First answer",)),
     ]
     assert later_human_id not in clone.message_id_map
     assert set(clone.message_id_map) == {first_human_id, first_assistant_id}
-    assert fork_messages[1].metadata_json == {
-        "ui_parts": [{"type": "text", "text": "First answer", "state": "done"}],
-        "checkpoint_id": "checkpoint-1",
-    }
+    assert fork_messages[1].metadata_json == {"checkpoint_id": "checkpoint-1"}
+    assert [part.id for part in decoded_chat_message_parts(fork_messages[0]).parts] == [
+        f"part-{first_human_id}-0"
+    ]
+    assert [part.id for part in decoded_chat_message_parts(fork_messages[1]).parts] == [
+        f"part-{first_assistant_id}-0"
+    ]
+    assert all("search_text" not in message.parts_json for message in fork_messages)
     assert fork_messages[0].metadata_json == {
         "selections": [
             {

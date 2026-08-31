@@ -159,8 +159,10 @@ function canonicalHuman(
 ): ChatHumanHistoryMessageRead {
   return {
     id,
+    parts: [
+      { id: `${id}:text:0`, state: "done", text: question, type: "text" },
+    ],
     role: "human",
-    text: question,
   };
 }
 
@@ -173,6 +175,7 @@ function canonicalAssistant(
     id: run.assistantId,
     parts: [
       {
+        id: `${run.assistantId}:tool:0`,
         type: "tool-retrieve_project_context",
         toolCallId: `tool-${run.streamId}`,
         state: "output-available",
@@ -181,7 +184,7 @@ function canonicalAssistant(
       },
       {
         type: "data-rag-sources",
-        id: `tool-${run.streamId}`,
+        id: `${run.assistantId}:sources:0`,
         data: {
           sources: [
             {
@@ -200,10 +203,16 @@ function canonicalAssistant(
         },
       },
       {
+        id: `${run.assistantId}:annotations:0`,
         type: "data-statement-mention-annotations",
         data: { occurrences: [] },
       },
-      { type: "text", text: run.answer, state: "done" },
+      {
+        id: `${run.assistantId}:text:0`,
+        type: "text",
+        text: run.answer,
+        state: "done",
+      },
     ],
     role: "ai",
   };
@@ -327,7 +336,13 @@ export async function setupResumableChatLifecycleMocks(
             throw new Error("Regenerate target has no canonical human turn");
           }
           humanId = human.id;
-          question = human.text;
+          const textPart = human.parts?.find((part) => part.type === "text");
+          if (!textPart) {
+            throw new Error(
+              "Regenerate target has no canonical human text part",
+            );
+          }
+          question = textPart.text;
           canonicalBase = existing.slice(0, humanIndex + 1);
         }
         const answer = `Retained answer for ${question}`;

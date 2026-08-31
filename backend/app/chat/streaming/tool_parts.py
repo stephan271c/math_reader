@@ -51,6 +51,8 @@ from app.chat.streaming.protocol import (
     DataProjectDocumentsResultChunk,
     DataExternalSourceToolResultChunk,
     DataStatementSearchSourceChunk,
+    ReasoningProviderMetadata,
+    ReasoningTimingMetadata,
     ToolInputAvailableChunk,
     ToolOutputAvailableChunk,
     ToolOutputErrorChunk,
@@ -475,12 +477,20 @@ def stream_tool_input_chunk(
     tool_name: str,
     tool_input: AssistantToolInput,
     title: str,
+    part_id: str | None = None,
 ) -> ToolInputAvailableChunk:
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
         toolName=tool_name,
         input=compact_tool_input_summary(tool_input),
         title=title,
+        providerMetadata=(
+            None
+            if part_id is None
+            else ReasoningProviderMetadata(
+                mathReader=ReasoningTimingMetadata(partId=part_id)
+            )
+        ),
     )
 
 

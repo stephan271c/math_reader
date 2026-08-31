@@ -12,7 +12,6 @@ import {
   zPublicRagSourcesData,
   zPublicReadFileCitationSource,
   zPublicReadFileDisplayData,
-  zPublicStatementMentionAnnotationsData,
   zPublicStatementSearchSourceData,
   zStrictSelectionRect,
 } from "@/lib/api-client/zod.gen";
@@ -67,8 +66,19 @@ const publicExternalSourceArtifactEntrySchema =
  * Schema-derived UI data authorities. Transport payloads cross these generated
  * validators once, before they enter chat state or the query cache.
  */
-export const statementMentionAnnotationsDataSchema =
-  zPublicStatementMentionAnnotationsData;
+export const statementMentionAnnotationsDataSchema = z.strictObject({
+  occurrences: z.array(
+    z.strictObject({
+      text_part_index: z.number().int().nonnegative(),
+      start_utf16: z.number().int().nonnegative(),
+      end_utf16: z.number().int().positive(),
+      overlap_group: z.string().nullable(),
+      statement_index: z.number().int().nonnegative(),
+      statement_name: z.string().min(1),
+      snippet: z.string().min(1).nullish(),
+    }),
+  ),
+});
 export const statementSearchSourceDataSchema =
   zPublicStatementSearchSourceData.safeExtend({
     name: codePointBoundedString(160),

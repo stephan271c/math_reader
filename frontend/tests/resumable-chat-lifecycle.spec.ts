@@ -246,7 +246,10 @@ test("completion in the refresh gap returns 204 and canonical history wins once"
         (message) => ({
           content:
             message.role === "human"
-              ? message.text
+              ? message.parts
+                  ?.filter((part) => part.type === "text")
+                  .map((part) => part.text)
+                  .join("")
               : message.parts
                   .filter((part) => part.type === "text")
                   .map((part) => part.text)

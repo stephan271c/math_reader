@@ -4,7 +4,13 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pymupdf
+from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
+from app.chat.message_parts import (
+    assistant_message_parts,
+    human_message_parts,
+    message_parts_to_storage,
+)
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.documents.enums import DocumentStatus
@@ -465,12 +471,27 @@ class AppTestFactory:
                     turn_id = current_turn_id
                 else:
                     turn_id = None
+                if role == ChatMessageRole.human:
+                    parts = human_message_parts(message_id=message_id, text=content)
+                elif role == ChatMessageRole.ai:
+                    parts = assistant_message_parts(
+                        message_id=message_id,
+                        ui_parts=(
+                            AssistantTextPart(
+                                type="text",
+                                text=content,
+                                state="done",
+                            ),
+                        ),
+                    )
+                else:
+                    raise ValueError(f"Unsupported seeded chat message role: {role!r}")
                 session.add(
                     ChatMessage(
                         id=message_id,
                         thread_id=thread_id,
                         role=role,
-                        content=content,
+                        parts_json=message_parts_to_storage(parts),
                         canonical_index=index,
                         metadata_json=(metadata_by_index or {}).get(index),
                         turn_id=turn_id,

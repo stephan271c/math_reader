@@ -34,6 +34,7 @@ from app.chat.public_metadata import (
     BoundedAssistantDurationMs,
     PublicChatSelection,
     PublicCitationContext,
+    PublicTextPart,
     PublicUiPart,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
@@ -104,13 +105,13 @@ class ChatThreadRenameRead(ORMModel):
 
 
 class ChatHumanHistoryMessageRead(BaseModel):
-    """Consumer-shaped human history row with one prose representation."""
+    """Consumer-shaped human history row with ordered application parts."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
     role: Literal["human"]
-    text: str
+    parts: Annotated[list[PublicTextPart], Field(min_length=1, max_length=1)]
     selections: list[PublicChatSelection] | MISSING = MISSING
 
 
@@ -121,7 +122,7 @@ class ChatAssistantHistoryMessageRead(BaseModel):
 
     id: UUID
     role: Literal["ai"]
-    parts: list[PublicUiPart]
+    parts: list[PublicUiPart] = Field(min_length=1)
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
     context_snapshot: ChatContextSnapshot | MISSING = MISSING

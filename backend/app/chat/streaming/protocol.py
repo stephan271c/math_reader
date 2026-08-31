@@ -15,6 +15,7 @@ from pydantic import (
     Field,
     SerializationInfo,
     field_serializer,
+    model_validator,
 )
 
 from app.chat.assistant_payloads import (
@@ -61,9 +62,34 @@ class StartChunk(StreamChunkModel):
     )
 
 
+class ReasoningTimingMetadata(StreamChunkModel):
+    duration_ms: (
+        Annotated[
+            int,
+            Field(strict=True, ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+        ]
+        | None
+    ) = Field(default=None, alias="durationMs")
+    part_id: str | None = Field(default=None, alias="partId")
+
+    @model_validator(mode="after")
+    def require_owned_metadata(self) -> ReasoningTimingMetadata:
+        if self.duration_ms is None and self.part_id is None:
+            raise ValueError("Math Reader provider metadata must not be empty")
+        return self
+
+
+class ReasoningProviderMetadata(StreamChunkModel):
+    math_reader: ReasoningTimingMetadata = Field(alias="mathReader")
+
+
 class TextStartChunk(StreamChunkModel):
     type: Literal["text-start"] = "text-start"
     id: str
+    provider_metadata: ReasoningProviderMetadata | None = Field(
+        default=None,
+        alias="providerMetadata",
+    )
 
 
 class TextDeltaChunk(StreamChunkModel):
@@ -80,23 +106,16 @@ class TextEndChunk(StreamChunkModel):
 class ReasoningStartChunk(StreamChunkModel):
     type: Literal["reasoning-start"] = "reasoning-start"
     id: str
+    provider_metadata: ReasoningProviderMetadata | None = Field(
+        default=None,
+        alias="providerMetadata",
+    )
 
 
 class ReasoningDeltaChunk(StreamChunkModel):
     type: Literal["reasoning-delta"] = "reasoning-delta"
     id: str
     delta: str
-
-
-class ReasoningTimingMetadata(StreamChunkModel):
-    duration_ms: Annotated[
-        int,
-        Field(strict=True, ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
-    ] = Field(alias="durationMs")
-
-
-class ReasoningProviderMetadata(StreamChunkModel):
-    math_reader: ReasoningTimingMetadata = Field(alias="mathReader")
 
 
 class ReasoningEndChunk(StreamChunkModel):
@@ -116,6 +135,10 @@ class ToolInputAvailableChunk(StreamChunkModel):
     tool_name: str = Field(alias="toolName")
     input: AssistantToolInputSummary
     title: str | None = None
+    provider_metadata: ReasoningProviderMetadata | None = Field(
+        default=None,
+        alias="providerMetadata",
+    )
 
 
 class ToolOutputAvailableChunk(StreamChunkModel):
@@ -249,6 +272,7 @@ class DataStatementMentionAnnotationsChunk(StreamChunkModel):
     type: Literal["data-statement-mention-annotations"] = (
         "data-statement-mention-annotations"
     )
+    id: str | None = None
     data: StatementMentionAnnotationsData
 
     @field_serializer("data")

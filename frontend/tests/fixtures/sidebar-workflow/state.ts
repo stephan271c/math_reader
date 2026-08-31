@@ -216,6 +216,14 @@ export function seedOlderSecondThreadSelection(
 ): void {
   const sourceMessage: ChatHumanHistoryMessageRead = {
     id: "77777777-7777-4777-8777-777777777701",
+    parts: [
+      {
+        id: "77777777-7777-4777-8777-777777777701:text:0",
+        state: "done",
+        text: "An older question with selection geometry",
+        type: "text",
+      },
+    ],
     role: "human",
     selections: [
       {
@@ -230,25 +238,42 @@ export function seedOlderSecondThreadSelection(
         text: input.text,
       },
     ],
-    text: "An older question with selection geometry",
   };
   const sourceAnswer: ChatAssistantHistoryMessageRead = {
     id: "77777777-7777-4777-8777-777777777702",
-    parts: [{ type: "text", text: "Older answer", state: "done" }],
+    parts: [
+      {
+        id: "77777777-7777-4777-8777-777777777702:text:0",
+        type: "text",
+        text: "Older answer",
+        state: "done",
+      },
+    ],
     role: "ai",
   };
-  const newerMessages = Array.from({ length: 25 }, (_, index) => {
+  const newerMessages = Array.from({ length: 25 }, (_, index): [
+    ChatHumanHistoryMessageRead,
+    ChatAssistantHistoryMessageRead,
+  ] => {
     const suffix = String(index + 1).padStart(12, "0");
     return [
       {
         id: `88888888-8888-4888-8888-${suffix}`,
+        parts: [
+          {
+            id: `88888888-8888-4888-8888-${suffix}:text:0`,
+            state: "done" as const,
+            text: `Newer question ${index + 1}`,
+            type: "text" as const,
+          },
+        ],
         role: "human" as const,
-        text: `Newer question ${index + 1}`,
       },
       {
         id: `99999999-9999-4999-8999-${suffix}`,
         parts: [
           {
+            id: `99999999-9999-4999-8999-${suffix}:text:0`,
             type: "text" as const,
             text: `Newer answer ${index + 1}`,
             state: "done" as const,
@@ -275,14 +300,22 @@ export function seedCompletedDisclosureHistory(
   state.messagesByThread[THREAD_FIRST_ID] = [
     {
       id: MESSAGE_HUMAN_ID,
+      parts: [
+        {
+          id: `${MESSAGE_HUMAN_ID}:text:0`,
+          state: "done",
+          text: "Which documents were searched?",
+          type: "text",
+        },
+      ],
       role: "human",
-      text: "Which documents were searched?",
     },
     {
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
       id: MESSAGE_ASSISTANT_ID,
       parts: [
         {
+          id: `${MESSAGE_ASSISTANT_ID}:tool:0`,
           type: "tool-retrieve_project_context",
           toolCallId: "tool-completed-history",
           state: "output-available",
@@ -312,7 +345,12 @@ export function seedCompletedDisclosureHistory(
             ],
           },
         },
-        { type: "text", text: "The search is complete.", state: "done" },
+        {
+          id: `${MESSAGE_ASSISTANT_ID}:text:0`,
+          type: "text",
+          text: "The search is complete.",
+          state: "done",
+        },
       ],
       role: "ai",
     },

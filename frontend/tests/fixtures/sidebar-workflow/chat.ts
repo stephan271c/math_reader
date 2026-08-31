@@ -91,24 +91,33 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
   return [
     {
       id: MESSAGE_HUMAN_ID,
+      parts: [
+        {
+          id: `${MESSAGE_HUMAN_ID}:text:0`,
+          type: "text",
+          text: "What does Lemma 1 say?",
+          state: "done",
+        },
+      ],
       role: "human",
-      text: "What does Lemma 1 say?",
     },
     {
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
       id: MESSAGE_ASSISTANT_ID,
       parts: [
         {
+          id: `${MESSAGE_ASSISTANT_ID}:text:0`,
           type: "text",
           text: assistantText,
           state: "done",
         },
         {
+          id: `${MESSAGE_ASSISTANT_ID}:annotations:0`,
           type: "data-statement-mention-annotations",
           data: {
             occurrences: [
               {
-                text_part_index: 0,
+                text_part_id: `${MESSAGE_ASSISTANT_ID}:text:0`,
                 start_utf16: 0,
                 end_utf16: "Existing answer".length,
                 overlap_group: null,
@@ -296,11 +305,18 @@ export function chatHandlers(
         ).padStart(12, "0")}`;
         const human: ChatHumanHistoryMessageRead = {
           id: targetId ?? submittedHumanId,
+          parts: [
+            {
+              id: `${targetId ?? submittedHumanId}:text:0`,
+              state: "done",
+              text,
+              type: "text",
+            },
+          ],
           role: "human",
           ...(selections.length
             ? { selections: publicSelections(state, selections) }
             : {}),
-          text,
         };
         canonicalBase =
           targetIndex >= 0
@@ -362,7 +378,14 @@ export function chatHandlers(
         ...canonicalBase,
         {
           id: assistantMessageId,
-          parts: [{ type: "text", text: answer, state: "done" }],
+          parts: [
+            {
+              id: `${assistantMessageId}:text:0`,
+              type: "text",
+              text: answer,
+              state: "done",
+            },
+          ],
           role: "ai",
         },
       ];

@@ -23,7 +23,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
-from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.db.types import NulStrippingJSON, NulStrippingString
 from app.chat.enums import ChatMessageRole
 
 if TYPE_CHECKING:
@@ -130,7 +130,10 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
         Enum(ChatMessageRole, native_enum=False, length=16),
         nullable=False,
     )
-    content: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    parts_json: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(),
+        nullable=False,
+    )
     canonical_index: Mapped[int] = mapped_column(
         Integer,
         nullable=False,

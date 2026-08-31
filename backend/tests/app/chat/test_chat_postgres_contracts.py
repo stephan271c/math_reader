@@ -35,7 +35,10 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.llm_registry.models import LlmProvider
 from app.projects.models import Project
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    list_persisted_chat_messages,
+)
 from tests.app.chat.agent.checkpoint_test_support import _run_turn
 from tests.app.chat_request_helpers import (
     chat_run_settings,
@@ -418,10 +421,11 @@ async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure
         )
         replacement = await session.get(ChatMessage, replacement_id)
 
-    assert [(message.id, message.content) for message in messages] == [
-        (human_id, "question"),
-        (old_assistant_id, "canonical answer"),
+    assert [(message.id, chat_message_text_parts(message)) for message in messages] == [
+        (human_id, ("question",)),
+        (old_assistant_id, ("canonical answer",)),
     ]
+    assert all("search_text" not in message.parts_json for message in messages)
     assert replacement is None
     assert len(anchors) == 1
     [anchor] = anchors

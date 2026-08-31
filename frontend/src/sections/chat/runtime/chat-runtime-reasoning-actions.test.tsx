@@ -52,12 +52,15 @@ function reasoningHistoryMessage(
 ): ChatHistoryFixtureMessage {
   return {
     ...historyMessage(threadId, id, "ai", text),
-    metadata_json: {
-      ui_parts: [
-        { type: "reasoning", text: reasoning, state: "done" },
-        { type: "text", text, state: "done" },
-      ],
-    },
+    parts: [
+      {
+        id: `${id}:reasoning:0`,
+        type: "reasoning",
+        text: reasoning,
+        state: "done",
+      },
+      { id: `${id}:text:0`, type: "text", text, state: "done" },
+    ],
   };
 }
 
@@ -89,16 +92,21 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
   const oldTrace = "OLD TRACE MARKER 1503";
   const newAnswer = "NEW ANSWER MARKER 1503";
   const newTrace = "NEW TRACE MARKER 1503";
-  const human = historyMessage(threadA, "reasoning-user", "human", "Question");
+  const human = historyMessage(
+    threadA,
+    "15030000-0000-4000-8000-000000000001",
+    "human",
+    "Question",
+  );
   const original = reasoningHistoryMessage(
     threadA,
-    "reasoning-old",
+    "15030000-0000-4000-8000-000000000002",
     oldAnswer,
     oldTrace,
   );
   const replacement = reasoningHistoryMessage(
     threadA,
-    "reasoning-new",
+    "15030000-0000-4000-8000-000000000003",
     newAnswer,
     newTrace,
   );
@@ -220,19 +228,29 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
   const forkAnswer = "FORK ANSWER MARKER 1503";
   const forkTrace = "FORK TRACE MARKER 1503";
   const sourceMessages = [
-    historyMessage(threadA, "fork-reasoning-user", "human", "Question"),
+    historyMessage(
+      threadA,
+      "15030000-0000-4000-8000-000000000004",
+      "human",
+      "Question",
+    ),
     reasoningHistoryMessage(
       threadA,
-      "fork-reasoning-assistant",
+      "15030000-0000-4000-8000-000000000005",
       sourceAnswer,
       sourceTrace,
     ),
   ];
   const forkMessages = [
-    historyMessage(threadC, "fork-copy-user", "human", "Question"),
+    historyMessage(
+      threadC,
+      "15030000-0000-4000-8000-000000000006",
+      "human",
+      "Question",
+    ),
     reasoningHistoryMessage(
       threadC,
-      "fork-copy-assistant",
+      "15030000-0000-4000-8000-000000000007",
       forkAnswer,
       forkTrace,
     ),

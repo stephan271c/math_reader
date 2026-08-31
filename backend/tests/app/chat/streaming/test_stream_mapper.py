@@ -68,7 +68,7 @@ def _without_durations(
     parts: tuple[dict[str, object], ...],
 ) -> tuple[dict[str, object], ...]:
     return tuple(
-        {key: value for key, value in part.items() if key != "duration_ms"}
+        {key: value for key, value in part.items() if key not in {"duration_ms", "id"}}
         for part in parts
     )
 
@@ -224,9 +224,14 @@ def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None
     completed = state.completed()
     assert completed.emitted_text == "Hello world"
     assert _dump_parts(completed.persisted_ui_parts) == (
-        {"type": "text", "text": "Hello world", "state": "done"},
+        {
+            "id": events[0].id,
+            "type": "text",
+            "text": "Hello world",
+            "state": "done",
+        },
     )
-    assert _dump_parts(completed.persisted_ui_parts) == (
+    assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
         _completed_content_parts_from_live_events(events)
     )
     assert state.completed() is completed
@@ -263,7 +268,7 @@ def test_assistant_stream_state_omits_empty_content_parts() -> None:
     assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
         {"type": "text", "text": "kept", "state": "done"},
     )
-    assert _dump_parts(completed.persisted_ui_parts) == (
+    assert _without_durations(_dump_parts(completed.persisted_ui_parts)) == (
         _completed_content_parts_from_live_events(events)
     )
 

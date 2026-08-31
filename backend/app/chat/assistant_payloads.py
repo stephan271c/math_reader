@@ -382,6 +382,7 @@ class AssistantStatementMentionOccurrence(AssistantPayload):
     overlap_group: StrictStr | None
     statement_index: NonNegativeStrictInt
     statement_name: Annotated[StrictStr, Field(min_length=1)]
+    snippet: Annotated[StrictStr, Field(min_length=1)] | None = None
 
     @field_validator("statement_name")
     @classmethod

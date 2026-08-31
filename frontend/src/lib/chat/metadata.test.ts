@@ -11,13 +11,42 @@ import { citationTargetsFromMessageParts } from "@/sections/chat/citations/targe
 type PublicUiParts = unknown[];
 
 function ingestAssistant(parts: unknown): ValidatedAssistantHistoryMessage {
+  const identifiedParts = Array.isArray(parts)
+    ? parts.map((part, index) => {
+        if (!part || typeof part !== "object") return part;
+        const value = part as Record<string, unknown>;
+        const id =
+          typeof value.id === "string" ? value.id : `history-part-${index}`;
+        if (value.type !== "data-statement-mention-annotations") {
+          return { ...value, id };
+        }
+        const data = value.data as
+          | { occurrences?: Record<string, unknown>[] }
+          | undefined;
+        return {
+          ...value,
+          id,
+          data: {
+            occurrences: (data?.occurrences ?? []).map((occurrence) => {
+              if (typeof occurrence.text_part_id === "string") return occurrence;
+              const textPartIndex = occurrence.text_part_index;
+              const { text_part_index: _index, ...rest } = occurrence;
+              return {
+                ...rest,
+                text_part_id: `history-part-${String(textPartIndex)}`,
+              };
+            }),
+          },
+        };
+      })
+    : parts;
   const page = chatHistoryPageIngressSchema.parse({
     canonical_revision: 1,
     has_more: false,
     messages: [
       {
         id: "00000000-0000-4000-8000-000000000001",
-        parts,
+        parts: identifiedParts,
         role: "ai",
       },
     ],
@@ -32,6 +61,22 @@ function ingestAssistant(parts: unknown): ValidatedAssistantHistoryMessage {
 
 function adaptPublicUiParts(parts: unknown) {
   return validatedAssistantHistoryToPdfChatParts(ingestAssistant(parts));
+}
+
+function withoutStablePartIdentity(parts: readonly unknown[]): unknown[] {
+  return parts.map((part) => {
+    const value = structuredClone(part) as Record<string, unknown>;
+    if (value.type === "data-statement-mention-annotations") delete value.id;
+    for (const field of ["providerMetadata", "callProviderMetadata"] as const) {
+      const metadata = value[field] as
+        | { mathReader?: Record<string, unknown> }
+        | undefined;
+      if (!metadata?.mathReader) continue;
+      delete metadata.mathReader.partId;
+      if (!Object.keys(metadata.mathReader).length) delete value[field];
+    }
+    return value;
+  });
 }
 
 const compactPublicParts = [
@@ -113,7 +158,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
     compactPublicParts as unknown as PublicUiParts,
   );
 
-  assert.deepEqual(adapted, [
+  assert.deepEqual(withoutStablePartIdentity(adapted), [
     ...compactPublicParts.slice(0, 3),
     {
       type: "tool-retrieve_project_context",
@@ -144,7 +189,7 @@ test("history reasoning durations map into the live provider metadata shape", ()
       duration_ms: 7_000,
     },
   ]);
-  assert.deepEqual(adapted, [
+  assert.deepEqual(withoutStablePartIdentity(adapted), [
     {
       type: "reasoning",
       text: "Timed reasoning",
@@ -238,7 +283,17 @@ test("UI projection receives the generated history validator's admitted value", 
   ) {
     return;
   }
-  assert.equal(projectedPart.data, validatedPart.data);
+  assert.deepEqual(projectedPart.data.occurrences, [
+    {
+      start_utf16: 0,
+      end_utf16: 9,
+      overlap_group: null,
+      statement_index: 4,
+      statement_name: "Lemma 4.4",
+      text_part_index: 0,
+    },
+  ]);
+  assert.equal(validatedPart.data.occurrences[0]?.text_part_id, "history-part-0");
 });
 
 test("malformed public content parts fail at the closed adapter boundary", () => {
@@ -326,7 +381,7 @@ test("completed request summaries and bounded result data survive history decode
     },
   ] as unknown as PublicUiParts);
 
-  assert.deepEqual(adapted, [
+  assert.deepEqual(withoutStablePartIdentity(adapted), [
     {
       type: "tool-read_file",
       toolCallId: "read-current",

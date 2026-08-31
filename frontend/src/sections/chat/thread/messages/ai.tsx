@@ -39,6 +39,20 @@ type AssistantMessageContentProps = Pick<
   isLoading?: boolean;
 };
 
+type AssistantPart = AssistantChatMessage["parts"][number];
+type IndexedAssistantPart = { part: AssistantPart; index: number };
+type AssistantToolPart = Extract<AssistantPart, { toolCallId: string }>;
+type AssistantActivityPart =
+  | Extract<AssistantPart, { type: "reasoning" }>
+  | AssistantToolPart;
+type IndexedAssistantActivityPart = {
+  part: AssistantActivityPart;
+  index: number;
+};
+type AssistantTranscriptSegment =
+  | { type: "activity"; parts: IndexedAssistantActivityPart[] }
+  | { type: "part"; part: AssistantPart; index: number };
+
 const MAX_ASSISTANT_ACTIVITY_DURATION_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export function formatAssistantDuration(durationMs: number): string {
@@ -65,6 +79,52 @@ function reasoningDurationMs(part: {
   const mathReader = (providerMetadata as { mathReader?: unknown }).mathReader;
   if (!mathReader || typeof mathReader !== "object") return null;
   return boundedDuration((mathReader as { durationMs?: unknown }).durationMs);
+}
+
+function assistantPartId(part: AssistantPart, index: number): string {
+  if ("id" in part && typeof part.id === "string") return part.id;
+  if (isToolUIPart(part)) {
+    const mathReader = part.callProviderMetadata?.mathReader;
+    if (
+      mathReader &&
+      typeof mathReader === "object" &&
+      typeof mathReader.partId === "string"
+    ) {
+      return mathReader.partId;
+    }
+    return part.toolCallId;
+  }
+  if ("providerMetadata" in part) {
+    const mathReader = part.providerMetadata?.mathReader;
+    if (
+      mathReader &&
+      typeof mathReader === "object" &&
+      typeof mathReader.partId === "string"
+    ) {
+      return mathReader.partId;
+    }
+  }
+  return `${part.type}-${index}`;
+}
+
+function assistantTranscriptSegments(
+  parts: AssistantChatMessage["parts"],
+): AssistantTranscriptSegment[] {
+  const segments: AssistantTranscriptSegment[] = [];
+  for (const [index, part] of parts.entries()) {
+    if (part.type === "reasoning" || isToolUIPart(part)) {
+      const activityPart: IndexedAssistantActivityPart = { part, index };
+      const previous = segments.at(-1);
+      if (previous?.type === "activity") {
+        previous.parts.push(activityPart);
+      } else {
+        segments.push({ type: "activity", parts: [activityPart] });
+      }
+    } else {
+      segments.push({ type: "part", part, index });
+    }
+  }
+  return segments;
 }
 
 function hasRenderableAssistantContent(message: AssistantChatMessage): boolean {
@@ -94,13 +154,13 @@ export function AssistantMessageContent({
     message,
     isLoading,
   );
-  const activityParts = message.parts.filter(
-    (part) => part.type === "reasoning" || isToolUIPart(part),
+  const transcriptSegments = assistantTranscriptSegments(message.parts);
+  const lastActivitySegmentIndex = transcriptSegments.findLastIndex(
+    (segment) => segment.type === "activity",
   );
   const persistedActivityDurationMs = boundedDuration(
     message.metadata?.activity_duration_ms,
   );
-  const activityIsActive = isLoading && persistedActivityDurationMs === null;
 
   const handleCitationClick = useCallback(
     (target: CitationTarget) => {
@@ -144,39 +204,47 @@ export function AssistantMessageContent({
 
   return (
     <>
-      {activityParts.length > 0 ? (
-        <AssistantActivity
-          key={message.id}
-          active={activityIsActive}
-          durationMs={persistedActivityDurationMs}
-        >
-          {activityParts.map((part, index) =>
-            part.type === "reasoning" ? (
-              <ReasoningDisclosure
-                key={`${message.id}-reasoning-${index}`}
-                isStreaming={part.state === "streaming"}
-                text={part.text}
-                durationMs={reasoningDurationMs(part)}
-                interrupted={part.state === "streaming" && !isLoading}
-              />
-            ) : (
-              <ToolResult
-                key={`${message.id}-${part.toolCallId}`}
-                messageId={message.id}
-                part={part}
-                presentation={buildToolPresentation(message, part)}
-                selectedCitationId={selectedCitationId}
-                onCitationClick={handleCitationClick}
-              />
-            ),
-          )}
-        </AssistantActivity>
-      ) : null}
-      {message.parts.map((part, index) => {
+      {transcriptSegments.map((segment, segmentIndex) => {
+        if (segment.type === "activity") {
+          const first = segment.parts[0];
+          const isLastActivity = segmentIndex === lastActivitySegmentIndex;
+          return (
+            <AssistantActivity
+              key={`${message.id}-activity-${assistantPartId(first.part, first.index)}`}
+              active={
+                isLastActivity && isLoading && persistedActivityDurationMs === null
+              }
+              durationMs={isLastActivity ? persistedActivityDurationMs : null}
+            >
+              {segment.parts.map(({ part, index }) =>
+                part.type === "reasoning" ? (
+                  <ReasoningDisclosure
+                    key={`${message.id}-reasoning-${assistantPartId(part, index)}`}
+                    isStreaming={part.state === "streaming"}
+                    text={part.text}
+                    durationMs={reasoningDurationMs(part)}
+                    interrupted={part.state === "streaming" && !isLoading}
+                  />
+                ) : (
+                  <ToolResult
+                    key={`${message.id}-tool-${assistantPartId(part, index)}`}
+                    messageId={message.id}
+                    part={part}
+                    presentation={buildToolPresentation(message, part)}
+                    selectedCitationId={selectedCitationId}
+                    onCitationClick={handleCitationClick}
+                  />
+                ),
+              )}
+            </AssistantActivity>
+          );
+        }
+
+        const { part, index } = segment;
         const annotation = annotations[index];
         return part.type === "text" && part.text ? (
           <div
-            key={`${message.id}-text-${index}`}
+            key={`${message.id}-text-${assistantPartId(part, index)}`}
             className="min-w-0 max-w-full py-1"
           >
             <MarkdownText

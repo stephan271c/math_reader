@@ -31,12 +31,14 @@ def build_mention_annotations(
     *,
     ui_parts: Sequence[AssistantUiPart],
     records: Sequence[DocumentStatementIndexRecord],
+    part_id: str | None = None,
 ) -> AssistantStatementMentionAnnotationsPart:
     """Resolve actual ordered assistant text parts into one immutable data part."""
 
     return build_mention_annotations_from_registry(
         ui_parts=ui_parts,
         registry=statement_name_registry_from_document_records(records),
+        part_id=part_id,
     )
 
 
@@ -47,6 +49,7 @@ def build_mention_annotations_from_registry(
         StatementNameRegistryEntry[DocumentStatementIndexRecord],
         ...,
     ],
+    part_id: str | None = None,
 ) -> AssistantStatementMentionAnnotationsPart:
     occurrences: list[AssistantStatementMentionOccurrence] = []
     for text_part_index, part in enumerate(ui_parts):
@@ -71,6 +74,7 @@ def build_mention_annotations_from_registry(
                 )
             )
     return AssistantStatementMentionAnnotationsPart(
+        id=part_id,
         type="data-statement-mention-annotations",
         data=AssistantStatementMentionAnnotationsData(occurrences=tuple(occurrences)),
     )
@@ -81,6 +85,7 @@ async def append_statement_mention_annotations(
     session: AsyncSession,
     document_id: UUID,
     ui_parts: Sequence[AssistantUiPart],
+    part_id: str | None = None,
 ) -> tuple[tuple[AssistantUiPart, ...], AssistantStatementMentionAnnotationsPart]:
     """Load one registry and append its completed resolution result."""
 
@@ -90,5 +95,6 @@ async def append_statement_mention_annotations(
     annotation_part = build_mention_annotations(
         ui_parts=ui_parts,
         records=records,
+        part_id=part_id,
     )
     return (*ui_parts, annotation_part), annotation_part

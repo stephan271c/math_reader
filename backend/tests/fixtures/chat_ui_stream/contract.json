@@ -10,6 +10,6 @@
   },
   "success_split_offsets": [702, 1173],
   "replayed_success_split_offsets": [192, 311],
-  "statement_annotation_split_offsets": [299, 423, 653],
-  "tool_statement_annotation_split_offsets": [1834, 1958, 2188]
+  "statement_annotation_split_offsets": [299, 423, 668],
+  "tool_statement_annotation_split_offsets": [2142, 2266, 2532]
 }

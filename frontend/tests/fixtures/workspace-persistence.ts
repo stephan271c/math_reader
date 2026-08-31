@@ -233,22 +233,50 @@ function createWorkspacePersistenceState(): WorkspacePersistenceState {
   const savedThreadMessages: HistoryMessage[] = [
     {
       id: EARLY_HUMAN_MESSAGE_ID,
+      parts: [
+        {
+          id: `${EARLY_HUMAN_MESSAGE_ID}:text:0`,
+          state: "done",
+          text: EARLY_HUMAN_MESSAGE,
+          type: "text",
+        },
+      ],
       role: "human",
-      text: EARLY_HUMAN_MESSAGE,
     },
     {
       id: EARLY_ASSISTANT_MESSAGE_ID,
-      parts: [{ type: "text", text: EARLY_ASSISTANT_MESSAGE, state: "done" }],
+      parts: [
+        {
+          id: `${EARLY_ASSISTANT_MESSAGE_ID}:text:0`,
+          type: "text",
+          text: EARLY_ASSISTANT_MESSAGE,
+          state: "done",
+        },
+      ],
       role: "ai",
     },
     {
       id: LATE_HUMAN_MESSAGE_ID,
+      parts: [
+        {
+          id: `${LATE_HUMAN_MESSAGE_ID}:text:0`,
+          state: "done",
+          text: LATE_HUMAN_MESSAGE,
+          type: "text",
+        },
+      ],
       role: "human",
-      text: LATE_HUMAN_MESSAGE,
     },
     {
       id: LATE_ASSISTANT_MESSAGE_ID,
-      parts: [{ type: "text", text: LATE_ASSISTANT_MESSAGE, state: "done" }],
+      parts: [
+        {
+          id: `${LATE_ASSISTANT_MESSAGE_ID}:text:0`,
+          type: "text",
+          text: LATE_ASSISTANT_MESSAGE,
+          state: "done",
+        },
+      ],
       role: "ai",
     },
   ];
@@ -634,10 +662,17 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         const submittedHumanId = `workspace-human-message-${
           state.log.startBodies.length + state.log.editBodies.length + 1
         }`;
-        const human = {
+        const human: ChatHumanHistoryMessageRead = {
           id: targetId ?? submittedHumanId,
+          parts: [
+            {
+              id: `${targetId ?? submittedHumanId}:text:0`,
+              state: "done" as const,
+              text: submittedMessage,
+              type: "text" as const,
+            },
+          ],
           role: "human" as const,
-          text: submittedMessage,
         };
         canonicalBase =
           targetIndex >= 0
@@ -668,6 +703,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
           id: assistantId,
           parts: [
             {
+              id: `${assistantId}:text:0`,
               type: "text" as const,
               text: responseText,
               state: "done" as const,

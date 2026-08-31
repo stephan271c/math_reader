@@ -474,6 +474,53 @@ test("three persisted reasoning blocks retain independent durations around tools
   assert.ok(view.getByText("Thought for 3 s"));
 });
 
+test("assistant parts render chronologically and group only adjacent activity", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-ordered-parts",
+    role: "assistant",
+    parts: [
+      { type: "text", text: "Answer before activity", state: "done" },
+      { type: "reasoning", text: "Inspect the documents", state: "done" },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-ordered-parts",
+        state: "output-available",
+        input: { summary: "List documents in order" },
+        output: null,
+      },
+      { type: "text", text: "Answer after activity", state: "done" },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  const before = view.getByText("Answer before activity");
+  const activity = view.getByText("Work details").closest("details");
+  const after = view.getByText("Answer after activity");
+  assert.ok(activity instanceof HTMLElement);
+  assert.notEqual(
+    before.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING,
+    0,
+  );
+  assert.notEqual(
+    activity.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING,
+    0,
+  );
+  assert.equal(view.getAllByText("Work details").length, 1);
+  assert.ok(view.getByText("Thought details"));
+  assert.ok(
+    view.getByRole("status", {
+      name: "list project documents: Completed",
+    }),
+  );
+});
+
 function expandableSummary(status: HTMLElement): HTMLElement {
   const summary = status.querySelector("summary");
   assert.ok(summary instanceof HTMLElement);

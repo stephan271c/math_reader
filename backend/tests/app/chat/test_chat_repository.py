@@ -10,8 +10,13 @@ from app.chat.context.assistant_metadata import (
     assistant_message_metadata,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.message_parts import StoredTextPart
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    decoded_chat_message_parts,
+    list_persisted_chat_messages,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -50,11 +55,20 @@ async def test_repository_persists_only_current_visible_message_contracts(
     assert history is not None
     assert [message.id for message in messages] == [human_id, assistant_id]
     assert [message.turn_id for message in messages] == [turn_id, turn_id]
+    assert history.messages == tuple(messages)
+    assert [chat_message_text_parts(message) for message in messages] == [
+        ("question",),
+        ("answer",),
+    ]
+    assert [part.id for part in decoded_chat_message_parts(messages[0]).parts] == [
+        f"part-{human_id}-0"
+    ]
+    assert [part.id for part in decoded_chat_message_parts(messages[1]).parts] == [
+        f"part-{assistant_id}-0"
+    ]
+    assert all("search_text" not in message.parts_json for message in messages)
     assert messages[0].metadata_json is None
-    assert messages[1].metadata_json == {
-        "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
-        "checkpoint_id": "checkpoint-1",
-    }
+    assert messages[1].metadata_json == {"checkpoint_id": "checkpoint-1"}
 
 
 async def test_canonical_revision_advances_and_rolls_back_with_transcript(
@@ -93,7 +107,72 @@ async def test_canonical_revision_advances_and_rolls_back_with_transcript(
         history = await ChatRepository(session).read_canonical_history(thread_id)
     assert history is not None
     assert history.canonical_revision == 1
-    assert [message.content for message in history.messages] == ["committed"]
+    assert [chat_message_text_parts(message) for message in history.messages] == [
+        ("committed",)
+    ]
+
+
+async def test_human_edit_and_delete_keep_parts_as_the_only_transcript(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id = uuid4()
+    assistant_id = uuid4()
+    original_turn_id = uuid4()
+    edited_turn_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        human = await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=human_id,
+            content="before edit",
+            turn_id=original_turn_id,
+        )
+        assistant = await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=assistant_id,
+            turn_id=original_turn_id,
+            metadata_json=assistant_message_metadata(
+                ui_parts=(
+                    AssistantTextPart(type="text", text="old answer", state="done"),
+                ),
+                citation_context=None,
+                checkpoint_id="checkpoint-before-edit",
+            ),
+        )
+        await repository.update_human_message_for_edit(
+            human,
+            content="after edit",
+            selections=(),
+            turn_id=edited_turn_id,
+        )
+        await repository.delete_messages((assistant,))
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        history = await repository.read_canonical_history(thread_id)
+        assert history is not None
+        assert [message.id for message in history.messages] == [human_id]
+        [edited] = history.messages
+        [text_part] = decoded_chat_message_parts(edited).parts
+        assert isinstance(text_part, StoredTextPart)
+        assert (text_part.id, text_part.text, text_part.state) == (
+            f"part-{human_id}-0",
+            "after edit",
+            "completed",
+        )
+        assert edited.turn_id == edited_turn_id
+        assert edited.metadata_json is None
+        assert "search_text" not in edited.parts_json
+        await repository.delete_messages((edited,))
+        await session.commit()
+
+    async with session_factory() as session:
+        history = await ChatRepository(session).read_canonical_history(thread_id)
+    assert history is not None
+    assert history.messages == ()
 
 
 async def test_list_messages_by_ids_preserves_requested_order_and_scope(

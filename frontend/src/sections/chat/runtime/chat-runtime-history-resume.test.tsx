@@ -75,7 +75,10 @@ async function streamFixture(
 async function statementAnnotationStreamBody(): Promise<
   ReadableStream<Uint8Array>
 > {
-  const bytes = await streamFixture("statement-annotations");
+  const fixture = new TextDecoder()
+    .decode(await streamFixture("statement-annotations"))
+    .replaceAll("assistant-statement-annotations", ASSISTANT_MESSAGE_ID_C);
+  const bytes = new TextEncoder().encode(fixture);
   const contract = JSON.parse(
     await readFile(new URL("contract.json", streamFixtureRoot), "utf8"),
   ) as { statement_annotation_split_offsets: number[] };
@@ -134,7 +137,7 @@ function lifecycleStreamBody(): Readonly<{
   const chunks = [
     {
       type: "start",
-      messageId: "assistant-lifecycle",
+      messageId: ASSISTANT_MESSAGE_ID_A,
     },
     { type: "reasoning-start", id: "reasoning-assistant-lifecycle" },
     {
@@ -324,56 +327,58 @@ test(
     window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const canonicalAssistant = {
       ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_A, "ai", "Final answer"),
-      metadata_json: {
-        ui_parts: [
-          {
-            type: "reasoning" as const,
-            text: "Before tool",
-            state: "done" as const,
+      parts: [
+        {
+          id: "reasoning-assistant-lifecycle",
+          type: "reasoning" as const,
+          text: "Before tool",
+          state: "done" as const,
+        },
+        {
+          id: "tool-lifecycle",
+          type: "tool-retrieve_project_context" as const,
+          toolCallId: "tool-lifecycle",
+          state: "output-available" as const,
+          title: "Retrieve context",
+          input: { summary: "Retrieve context" },
+          output: null,
+        },
+        {
+          type: "data-rag-sources" as const,
+          id: "sources-lifecycle",
+          data: {
+            sources: [
+              {
+                citationId: "doc-1:chunk:chunk-1",
+                sourceRef: "chunk-1",
+                documentId: "doc-1",
+                title: "Notes",
+                chunkId: "chunk-1",
+                companions: [],
+                regions: [
+                  {
+                    page_index: 0,
+                    rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                  },
+                ],
+                snippet: "Lifecycle source",
+              },
+            ],
           },
-          {
-            type: "tool-retrieve_project_context" as const,
-            toolCallId: "tool-lifecycle",
-            state: "output-available" as const,
-            title: "Retrieve context",
-            input: { summary: "Retrieve context" },
-            output: null,
-          },
-          {
-            type: "data-rag-sources" as const,
-            id: "sources-lifecycle",
-            data: {
-              sources: [
-                {
-                  citationId: "doc-1:chunk:chunk-1",
-                  sourceRef: "chunk-1",
-                  documentId: "doc-1",
-                  title: "Notes",
-                  chunkId: "chunk-1",
-                  companions: [],
-                  regions: [
-                    {
-                      page_index: 0,
-                      rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
-                    },
-                  ],
-                  snippet: "Lifecycle source",
-                },
-              ],
-            },
-          },
-          {
-            type: "reasoning" as const,
-            text: "After tool",
-            state: "done" as const,
-          },
-          {
-            type: "text" as const,
-            text: "Final answer",
-            state: "done" as const,
-          },
-        ],
-      },
+        },
+        {
+          id: "reasoning-assistant-lifecycle-2",
+          type: "reasoning" as const,
+          text: "After tool",
+          state: "done" as const,
+        },
+        {
+          id: "text-assistant-lifecycle",
+          type: "text" as const,
+          text: "Final answer",
+          state: "done" as const,
+        },
+      ],
     };
     const liveStream = lifecycleStreamBody();
     const harness = renderRuntimeHarness(t, {
@@ -440,7 +445,7 @@ test(
     await waitFor(() => {
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.[1]?.parts,
-        canonicalAssistant.metadata_json.ui_parts,
+        canonicalAssistant.parts,
       );
     }, boundedWait);
   },
@@ -697,6 +702,7 @@ test(
     ];
     const fixtureText = new TextDecoder()
       .decode(await streamFixture("success"))
+      .replaceAll("assistant-stable", ASSISTANT_MESSAGE_ID_B)
       .replace('"delta":"Answer"', `"delta":"${answer}"`);
     const finishOffset = fixtureText.indexOf(
       'data: {"type":"finish","finishReason":"stop"}',
@@ -722,35 +728,43 @@ test(
       onResumeRequest: () => {
         canonicalMessages.push({
           ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_B, "ai", answer),
-          metadata_json: {
-            ui_parts: [
-              { type: "text", text: answer, state: "done" },
-              { type: "reasoning", text: "Checking", state: "done" },
-              {
-                type: "data-rag-sources",
-                id: "sources-1",
-                data: {
-                  sources: [
-                    {
-                      citationId: "doc-1:chunk:chunk-1",
-                      sourceRef: "chunk-1",
-                      documentId: "doc-1",
-                      title: "Notes",
-                      chunkId: "chunk-1",
-                      companions: [],
-                      regions: [
-                        {
-                          page_index: 0,
-                          rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
-                        },
-                      ],
-                      snippet: "Lemma source",
-                    },
-                  ],
-                },
+          parts: [
+            {
+              id: `text-${ASSISTANT_MESSAGE_ID_B}`,
+              type: "text",
+              text: answer,
+              state: "done",
+            },
+            {
+              id: `reasoning-${ASSISTANT_MESSAGE_ID_B}`,
+              type: "reasoning",
+              text: "Checking",
+              state: "done",
+            },
+            {
+              type: "data-rag-sources",
+              id: "sources-1",
+              data: {
+                sources: [
+                  {
+                    citationId: "doc-1:chunk:chunk-1",
+                    sourceRef: "chunk-1",
+                    documentId: "doc-1",
+                    title: "Notes",
+                    chunkId: "chunk-1",
+                    companions: [],
+                    regions: [
+                      {
+                        page_index: 0,
+                        rect: { x0: 1, y0: 2, x1: 3, y1: 4 },
+                      },
+                    ],
+                    snippet: "Lemma source",
+                  },
+                ],
               },
-            ],
-          },
+            },
+          ],
         });
       },
       renderChatPanel: true,
@@ -800,7 +814,7 @@ test(
     assert.deepEqual(canonicalMessages, canonicalSnapshot);
     assert.deepEqual(
       harness.getCachedMessages(threadA)?.[1]?.parts,
-      canonicalSnapshot[1]?.metadata_json?.ui_parts,
+      canonicalSnapshot[1]?.parts,
     );
   },
 );
@@ -810,7 +824,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const answer = "😀 See Theorem 4.5.";
-    const annotationPart = {
+    const liveAnnotationPart = {
       type: "data-statement-mention-annotations" as const,
       data: {
         occurrences: [
@@ -825,9 +839,41 @@ test(
         ],
       },
     };
+    const annotationPart = {
+      id: `${ASSISTANT_MESSAGE_ID_C}:annotations:0`,
+      type: "data-statement-mention-annotations" as const,
+      data: {
+        occurrences: [
+          {
+            text_part_id: `text-${ASSISTANT_MESSAGE_ID_C}`,
+            start_utf16: 7,
+            end_utf16: 18,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Theorem 4.5",
+          },
+        ],
+      },
+    };
     const canonicalParts = [
-      { type: "text" as const, text: answer, state: "done" as const },
+      {
+        id: `text-${ASSISTANT_MESSAGE_ID_C}`,
+        type: "text" as const,
+        text: answer,
+        state: "done" as const,
+      },
       annotationPart,
+    ];
+    const canonicalUiParts = [
+      {
+        type: "text" as const,
+        text: answer,
+        state: "done" as const,
+        providerMetadata: {
+          mathReader: { partId: `text-${ASSISTANT_MESSAGE_ID_C}` },
+        },
+      },
+      liveAnnotationPart,
     ];
     const canonicalMessages = [
       historyMessage(threadA, HUMAN_MESSAGE_ID_C, "human", "Question"),
@@ -841,10 +887,8 @@ test(
       onResumeRequest: () => {
         canonicalMessages.push({
           ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_C, "ai", answer),
-          metadata_json: {
-            citation_context: { current_pdf_document_id: "doc-1" },
-            ui_parts: canonicalParts,
-          },
+          citation_context: { current_pdf_document_id: "doc-1" },
+          parts: canonicalParts,
         });
       },
       resumeResponse: {
@@ -867,7 +911,7 @@ test(
         liveMessage.parts.find(
           (part) => part.type === "data-statement-mention-annotations",
         ),
-        annotationPart,
+        liveAnnotationPart,
       );
     }, boundedWait);
     await waitForStopped(runtime, [threadA]);
@@ -896,7 +940,11 @@ test(
     await waitFor(() => {
       const historyMessage = assembledAssistantMessage(runtime);
       assert.notStrictEqual(historyMessage, liveMessage);
-      assert.deepEqual(historyMessage.parts, canonicalParts);
+      assert.deepEqual(historyMessage.parts, canonicalUiParts);
+      assert.deepEqual(
+        harness.getCachedMessages(threadA)?.[1]?.parts,
+        canonicalParts,
+      );
       historyMessageProjection =
         buildAssistantCitationProjection(historyMessage);
     }, boundedWait);

@@ -31,6 +31,14 @@ from app.chat.checkpoints import (
     canonical_assistant_metadata,
 )
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
+from app.chat.message_parts import (
+    assistant_message_parts,
+    clone_message_parts,
+    human_message_parts,
+    message_parts_from_storage,
+    message_parts_to_storage,
+    validate_assistant_message_parts,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatHistoryCursorInvalidError,
@@ -898,7 +906,9 @@ class ChatRepository:
             id=message_id,
             thread_id=thread_id,
             role=ChatMessageRole.human,
-            content=content,
+            parts_json=message_parts_to_storage(
+                human_message_parts(message_id=message_id, text=content)
+            ),
             canonical_index=await self._next_canonical_message_index(thread_id),
             metadata_json=(
                 None
@@ -920,15 +930,20 @@ class ChatRepository:
     ) -> ChatMessage:
         """Stage a current assistant write with caller-owned correlation IDs.
 
-        Ordered UI parts own assistant display content; the scalar body is kept
-        empty and metadata stores only product display state plus checkpoint id.
+        Ordered application parts own assistant display content. Metadata contains
+        only message-level state and checkpoint identity.
         """
 
         message = ChatMessage(
             id=message_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            content="",
+            parts_json=message_parts_to_storage(
+                assistant_message_parts(
+                    message_id=message_id,
+                    ui_parts=metadata_json.ui_parts,
+                )
+            ),
             canonical_index=await self._next_canonical_message_index(thread_id),
             metadata_json=deepcopy(assistant_metadata_to_storage(metadata_json)),
             turn_id=turn_id,
@@ -957,7 +972,9 @@ class ChatRepository:
         metadata: dict[str, Any] = {}
         if selections:
             metadata["selections"] = compact_chat_selections_to_storage(selections)
-        message.content = content
+        message.parts_json = message_parts_to_storage(
+            human_message_parts(message_id=message.id, text=content)
+        )
         message.metadata_json = metadata or None
         message.turn_id = turn_id
         return message
@@ -1018,7 +1035,10 @@ def _forked_message(
         id=message_id_map[source_message_id],
         thread_id=forked_thread_id,
         role=message.role,
-        content=message.content,
+        parts_json=clone_message_parts(
+            message.parts_json,
+            source_message_id=message.id,
+        ),
         canonical_index=message.canonical_index,
         metadata_json=_forked_message_metadata(
             message,
@@ -1061,6 +1081,15 @@ def _forked_message_metadata(
         raise CanonicalCheckpointError(
             f"Cannot fork canonical assistant {message.id}: checkpoint reference is missing."
         )
+    validate_assistant_message_parts(
+        message_parts_from_storage(message.parts_json, message_id=message.id),
+        current_pdf_document_id=(
+            None
+            if assistant_metadata.citation_context is None
+            else assistant_metadata.citation_context.current_pdf_document_id
+        ),
+        activity_duration_ms=assistant_metadata.activity_duration_ms,
+    )
     storage = assistant_metadata_to_storage(assistant_metadata)
     # A snapshot is keyed to the source thread and revision. The fork keeps the
     # checkpoint and visible UI metadata, then reprojects context for its own key.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from types import MappingProxyType
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
@@ -36,6 +36,7 @@ from app.chat.context.assistant_metadata import (
     assistant_metadata_to_storage,
 )
 from app.chat.enums import ChatMessageRole
+from app.chat.message_parts import assistant_message_parts, message_parts_from_storage
 from app.external_sources.errors import ExternalSourceInvariantError
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
@@ -45,7 +46,11 @@ from app.chat.public_metadata import (
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
     project_public_external_source_data,
+    project_public_message_parts,
 )
+
+
+ASSISTANT_MESSAGE_ID = UUID("00000000-0000-4000-8000-000000002030")
 
 
 def _checkpoint_id() -> str:
@@ -55,13 +60,25 @@ def _checkpoint_id() -> str:
 def _public_dump(
     metadata: AssistantMessageMetadata,
 ) -> dict[str, object]:
-    projected = project_public_chat_message_metadata(
-        message_id=uuid4(),
+    projected_metadata = project_public_chat_message_metadata(
+        message_id=ASSISTANT_MESSAGE_ID,
         role=ChatMessageRole.ai,
         metadata=assistant_metadata_to_storage(metadata),
     )
-    assert projected is not None
-    return projected.model_dump(mode="json", by_alias=True)
+    dumped = (
+        projected_metadata.model_dump(mode="json", by_alias=True)
+        if projected_metadata is not None
+        else {}
+    )
+    document = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=metadata.ui_parts,
+    )
+    dumped["ui_parts"] = [
+        part.model_dump(mode="json", by_alias=True)
+        for part in project_public_message_parts(document)
+    ]
+    return dumped
 
 
 def _rag_source() -> AssistantRagCitationSource:
@@ -149,11 +166,17 @@ def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> Non
         "ui_parts": [
             {
                 "type": "reasoning",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "text": "Timed thought",
                 "state": "done",
                 "duration_ms": 18,
             },
-            {"type": "text", "text": "Answer", "state": "done"},
+            {
+                "type": "text",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-1",
+                "text": "Answer",
+                "state": "done",
+            },
         ],
         "activity_duration_ms": 42,
     }
@@ -175,6 +198,7 @@ def test_reasoning_without_duration_preserves_state() -> None:
         "ui_parts": [
             {
                 "type": "reasoning",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "text": "Untimed thought",
                 "state": "done",
             }
@@ -415,29 +439,27 @@ def test_compact_assistant_content_preserves_exact_whitespace() -> None:
     )
 
     assert _public_dump(metadata) == {
-        "ui_parts": [{"type": "text", "text": "  exact answer\n", "state": "done"}]
+        "ui_parts": [
+            {
+                "type": "text",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
+                "text": "  exact answer\n",
+                "state": "done",
+            }
+        ]
     }
 
 
-def test_current_completed_tool_part_missing_summary_fails_with_context() -> None:
-    message_id = uuid4()
-    with pytest.raises(
-        CurrentChatMessageMetadataInvalidError,
-        match=rf"Stored assistant message {message_id} metadata is undecodable",
-    ):
-        project_public_chat_message_metadata(
-            message_id=message_id,
-            role=ChatMessageRole.ai,
-            metadata={
-                "ui_parts": [
-                    {
-                        "type": "tool-statement_search",
-                        "toolCallId": "statement-missing-summary",
-                        "state": "output-available",
-                        "title": "Using statement search",
-                    }
-                ],
-            },
+def test_current_completed_tool_part_missing_summary_is_not_publicly_admitted() -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(PublicUiPart).validate_python(
+            {
+                "id": "tool-part-1",
+                "type": "tool-statement_search",
+                "toolCallId": "statement-missing-summary",
+                "state": "output-available",
+                "title": "Using statement search",
+            }
         )
 
 
@@ -460,6 +482,7 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
         "ui_parts": [
             {
                 "type": "tool-statement_search",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "toolCallId": "statement-current",
                 "state": "output-available",
                 "title": "Using statement search",
@@ -493,6 +516,7 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
         "ui_parts": [
             {
                 "type": "tool-statement_search",
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "toolCallId": "statement-failed",
                 "state": "output-error",
                 "title": "Using statement search",
@@ -530,7 +554,6 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
             title=f"Using {tool_name}",
         )
         states = (
-            pending,
             assistant_tool_output_part(pending, error_text=None),
             assistant_tool_output_part(pending, error_text="Tool failed safely."),
         )
@@ -542,6 +565,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
             )
             dumped = _public_dump(metadata)
             projected = dumped["ui_parts"][0]
+            assert projected["id"] == f"part-{ASSISTANT_MESSAGE_ID}-0"
             assert projected["type"] == f"tool-{tool_name}"
             assert projected["state"] == part.state
             assert projected["input"] == {"summary": part.input.summary}
@@ -549,75 +573,40 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
 
 
 def test_completed_tool_part_rejects_raw_input_and_output() -> None:
-    raw = {
-        "ui_parts": [
+    with pytest.raises(ValidationError):
+        TypeAdapter(PublicUiPart).validate_python(
             {
+                "id": "tool-part-1",
                 "type": "tool-statement_search",
                 "toolCallId": "statement-call",
                 "state": "output-available",
-                "input": {"query": "Theorem 1"},
-                "output": {
-                    "document_id": "doc-1",
-                    "document_title": "Notes",
-                    "name": "Theorem 1",
-                    "statement": "Exact visible statement",
-                    "proof": None,
-                    "markdown_location": {
-                        "start_line": 1,
-                        "end_line": 2,
-                        "start_offset": None,
-                        "end_offset": None,
-                    },
-                    "proof_markdown_location": {
-                        "start_line": None,
-                        "end_line": None,
-                        "start_offset": None,
-                        "end_offset": None,
-                    },
-                    "equations": ["x = y"],
-                    "references": ["Lemma 2"],
-                    "used_by": ["Corollary 3"],
-                },
+                "input": {"summary": "Query: Theorem 1"},
+                "output": {"document_id": "doc-1", "statement": "private"},
                 "title": "Using statement search",
             }
-        ],
-        "private_assistant_data": {"retained": True},
-    }
-
-    with pytest.raises(CurrentChatMessageMetadataInvalidError):
-        project_public_chat_message_metadata(
-            message_id=uuid4(),
-            role=ChatMessageRole.ai,
-            metadata=raw,
         )
 
 
 def test_failed_tool_part_rejects_raw_input_and_output() -> None:
-    raw = {
-        "ui_parts": [
+    with pytest.raises(ValidationError):
+        TypeAdapter(PublicUiPart).validate_python(
             {
+                "id": "tool-part-1",
                 "type": "tool-read_file",
                 "toolCallId": "read-call",
                 "state": "output-error",
-                "input": {"document_id": "doc-1"},
+                "input": {"summary": "Document: Notes"},
                 "output": {"traceback": "private"},
                 "errorText": "Unable to complete this tool call.",
                 "title": "Reading PDF text",
             }
-        ],
-    }
-
-    with pytest.raises(CurrentChatMessageMetadataInvalidError):
-        project_public_chat_message_metadata(
-            message_id=uuid4(),
-            role=ChatMessageRole.ai,
-            metadata=raw,
         )
 
 
 def test_public_tool_display_text_has_explicit_size_bounds() -> None:
     adapter = TypeAdapter(PublicUiPart)
     pending = {
+        "id": "tool-pending",
         "type": "tool-read_file",
         "toolCallId": "read-pending",
         "state": "input-available",
@@ -625,6 +614,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
         "title": "Reading PDF text",
     }
     failed = {
+        "id": "tool-failed",
         "type": "tool-read_file",
         "toolCallId": "read-failed",
         "state": "output-error",
@@ -695,7 +685,12 @@ def test_source_geometry_rejects_zero_area_internal_rectangles() -> None:
     )
 
     with pytest.raises(PublicCitationGeometryError, match="positive area"):
-        project_public_assistant_metadata(metadata)
+        project_public_message_parts(
+            assistant_message_parts(
+                message_id=ASSISTANT_MESSAGE_ID,
+                ui_parts=metadata.ui_parts,
+            )
+        )
 
 
 def test_rag_companions_project_as_separate_closed_public_targets() -> None:
@@ -722,18 +717,25 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
             ],
         }
     )
-    metadata = AssistantMessageMetadata(
-        ui_parts=(
-            AssistantRagSourcesPart(
-                type="data-rag-sources",
-                id="retrieve-companions",
-                data=AssistantRagSourcesData(sources=(rag_source,)),
-            ),
-        ),
-        checkpoint_id=_checkpoint_id(),
+    part = AssistantRagSourcesPart(
+        type="data-rag-sources",
+        id="retrieve-companions",
+        data=AssistantRagSourcesData(sources=(rag_source,)),
+    )
+    document = message_parts_from_storage(
+        {
+            "schema_version": 1,
+            "parts": [part.model_dump(mode="json", by_alias=True, exclude_none=False)],
+        },
+        message_id=ASSISTANT_MESSAGE_ID,
     )
 
-    dumped = _public_dump(metadata)
+    dumped = {
+        "ui_parts": [
+            projected.model_dump(mode="json", by_alias=True)
+            for projected in project_public_message_parts(document)
+        ]
+    }
 
     source = dumped["ui_parts"][0]["data"]["sources"][0]  # type: ignore[index]
     assert source["companions"] == [
@@ -785,16 +787,25 @@ def test_historical_long_source_labels_hydrate_and_project_to_new_bounds() -> No
 
 
 def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
-    metadata = AssistantMessageMetadata.model_validate(
+    text_part_id = f"part-{ASSISTANT_MESSAGE_ID}-0"
+    annotations_part_id = f"part-{ASSISTANT_MESSAGE_ID}-1"
+    document = message_parts_from_storage(
         {
-            "ui_parts": [
-                {"type": "text", "text": "😀 Theorem 4.5", "state": "done"},
+            "schema_version": 1,
+            "parts": [
                 {
+                    "id": text_part_id,
+                    "type": "text",
+                    "text": "😀 Theorem 4.5",
+                    "state": "completed",
+                },
+                {
+                    "id": annotations_part_id,
                     "type": "data-statement-mention-annotations",
                     "data": {
                         "occurrences": [
                             {
-                                "text_part_index": 0,
+                                "text_part_id": text_part_id,
                                 "start_utf16": 3,
                                 "end_utf16": 14,
                                 "overlap_group": None,
@@ -805,16 +816,22 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                     },
                 },
             ],
-            "citation_context": {"current_pdf_document_id": "doc-1"},
-        }
+        },
+        message_id=ASSISTANT_MESSAGE_ID,
     )
 
-    assert _public_dump(metadata)["ui_parts"][1] == {
+    projected = [
+        part.model_dump(mode="json", by_alias=True)
+        for part in project_public_message_parts(document)
+    ]
+    assert projected[0]["id"] == text_part_id
+    assert projected[1] == {
         "type": "data-statement-mention-annotations",
+        "id": annotations_part_id,
         "data": {
             "occurrences": [
                 {
-                    "text_part_index": 0,
+                    "text_part_id": text_part_id,
                     "start_utf16": 3,
                     "end_utf16": 14,
                     "overlap_group": None,
@@ -852,10 +869,16 @@ def test_typed_future_internal_fields_never_leak() -> None:
         future_checkpoint="also no",
     )
 
-    projected = project_public_assistant_metadata(metadata)
+    projected_metadata = project_public_assistant_metadata(metadata)
+    projected_parts = project_public_message_parts(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=metadata.ui_parts,
+        )
+    )
 
-    assert projected is not None
-    dumped = projected.model_dump(mode="json", by_alias=True)
+    assert projected_metadata is None
+    dumped = [part.model_dump(mode="json", by_alias=True) for part in projected_parts]
     assert "future_secret" not in repr(dumped)
     assert "future_checkpoint" not in repr(dumped)
     assert "private-checkpoint" not in repr(dumped)

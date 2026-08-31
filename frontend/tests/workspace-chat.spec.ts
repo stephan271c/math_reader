@@ -572,12 +572,9 @@ test("forking an earlier assistant captures live reader state and resumes additi
       THREAD_ALPHA_FORK_ID,
     );
     const forkedContents = forkedMessages.map((message) =>
-      message.role === "human"
-        ? message.text
-        : message.parts
-            .filter((part) => part.type === "text")
-            .map((part) => part.text)
-            .join(""),
+      message.parts
+        ?.flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .join(""),
     );
     expect(
       forkedMessages.map((message, index) => ({

@@ -17,6 +17,17 @@ logger = logging.getLogger(__name__)
 AGENT_RUNTIME_STEP_METADATA_KEY = "langgraph_node"
 AGENT_RUNTIME_TOOLS_STEP = "tools"
 
+_TOOL_CONTENT_BLOCK_TYPES = frozenset(
+    {
+        "invalid_tool_call",
+        "server_tool_call",
+        "server_tool_call_chunk",
+        "server_tool_result",
+        "tool_call",
+        "tool_call_chunk",
+    }
+)
+
 __all__ = [
     "AGENT_RUNTIME_STEP_METADATA_KEY",
     "AGENT_RUNTIME_TOOLS_STEP",
@@ -81,9 +92,9 @@ def content_parts_from_message_stream_part(
         return []
     content_blocks = getattr(message, "content_blocks", None)
     if isinstance(content_blocks, list):
-        parts = _content_blocks_to_ui_parts(content_blocks)
-        if parts:
-            return parts
+        # Once LangChain exposes normalized blocks they are authoritative. Falling
+        # back after rejecting a block could re-admit its provider-native payload.
+        return _content_blocks_to_ui_parts(content_blocks)
     text = content_to_text(message.content)
     return [{"type": "text", "text": text}] if text else []
 
@@ -101,31 +112,45 @@ def _content_blocks_to_ui_parts(content_blocks: list[Any]) -> list[StreamContent
             parts.append({"type": "text", "text": item})
             continue
         if not isinstance(item, dict):
+            logger.warning(
+                "Ignoring malformed chat content block of type %s",
+                type(item).__name__,
+            )
             continue
         block_type = item.get("type")
         block = item
-        if block_type == "non_standard" and isinstance(item.get("value"), dict):
-            block = item["value"]
+        if block_type == "non_standard":
+            value = item.get("value")
+            if not isinstance(value, dict):
+                logger.warning("Ignoring malformed non-standard chat content block")
+                continue
+            block = value
             block_type = block.get("type", block_type)
-        text = block.get("text")
-        if not isinstance(text, str):
-            text = (
-                block.get("reasoning")
-                if isinstance(block.get("reasoning"), str)
-                else ""
-            )
-        if not text:
+
+        if block_type in _TOOL_CONTENT_BLOCK_TYPES:
+            # Tool lifecycle is mapped from LangGraph updates by tool_parts.py.
+            # Content-block copies must not become visible assistant text.
             continue
-        if block_type in {"reasoning", "thinking"}:
-            parts.append({"type": "reasoning", "text": text})
-        elif block_type == "text":
-            parts.append({"type": "text", "text": text})
+
+        if block_type == "text":
+            text = block.get("text")
+            if isinstance(text, str) and text:
+                parts.append({"type": "text", "text": text})
+        elif block_type in {"reasoning", "thinking"}:
+            text = block.get("reasoning")
+            if not isinstance(text, str):
+                text = block.get("thinking")
+            if not isinstance(text, str):
+                text = block.get("text")
+            if isinstance(text, str) and text:
+                parts.append({"type": "reasoning", "text": text})
         else:
+            # Log only the discriminator: provider payloads can contain hidden
+            # reasoning, encrypted values, response IDs, or other sensitive data.
             logger.warning(
-                "Unknown chat content block type %r; streaming it as text",
+                "Ignoring unsupported chat content block type %r",
                 block_type,
             )
-            parts.append({"type": "text", "text": text})
     return parts
 
 
@@ -152,4 +177,4 @@ def content_to_text(content: object) -> str:
                 if isinstance(text, str):
                     parts.append(text)
         return "".join(parts)
-    return str(content) if content is not None else ""
+    return ""

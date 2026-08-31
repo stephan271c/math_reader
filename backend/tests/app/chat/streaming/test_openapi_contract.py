@@ -180,8 +180,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assistant = components["ChatAssistantHistoryMessageRead"]
     assert human["additionalProperties"] is False
     assert assistant["additionalProperties"] is False
-    assert set(human["properties"]) == {"id", "role", "text", "selections"}
-    assert set(human["required"]) == {"id", "role", "text"}
+    assert set(human["properties"]) == {"id", "role", "parts", "selections"}
+    assert set(human["required"]) == {"id", "role", "parts"}
     assert set(assistant["properties"]) == {
         "id",
         "role",
@@ -270,6 +270,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     completed_tool = components["PublicToolOutputPart"]
     failed_tool = components["PublicToolErrorPart"]
     assert set(pending_tool["properties"]) == {
+        "id",
         "type",
         "toolCallId",
         "title",
@@ -277,6 +278,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "input",
     }
     assert set(completed_tool["properties"]) == {
+        "id",
         "type",
         "toolCallId",
         "title",
@@ -284,6 +286,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "input",
     }
     assert set(failed_tool["properties"]) == {
+        "id",
         "type",
         "toolCallId",
         "title",
@@ -406,7 +409,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert project_documents_display["properties"]["documents"]["maxItems"] == 5
     mention = components["PublicStatementMentionOccurrence"]
     assert set(mention["required"]) == {
-        "text_part_index",
+        "text_part_id",
         "start_utf16",
         "end_utf16",
         "overlap_group",
@@ -436,13 +439,21 @@ def test_representative_chat_history_validates_against_openapi_response_schema(
             {
                 "id": "00000000-0000-0000-0000-000000000001",
                 "role": "human",
-                "text": "Question",
+                "parts": [
+                    {
+                        "id": "human-text-1",
+                        "type": "text",
+                        "text": "Question",
+                        "state": "done",
+                    }
+                ],
             },
             {
                 "id": "00000000-0000-0000-0000-000000000002",
                 "role": "ai",
                 "parts": [
                     {
+                        "id": "tool-part-1",
                         "type": "tool-statement_search",
                         "toolCallId": "statement-null",
                         "state": "output-available",

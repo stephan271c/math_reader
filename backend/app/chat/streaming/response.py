@@ -456,7 +456,10 @@ async def stream_chat_run(
         if completed_assistant.activity_duration_ms is not None:
             _log_completed_activity_timing(completed_assistant)
         if annotation_part is not None:
-            yield DataStatementMentionAnnotationsChunk(data=annotation_part.data)
+            yield DataStatementMentionAnnotationsChunk(
+                id=annotation_part.id,
+                data=annotation_part.data,
+            )
         yield FinishChunk(finishReason="stop")
         _ = execution.select_delivery_completion()
     except (asyncio.CancelledError, GeneratorExit) as exc:
