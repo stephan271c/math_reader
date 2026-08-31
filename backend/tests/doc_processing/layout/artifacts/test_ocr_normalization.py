@@ -618,6 +618,132 @@ def test_formula_nested_in_text_mode_argument_remains_text_payload() -> None:
     assert tuple(block["content"] for block in result.copy_blocks()[0]) == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            (r"\text{ a \te", r"xt { keep x _ y", r" } b }"),
+            (r"\text{ a \te", r"xt{ keep x _ y", r" } b }"),
+        ),
+        (
+            (r"\text{ a \text", r" { keep x _ y", r" } b }"),
+            (r"\text{ a \text", r"{ keep x _ y", r" } b }"),
+        ),
+        (
+            (r"\text{ a \textbf", r" { keep x _ y", r" } b }"),
+            (r"\text{ a \textbf", r"{ keep x _ y", r" } b }"),
+        ),
+    ],
+)
+def test_formula_starting_in_nested_text_command_prefix_remains_text_payload(
+    source: tuple[str, str, str],
+    expected: tuple[str, str, str],
+) -> None:
+    result = OcrParseResult(
+        content=CanonicalOcrContent(
+            markdown="".join(source),
+            blocks=[
+                [
+                    canonical_ocr_block(source[0]),
+                    canonical_ocr_block(source[1], label="formula"),
+                    canonical_ocr_block(source[2]),
+                ]
+            ],
+        )
+    ).content
+
+    assert result.markdown == "".join(expected)
+    assert tuple(block["content"] for block in result.copy_blocks()[0]) == expected
+
+
+@pytest.mark.parametrize(
+    ("prefix", "formula", "expected_formula"),
+    [
+        (
+            r"\text{ a \text",
+            r"bf { keep x _ y } b }",
+            r"bf{ keep x _ y } b }",
+        ),
+        (
+            r"\text{ a \em",
+            r"ph { keep x _ y } b }",
+            r"ph{ keep x _ y } b }",
+        ),
+    ],
+)
+def test_nested_text_prefix_formula_ending_after_outer_close_keeps_text_ownership(
+    prefix: str,
+    formula: str,
+    expected_formula: str,
+) -> None:
+    result = OcrParseResult(
+        content=CanonicalOcrContent(
+            markdown=prefix + formula,
+            blocks=[
+                [
+                    canonical_ocr_block(prefix),
+                    canonical_ocr_block(formula, label="formula"),
+                ]
+            ],
+        )
+    ).content
+
+    blocks = result.copy_blocks()[0]
+    assert result.markdown == prefix + expected_formula
+    assert tuple(block["content"] for block in blocks) == (
+        prefix,
+        expected_formula,
+    )
+    assert "".join(block["content"] for block in blocks) == result.markdown
+
+
+def test_nested_text_prefix_formula_normalizes_math_after_outer_close() -> None:
+    prefix = r"\text{ a \textbf"
+    formula = r" { keep x _ y } b } + z _ { 1 }"
+    expected_formula = r"{ keep x _ y } b } + z_{1}"
+    result = OcrParseResult(
+        content=CanonicalOcrContent(
+            markdown=prefix + formula,
+            blocks=[
+                [
+                    canonical_ocr_block(prefix),
+                    canonical_ocr_block(formula, label="formula"),
+                ]
+            ],
+        )
+    ).content
+
+    blocks = result.copy_blocks()[0]
+    assert result.markdown == prefix + expected_formula
+    assert tuple(block["content"] for block in blocks) == (
+        prefix,
+        expected_formula,
+    )
+    assert "".join(block["content"] for block in blocks) == result.markdown
+
+
+def test_formula_starting_after_text_close_is_not_owned_by_finished_argument() -> None:
+    text = r"\text { keep x _ y }"
+    formula = r" + z _ { 1 }"
+    expected_formula = r" + z_{1}"
+    result = OcrParseResult(
+        content=CanonicalOcrContent(
+            markdown=text + formula,
+            blocks=[
+                [
+                    canonical_ocr_block(text),
+                    canonical_ocr_block(formula, label="formula"),
+                ]
+            ],
+        )
+    ).content
+
+    blocks = result.copy_blocks()[0]
+    assert result.markdown == text + expected_formula
+    assert tuple(block["content"] for block in blocks) == (text, expected_formula)
+    assert "".join(block["content"] for block in blocks) == result.markdown
+
+
 def test_whitespace_formula_bridges_command_to_brace() -> None:
     source = (r"Before \mathbb", " ", "{ C } after")
     expected = (r"Before \mathbb", "", "{C} after")

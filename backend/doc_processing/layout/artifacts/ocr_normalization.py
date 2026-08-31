@@ -182,7 +182,11 @@ def _next_document_context_transition(text: str, start: int, end: int) -> int:
 def normalize_canonical_ocr_content(
     content: CanonicalOcrContent,
 ) -> CanonicalOcrContent:
-    """Normalize the authoritative Markdown and project its block boundaries."""
+    """Admit provider OCR through its one canonical normalization pass.
+
+    ``OcrParseResult`` owns this boundary. Downstream application flows consume
+    the admitted result without normalizing it again.
+    """
 
     return normalize_canonical_ocr_content_with_projection(content).content
 
@@ -190,7 +194,7 @@ def normalize_canonical_ocr_content(
 def normalize_canonical_ocr_content_with_projection(
     content: CanonicalOcrContent,
 ) -> CanonicalOcrNormalizationResult:
-    """Normalize canonical OCR while retaining the pass's exact projection."""
+    """Run the same pass while retaining its exact recovery projection."""
 
     blocks = content.copy_blocks()
     block_spans = _locate_textual_blocks(content)
@@ -451,7 +455,11 @@ def _find_balanced_brace_close(text: str, opening: int) -> int | None:
 def _locate_textual_blocks(
     content: CanonicalOcrContent,
 ) -> tuple[tuple[int, int, int, int, str], ...]:
-    """Recover exact raw block ownership before changing character offsets."""
+    """Best-effort locate raw block ownership before changing character offsets.
+
+    Provider blocks need not occur verbatim in Markdown, so only blocks found in
+    forward document order participate in exact pass-owned projection.
+    """
 
     spans: list[tuple[int, int, int, int, str]] = []
     cursor = 0
@@ -502,20 +510,20 @@ def _prepare_assumed_math_spans(
     for start, end in formula_spans:
         while (
             argument_cursor < len(text_arguments)
-            and text_arguments[argument_cursor][0] < start
+            and text_arguments[argument_cursor][1] < start
         ):
             argument = text_arguments[argument_cursor]
             while active_arguments and active_arguments[-1][2] < argument[0]:
                 active_arguments.pop()
             active_arguments.append(argument)
             argument_cursor += 1
-        while active_arguments and active_arguments[-1][2] < end:
+        while active_arguments and active_arguments[-1][2] < start:
             active_arguments.pop()
 
         enclosing = None
         if active_arguments:
             command_start, brace_start, brace_end = active_arguments[-1]
-            if brace_start < start and end <= brace_end:
+            if brace_start < start:
                 enclosing = (command_start, brace_end + 1)
         expanded.append(
             _expand_assumed_math_span(
@@ -575,7 +583,16 @@ def _expand_assumed_math_span(
     """Include only structural syntax that continues across a formula boundary."""
 
     if enclosing_text_argument is not None:
-        return enclosing_text_argument
+        command_start, argument_end = enclosing_text_argument
+        if end <= argument_end:
+            return enclosing_text_argument
+        _suffix_start, expanded_end = _expand_assumed_math_span(
+            text,
+            argument_end,
+            end,
+            enclosing_text_argument=None,
+        )
+        return command_start, expanded_end
 
     expanded_start = start
     first = start

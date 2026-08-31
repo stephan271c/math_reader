@@ -17,7 +17,7 @@ class OcrProviderUnavailableError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class OcrParseResult:
-    """Canonical OCR artifact data admitted by one provider adapter."""
+    """OCR artifact data admitted through one provider-output canonical pass."""
 
     content: CanonicalOcrContent
 
