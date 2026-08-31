@@ -28,10 +28,9 @@ Queued statement-extraction identity includes the admitted API protocol alongsid
 the symbolic provider/model pair, reasoning effort, and chunk limit. Workers require
 that captured protocol to agree with any current matching model row. If the row was
 deleted, the captured protocol still decides whether execution is supported; it is
-never reinterpreted from provider or URL metadata. Legacy queue payloads without a
-protocol are accepted only when the exact current catalog or environment route
-establishes one unambiguously. An unknown legacy protocol fails closed before an
-executable extraction configuration or LiteLLM request is produced.
+never reinterpreted from provider or URL metadata. Only the current closed payload
+shape is supported; obsolete queued work without a protocol fails at task admission
+and is repaired by retrying extraction under the current application version.
 
 LangGraph checkpoints retain the framework messages required for replay. The
 independent durable product transcript is the versioned ordered parts document in

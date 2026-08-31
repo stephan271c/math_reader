@@ -84,8 +84,9 @@ their own sessions.
 - Request credentials never cross the task boundary. The one symbolic
   provider/model/protocol reference resolves current provider state and its secret
   only at worker execution. The captured protocol must match a surviving model row;
-  a legacy reference without a protocol resolves only from an unambiguous exact
-  catalog or environment route and otherwise fails closed.
+  the current closed queue payload requires that protocol. Obsolete queued work is
+  rejected at task admission and repaired by retrying extraction under the current
+  application version.
 - The pending document retains its symbolic extraction reference while statement work
   may still be published or repaired. The reference is cleared when that pending work
   settles; there is no separate handoff row or handoff cleanup lifecycle.

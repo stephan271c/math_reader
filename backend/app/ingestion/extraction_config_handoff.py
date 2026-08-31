@@ -30,11 +30,11 @@ ExtractionConfigReferencePayload = dict[str, object]
 
 @dataclass(frozen=True, slots=True)
 class ExtractionConfigReference:
-    """Captured route identity, or one parsed legacy identity without protocol."""
+    """Captured route identity for the current closed queue payload."""
 
     model_ref: ProviderModelRef
     chunk_limit: int
-    api_protocol: ApiProtocol | None
+    api_protocol: ApiProtocol
     reasoning_effort: ReasoningEffort | None = None
 
     def __post_init__(self) -> None:
@@ -51,12 +51,11 @@ class ExtractionConfigReference:
             "reasoning_effort",
             validate_reasoning_effort(self.reasoning_effort),
         )
-        if self.api_protocol is not None:
-            object.__setattr__(
-                self,
-                "api_protocol",
-                admit_api_protocol(self.api_protocol),
-            )
+        object.__setattr__(
+            self,
+            "api_protocol",
+            admit_api_protocol(self.api_protocol),
+        )
 
     @property
     def provider_slug(self) -> str:
@@ -67,15 +66,13 @@ class ExtractionConfigReference:
         return self.model_ref.remote_model_id
 
     def to_task_arg(self) -> ExtractionConfigReferencePayload:
-        payload: ExtractionConfigReferencePayload = {
+        return {
             "provider_slug": self.provider_slug,
             "remote_model_id": self.remote_model_id,
+            "api_protocol": self.api_protocol,
             "reasoning_effort": self.reasoning_effort,
             "chunk_limit": self.chunk_limit,
         }
-        if self.api_protocol is not None:
-            payload["api_protocol"] = self.api_protocol
-        return payload
 
     @staticmethod
     def from_task_arg(
@@ -93,18 +90,15 @@ def parse_extraction_config_reference(
         raise ValueError("Statement extraction requires an execution reference.")
     if not isinstance(value, Mapping):
         raise ValueError("Extraction execution reference must be an object.")
-    legacy_keys = {
+    required_keys = {
         "provider_slug",
         "remote_model_id",
+        "api_protocol",
         "reasoning_effort",
         "chunk_limit",
     }
-    if "api_protocol" in value:
-        _require_exact_keys(value, legacy_keys | {"api_protocol"})
-        api_protocol = admit_api_protocol(value["api_protocol"])
-    else:
-        _require_exact_keys(value, legacy_keys)
-        api_protocol = None
+    _require_exact_keys(value, required_keys)
+    api_protocol = admit_api_protocol(value["api_protocol"])
     chunk_limit = value.get("chunk_limit")
     if (
         not isinstance(chunk_limit, int)
@@ -186,9 +180,9 @@ def reference_from_admitted_config(
 
 
 def require_statement_extraction_protocol(
-    api_protocol: ApiProtocol | None,
+    api_protocol: ApiProtocol,
 ) -> None:
-    """Reject a known unsupported extraction protocol before publication."""
+    """Reject the unsupported extraction protocol before publication."""
 
     if api_protocol == "responses":
         raise UnprocessableEntityError(

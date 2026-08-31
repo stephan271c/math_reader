@@ -166,7 +166,7 @@ async def test_continue_after_ocr_rejects_responses_and_records_failure(
     )
 
 
-async def test_continue_after_ocr_rejects_malformed_reference_and_records_failure(
+async def test_continue_after_ocr_rejects_missing_protocol_and_records_failure(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -184,9 +184,9 @@ async def test_continue_after_ocr_rejects_malformed_reference_and_records_failur
     document_id = await app_factory.create_ocr_ready_document()
     generation_id = await _document_generation(session_factory, document_id)
     reference = emergency_extraction_reference().to_task_arg()
-    reference["api_key"] = "must-not-be-queued"
+    reference.pop("api_protocol")
 
-    with pytest.raises(ValueError, match="unsupported fields"):
+    with pytest.raises(ValueError, match="missing required fields: api_protocol"):
         await DocumentPipelineFlow(
             session_factory,
             statement_publisher,

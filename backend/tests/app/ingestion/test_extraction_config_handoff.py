@@ -68,6 +68,7 @@ def test_task_reference_rejects_credentials_and_route_authority(
     payload: dict[str, object] = {
         "provider_slug": "openai",
         "remote_model_id": "gpt-test",
+        "api_protocol": "chat_completions",
         "chunk_limit": 10_000,
         "reasoning_effort": None,
         extra_field: "forbidden",
@@ -77,11 +78,15 @@ def test_task_reference_rejects_credentials_and_route_authority(
         parse_extraction_config_reference(payload)
 
 
-@pytest.mark.parametrize("missing", ["provider_slug", "remote_model_id"])
-def test_symbolic_pair_is_required(missing: str) -> None:
+@pytest.mark.parametrize(
+    "missing",
+    ["provider_slug", "remote_model_id", "api_protocol"],
+)
+def test_current_reference_fields_are_required(missing: str) -> None:
     payload: dict[str, object] = {
         "provider_slug": "openai",
         "remote_model_id": "gpt-test",
+        "api_protocol": "chat_completions",
         "chunk_limit": 10_000,
         "reasoning_effort": None,
     }
@@ -89,20 +94,6 @@ def test_symbolic_pair_is_required(missing: str) -> None:
 
     with pytest.raises(ValueError, match="missing required fields"):
         parse_extraction_config_reference(payload)
-
-
-def test_legacy_reference_parses_without_inventing_a_protocol() -> None:
-    reference = parse_extraction_config_reference(
-        {
-            "provider_slug": "openai",
-            "remote_model_id": "legacy-model",
-            "chunk_limit": 10_000,
-            "reasoning_effort": None,
-        }
-    )
-
-    assert reference.api_protocol is None
-    assert "api_protocol" not in reference.to_task_arg()
 
 
 def test_new_reference_rejects_unknown_protocol() -> None:
