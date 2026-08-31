@@ -4,8 +4,9 @@ import httpx
 import pytest
 
 from app.core.config import Settings
-from app.core.exceptions import ConflictError
+from app.core.exceptions import ConflictError, UnprocessableEntityError
 from app.llm_registry.contracts import ProviderModelRef
+from app.llm_registry.models import LlmTaskSelection
 from app.llm_registry.schemas import (
     ConnectionUpdate,
     ConnectionUpsert,
@@ -290,6 +291,79 @@ async def test_request_override_requires_current_catalog_but_worker_ref_does_not
             )
 
     assert worker_route.model_ref == ref
+
+
+@pytest.mark.asyncio
+async def test_responses_model_is_chat_only_and_rejected_for_extraction(
+    session_factory,
+) -> None:
+    settings = Settings(_env_file=None)
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://compatible.example/v1",
+            ),
+        )
+        await service.create_manual_model(
+            "openai-compatible",
+            ManualModelCreate(
+                remote_model_id="responses/model",
+                api_protocol="responses",
+            ),
+        )
+        payload = TaskSelectionUpdate(
+            providerSlug="openai-compatible",
+            remoteModelId="responses/model",
+        )
+
+        with pytest.raises(
+            UnprocessableEntityError,
+            match="supports only Chat Completions models",
+        ):
+            await service.update_task_selection(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                payload,
+                settings=settings,
+            )
+
+        chat_selection = await service.update_task_selection(
+            LlmTaskKind.AGENT_CHAT,
+            payload,
+            settings=settings,
+        )
+        chat_route = await service.resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=settings,
+        )
+
+        session.add(
+            LlmTaskSelection(
+                task_kind=LlmTaskKind.STATEMENT_EXTRACTION.value,
+                provider_slug="openai-compatible",
+                remote_model_id="responses/model",
+            )
+        )
+        await session.commit()
+        stale_selection = await service.get_task_selection(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=settings,
+        )
+        with pytest.raises(
+            UnprocessableEntityError,
+            match="supports only Chat Completions models",
+        ):
+            await service.resolve_route(
+                LlmTaskKind.STATEMENT_EXTRACTION,
+                settings=settings,
+            )
+
+    assert chat_selection.available is True
+    assert chat_route.api_protocol == "responses"
+    assert stale_selection.configured is True
+    assert stale_selection.available is False
 
 
 @pytest.mark.asyncio

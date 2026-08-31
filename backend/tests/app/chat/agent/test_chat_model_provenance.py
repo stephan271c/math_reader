@@ -34,7 +34,11 @@ from tests.app.chat_agent_helpers import (
 )
 
 
-def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
+def _execution_ref(
+    *,
+    model: str = "model-a",
+    api_protocol: str = "chat_completions",
+) -> ModelExecutionRef:
     compatibility = normalize_model_adapter_request(
         adapter_family="openai_compatible",
         reasoning_effort="medium",
@@ -43,6 +47,7 @@ def _execution_ref(*, model: str = "model-a") -> ModelExecutionRef:
     return ModelExecutionRef(
         provider_slug="openai-compatible",
         remote_model_id=model,
+        api_protocol=api_protocol,
         compatibility=compatibility,
     )
 
@@ -55,6 +60,7 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
         remote_model_id="remote/model-a",
         base_url="https://provider.example/v1",
         api_key_secret=ApiKeySecret(secret),
+        api_protocol="responses",
         reasoning_effort="high",
     )
 
@@ -63,11 +69,27 @@ def test_model_execution_ref_snapshots_registry_route_without_secrets() -> None:
 
     assert ref.provider_slug == route.provider_slug
     assert ref.remote_model_id == route.remote_model_id
+    assert ref.api_protocol == "responses"
     assert ref.compatibility is not None
     assert ref.compatibility.reasoning_effort == "high"
     assert ref.compatibility.thinking_mode is None
     assert secret not in rendered
     assert route.base_url not in rendered
+
+
+def test_protocol_is_history_compatibility_and_legacy_defaults_to_chat() -> None:
+    chat = _execution_ref(api_protocol="chat_completions")
+    responses = _execution_ref(api_protocol="responses")
+
+    assert chat.compatibility == responses.compatibility
+    assert not model_routes_are_compatible(chat, responses)
+
+    legacy_payload = chat.model_dump(mode="json", exclude={"api_protocol"})
+    legacy = ModelExecutionRef.model_validate(legacy_payload)
+
+    assert legacy.api_protocol == "chat_completions"
+    assert model_routes_are_compatible(legacy, chat)
+    assert not model_routes_are_compatible(legacy, responses)
 
 
 def test_compatibility_tracks_reasoning_and_thinking_independently() -> None:

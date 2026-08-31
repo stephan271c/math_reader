@@ -79,6 +79,7 @@ function rejectsFullApiEndpoint(value: string): boolean {
 }
 
 type RouteOption = Readonly<{
+  apiProtocol: ApiProtocol;
   available: boolean;
   label: string;
   remoteModelId: string;
@@ -90,8 +91,9 @@ type RouteOption = Readonly<{
 async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   const response = await listLlmRouteOptions(apiUrl);
   return response.models.map((model) => ({
+    apiProtocol: model.api_protocol,
     available: true,
-    label: `${model.provider_display_name} / ${model.model_display_name}`,
+    label: `${model.provider_display_name} / ${model.model_display_name} (${model.api_protocol === "responses" ? "Responses API" : "Chat Completions"})`,
     remoteModelId: model.remote_model_id,
     providerSlug: model.provider_slug,
     reasoningControl: model.reasoning_control,
@@ -157,7 +159,16 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     selection?.providerSlug && selection.remoteModelId
       ? JSON.stringify([selection.providerSlug, selection.remoteModelId])
       : "";
-  const hasSelectedRoute = routes.data.some(
+  const supportedRoutes = routes.data.filter(
+    (candidate) => candidate.apiProtocol === "chat_completions",
+  );
+  const selectedUnsupportedRoute = routes.data.find(
+    (candidate) =>
+      candidate.apiProtocol !== "chat_completions" &&
+      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
+        selected,
+  );
+  const hasSelectedRoute = supportedRoutes.some(
     (candidate) =>
       JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
       selected,
@@ -167,15 +178,19 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       ? [
           {
             available: selection.available,
-            label: `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (current default)`,
+            apiProtocol:
+              selectedUnsupportedRoute?.apiProtocol ?? "chat_completions",
+            label: selectedUnsupportedRoute
+              ? `${selectedUnsupportedRoute.label} (current default; unsupported for statement extraction)`
+              : `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (current default)`,
             providerSlug: selection.providerSlug!,
             remoteModelId: selection.remoteModelId!,
             reasoningControl: null,
             selectable: false,
           },
-          ...routes.data,
+          ...supportedRoutes,
         ]
-      : routes.data;
+      : supportedRoutes;
   const selectedRoute = routeOptions.find(
     (candidate) =>
       JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
@@ -236,6 +251,10 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
           The selected route is unavailable. Choose another connected model.
         </p>
       ) : null}
+      <p className="text-xs text-muted-foreground">
+        Statement extraction currently supports Chat Completions models only.
+        Responses API models remain available for chat.
+      </p>
       {reasoningControl && selectedRoute && selectedReasoning ? (
         <div className="grid gap-2">
           <Label htmlFor={`llm-task-${taskKind}-reasoning`}>

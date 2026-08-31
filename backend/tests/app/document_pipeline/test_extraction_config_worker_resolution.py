@@ -26,6 +26,7 @@ from app.ingestion.extraction_config_handoff import (
     ExtractionConfigResolver,
 )
 from app.core.config import get_settings
+from app.core.exceptions import UnprocessableEntityError
 from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
 from app.llm_registry.models import (
     LlmProvider,
@@ -61,6 +62,7 @@ async def _model_reference(
     provider: str,
     base_url: str,
     chunk_limit: int,
+    api_protocol: str = "chat_completions",
 ) -> dict[str, str | int | None]:
     del document_id
     async with session_factory() as session:
@@ -95,6 +97,7 @@ async def _model_reference(
                 provider_slug=provider_row.slug,
                 remote_model_id=model,
                 display_name=model,
+                api_protocol=api_protocol,
                 capability_hints={"schema_version": 1, "reasoning_control": None},
                 discovery_source="manual",
             )
@@ -129,6 +132,29 @@ async def test_manual_openai_compatible_reference_lowers_to_litellm_provider(
     assert resolved.provider == "custom_openai"
     assert resolved.adapter_family == "openai_compatible"
     assert resolved.model == "private/model"
+
+
+async def test_worker_rejects_stale_responses_extraction_reference(
+    session_factory,
+) -> None:
+    reference = await _model_reference(
+        session_factory,
+        api_key="manual-key",
+        model="responses/model",
+        provider="openai-compatible",
+        base_url="https://llm.example.test/v1",
+        chunk_limit=10_000,
+        api_protocol="responses",
+    )
+
+    with pytest.raises(
+        UnprocessableEntityError,
+        match="supports only Chat Completions models",
+    ):
+        await ExtractionConfigResolver(
+            session_factory,
+            settings=get_settings(),
+        ).resolve_task_reference(reference, document_id=uuid4())
 
 
 async def test_run_document_statements_task_uses_task_scoped_session_factory(

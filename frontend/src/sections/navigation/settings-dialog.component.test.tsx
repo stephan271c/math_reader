@@ -312,8 +312,8 @@ test("statement extraction route saves its selected reasoning effort", async (t)
       default_base_url: "https://api.z.ai/api/paas/v4",
       connected: true,
       connection_enabled: true,
-      enabled_model_count: 2,
-      catalog_model_count: 2,
+      enabled_model_count: 3,
+      catalog_model_count: 3,
     }),
   };
   const models = [
@@ -327,6 +327,13 @@ test("statement extraction route saves its selected reasoning effort", async (t)
         options: ["low", "high", "max"],
         default: "max",
       },
+    },
+    {
+      api_protocol: "responses",
+      remote_model_id: "glm-responses",
+      display_name: "GLM Responses",
+      editable: false,
+      reasoning_control: null,
     },
     {
       api_protocol: "chat_completions",
@@ -422,6 +429,26 @@ test("statement extraction route saves its selected reasoning effort", async (t)
 
   const extractionReasoning = await view.findByLabelText(
     "Statement extraction reasoning effort",
+  );
+  const extractionRoute = view.getByLabelText("Statement extraction");
+  assert.deepEqual(
+    within(extractionRoute)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+    [
+      "Choose a connected model",
+      "Z.ai / GLM-5.3 (Chat Completions)",
+      "Z.ai / GLM-5-Turbo (Chat Completions)",
+    ],
+  );
+  assert.equal(
+    within(extractionRoute).queryByRole("option", { name: /Responses API/ }),
+    null,
+  );
+  assert.ok(
+    view.getByText(
+      "Statement extraction currently supports Chat Completions models only. Responses API models remain available for chat.",
+    ),
   );
   assert.equal((extractionReasoning as HTMLSelectElement).value, "max");
   assert.deepEqual(

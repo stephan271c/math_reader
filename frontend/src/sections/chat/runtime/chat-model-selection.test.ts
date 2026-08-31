@@ -105,3 +105,44 @@ test("disabled and disconnected models cannot leak outside route options", async
     ["Enabled model"],
   );
 });
+
+test("chat keeps both protocols and labels otherwise identical routes", async () => {
+  const catalog = await withMockFetch(
+    async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.url.endsWith("/llm/task-selections")) return jsonResponse([]);
+      if (request.url.endsWith("/llm/route-options")) {
+        return jsonResponse({
+          models: [
+            {
+              provider_slug: "openai-compatible",
+              provider_display_name: "Compatible API",
+              remote_model_id: "chat-model",
+              model_display_name: "Shared display name",
+              api_protocol: "chat_completions",
+              reasoning_control: null,
+            },
+            {
+              provider_slug: "openai-compatible",
+              provider_display_name: "Compatible API",
+              remote_model_id: "responses-model",
+              model_display_name: "Shared display name",
+              api_protocol: "responses",
+              reasoning_control: null,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    },
+    () => loadChatModelCatalog("http://api.test"),
+  );
+
+  assert.deepEqual(
+    catalog.options.map((option) => option.modelName),
+    [
+      "Shared display name (Chat Completions)",
+      "Shared display name (Responses API)",
+    ],
+  );
+});

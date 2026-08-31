@@ -78,6 +78,12 @@ from app.llm_registry.task_routing import LlmTaskKind, ResolvedLlmRoute
 from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
 
 
+_STATEMENT_EXTRACTION_PROTOCOL_ERROR = (
+    "Statement extraction supports only Chat Completions models; "
+    "choose a model whose API protocol is Chat Completions."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class _EnvironmentRoute:
     model_ref: ProviderModelRef
@@ -840,6 +846,12 @@ class LlmRegistryService:
             available = model.enabled and not (
                 catalog_fact is not None and catalog_fact.deprecated
             )
+            if (
+                task_kind == LlmTaskKind.STATEMENT_EXTRACTION
+                and self._effective_model_protocol(model, catalog_fact)
+                != "chat_completions"
+            ):
+                available = False
             try:
                 await self._resolve_provider_state(
                     provider,
@@ -876,6 +888,7 @@ class LlmRegistryService:
             remote_model_id=payload.remote_model_id,
         )
         model = await self._require_available_catalog_model(model_ref)
+        self._require_task_protocol(task_kind, model.api_protocol)
         provider = await self._provider(model_ref.provider_slug)
         await self._resolve_provider_state(
             provider,
@@ -946,14 +959,27 @@ class LlmRegistryService:
         """Resolve a captured symbolic reference using current provider state."""
 
         provider = await self._provider(model_ref.provider_slug)
+        model = await self.session.get(
+            LlmProviderModel,
+            (model_ref.provider_slug, model_ref.remote_model_id),
+        )
+        api_protocol = (
+            "chat_completions"
+            if model is None
+            else self._effective_model_protocol(
+                model,
+                litellm_catalog_snapshot().find_model(
+                    model.provider_slug,
+                    model.remote_model_id,
+                    include_deprecated=True,
+                ),
+            )
+        )
+        self._require_task_protocol(task_kind, api_protocol)
         base_url, api_key = await self._resolve_provider_state(
             provider,
             task_kind=task_kind,
             settings=settings,
-        )
-        model = await self.session.get(
-            LlmProviderModel,
-            (model_ref.provider_slug, model_ref.remote_model_id),
         )
         execution_facts = (
             model.capability_hints
@@ -992,18 +1018,7 @@ class LlmRegistryService:
             provider_slug=provider.slug,
             adapter_family=provider_descriptor(provider.slug).adapter_family,
             remote_model_id=model_ref.remote_model_id,
-            api_protocol=(
-                "chat_completions"
-                if model is None
-                else self._effective_model_protocol(
-                    model,
-                    litellm_catalog_snapshot().find_model(
-                        model.provider_slug,
-                        model.remote_model_id,
-                        include_deprecated=True,
-                    ),
-                )
-            ),
+            api_protocol=api_protocol,
             base_url=base_url,
             api_key_secret=api_key,
             reasoning_effort=reasoning_effort,
@@ -1562,6 +1577,17 @@ class LlmRegistryService:
 
         del catalog_model
         return model.api_protocol
+
+    @staticmethod
+    def _require_task_protocol(
+        task_kind: LlmTaskKind,
+        api_protocol: ApiProtocol,
+    ) -> None:
+        if (
+            task_kind == LlmTaskKind.STATEMENT_EXTRACTION
+            and api_protocol != "chat_completions"
+        ):
+            raise UnprocessableEntityError(_STATEMENT_EXTRACTION_PROTOCOL_ERROR)
 
 
 def _valid_base_url_or_none(value: object) -> str | None:

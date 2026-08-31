@@ -19,6 +19,7 @@ from app.llm_registry.adapter_compatibility import (
     effective_adapter_family,
     normalize_model_adapter_request,
 )
+from app.llm_registry.contracts import ApiProtocol
 from app.llm_registry.task_routing import ResolvedLlmRoute
 
 
@@ -38,6 +39,9 @@ class ModelExecutionRef(BaseModel):
     schema_version: Literal[1] = 1
     provider_slug: _BoundedIdentity
     remote_model_id: _BoundedIdentity
+    # Version-one references predate Responses routing. Missing stored values
+    # therefore retain the only protocol that version could have invoked.
+    api_protocol: ApiProtocol = "chat_completions"
     compatibility: ModelAdapterCompatibility
 
 
@@ -63,6 +67,7 @@ def model_execution_ref_from_route(
     return ModelExecutionRef(
         provider_slug=route.provider_slug,
         remote_model_id=route.remote_model_id,
+        api_protocol=route.api_protocol,
         compatibility=compatibility,
     )
 
@@ -75,6 +80,7 @@ def environment_model_execution_ref(
     base_url: str | None = None,
     reasoning_effort: str | None = None,
     thinking_enabled: bool = False,
+    api_protocol: ApiProtocol = "chat_completions",
 ) -> ModelExecutionRef:
     """Build a deterministic secret-free identity for environment/test routes."""
 
@@ -91,6 +97,7 @@ def environment_model_execution_ref(
     return ModelExecutionRef(
         provider_slug=provider_slug,
         remote_model_id=remote_model_id,
+        api_protocol=api_protocol,
         compatibility=normalize_model_adapter_request(
             adapter_family=family,
             reasoning_effort=reasoning_effort,

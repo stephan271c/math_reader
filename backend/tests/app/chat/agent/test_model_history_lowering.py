@@ -14,6 +14,7 @@ from langchain_core.messages import (
     message_to_dict,
 )
 from langgraph.runtime import Runtime
+from langchain_litellm import ChatLiteLLM
 
 from app.chat.agent.model_history_lowering import (
     ModelHistoryLoweringError,
@@ -40,6 +41,7 @@ def _execution_ref(
     version: int = 1,
     reasoning: str | None = "medium",
     model: str = "model-a",
+    api_protocol: str = "chat_completions",
 ) -> ModelExecutionRef:
     compatibility = normalize_model_adapter_request(
         adapter_family=family,
@@ -49,6 +51,7 @@ def _execution_ref(
     return ModelExecutionRef(
         provider_slug="test-provider",
         remote_model_id=model,
+        api_protocol=api_protocol,
         compatibility=compatibility,
     )
 
@@ -72,9 +75,9 @@ def _message_with_unvalidated_tool_call(call: object) -> AIMessage:
 def test_homogeneous_compatible_history_retains_native_metadata_without_mutation() -> (
     None
 ):
-    origin = _execution_ref(model="model-a")
+    origin = _execution_ref(model="model-a", api_protocol="responses")
     # Compatibility is an adapter protocol property, not model-name equality.
-    target = _execution_ref(model="model-b")
+    target = _execution_ref(model="model-b", api_protocol="responses")
     assistant = _annotated(
         AIMessage(
             content=[
@@ -323,6 +326,69 @@ def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
     assert lowered[1].response_metadata == {}
     assert isinstance(lowered[2], ToolMessage)
     assert lowered[2].status == "error"
+
+
+def test_responses_tool_history_is_portably_lowered_for_chat_completions() -> None:
+    calls = _annotated(
+        AIMessage(
+            content=[
+                {"type": "output_text", "text": "I will inspect the page."},
+                {
+                    "type": "function_call",
+                    "id": "fc-provider-item",
+                    "call_id": "call-lookup",
+                    "name": "lookup",
+                    "arguments": '{"page": 4}',
+                },
+            ],
+            tool_calls=[
+                {
+                    "id": "call-lookup",
+                    "name": "lookup",
+                    "args": {"page": 4},
+                }
+            ],
+            additional_kwargs={
+                "function_call": {
+                    "name": "lookup",
+                    "arguments": '{"page": 4}',
+                },
+                "response_id": "response-provider-id",
+            },
+            response_metadata={"id": "response-provider-id"},
+        ),
+        _execution_ref(api_protocol="responses"),
+    )
+    result = ToolMessage(
+        content="page contents",
+        tool_call_id="call-lookup",
+        name="lookup",
+        additional_kwargs={"provider_item_id": "item-provider-id"},
+        response_metadata={"response_id": "response-provider-id"},
+    )
+
+    lowered = lower_model_history(
+        [calls, result],
+        target=_execution_ref(api_protocol="chat_completions"),
+    )
+    model = ChatLiteLLM(
+        model="target-model",
+        api_key="test-key",
+        custom_llm_provider="custom_openai",
+    )
+    payload, _ = model._create_message_dicts(lowered, stop=None)
+
+    assert payload[0]["tool_calls"] == [
+        {
+            "type": "function",
+            "id": "call-lookup",
+            "function": {"name": "lookup", "arguments": '{"page": 4}'},
+        }
+    ]
+    assert "function_call" not in payload[0]
+    assert "fc-provider-item" not in repr(payload)
+    assert "response-provider-id" not in repr(payload)
+    assert payload[1]["tool_call_id"] == "call-lookup"
 
 
 def test_repeated_tool_call_id_after_completed_group_is_valid() -> None:

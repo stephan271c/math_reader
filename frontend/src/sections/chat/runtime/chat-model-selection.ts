@@ -56,6 +56,7 @@ export function chatModelRouteKey(
 
 function enabledModelOption(
   model: RouteOptionsRead["models"][number],
+  showProtocol: boolean,
 ): ChatModelOption {
   const route = {
     providerSlug: model.provider_slug,
@@ -65,7 +66,9 @@ function enabledModelOption(
     available: true,
     concreteRoute: route,
     key: chatModelRouteKey(route),
-    modelName: model.model_display_name,
+    modelName: showProtocol
+      ? `${model.model_display_name} (${model.api_protocol === "responses" ? "Responses API" : "Chat Completions"})`
+      : model.model_display_name,
     providerName: model.provider_display_name,
     providerSlug: model.provider_slug,
     reasoningControl: model.reasoning_control,
@@ -92,7 +95,10 @@ function taskDefaultOption(
           }
         : null,
     key: DEFAULT_CHAT_MODEL_KEY,
-    modelName: task.modelDisplayName ?? "Default model",
+    modelName:
+      matchingConnectedModel?.modelName ??
+      task.modelDisplayName ??
+      "Default model",
     providerName: task.providerDisplayName ?? "No configured default",
     providerSlug: task.providerSlug,
     reasoningControl: matchingConnectedModel?.reasoningControl ?? null,
@@ -111,7 +117,24 @@ export async function loadChatModelCatalog(
     listLlmRouteOptions(apiUrl),
     listLlmTaskSelections(apiUrl),
   ]);
-  const connectedOptions = routeOptions.models.map(enabledModelOption);
+  const protocolsByVisibleLabel = new Map<string, Set<string>>();
+  for (const model of routeOptions.models) {
+    const visibleLabel = JSON.stringify([
+      model.provider_display_name,
+      model.model_display_name,
+    ]);
+    const protocols = protocolsByVisibleLabel.get(visibleLabel) ?? new Set();
+    protocols.add(model.api_protocol);
+    protocolsByVisibleLabel.set(visibleLabel, protocols);
+  }
+  const connectedOptions = routeOptions.models.map((model) =>
+    enabledModelOption(
+      model,
+      (protocolsByVisibleLabel.get(
+        JSON.stringify([model.provider_display_name, model.model_display_name]),
+      )?.size ?? 0) > 1,
+    ),
+  );
   const agentDefault = taskSelections.find(
     (selection) => selection.taskKind === "agent_chat",
   );

@@ -12,6 +12,18 @@ name, or model ID. `ChatLiteLLM` remains the Chat Completions path. `ChatOpenAI`
 owns the OpenAI Responses request, message, tool, and stream translation; application
 code consumes only its standardized LangChain messages and chunks.
 
+The API protocol is also part of checkpoint-history compatibility. A continuation
+that changes between Chat Completions and Responses is lowered to portable
+LangChain text, reasoning summaries, tool calls, and tool results before invocation;
+provider-native response items and continuation IDs are never reused across that
+boundary. Version-one execution references without a protocol mean
+`chat_completions`, the only protocol supported when that metadata was introduced.
+
+Statement extraction currently invokes LiteLLM Chat Completions directly. Its task
+selection admits only `chat_completions` models, and resolution rejects a stale
+stored Responses selection with a validation error. Responses models remain valid
+chat routes because chat delegates their invocation to `ChatOpenAI`.
+
 LangGraph checkpoints retain the framework messages required for replay. The
 independent durable product transcript is the versioned ordered parts document in
 `app.chat.message_parts`; SQL does not store raw provider responses, LangChain

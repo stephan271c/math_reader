@@ -93,7 +93,8 @@ def model_routes_are_compatible(
     """Return whether target adapter-native continuation metadata is reusable."""
 
     return (
-        origin.compatibility is not None
+        origin.api_protocol == target.api_protocol
+        and origin.compatibility is not None
         and target.compatibility is not None
         and origin.compatibility == target.compatibility
     )
