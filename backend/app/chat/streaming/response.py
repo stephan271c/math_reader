@@ -334,8 +334,6 @@ async def stream_chat_run(
             raise
 
         try:
-            for event_chunk in mapper.finish_uncompleted_tool_steps():
-                yield event_chunk
             for event_chunk in state.finish_active_content_parts():
                 yield event_chunk
             state.settle_activity()

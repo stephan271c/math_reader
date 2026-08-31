@@ -1495,6 +1495,10 @@ export type PublicExternalSourceToolDisplayData = {
      * Source Statuses
      */
     source_statuses: Array<PublicExternalSourceStatus>;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
 };
 
 /**
@@ -1542,6 +1546,10 @@ export type PublicProjectDocumentsDisplayData = {
      * Omitted Count
      */
     omitted_count: number;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
     /**
      * Truncated
      */
@@ -1631,6 +1639,10 @@ export type PublicRagSourcesData = {
      * Sources
      */
     sources: Array<PublicRagCitationSource>;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
 };
 
 /**
@@ -1711,6 +1723,10 @@ export type PublicReadFileDisplayData = {
      * Start Line
      */
     start_line: number;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
     /**
      * Total Lines
      */
@@ -1845,6 +1861,10 @@ export type PublicStatementSearchSourceData = {
      * Title
      */
     title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
 };
 
 /**

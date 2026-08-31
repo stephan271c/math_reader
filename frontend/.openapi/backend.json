@@ -2714,6 +2714,11 @@
             "maxItems": 3,
             "title": "Source Statuses",
             "type": "array"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
           }
         },
         "required": [
@@ -2793,6 +2798,11 @@
             "minimum": 0.0,
             "title": "Omitted Count",
             "type": "integer"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
           },
           "truncated": {
             "title": "Truncated",
@@ -2948,6 +2958,11 @@
             },
             "title": "Sources",
             "type": "array"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
           }
         },
         "required": [
@@ -3075,6 +3090,11 @@
             "minimum": 1.0,
             "title": "Start Line",
             "type": "integer"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
           },
           "total_lines": {
             "minimum": 1.0,
@@ -3296,6 +3316,11 @@
           "title": {
             "maxLength": 160,
             "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
             "type": "string"
           }
         },

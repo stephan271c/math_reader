@@ -122,7 +122,7 @@ def test_assistant_stream_state_streams_text_parts() -> None:
     ]
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
-    assert restarted_events[0].id.endswith("-2")
+    assert restarted_events[0].id.endswith("-1")
 
 
 def test_assistant_stream_state_persists_ordered_reasoning_segments() -> None:
@@ -141,7 +141,7 @@ def test_assistant_stream_state_persists_ordered_reasoning_segments() -> None:
     ]
     assert first_events[0].id == first_events[1].id
     assert first_events[0].id == second_events[0].id
-    assert restarted_events[0].id.endswith("-2")
+    assert restarted_events[0].id.endswith("-1")
     state.finish_active_content_parts()
     completed = state.completed()
     assert completed.emitted_text == ""
@@ -483,7 +483,7 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
         for chunk in encoded_chunks
         if isinstance(chunk, dict) and chunk["type"] == "reasoning-start"
     ]
-    assert reasoning_starts[1]["id"].endswith("-2")
+    assert reasoning_starts[1]["id"].endswith("-4")
 
 
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
@@ -930,84 +930,6 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
     assert events == []
 
 
-def test_stream_event_mapper_finishes_uncompleted_tool_steps_on_failure() -> None:
-    state = _state_with_started_tool_call(
-        tool_call_id="call-open",
-        tool_name="read_file",
-        tool_input={"document_id": "doc-1"},
-    )
-    state.tool_steps.start_tool_call(
-        tool_call_id="call-done",
-        tool_name="list_project_documents",
-    )
-    state.tool_steps.complete_tool_call(
-        "call-done",
-        ToolOutputResult(
-            status="success",
-            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
-            tool_name="list_project_documents",
-        ),
-    )
-    mapper = StreamEventMapper(state)
-
-    events = mapper.finish_uncompleted_tool_steps()
-
-    assert events == []
-    assert state.tool_steps.finish_uncompleted() == 0
-
-
-def test_stream_event_mapper_keeps_step_uncompleted_after_contract_error() -> None:
-    state = _state_with_started_tool_call(
-        tool_call_id="call-rag",
-        tool_name="retrieve_project_context",
-        tool_input={"query": "compactness"},
-    )
-    mapper = StreamEventMapper(state)
-
-    with pytest.raises(ChatStreamArtifactContractError):
-        mapper.events_from_agent_chunk(
-            {
-                "type": "updates",
-                "data": {
-                    "tools": {
-                        "messages": [
-                            ToolMessage(
-                                content='[{"chunk_id":"chunk_001","statements":[]}]',
-                                name="retrieve_project_context",
-                                tool_call_id="call-rag",
-                                artifact={
-                                    "toolCallId": None,
-                                    "sources": [
-                                        {
-                                            "sourceId": "doc-1:chunk:chunk_001",
-                                            "sourceRef": "chunk_001",
-                                            "documentId": "doc-1",
-                                            "documentRef": "D1",
-                                            "documentTitle": "Doc One",
-                                            "chunkId": "chunk_001",
-                                            "citationId": "doc-1:chunk:chunk_001",
-                                            "title": "Doc One",
-                                            "pageIndices": [True],
-                                            "markdownStartLine": 20,
-                                            "markdownEndLine": 30,
-                                            "line_regions": [],
-                                            "pdf_regions": [],
-                                            "snippet": "Chunk preview",
-                                        }
-                                    ],
-                                },
-                            )
-                        ]
-                    }
-                },
-            }
-        )
-
-    finish_events = mapper.finish_uncompleted_tool_steps()
-    assert finish_events == []
-    assert state.tool_steps.finish_uncompleted() == 0
-
-
 async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-mixed",
@@ -1066,8 +988,9 @@ async def test_step_events_reject_empty_tool_input_name() -> None:
 
 
 async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
+    provider_tool_call_id = "  tool-part-namespace-" + ("x" * 600) + "  "
     state = _state_with_started_tool_call(
-        tool_call_id="call-statement",
+        tool_call_id=provider_tool_call_id,
         tool_name="statement_search",
         tool_input={"query": "Lemma 4.4"},
     )
@@ -1103,7 +1026,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                                 '"candidate_count":1}}'
                             ),
                             name="statement_search",
-                            tool_call_id="call-statement",
+                            tool_call_id=provider_tool_call_id,
                             artifact=artifact,
                         )
                     ]
@@ -1120,10 +1043,13 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     ]
     data_part = chunks[1]
     assert isinstance(data_part, dict)
-    assert data_part["id"] == "call-statement"
+    assert data_part["id"].startswith(f"part-{state.assistant_message_id}-")
+    assert len(data_part["id"]) <= 255
+    assert data_part["data"]["toolCallId"] == provider_tool_call_id
     assert data_part["data"] == {
         "citationId": "doc-1:statement:4",
         "documentId": "doc-1",
+        "toolCallId": provider_tool_call_id,
         "title": "Doc One",
         "statementIndex": 4,
         "name": "Lemma 4.4",

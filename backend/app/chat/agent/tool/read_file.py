@@ -159,11 +159,14 @@ async def _authorized_read_source(
 
         markdown = document.ocr_markdown
         if markdown is not None and markdown.strip():
+            if document.ocr_revision is None:
+                raise RuntimeError("OCR Markdown is missing its revision provenance.")
             source = ReadFileSource(
                 kind="ocr_markdown",
                 title=document.title,
                 lines=tuple(markdown.splitlines()),
                 markdown=markdown,
+                ocr_revision=document.ocr_revision,
             )
         else:
             source = await _raw_pdf_read_source(
@@ -227,6 +230,8 @@ async def read_file_with_sources_impl(
     markdown = source.markdown
     if markdown is None:
         raise RuntimeError("Pinned OCR read source is missing canonical Markdown.")
+    if source.ocr_revision is None:
+        raise RuntimeError("Pinned OCR read source is missing revision provenance.")
     resolved_document_id = UUID(result["document_id"])
     async with session_factory() as session:
         window_start, window_end = _markdown_line_window_offsets(
@@ -240,6 +245,7 @@ async def read_file_with_sources_impl(
                     resolved_document_id,
                     [MarkdownGeometrySpan(window_start, window_end)],
                     session=session,
+                    expected_ocr_revision=source.ocr_revision,
                 )
             )[0]
         except (AlignmentInvariantError, AlignmentUnavailableError):

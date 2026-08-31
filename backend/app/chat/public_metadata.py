@@ -168,6 +168,7 @@ type PublicToolPart = Annotated[
 
 
 class PublicStatementSearchSourceData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     citation_id: NonBlankStr = Field(alias="citationId")
     document_id: NonBlankStr = Field(alias="documentId")
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
@@ -201,6 +202,7 @@ class PublicRagCitationSource(_PublicMetadataModel):
 
 
 class PublicRagSourcesData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     sources: list[PublicRagCitationSource]
 
 
@@ -214,6 +216,7 @@ class PublicReadFileCitationSource(_PublicMetadataModel):
 
 
 class PublicReadFileDisplayData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     document_title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     show_document_label: bool
     requested_offset: PositiveInt
@@ -231,6 +234,7 @@ class PublicProjectDocumentDisplay(_PublicMetadataModel):
 
 
 class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     document_count: NonNegativeInt
     documents: list[PublicProjectDocumentDisplay] = Field(
         max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
@@ -274,6 +278,7 @@ class PublicExternalSourceStatus(_PublicMetadataModel):
 
 
 class PublicExternalSourceToolDisplayData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     entries: list[PublicExternalSourceArtifactEntry] = Field(
         max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
     )
@@ -296,33 +301,32 @@ class PublicStatementMentionAnnotationsData(_PublicMetadataModel):
     occurrences: list[PublicStatementMentionOccurrence]
 
 
-class PublicStatementSearchSourcePart(_PublicMetadataModel):
-    type: Literal["data-statement-search-source"]
+class _PublicToolDataPart(_PublicMetadataModel):
     id: NonBlankStr
+
+
+class PublicStatementSearchSourcePart(_PublicToolDataPart):
+    type: Literal["data-statement-search-source"]
     data: PublicStatementSearchSourceData
 
 
-class PublicRagSourcesPart(_PublicMetadataModel):
+class PublicRagSourcesPart(_PublicToolDataPart):
     type: Literal["data-rag-sources"]
-    id: NonBlankStr
     data: PublicRagSourcesData
 
 
-class PublicReadFileResultPart(_PublicMetadataModel):
+class PublicReadFileResultPart(_PublicToolDataPart):
     type: Literal["data-read-file-result"]
-    id: NonBlankStr
     data: PublicReadFileDisplayData
 
 
-class PublicProjectDocumentsResultPart(_PublicMetadataModel):
+class PublicProjectDocumentsResultPart(_PublicToolDataPart):
     type: Literal["data-project-documents-result"]
-    id: NonBlankStr
     data: PublicProjectDocumentsDisplayData
 
 
-class PublicExternalSourceToolResultPart(_PublicMetadataModel):
+class PublicExternalSourceToolResultPart(_PublicToolDataPart):
     type: Literal["data-external-source-tool-result"]
-    id: NonBlankStr
     data: PublicExternalSourceToolDisplayData
 
 
@@ -561,21 +565,23 @@ def _project_ui_part(
             data=project_public_read_file_data(part.data),
         )
     if isinstance(part, assistant.AssistantProjectDocumentsResultPart):
+        data_values: dict[str, Any] = {
+            **_tool_correlation(part.data),
+            "document_count": part.data.document_count,
+            "documents": [
+                PublicProjectDocumentDisplay.model_construct(
+                    title=document.title,
+                    status=document.status,
+                )
+                for document in part.data.documents
+            ],
+            "omitted_count": part.data.omitted_count,
+            "truncated": part.data.truncated,
+        }
         return PublicProjectDocumentsResultPart.model_construct(
             type=part.type,
             id=public_part_id,
-            data=PublicProjectDocumentsDisplayData.model_construct(
-                document_count=part.data.document_count,
-                documents=[
-                    PublicProjectDocumentDisplay.model_construct(
-                        title=document.title,
-                        status=document.status,
-                    )
-                    for document in part.data.documents
-                ],
-                omitted_count=part.data.omitted_count,
-                truncated=part.data.truncated,
-            ),
+            data=PublicProjectDocumentsDisplayData.model_construct(**data_values),
         )
     if isinstance(part, assistant.AssistantExternalSourceToolResultPart):
         return PublicExternalSourceToolResultPart.model_construct(
@@ -588,6 +594,19 @@ def _project_ui_part(
         id=public_part_id,
         data=_project_rag_data(part.data),
     )
+
+
+def _tool_correlation(
+    data: assistant.AssistantStatementSearchSourceData
+    | assistant.AssistantRagSourcesData
+    | assistant.AssistantReadFileDisplayData
+    | assistant.AssistantProjectDocumentsDisplayData
+    | assistant.AssistantExternalSourceToolDisplayData,
+) -> dict[str, object]:
+    values: dict[str, object] = {}
+    if data.tool_call_id is not None:
+        values["tool_call_id"] = data.tool_call_id
+    return values
 
 
 def _project_statement_mention_occurrence(
@@ -682,6 +701,7 @@ def _project_statement_source_data(
         if value.target is None
         else _project_citation_regions(value.target),
     }
+    values.update(_tool_correlation(value))
     if "snippet" in value.model_fields_set:
         values["snippet"] = (
             None
@@ -752,9 +772,11 @@ def _project_rag_source(
 def _project_rag_data(
     value: assistant.AssistantRagSourcesData,
 ) -> PublicRagSourcesData:
-    return PublicRagSourcesData.model_construct(
-        sources=[_project_rag_source(source) for source in value.sources],
-    )
+    values: dict[str, Any] = {
+        "sources": [_project_rag_source(source) for source in value.sources]
+    }
+    values.update(_tool_correlation(value))
+    return PublicRagSourcesData.model_construct(**values)
 
 
 def project_public_rag_data(
@@ -785,17 +807,19 @@ def project_public_read_file_data(
             end_line=source.end_line,
             regions=_project_citation_regions(source.target),
         )
-    return PublicReadFileDisplayData.model_construct(
-        document_title=value.document_title,
-        show_document_label=value.show_document_label,
-        requested_offset=value.requested_offset,
-        requested_limit=value.requested_limit,
-        start_line=value.start_line,
-        end_line=value.end_line,
-        total_lines=value.total_lines,
-        preview=value.preview,
-        source=public_source,
-    )
+    values: dict[str, Any] = {
+        "document_title": value.document_title,
+        "show_document_label": value.show_document_label,
+        "requested_offset": value.requested_offset,
+        "requested_limit": value.requested_limit,
+        "start_line": value.start_line,
+        "end_line": value.end_line,
+        "total_lines": value.total_lines,
+        "preview": value.preview,
+        "source": public_source,
+    }
+    values.update(_tool_correlation(value))
+    return PublicReadFileDisplayData.model_construct(**values)
 
 
 def project_public_external_source_data(
@@ -833,15 +857,17 @@ def project_public_external_source_data(
         if entry.section_label_or_tag is not None:
             fields["section"] = entry.section_label_or_tag
         entries.append(PublicExternalSourceArtifactEntry.model_validate(fields))
-    return PublicExternalSourceToolDisplayData.model_construct(
-        entries=entries,
-        source_statuses=[
+    values: dict[str, Any] = {
+        "entries": entries,
+        "source_statuses": [
             PublicExternalSourceStatus.model_construct(
                 **status.model_dump(mode="python")
             )
             for status in value.source_statuses
         ],
-    )
+    }
+    values.update(_tool_correlation(value))
+    return PublicExternalSourceToolDisplayData.model_construct(**values)
 
 
 def _bounded_public_text(

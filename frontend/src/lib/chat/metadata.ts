@@ -89,11 +89,7 @@ function toPdfChatPart(
       return { type: part.type, id: part.id, data: part.data };
     }
     case "data-rag-sources": {
-      return {
-        type: part.type,
-        id: part.id,
-        data: part.data,
-      };
+      return { type: part.type, id: part.id, data: part.data };
     }
     case "data-read-file-result": {
       return { type: part.type, id: part.id, data: part.data };

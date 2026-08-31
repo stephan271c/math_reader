@@ -35,7 +35,11 @@ function retrievalMessage(
         input: { summary: "Query: local categories" },
         output: null,
       },
-      { type: "data-rag-sources", id: "call-1", data: { sources } },
+      {
+        type: "data-rag-sources",
+        id: "part-assistant-1-1",
+        data: { toolCallId: "call-1", sources },
+      },
     ],
   };
 }
@@ -88,8 +92,11 @@ test("tool-local source projection isolates data parts by tool call ID", () => {
   const message = retrievalMessage([ragSource("doc-1", "First")], "doc-1");
   message.parts.push({
     type: "data-rag-sources",
-    id: "call-2",
-    data: { sources: [ragSource("doc-2", "Leaked")] },
+    id: "part-assistant-1-2",
+    data: {
+      toolCallId: "call-2",
+      sources: [ragSource("doc-2", "Leaked")],
+    },
   });
   const toolPart = message.parts[0];
   assert.ok("toolCallId" in toolPart);

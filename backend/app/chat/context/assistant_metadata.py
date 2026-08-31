@@ -446,7 +446,11 @@ def assistant_data_part(
 ):
     """Embed one admitted source value directly in its durable UI part."""
 
-    values: dict[str, object] = {"type": part_type, "id": part_id, "data": data}
+    values: dict[str, object] = {
+        "type": part_type,
+        "id": part_id,
+        "data": data,
+    }
     fields = set(values)
     if part_type == "data-statement-search-source" and isinstance(
         data, AssistantStatementSearchSourceData

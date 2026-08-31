@@ -447,6 +447,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
+    opaque_provider_id = "  tool-part-namespace-" + ("x" * 600) + "  "
     _, thread_id = await app_factory.create_thread()
     (human_id,) = await app_factory.seed_messages(
         thread_id,
@@ -469,7 +470,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
                             content="",
                             tool_calls=[
                                 {
-                                    "id": "call-1",
+                                    "id": opaque_provider_id,
                                     "name": "list_project_documents",
                                     "args": {},
                                     "type": "tool_call",
@@ -501,7 +502,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         summary="Query: Theorem 1.1"
     )
     state.complete_tool_call(
-        tool_call_id="call-1",
+        tool_call_id=opaque_provider_id,
         output_result=ToolOutputResult(
             status="success",
             output=AssistantProjectDocumentsResult(
@@ -568,6 +569,9 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             stored.metadata_json["ui_parts"][1],
         )
         assert stored_tool["input"] == {"summary": "All project documents"}
+        assert stored_tool["toolCallId"] == opaque_provider_id
+        assert stored_tool["id"].startswith(f"part-{completed.assistant_message_id}-")
+        assert len(stored_tool["id"]) <= 255
         assert "output" not in stored_tool
         assert stored_statement["input"] == {"summary": "Query: Theorem 1.1"}
         projected = project_public_chat_message_metadata(

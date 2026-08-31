@@ -747,7 +747,8 @@ export const zPublicExternalSourceStatus = z.strictObject({
  */
 export const zPublicExternalSourceToolDisplayData = z.strictObject({
     entries: z.array(zPublicExternalSourceArtifactEntry).max(20),
-    source_statuses: z.array(zPublicExternalSourceStatus).max(3)
+    source_statuses: z.array(zPublicExternalSourceStatus).max(3),
+    toolCallId: z.string().min(1).optional()
 });
 
 /**
@@ -778,6 +779,7 @@ export const zPublicProjectDocumentsDisplayData = z.strictObject({
     document_count: z.int().gte(0),
     documents: z.array(zPublicProjectDocumentDisplay).max(5),
     omitted_count: z.int().gte(0),
+    toolCallId: z.string().min(1).optional(),
     truncated: z.boolean()
 });
 
@@ -1099,7 +1101,8 @@ export const zPublicRagCitationSource = z.strictObject({
  * PublicRagSourcesData
  */
 export const zPublicRagSourcesData = z.strictObject({
-    sources: z.array(zPublicRagCitationSource)
+    sources: z.array(zPublicRagCitationSource),
+    toolCallId: z.string().min(1).optional()
 });
 
 /**
@@ -1135,6 +1138,7 @@ export const zPublicReadFileDisplayData = z.strictObject({
     show_document_label: z.boolean(),
     source: zPublicReadFileCitationSource.nullish(),
     start_line: z.int().gte(1),
+    toolCallId: z.string().min(1).optional(),
     total_lines: z.int().gte(1)
 });
 
@@ -1157,7 +1161,8 @@ export const zPublicStatementSearchSourceData = z.strictObject({
     regions: z.array(zCitationRegionRead),
     snippet: z.string().max(800).nullish(),
     statementIndex: z.int().gte(0),
-    title: z.string().max(160)
+    title: z.string().max(160),
+    toolCallId: z.string().min(1).optional()
 });
 
 /**

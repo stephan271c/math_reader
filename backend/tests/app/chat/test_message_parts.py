@@ -68,6 +68,7 @@ def _assistant_ui_parts() -> tuple[
             type="data-project-documents-result",
             id="project-card-1",
             data=AssistantProjectDocumentsDisplayData(
+                toolCallId="call-provider-42",
                 document_count=1,
                 documents=(
                     AssistantProjectDocumentDisplay(
@@ -168,22 +169,25 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
         f"part-{ASSISTANT_MESSAGE_ID}-0",
         f"part-{ASSISTANT_MESSAGE_ID}-1",
         f"part-{ASSISTANT_MESSAGE_ID}-2",
-        "project-card-1",
+        f"part-{ASSISTANT_MESSAGE_ID}-3",
         f"part-{ASSISTANT_MESSAGE_ID}-4",
         f"part-{ASSISTANT_MESSAGE_ID}-5",
     ]
     assert stored["parts"][2]["tool_call_id"] == "call-provider-42"
+    assert stored["parts"][3]["data"]["toolCallId"] == "call-provider-42"
     assert stored["parts"][5]["data"]["occurrences"][0]["text_part_id"] == ids[4]
 
     projected_ui = assistant_ui_parts_from_message_parts(hydrated)
     projected_occurrence = projected_ui[-1].data.occurrences[0]
     assert projected_ui[2].tool_call_id == "call-provider-42"
+    assert projected_ui[3].data.tool_call_id == "call-provider-42"
     assert projected_occurrence.text_part_index == 4
 
     public_parts = project_public_message_parts(hydrated)
     public_dump = [part.model_dump(mode="json", by_alias=True) for part in public_parts]
     assert [part["id"] for part in public_dump] == ids
     assert public_dump[2]["toolCallId"] == "call-provider-42"
+    assert public_dump[3]["data"]["toolCallId"] == "call-provider-42"
     assert public_dump[-1]["data"]["occurrences"][0]["text_part_id"] == ids[4]
 
 
@@ -266,3 +270,59 @@ def test_public_projection_contains_only_application_owned_fields() -> None:
         "token_usage",
     ):
         assert provider_field not in serialized
+
+
+def test_v1_storage_decode_does_not_call_live_payload_models(monkeypatch) -> None:
+    stored = message_parts_to_storage(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=_assistant_ui_parts(),
+        )
+    )
+
+    def reject_live_decode(*_args, **_kwargs):
+        raise AssertionError("stored v1 decoding must not use live payload models")
+
+    monkeypatch.setattr(
+        AssistantProjectDocumentsResultPart,
+        "model_validate",
+        reject_live_decode,
+    )
+
+    hydrated = message_parts_from_storage(
+        stored,
+        message_id=ASSISTANT_MESSAGE_ID,
+    )
+
+    assert message_parts_to_storage(hydrated) == stored
+
+
+def test_opaque_provider_ids_cannot_control_durable_part_identity() -> None:
+    provider_id = "  tool-part-namespace-" + ("x" * 600) + "  "
+    ui_parts = list(_assistant_ui_parts())
+    ui_parts[2] = ui_parts[2].model_copy(update={"tool_call_id": provider_id})
+    ui_parts[3] = ui_parts[3].model_copy(
+        update={
+            "data": ui_parts[3].data.model_copy(update={"tool_call_id": provider_id})
+        }
+    )
+
+    document = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=ui_parts,
+    )
+    stored = message_parts_to_storage(document)
+
+    assert all(
+        part["id"] == f"part-{ASSISTANT_MESSAGE_ID}-{ordinal}"
+        and len(part["id"]) <= 255
+        for ordinal, part in enumerate(stored["parts"])
+    )
+    assert stored["parts"][2]["tool_call_id"] == provider_id
+    assert stored["parts"][3]["data"]["toolCallId"] == provider_id
+    assert (
+        message_parts_to_storage(
+            message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+        )
+        == stored
+    )

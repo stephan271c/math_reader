@@ -451,17 +451,6 @@ class ToolStepLedger:
         self._completed_call_ids.add(tool_call_id)
         return True
 
-    def finish_uncompleted(self) -> int:
-        """Mark started-but-unanswered tool steps complete for stream closure."""
-
-        finished_count = 0
-        for tool_call_id in self._steps:
-            if tool_call_id in self._completed_call_ids:
-                continue
-            self._completed_call_ids.add(tool_call_id)
-            finished_count += 1
-        return finished_count
-
 
 def required_tool_name(value: object, *, context: str) -> str:
     if not isinstance(value, str) or not value.strip():

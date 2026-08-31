@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from time import perf_counter
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from langchain_core.messages import AIMessage, ToolMessage
@@ -226,16 +226,15 @@ class AssistantStreamState:
         if not started:
             return False
         self._resume_activity()
-        self._tool_part_indexes[tool_call_id] = len(self._ordered_ui_parts)
+        part_index = len(self._ordered_ui_parts)
+        self._tool_part_indexes[tool_call_id] = part_index
         self._ordered_ui_parts.append(
             assistant_tool_input_part(
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 tool_input=tool_input,
                 title=title,
-            ).model_copy(
-                update={"id": _tool_part_id(self.assistant_message_id, tool_call_id)}
-            )
+            ).model_copy(update={"id": _part_id(self.assistant_message_id, part_index)})
         )
         return True
 
@@ -284,10 +283,20 @@ class AssistantStreamState:
         for chunk in data_chunks:
             if chunk.transient:
                 continue
+            part_id = _part_id(
+                self.assistant_message_id,
+                len(self._ordered_ui_parts),
+            )
+            # The stream and terminal transcript expose the same application ID.
+            # Provider identity remains exact in the separate correlation field.
+            chunk.id = part_id
+            cast(Any, chunk).data = chunk.data.model_copy(
+                update={"tool_call_id": tool_call_id}
+            )
             self._ordered_ui_parts.append(
                 assistant_data_part(
                     part_type=chunk.type,
-                    part_id=chunk.id,
+                    part_id=part_id,
                     data=chunk.data,
                 )
             )
@@ -405,8 +414,10 @@ class AssistantStreamState:
 
     def _start_text_part(self) -> str:
         self.text_part_count += 1
-        suffix = "" if self.text_part_count == 1 else f"-{self.text_part_count}"
-        self.text_part_id = f"text-{self.assistant_message_id}{suffix}"
+        self.text_part_id = _part_id(
+            self.assistant_message_id,
+            len(self._ordered_ui_parts),
+        )
         active_part = _PersistedContentPartBuilder(
             part_type="text", part_id=self.text_part_id
         )
@@ -416,10 +427,10 @@ class AssistantStreamState:
 
     def _start_reasoning_part(self, started_at: float) -> str:
         self.reasoning_part_count += 1
-        suffix = (
-            "" if self.reasoning_part_count == 1 else f"-{self.reasoning_part_count}"
+        self.reasoning_part_id = _part_id(
+            self.assistant_message_id,
+            len(self._ordered_ui_parts),
         )
-        self.reasoning_part_id = f"reasoning-{self.assistant_message_id}{suffix}"
         self._resume_activity()
         active_part = _PersistedContentPartBuilder(
             part_type="reasoning",
@@ -449,12 +460,6 @@ class StreamEventMapper:
             return self._events_from_update_chunk(stream_data)
         if stream_type == "messages":
             return self._events_from_message_chunk(stream_data)
-        return []
-
-    def finish_uncompleted_tool_steps(self) -> list[StreamChunk]:
-        """Settle tool calls that never produced a final tool message."""
-
-        self.state.tool_steps.finish_uncompleted()
         return []
 
     def _events_from_update_chunk(self, stream_data: Any) -> list[StreamChunk]:
@@ -497,9 +502,9 @@ class StreamEventMapper:
                     tool_name=tool_name,
                     tool_input=tool_input,
                     title=title,
-                    part_id=_tool_part_id(
+                    part_id=_part_id(
                         self.state.assistant_message_id,
-                        tool_call_id,
+                        self.state._tool_part_indexes[tool_call_id],
                     ),
                 )
             )
@@ -564,8 +569,10 @@ def _bounded_duration_ms(started_at: float, finished_at: float) -> int:
     return elapsed_ms
 
 
-def _tool_part_id(assistant_message_id: UUID, tool_call_id: str) -> str:
-    return f"tool-{assistant_message_id}-{tool_call_id}"
+def _part_id(assistant_message_id: UUID, ordinal: int) -> str:
+    """Allocate one bounded application identity within the terminal message."""
+
+    return f"part-{assistant_message_id}-{ordinal}"
 
 
 def _required_tool_call_id(tool_call: ToolCall) -> str:

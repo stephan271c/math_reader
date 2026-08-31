@@ -51,8 +51,9 @@ async def resolve_geometry_for_markdown_spans(
     spans: Sequence[MarkdownGeometrySpan | tuple[int, int]],
     *,
     session: AsyncSession,
+    expected_ocr_revision: int | None = None,
 ) -> tuple[ResolvedMarkdownGeometry, ...]:
-    """Resolve ordered ranges through one complete current alignment load."""
+    """Resolve ranges only against the requested current OCR revision."""
 
     normalized = tuple(
         item if isinstance(item, MarkdownGeometrySpan) else MarkdownGeometrySpan(*item)
@@ -62,6 +63,15 @@ async def resolve_geometry_for_markdown_spans(
         return ()
     source = await DocumentsRepository(session).get_alignment_read_source(document_id)
     if source is None:
+        raise AlignmentUnavailableError(
+            requested_page_indices=[],
+            missing_page_indices=[],
+            stale_page_indices=[],
+        )
+    if (
+        expected_ocr_revision is not None
+        and source.ocr_revision != expected_ocr_revision
+    ):
         raise AlignmentUnavailableError(
             requested_page_indices=[],
             missing_page_indices=[],

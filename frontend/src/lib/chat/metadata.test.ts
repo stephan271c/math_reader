@@ -118,8 +118,9 @@ const compactPublicParts = [
   },
   {
     type: "data-rag-sources",
-    id: "retrieve-output",
+    id: "history-part-rag-1",
     data: {
+      toolCallId: "retrieve-output",
       sources: [
         {
           citationId: "doc-1:chunk:chunk-1",

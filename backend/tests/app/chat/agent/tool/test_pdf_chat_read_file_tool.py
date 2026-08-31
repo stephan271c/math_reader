@@ -559,9 +559,16 @@ async def test_read_file_exposes_one_exact_range_citation_source(
     expected_span = _line_span(markdown, 4, 8)
     observed_spans: list[tuple[int, int]] = []
 
-    async def resolve_range(resolved_id, spans, *, session):
+    async def resolve_range(
+        resolved_id,
+        spans,
+        *,
+        session,
+        expected_ocr_revision,
+    ):
         del session
         assert resolved_id == document_id
+        assert expected_ocr_revision == 0
         observed_spans.extend((span.start, span.end) for span in spans)
         return (
             ResolvedMarkdownGeometry(
@@ -617,9 +624,16 @@ async def test_read_file_bounds_exact_range_geometry(
         ocr_markdown="Only line",
     )
 
-    async def resolve_large_geometry(resolved_id, spans, *, session):
+    async def resolve_large_geometry(
+        resolved_id,
+        spans,
+        *,
+        session,
+        expected_ocr_revision,
+    ):
         del session
         assert resolved_id == document_id
+        assert expected_ocr_revision == 0
         return (
             ResolvedMarkdownGeometry(
                 span=spans[0],

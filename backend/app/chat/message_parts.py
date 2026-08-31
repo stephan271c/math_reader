@@ -11,19 +11,11 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Literal, cast
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, TypeAdapter
-from pydantic import ValidationError, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 
 from app.chat.assistant_payloads import (
-    AssistantExternalSourceToolDisplayData,
-    AssistantProjectDocumentsDisplayData,
-    AssistantRagSourcesData,
-    AssistantReadFileDisplayData,
     AssistantStatementMentionAnnotationsData,
     AssistantStatementMentionOccurrence,
-    AssistantStatementSearchSourceData,
-    AssistantToolInputSummary,
-    TOOL_ERROR_TEXT_MAX_CHARS,
 )
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
@@ -40,136 +32,26 @@ from app.chat.context.assistant_metadata import (
     AssistantToolInputPart,
     AssistantToolOutputPart,
     AssistantUiPart,
-    MAX_ASSISTANT_ACTIVITY_DURATION_MS,
+)
+from app.chat.message_parts_v1 import (
+    StoredExternalSourceToolResultPart,
+    StoredProjectDocumentsResultPart,
+    StoredRagSourcesPart,
+    StoredReadFileResultPart,
+    StoredReasoningPart,
+    StoredStatementMentionAnnotationsPart,
+    StoredStatementSearchSourcePart,
+    StoredTextPart,
+    StoredToolErrorPart,
+    StoredToolOutputPart,
+    StoredValueV1,
 )
 
 MESSAGE_PARTS_SCHEMA_VERSION = 1
-PartId = Annotated[StrictStr, Field(min_length=1, max_length=255)]
-StoredToolPartType = Literal[
-    "tool-list_project_documents",
-    "tool-retrieve_project_context",
-    "tool-read_file",
-    "tool-statement_search",
-    "tool-external_source_search",
-    "tool-external_source_fetch",
-    "tool-arxiv_search",
-    "tool-arxiv_read",
-]
-DurationMs = Annotated[StrictInt, Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS)]
-
-
-class _StoredValue(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
-
-
-class _StoredPart(_StoredValue):
-    id: PartId
-
-    @model_validator(mode="after")
-    def require_stripped_id(self) -> _StoredPart:
-        if self.id != self.id.strip():
-            raise ValueError("message part IDs must be stripped")
-        return self
-
-
-class StoredTextPart(_StoredPart):
-    type: Literal["text"]
-    text: StrictStr
-    state: Literal["completed"]
-
-
-class StoredReasoningPart(_StoredPart):
-    type: Literal["reasoning"]
-    text: StrictStr
-    state: Literal["completed"]
-    duration_ms: DurationMs | None = None
-
-
-class _StoredToolPart(_StoredPart):
-    type: StoredToolPartType
-    tool_call_id: Annotated[StrictStr, Field(min_length=1)]
-    title: StrictStr
-    input: AssistantToolInputSummary
-
-    @model_validator(mode="after")
-    def require_stripped_tool_call_id(self) -> _StoredToolPart:
-        if self.tool_call_id != self.tool_call_id.strip():
-            raise ValueError("tool call IDs must be stripped")
-        return self
-
-
-class StoredToolOutputPart(_StoredToolPart):
-    state: Literal["completed"]
-
-
-class StoredToolErrorPart(_StoredToolPart):
-    state: Literal["failed"]
-    error_text: Annotated[
-        StrictStr,
-        Field(min_length=1, max_length=TOOL_ERROR_TEXT_MAX_CHARS),
-    ]
-
-
 StoredToolPart = Annotated[
     StoredToolOutputPart | StoredToolErrorPart,
     Field(discriminator="state"),
 ]
-
-
-class StoredStatementSearchSourcePart(_StoredPart):
-    type: Literal["data-statement-search-source"]
-    data: AssistantStatementSearchSourceData
-
-
-class StoredRagSourcesPart(_StoredPart):
-    type: Literal["data-rag-sources"]
-    data: AssistantRagSourcesData
-
-
-class StoredReadFileResultPart(_StoredPart):
-    type: Literal["data-read-file-result"]
-    data: AssistantReadFileDisplayData
-
-
-class StoredProjectDocumentsResultPart(_StoredPart):
-    type: Literal["data-project-documents-result"]
-    data: AssistantProjectDocumentsDisplayData
-
-
-class StoredExternalSourceToolResultPart(_StoredPart):
-    type: Literal["data-external-source-tool-result"]
-    data: AssistantExternalSourceToolDisplayData
-
-
-class StoredStatementMentionOccurrence(_StoredValue):
-    """One annotation interval correlated to a stable stored text-part identity."""
-
-    text_part_id: PartId
-    start_utf16: Annotated[StrictInt, Field(ge=0)]
-    end_utf16: Annotated[StrictInt, Field(gt=0)]
-    overlap_group: StrictStr | None
-    statement_index: Annotated[StrictInt, Field(ge=0)]
-    statement_name: Annotated[StrictStr, Field(min_length=1)]
-    snippet: Annotated[StrictStr, Field(min_length=1)] | None = None
-
-    @model_validator(mode="after")
-    def validate_interval_and_names(self) -> StoredStatementMentionOccurrence:
-        if self.end_utf16 <= self.start_utf16:
-            raise ValueError("statement mention intervals must have positive length")
-        if self.statement_name != self.statement_name.strip():
-            raise ValueError("statement mention names must be stripped")
-        if self.overlap_group is not None and not self.overlap_group.strip():
-            raise ValueError("overlap groups must be nonblank when present")
-        return self
-
-
-class StoredStatementMentionAnnotationsData(_StoredValue):
-    occurrences: tuple[StoredStatementMentionOccurrence, ...]
-
-
-class StoredStatementMentionAnnotationsPart(_StoredPart):
-    type: Literal["data-statement-mention-annotations"]
-    data: StoredStatementMentionAnnotationsData
 
 
 MessagePart = Annotated[
@@ -186,7 +68,7 @@ MessagePart = Annotated[
 ]
 
 
-class MessagePartsDocument(_StoredValue):
+class MessagePartsDocument(StoredValueV1):
     """The sole durable product transcript representation on a message row."""
 
     schema_version: Literal[1]
@@ -318,17 +200,10 @@ def assistant_message_parts(
 
     raw_parts: list[dict[str, object]] = []
     ids_by_index: dict[int, str] = {}
-    used_ids: set[str] = set()
     for index, part in enumerate(ui_parts):
-        existing_id = getattr(part, "id", None)
-        part_id = (
-            existing_id
-            if isinstance(existing_id, str) and existing_id
-            else f"part-{message_id}-{index}"
-        )
-        if part_id in used_ids:
-            raise ValueError("assistant UI parts contain duplicate part IDs")
-        used_ids.add(part_id)
+        # Durable identity is allocated entirely from application-owned facts.
+        # Provider tool IDs survive only in explicit correlation fields.
+        part_id = f"part-{message_id}-{index}"
         ids_by_index[index] = part_id
         if isinstance(part, AssistantToolInputPart):
             raise ValueError("incomplete tool input cannot be persisted")

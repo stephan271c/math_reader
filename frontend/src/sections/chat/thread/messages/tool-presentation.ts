@@ -70,7 +70,7 @@ export function buildToolPresentation(
     const resultPart = message.parts.find(
       (candidate) =>
         candidate.type === "data-read-file-result" &&
-        candidate.id === part.toolCallId,
+        dataPartMatchesTool(candidate, part.toolCallId),
     );
     if (!resultPart || resultPart.type !== "data-read-file-result") return null;
     return {
@@ -89,7 +89,7 @@ export function buildToolPresentation(
     const sourcePart = message.parts.find(
       (candidate) =>
         candidate.type === "data-statement-search-source" &&
-        candidate.id === part.toolCallId,
+        dataPartMatchesTool(candidate, part.toolCallId),
     );
     if (!sourcePart || sourcePart.type !== "data-statement-search-source") {
       return {
@@ -122,7 +122,7 @@ export function buildToolPresentation(
     const resultPart = message.parts.find(
       (candidate) =>
         candidate.type === "data-external-source-tool-result" &&
-        candidate.id === part.toolCallId,
+        dataPartMatchesTool(candidate, part.toolCallId),
     );
     return resultPart?.type === "data-external-source-tool-result"
       ? { kind: "external-source", result: resultPart.data }
@@ -132,7 +132,7 @@ export function buildToolPresentation(
   const resultPart = message.parts.find(
     (candidate) =>
       candidate.type === "data-project-documents-result" &&
-      candidate.id === part.toolCallId,
+      dataPartMatchesTool(candidate, part.toolCallId),
   );
   return resultPart?.type === "data-project-documents-result"
     ? { kind: "documents", result: resultPart.data }
@@ -145,10 +145,21 @@ function ragSourcesForCall(
 ): readonly RagSourceData[] | null {
   const part = parts.find(
     (candidate) =>
-      candidate.type === "data-rag-sources" && candidate.id === toolCallId,
+      candidate.type === "data-rag-sources" &&
+      dataPartMatchesTool(candidate, toolCallId),
   );
   if (!part || part.type !== "data-rag-sources") return null;
   return part.data.sources;
+}
+
+function dataPartMatchesTool(
+  part: { id?: string; data: { toolCallId?: unknown } },
+  toolCallId: string,
+): boolean {
+  const explicitCorrelation = part.data.toolCallId;
+  return typeof explicitCorrelation === "string"
+    ? explicitCorrelation === toolCallId
+    : part.id === toolCallId;
 }
 
 function sourcePreviews(

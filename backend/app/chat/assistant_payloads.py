@@ -297,6 +297,7 @@ class AssistantProjectDocumentDisplay(AssistantPayload):
 class AssistantProjectDocumentsDisplayData(AssistantPayload):
     """Bounded result projection for ``list_project_documents``."""
 
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     document_count: NonNegativeStrictInt
     documents: tuple[AssistantProjectDocumentDisplay, ...] = Field(
         max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
@@ -609,6 +610,7 @@ class AssistantExternalSourceStatus(AssistantPayload):
 
 
 class AssistantExternalSourceToolDisplayData(AssistantPayload):
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     result_kind: Literal["search", "fetch"]
     entries: tuple[AssistantExternalSourceArtifactEntry, ...] = Field(
         max_length=EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES
@@ -755,6 +757,7 @@ class AssistantReadFileCitationSource(AssistantPayload):
 class AssistantReadFileDisplayData(AssistantPayload):
     """Bounded actual-result projection for ``read_file``."""
 
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     document_title: Annotated[
         StrictStr,
         Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
@@ -797,6 +800,7 @@ class AssistantStatementSearchSourcePayload(AssistantPayload):
 class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
     """Statement target plus an independently bounded display projection."""
 
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     snippet: (
         Annotated[
             StrictStr,
@@ -834,7 +838,7 @@ class AssistantRagSourcesPayload(AssistantPayload):
 
 
 class AssistantRagSourcesData(AssistantRagSourcesPayload):
-    pass
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
 
 
 type AssistantToolOutput = (

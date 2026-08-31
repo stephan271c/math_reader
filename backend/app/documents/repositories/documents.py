@@ -71,6 +71,7 @@ class DocumentTextReadRow:
     title: str
     ocr_markdown: str | None
     source_pdf: bytes | None
+    ocr_revision: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +278,7 @@ class DocumentsRepository:
                 Document.title,
                 DocumentArtifact.ocr_markdown,
                 DocumentArtifact.source_pdf,
+                DocumentArtifact.ocr_revision,
             )
             .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
             .where(Document.id == document_id)
