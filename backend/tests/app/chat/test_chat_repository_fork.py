@@ -119,6 +119,13 @@ async def test_fork_copies_only_visible_prefix_and_explicit_workspace(
         f"part-{first_assistant_id}-0"
     ]
     assert all("search_text" not in message.parts_json for message in fork_messages)
+    assert [message.search_text for message in fork_messages] == [
+        "first question",
+        "first answer",
+    ]
+    assert all(
+        "selected fork fact" not in message.search_text for message in fork_messages
+    )
     assert fork_messages[0].metadata_json == {
         "selections": [
             {

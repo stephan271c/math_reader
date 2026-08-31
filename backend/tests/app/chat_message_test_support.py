@@ -19,6 +19,7 @@ from app.chat.message_parts import (
     message_parts_to_storage,
 )
 from app.chat.models import ChatMessage
+from app.chat.search_projection import project_chat_message_search
 
 
 async def list_persisted_chat_messages(
@@ -53,6 +54,29 @@ def chat_message_text_parts(message: ChatMessage) -> tuple[str, ...]:
     )
 
 
+def synthetic_chat_message_storage_fields(
+    *,
+    message_id: UUID,
+    role: ChatMessageRole,
+    content: str,
+) -> dict[str, object]:
+    """Build canonical transcript and projection fields for a synthetic row."""
+
+    if role == ChatMessageRole.human:
+        parts = human_message_parts(message_id=message_id, text=content)
+    elif role == ChatMessageRole.ai:
+        parts = assistant_message_parts(
+            message_id=message_id,
+            ui_parts=(AssistantTextPart(type="text", text=content, state="done"),),
+        )
+    else:
+        raise ValueError(f"Unsupported synthetic chat message role: {role!r}")
+    return {
+        "parts_json": message_parts_to_storage(parts),
+        "search_text": project_chat_message_search(parts).search_text,
+    }
+
+
 def stage_synthetic_chat_message(
     session: AsyncSession,
     *,
@@ -66,21 +90,15 @@ def stage_synthetic_chat_message(
 ) -> ChatMessage:
     """Stage a raw synthetic row without expanding production writers."""
 
-    if role == ChatMessageRole.human:
-        parts = human_message_parts(message_id=message_id, text=content)
-    elif role == ChatMessageRole.ai:
-        parts = assistant_message_parts(
-            message_id=message_id,
-            ui_parts=(AssistantTextPart(type="text", text=content, state="done"),),
-        )
-    else:
-        raise ValueError(f"Unsupported synthetic chat message role: {role!r}")
-
     message = ChatMessage(
         id=message_id,
         thread_id=thread_id,
         role=role,
-        parts_json=message_parts_to_storage(parts),
+        **synthetic_chat_message_storage_fields(
+            message_id=message_id,
+            role=role,
+            content=content,
+        ),
         canonical_index=canonical_index,
         metadata_json=metadata_json,
         turn_id=turn_id,
@@ -94,4 +112,5 @@ __all__ = [
     "decoded_chat_message_parts",
     "list_persisted_chat_messages",
     "stage_synthetic_chat_message",
+    "synthetic_chat_message_storage_fields",
 ]

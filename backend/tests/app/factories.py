@@ -11,6 +11,7 @@ from app.chat.message_parts import (
     human_message_parts,
     message_parts_to_storage,
 )
+from app.chat.search_projection import project_chat_message_search
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.documents.enums import DocumentStatus
@@ -492,6 +493,7 @@ class AppTestFactory:
                         thread_id=thread_id,
                         role=role,
                         parts_json=message_parts_to_storage(parts),
+                        search_text=project_chat_message_search(parts).search_text,
                         canonical_index=index,
                         metadata_json=(metadata_by_index or {}).get(index),
                         turn_id=turn_id,

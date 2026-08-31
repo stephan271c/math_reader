@@ -12,6 +12,7 @@ from app.chat.enums import ChatMessageRole
 from app.projects.models import Project
 from app.db.sanitization import strip_nul_chars, strip_nul_chars_from_string
 from app.db.types import NulStrippingIntegerList, NulStrippingStringList
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 
 def test_strip_nul_chars_removes_nested_string_nuls() -> None:
@@ -58,7 +59,11 @@ async def test_string_text_and_json_types_strip_nul_chars_on_persist(
             id=message_id,
             thread_id=thread_id,
             role=ChatMessageRole.human,
-            content="Hello\x00 chat",
+            **synthetic_chat_message_storage_fields(
+                message_id=message_id,
+                role=ChatMessageRole.human,
+                content="Hello\x00 chat",
+            ),
             metadata_json={
                 "tool\x00": {
                     "nested\x00key": [
@@ -82,7 +87,8 @@ async def test_string_text_and_json_types_strip_nul_chars_on_persist(
         assert message is not None
         assert project.name == "Project"
         assert thread.title == "Thread title"
-        assert message.content == "Hello chat"
+        assert message.parts_json["parts"][0]["text"] == "Hello chat"
+        assert message.search_text == "hello chat"
         assert message.metadata_json == {
             "tool": {
                 "nestedkey": [

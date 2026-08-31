@@ -41,16 +41,6 @@
       "type": "character varying(16)"
     },
     {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "content",
-      "nullable": false,
-      "table": "chat_messages",
-      "type": "text"
-    },
-    {
       "collation": null,
       "default": "0",
       "generated": "",
@@ -89,6 +79,26 @@
       "nullable": false,
       "table": "chat_messages",
       "type": "uuid"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "parts_json",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "jsonb"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "search_text",
+      "nullable": false,
+      "table": "chat_messages",
+      "type": "text"
     },
     {
       "collation": null,
@@ -2925,6 +2935,30 @@
       "reloptions": [],
       "table": "chat_messages",
       "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "search_text",
+          "included": false,
+          "nulls": "last",
+          "opclass": "public.text_bm25_ops"
+        }
+      ],
+      "method": "bm25",
+      "name": "ix_chat_messages_search_text_english_bm25",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [
+        "text_config=english"
+      ],
+      "table": "chat_messages",
+      "unique": false,
       "valid": true
     },
     {

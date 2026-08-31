@@ -48,6 +48,7 @@ from app.llm_registry.models import LlmTaskSelection
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
+    synthetic_chat_message_storage_fields,
 )
 from tests.app.factories import AppTestFactory
 from tests.app.chat_request_helpers import (
@@ -860,18 +861,23 @@ async def test_new_turn_document_diff_has_history_independent_sql_work(
             )
             await session.commit()
         async with session_factory() as session:
-            session.add_all(
-                [
+            historical_messages = []
+            for index in range(history_size):
+                message_id = uuid4()
+                historical_messages.append(
                     ChatMessage(
-                        id=uuid4(),
+                        id=message_id,
                         thread_id=thread_id,
                         role=ChatMessageRole.ai,
-                        content=f"historical row {index}",
+                        **synthetic_chat_message_storage_fields(
+                            message_id=message_id,
+                            role=ChatMessageRole.ai,
+                            content=f"historical row {index}",
+                        ),
                         turn_id=initial.turn_id,
                     )
-                    for index in range(history_size)
-                ]
-            )
+                )
+            session.add_all(historical_messages)
             document = await session.get(Document, document_id)
             assert document is not None
             document.title = "Renamed.pdf"

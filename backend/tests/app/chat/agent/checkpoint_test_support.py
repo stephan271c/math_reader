@@ -20,6 +20,7 @@ from tests.app.chat_agent_helpers import (
     _pdf_chat_model_call_context,
     create_test_pdf_chat_agent,
 )
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 
 class _CheckpointReadProxy:
@@ -159,7 +160,11 @@ def _assistant_row(
         id=assistant_id,
         thread_id=thread_id,
         role=ChatMessageRole.ai,
-        content="answer",
+        **synthetic_chat_message_storage_fields(
+            message_id=assistant_id,
+            role=ChatMessageRole.ai,
+            content="answer",
+        ),
         turn_id=turn_id,
         metadata_json={"checkpoint_id": checkpoint_id},
     )

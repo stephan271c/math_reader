@@ -17,6 +17,7 @@ from app.documents.models import Document, DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 
 def _selection(
@@ -55,7 +56,11 @@ async def _create_human_message(
         id=message_id,
         thread_id=thread_id,
         role=ChatMessageRole.human,
-        content="Explain this selection",
+        **synthetic_chat_message_storage_fields(
+            message_id=message_id,
+            role=ChatMessageRole.human,
+            content="Explain this selection",
+        ),
         canonical_index=0,
         metadata_json=None,
         turn_id=None,

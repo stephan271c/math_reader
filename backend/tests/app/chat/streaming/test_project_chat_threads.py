@@ -25,6 +25,7 @@ from app.chat.streaming.protocol import StartChunk
 from app.documents.models import DocumentChatAnchor
 from app.projects.models import Project, ProjectDocument
 from tests.app.factories import AppTestFactory
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 from tests.app.chat_streaming_helpers import (
     _cancel_unsettled_task,
@@ -170,30 +171,33 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
                     id=human_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
-                    content="first human",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=human_id,
+                        role=ChatMessageRole.human,
+                        content="first human",
+                    ),
                     canonical_index=0,
                 ),
                 ChatMessage(
                     id=assistant_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.ai,
-                    content="",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=assistant_id,
+                        role=ChatMessageRole.ai,
+                        content="assistant",
+                    ),
                     canonical_index=1,
-                    metadata_json={
-                        "ui_parts": [
-                            {
-                                "type": "text",
-                                "text": "assistant",
-                                "state": "done",
-                            }
-                        ]
-                    },
                 ),
                 ChatMessage(
                     id=later_human_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
-                    content="second human",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=later_human_id,
+                        role=ChatMessageRole.human,
+                        content="second human",
+                    ),
                     canonical_index=2,
                 ),
             ]
@@ -272,21 +276,33 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
                     id=first_human_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
-                    content="first",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=first_human_id,
+                        role=ChatMessageRole.human,
+                        content="first",
+                    ),
                     canonical_index=0,
                 ),
                 ChatMessage(
                     id=assistant_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.ai,
-                    content="answer",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=assistant_id,
+                        role=ChatMessageRole.ai,
+                        content="answer",
+                    ),
                     canonical_index=1,
                 ),
                 ChatMessage(
                     id=unanswered_human_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
-                    content="unanswered",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=unanswered_human_id,
+                        role=ChatMessageRole.human,
+                        content="unanswered",
+                    ),
                     canonical_index=2,
                 ),
             ]
@@ -349,14 +365,13 @@ async def test_current_assistant_text_is_serialized_exactly_once(
                 id=assistant_id,
                 thread_id=thread_id,
                 role=ChatMessageRole.ai,
-                content="only once",
+                **synthetic_chat_message_storage_fields(
+                    message_id=assistant_id,
+                    role=ChatMessageRole.ai,
+                    content="only once",
+                ),
                 canonical_index=0,
                 turn_id=turn_id,
-                metadata_json={
-                    "ui_parts": [
-                        {"type": "text", "text": "only once", "state": "done"}
-                    ],
-                },
             )
         )
         await session.commit()
@@ -767,7 +782,11 @@ async def test_project_chat_thread_delete_removes_thread_messages_and_anchors(
             id=message_id,
             thread_id=UUID(thread["id"]),
             role=ChatMessageRole.human,
-            content="Explain this selection",
+            **synthetic_chat_message_storage_fields(
+                message_id=message_id,
+                role=ChatMessageRole.human,
+                content="Explain this selection",
+            ),
         )
         anchor = DocumentChatAnchor(
             document_id=document_id,

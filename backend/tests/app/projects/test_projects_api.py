@@ -36,6 +36,7 @@ from tests.app.chat_streaming_helpers import (
     _create_chat_thread,
     _start_test_retained_run,
 )
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 from tests.app.documents.alignment.factories import current_alignment_page
 
 
@@ -311,7 +312,11 @@ async def test_remove_project_document_deletes_orphaned_document_metadata(
                     id=message_id,
                     thread_id=thread_id,
                     role=ChatMessageRole.human,
-                    content="Discuss the exclusive document",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=message_id,
+                        role=ChatMessageRole.human,
+                        content="Discuss the exclusive document",
+                    ),
                 ),
                 DocumentChatAnchor(
                     id=anchor_id,
@@ -404,10 +409,16 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
         session.add_all([target_thread, other_thread])
         await session.flush()
+        target_message_id = uuid4()
         target_message = ChatMessage(
+            id=target_message_id,
             thread_id=target_thread_id,
             role=ChatMessageRole.human,
-            content="Delete this message",
+            **synthetic_chat_message_storage_fields(
+                message_id=target_message_id,
+                role=ChatMessageRole.human,
+                content="Delete this message",
+            ),
         )
         session.add(target_message)
         await session.flush()
@@ -765,7 +776,11 @@ async def test_project_delete_serializes_new_thread_and_fork_once(
                 id=assistant_message_id,
                 thread_id=UUID(source["id"]),
                 role=ChatMessageRole.ai,
-                content="Persisted fork target",
+                **synthetic_chat_message_storage_fields(
+                    message_id=assistant_message_id,
+                    role=ChatMessageRole.ai,
+                    content="Persisted fork target",
+                ),
                 turn_id=uuid4(),
             )
         )
@@ -892,7 +907,11 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
                     id=target_message_id,
                     thread_id=target_thread_id,
                     role=ChatMessageRole.human,
-                    content="This message must survive rollback",
+                    **synthetic_chat_message_storage_fields(
+                        message_id=target_message_id,
+                        role=ChatMessageRole.human,
+                        content="This message must survive rollback",
+                    ),
                 ),
                 DocumentChatAnchor(
                     id=target_anchor_id,

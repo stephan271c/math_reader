@@ -33,12 +33,12 @@ from app.chat.checkpoints import (
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.message_parts import (
     assistant_message_parts,
-    clone_message_parts,
     human_message_parts,
     message_parts_from_storage,
     message_parts_to_storage,
     validate_assistant_message_parts,
 )
+from app.chat.search_projection import project_chat_message_search
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatHistoryCursorInvalidError,
@@ -902,13 +902,13 @@ class ChatRepository:
         Product metadata contains only compact message attachments.
         """
 
+        parts = human_message_parts(message_id=message_id, text=content)
         message = ChatMessage(
             id=message_id,
             thread_id=thread_id,
             role=ChatMessageRole.human,
-            parts_json=message_parts_to_storage(
-                human_message_parts(message_id=message_id, text=content)
-            ),
+            parts_json=message_parts_to_storage(parts),
+            search_text=project_chat_message_search(parts).search_text,
             canonical_index=await self._next_canonical_message_index(thread_id),
             metadata_json=(
                 None
@@ -934,16 +934,16 @@ class ChatRepository:
         only message-level state and checkpoint identity.
         """
 
+        parts = assistant_message_parts(
+            message_id=message_id,
+            ui_parts=metadata_json.ui_parts,
+        )
         message = ChatMessage(
             id=message_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            parts_json=message_parts_to_storage(
-                assistant_message_parts(
-                    message_id=message_id,
-                    ui_parts=metadata_json.ui_parts,
-                )
-            ),
+            parts_json=message_parts_to_storage(parts),
+            search_text=project_chat_message_search(parts).search_text,
             canonical_index=await self._next_canonical_message_index(thread_id),
             metadata_json=deepcopy(assistant_metadata_to_storage(metadata_json)),
             turn_id=turn_id,
@@ -972,9 +972,9 @@ class ChatRepository:
         metadata: dict[str, Any] = {}
         if selections:
             metadata["selections"] = compact_chat_selections_to_storage(selections)
-        message.parts_json = message_parts_to_storage(
-            human_message_parts(message_id=message.id, text=content)
-        )
+        parts = human_message_parts(message_id=message.id, text=content)
+        message.parts_json = message_parts_to_storage(parts)
+        message.search_text = project_chat_message_search(parts).search_text
         message.metadata_json = metadata or None
         message.turn_id = turn_id
         return message
@@ -1031,14 +1031,16 @@ def _forked_message(
     """Clone one message after every fork-owned identity has been allocated."""
 
     source_message_id = message.id
+    parts = message_parts_from_storage(
+        message.parts_json,
+        message_id=source_message_id,
+    )
     return ChatMessage(
         id=message_id_map[source_message_id],
         thread_id=forked_thread_id,
         role=message.role,
-        parts_json=clone_message_parts(
-            message.parts_json,
-            source_message_id=message.id,
-        ),
+        parts_json=message_parts_to_storage(parts),
+        search_text=project_chat_message_search(parts).search_text,
         canonical_index=message.canonical_index,
         metadata_json=_forked_message_metadata(
             message,

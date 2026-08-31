@@ -23,8 +23,9 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
-from app.db.types import NulStrippingJSON, NulStrippingString
+from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.chat.enums import ChatMessageRole
+from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
 
 if TYPE_CHECKING:
     from app.documents.models import DocumentChatAnchor
@@ -120,6 +121,12 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         Index("ix_chat_messages_thread_id", "thread_id"),
         Index("ix_chat_messages_turn_id", "turn_id"),
+        Index(
+            CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME,
+            "search_text",
+            postgresql_using="bm25",
+            postgresql_with={"text_config": "'english'"},
+        ),
     )
 
     thread_id: Mapped[UUID] = mapped_column(
@@ -134,6 +141,7 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
         NulStrippingJSON(),
         nullable=False,
     )
+    search_text: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     canonical_index: Mapped[int] = mapped_column(
         Integer,
         nullable=False,

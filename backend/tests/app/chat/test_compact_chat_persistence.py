@@ -124,6 +124,7 @@ def test_checkpoint_identity_is_reconstructed_from_owning_assistant_row() -> Non
                 }
             ],
         },
+        search_text="answer",
         canonical_index=1,
         metadata_json={"checkpoint_id": "checkpoint-1"},
         turn_id=turn_id,
@@ -358,6 +359,7 @@ async def test_regeneration_input_is_loaded_from_checkpoint_messages() -> None:
                 }
             ],
         },
+        search_text="answer",
         canonical_index=1,
         metadata_json={"checkpoint_id": checkpoint_id},
         turn_id=turn_id,
@@ -440,6 +442,7 @@ async def test_unanswered_noninitial_retry_rejects_truncated_ancestry() -> None:
                 }
             ],
         },
+        search_text="retry",
         canonical_index=2,
         metadata_json=None,
         turn_id=turn_id,

@@ -12,6 +12,11 @@ from app.chat.context.assistant_metadata import (
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import StoredTextPart
 from app.chat.repository import ChatMessagesMissingError, ChatRepository
+from app.chat.runs.replacement import (
+    AnsweredRegenerationReplacementPlan,
+    apply_replacement_plan,
+)
+from doc_processing.retrieval.search_normalization import normalize_search_text
 from tests.app.chat_message_test_support import (
     chat_message_text_parts,
     decoded_chat_message_parts,
@@ -66,6 +71,7 @@ async def test_repository_persists_only_current_visible_message_contracts(
     assert [part.id for part in decoded_chat_message_parts(messages[1]).parts] == [
         f"part-{assistant_id}-0"
     ]
+    assert [message.search_text for message in messages] == ["question", "answer"]
     assert all("search_text" not in message.parts_json for message in messages)
     assert messages[0].metadata_json is None
     assert messages[1].metadata_json == {"checkpoint_id": "checkpoint-1"}
@@ -165,6 +171,7 @@ async def test_human_edit_and_delete_keep_parts_as_the_only_transcript(
         )
         assert edited.turn_id == edited_turn_id
         assert edited.metadata_json is None
+        assert edited.search_text == normalize_search_text("after edit")
         assert "search_text" not in edited.parts_json
         await repository.delete_messages((edited,))
         await session.commit()
@@ -173,6 +180,72 @@ async def test_human_edit_and_delete_keep_parts_as_the_only_transcript(
         history = await ChatRepository(session).read_canonical_history(thread_id)
     assert history is not None
     assert history.messages == ()
+
+
+async def test_regeneration_replaces_the_assistant_projection_atomically(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    human_id = uuid4()
+    old_assistant_id = uuid4()
+    new_assistant_id = uuid4()
+    turn_id = uuid4()
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await repository.create_human_message(
+            thread_id=thread_id,
+            message_id=human_id,
+            content="question",
+            turn_id=turn_id,
+        )
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=old_assistant_id,
+            turn_id=turn_id,
+            metadata_json=assistant_message_metadata(
+                ui_parts=(
+                    AssistantTextPart(type="text", text="old cobalt", state="done"),
+                ),
+                citation_context=None,
+                checkpoint_id="old-checkpoint",
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        await apply_replacement_plan(
+            repository=repository,
+            thread_id=thread_id,
+            replacement_plan=AnsweredRegenerationReplacementPlan(
+                human_message_id=human_id,
+                turn_id=turn_id,
+                expected_assistant_message_id=old_assistant_id,
+            ),
+        )
+        await repository.create_assistant_message(
+            thread_id=thread_id,
+            message_id=new_assistant_id,
+            turn_id=turn_id,
+            metadata_json=assistant_message_metadata(
+                ui_parts=(
+                    AssistantTextPart(type="text", text="new yttrium", state="done"),
+                ),
+                citation_context=None,
+                checkpoint_id="new-checkpoint",
+            ),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        messages = await list_persisted_chat_messages(session, thread_id)
+
+    assert [(message.id, message.search_text) for message in messages] == [
+        (human_id, "question"),
+        (new_assistant_id, "new yttrium"),
+    ]
+    assert all("cobalt" not in message.search_text for message in messages)
 
 
 async def test_list_messages_by_ids_preserves_requested_order_and_scope(

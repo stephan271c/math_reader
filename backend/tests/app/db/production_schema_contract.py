@@ -71,10 +71,10 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "document lifetime",
     ),
     "chat_messages": TableAuthority(
-        "Visible canonical conversation messages",
-        "chat history and replay",
-        "chat repository",
-        "thread lifetime",
+        "Visible canonical conversation messages plus rebuildable normalized search text",
+        "chat history, replay, and per-message BM25 thread search",
+        "chat repository on create, completion, edit, replacement, and fork via app.chat.search_projection",
+        "thread lifetime; the projection deletes with its message row",
     ),
     "chat_thread_creation_requests": TableAuthority(
         "Consumed idempotency receipts",
@@ -259,6 +259,11 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
 }
 
 JSON_CONTRACTS: dict[str, JsonContract] = {
+    "chat_messages.parts_json": JsonContract(
+        "app.chat.message_parts",
+        "ordered original Markdown/LaTeX product transcript",
+        "strict schema_version 1 codec; search_text is its derived math_english_v1 projection",
+    ),
     "chat_messages.metadata_json": JsonContract(
         "app.chat.context.message_metadata_types and app.chat.context.assistant_metadata",
         "role-discriminated human/assistant metadata",
@@ -889,6 +894,9 @@ def render_report(manifest: Mapping[str, Any]) -> str:
     )
     lines.append(
         "- External-source BM25 top-k planning is enforced by `test_production_shaped_external_source_plan_uses_bm25_index`; the source-scoped plan must use `ix_external_source_chunks_search_text_english_bm25` without a chunk sequential scan."
+    )
+    lines.append(
+        "- Chat message text is indexed individually by `ix_chat_messages_search_text_english_bm25`; `app.chat.search_projection` derives math_english_v1 text in the same transaction as canonical create, completion, edit, replacement, and fork mutations."
     )
     lines.append(
         "- External-source child replacement planning is enforced by `test_parent_child_replacement_plans_use_leading_unique_indexes`; select/delete predicates on `document_id` must use `uq_external_source_chunk_key` and `uq_external_source_nlab_alias` after the redundant child indexes are dropped."

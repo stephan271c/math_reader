@@ -1,4 +1,4 @@
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
@@ -7,6 +7,7 @@ from app.chat.models import ChatMessage, ChatThread
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
 from app.projects.models import Project, ProjectDocument
+from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 
 async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> None:
@@ -31,24 +32,34 @@ async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> No
         session.add(thread)
         await session.flush()
 
+        human_id = uuid4()
         human = ChatMessage(
+            id=human_id,
             thread_id=thread.id,
             role=ChatMessageRole.human,
-            content="Question",
+            **synthetic_chat_message_storage_fields(
+                message_id=human_id,
+                role=ChatMessageRole.human,
+                content="Question",
+            ),
         )
         session.add(human)
         await session.flush()
 
+        assistant_id = uuid4()
         assistant = ChatMessage(
+            id=assistant_id,
             thread_id=thread.id,
             role=ChatMessageRole.ai,
-            content="Answer",
+            **synthetic_chat_message_storage_fields(
+                message_id=assistant_id,
+                role=ChatMessageRole.ai,
+                content="Answer",
+            ),
         )
         session.add(assistant)
         await session.flush()
 
-        assistant_id = assistant.id
-        human_id = human.id
         await session.commit()
 
     async with session_factory() as session:

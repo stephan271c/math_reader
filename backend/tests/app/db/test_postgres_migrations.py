@@ -217,6 +217,49 @@ def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
             }
 
 
+def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        human_id, assistant_id = _seed_legacy_chat_rows(engine)
+        command.upgrade(config, "0002_promote_chat_message_parts")
+
+        command.upgrade(config, "0003_chat_message_search")
+
+        with engine.connect() as connection:
+            rows = {
+                str(row.id): row.search_text
+                for row in connection.execute(
+                    text("SELECT id, search_text FROM chat_messages")
+                )
+            }
+            assert rows == {
+                human_id: "x",
+                assistant_id: "first x 2 second",
+            }
+            index = connection.execute(
+                text(
+                    "SELECT access_method.amname, index_class.reloptions "
+                    "FROM pg_class AS index_class "
+                    "JOIN pg_am AS access_method "
+                    "ON access_method.oid = index_class.relam "
+                    "WHERE index_class.relname = "
+                    "'ix_chat_messages_search_text_english_bm25'"
+                )
+            ).one()
+            assert index.amname == "bm25"
+            assert index.reloptions == ["text_config=english"]
+            assert (
+                next(
+                    column
+                    for column in inspect(engine).get_columns("chat_messages")
+                    if column["name"] == "search_text"
+                )["nullable"]
+                is False
+            )
+
+
 def test_ordered_chat_parts_migration_aborts_on_malformed_legacy_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
