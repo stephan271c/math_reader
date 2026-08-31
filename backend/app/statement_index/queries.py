@@ -317,6 +317,7 @@ class StatementIndexQueries:
                             row.author_label,
                             row.system_number,
                         ),
+                        statement_text=row.statement_text,
                         references=tuple(_reference_indices(row)),
                         used_by=tuple(_used_by_indices(row)),
                     )

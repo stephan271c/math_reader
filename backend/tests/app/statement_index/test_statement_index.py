@@ -30,6 +30,7 @@ from app.statement_index.repository import StatementIndexRepository
 from app.statement_index.schemas import (
     SelectedStatementSpan,
     StatementIndexRecord,
+    StatementRetrievalGraphRecord,
 )
 from sqlalchemy import func, select
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
@@ -282,9 +283,70 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     lemma_context = contexts[(document_id, "chunk-a")][0]
     assert lemma_context == {
         "name": "Lemma 4.5",
+        "statement_text": "Lemma 4.5.",
         "references": ["Theorem 4.1"],
         "used_by": ["Corollary 4.6"],
     }
+
+
+async def test_retrieval_metadata_preserves_semantic_text_beside_ocr_chunk() -> None:
+    document_id = uuid4()
+    ocr_chunk = r"Theorem 7. Let $x^{\prime}$ be fixed."
+    semantic_statement = r"Theorem 7. Let $x^\prime$ be fixed."
+    result = RetrievalResult(
+        document_id=document_id,
+        chunk_id="chunk-semantic-text",
+        score=0.9,
+        text=ocr_chunk,
+        markdown_start_offset=0,
+        markdown_end_offset=len(ocr_chunk),
+        markdown_start_line=1,
+        markdown_end_line=1,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
+        statement_indices=[7],
+        math_spans=[],
+    )
+
+    class FocusedQueries:
+        async def get_retrieval_graph_by_indices(self, **kwargs):
+            assert kwargs == {
+                "document_id": document_id,
+                "statement_indices": [7],
+            }
+            return [
+                StatementRetrievalGraphRecord(
+                    document_id=document_id,
+                    statement_index=7,
+                    name="Theorem 7",
+                    statement_text=semantic_statement,
+                    references=(),
+                    used_by=(),
+                )
+            ]
+
+        async def get_display_names_by_indices(self, **kwargs):
+            assert kwargs == {
+                "document_id": document_id,
+                "statement_indices": [],
+            }
+            return []
+
+    contexts = await statement_metadata_for_retrieval_results(
+        queries=FocusedQueries(),  # type: ignore[arg-type]
+        results=[result],
+    )
+
+    assert result.text == ocr_chunk
+    assert contexts[(document_id, result.chunk_id)] == [
+        {
+            "name": "Theorem 7",
+            "statement_text": semantic_statement,
+            "references": [],
+            "used_by": [],
+        }
+    ]
 
 
 async def test_statement_metadata_for_retrieval_results_rejects_unresolved_indices(

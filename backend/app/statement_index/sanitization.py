@@ -8,7 +8,7 @@ locations, and exposes immutable rows for repository ingestion.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, cast
 
 from app.db.sanitization import strip_nul_chars
@@ -693,6 +693,15 @@ class AppResolvedStatements:
         """Create the app projection from raw pipeline/resolver JSON."""
 
         rows = _sanitize_resolved_statements_for_app(raw_payload)
+        return cls._from_statement_rows(rows)
+
+    @classmethod
+    def _from_statement_rows(
+        cls,
+        rows: tuple[AppStatementRow, ...],
+    ) -> AppResolvedStatements:
+        """Create an internal projection from already admitted immutable rows."""
+
         instance = object.__new__(cls)
         object.__setattr__(instance, "_statement_rows", rows)
         return instance
@@ -720,39 +729,47 @@ def project_publishable_statements(
 ) -> AppStatementPublicationProjection:
     """Omit unlocated rows and references that cannot enter the SQL index."""
 
-    payload = resolved.as_dict()
-    raw_rows = payload["statements"]
+    rows = resolved.statement_rows()
     publishable_indices = {
-        row["index"]
-        for row in raw_rows
-        if row.get("markdown_start_offset") is not None
-        and row.get("markdown_end_offset") is not None
+        row.statement_index
+        for row in rows
+        if row.markdown_start_offset is not None and row.markdown_end_offset is not None
     }
-    selected: list[dict[str, Any]] = []
+    selected: list[AppStatementRow] = []
     omitted_proof_count = 0
-    for raw_row in raw_rows:
-        if raw_row["index"] not in publishable_indices:
+    for row in rows:
+        if row.statement_index not in publishable_indices:
             continue
-        row = dict(raw_row)
-        if row.get("proof") is not None and (
-            row.get("proof_markdown_start_offset") is None
-            or row.get("proof_markdown_end_offset") is None
+        if row.proof_text is not None and (
+            row.proof_markdown_start_offset is None
+            or row.proof_markdown_end_offset is None
         ):
-            row["proof"] = None
-            for key in tuple(row):
-                if key.startswith("proof_"):
-                    row.pop(key)
+            row = replace(
+                row,
+                proof_text=None,
+                proof_markdown_start_offset=None,
+                proof_markdown_end_offset=None,
+                proof_markdown_start_line=None,
+                proof_markdown_end_line=None,
+                proof_pdf_regions=(),
+                proof_line_regions=(),
+                _projection_fields=frozenset(
+                    field_name
+                    for field_name in row._projection_fields
+                    if not field_name.startswith("proof_")
+                ),
+            )
             omitted_proof_count += 1
-        references = row.get("references")
-        if isinstance(references, list):
-            row["references"] = [
-                target for target in references if target in publishable_indices
-            ]
-        selected.append(row)
+        selected.append(
+            replace(
+                row,
+                references=tuple(
+                    target for target in row.references if target in publishable_indices
+                ),
+            )
+        )
     return AppStatementPublicationProjection(
-        statements=AppResolvedStatements.from_pipeline_payload(
-            {"statements": selected}
-        ),
-        unlocated_statement_count=len(raw_rows) - len(selected),
+        statements=AppResolvedStatements._from_statement_rows(tuple(selected)),
+        unlocated_statement_count=len(rows) - len(selected),
         omitted_proof_count=omitted_proof_count,
     )

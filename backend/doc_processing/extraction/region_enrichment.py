@@ -193,6 +193,14 @@ def _located_span_from_atom(atom: StatementLocationAtom) -> LocatedSpan:
     )
 
 
+def _reconciliation_located_span(
+    location: CanonicalStatementLocation | LocatedSpan,
+) -> LocatedSpan:
+    if isinstance(location, CanonicalStatementLocation):
+        return location.location
+    return location
+
+
 def _publish_final_proof_attachments(
     attachments: Sequence[_DeferredProofAttachment],
     *,
@@ -322,7 +330,7 @@ _AdmittedGeometryStatement = tuple[
     int,
     StatementSearchSourceScope | None,
     str,
-    CanonicalStatementLocation | None,
+    CanonicalStatementLocation | LocatedSpan | None,
     StatementRowLocationResult | None,
     _TrustedProofAuthority | None,
 ]
@@ -448,10 +456,10 @@ def _prepare_location_authority(
     *,
     document_markdown: str,
     statement_source_scopes: Mapping[int, StatementSearchSourceScope],
-    trusted_statement_locations: Mapping[int, CanonicalStatementLocation],
+    trusted_statement_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan],
     trusted_proof_claims: Mapping[int, _TrustedProofClaim],
     carried_statement_locations: Mapping[int, StatementRowLocationResult],
-    suppressed_proof_locations: frozenset[int],
+    tex_replaced_proof_texts: frozenset[int],
     search_context: PreparedStatementSearchContext,
 ) -> list[_AdmittedGeometryStatement]:
     """Admit final statement fragments and their already-decided proof evidence."""
@@ -461,7 +469,7 @@ def _prepare_location_authority(
             int,
             StatementSearchSourceScope | None,
             str,
-            CanonicalStatementLocation | None,
+            CanonicalStatementLocation | LocatedSpan | None,
             StatementRowLocationResult | None,
         ]
     ] = []
@@ -491,11 +499,7 @@ def _prepare_location_authority(
                 carried_statement_location,
             )
         )
-        proof_text = (
-            None
-            if source_index in suppressed_proof_locations
-            else statement.get("proof")
-        )
+        proof_text = statement.get("proof")
         trusted_claim = trusted_proof_claims.get(source_index)
         if trusted_claim is None or not isinstance(proof_text, str) or not proof_text:
             continue
@@ -509,7 +513,7 @@ def _prepare_location_authority(
             prepared_scope=prepared_scope,
             proof_text=proof_text,
             owner_span=(
-                trusted_statement_location.location.document_span
+                _reconciliation_located_span(trusted_statement_location).document_span
                 if trusted_statement_location is not None
                 else carried_statement_location.location.document_span
                 if carried_statement_location is not None
@@ -711,7 +715,7 @@ def _selected_reconciliation_location(
     result: StatementRowLocationResult,
     *,
     document_markdown: str,
-) -> CanonicalStatementLocation | None:
+) -> LocatedSpan | None:
     """Adapt one selected production span to reconciliation's span carrier."""
 
     selected = select_statement_location_atom_for_production(
@@ -725,9 +729,21 @@ def _selected_reconciliation_location(
     )
     if selected is None:
         return None
-    return CanonicalStatementLocation.from_exact_document_span(
-        document_markdown,
-        selected.span,
+    del document_markdown
+    if (
+        result.location.document_span == (selected.span.start, selected.span.end)
+        and result.location.location_method == selected.method
+    ):
+        return result.location
+    return LocatedSpan(
+        source_span=None,
+        document_span=(selected.span.start, selected.span.end),
+        location_method=selected.method,
+        start_evidence=selected.start_evidence,
+        end_evidence=selected.end_evidence,
+        anomalies=selected.anomalies,
+        tie_count=selected.tie_count,
+        candidate_truncated=selected.candidate_truncated,
     )
 
 
@@ -998,10 +1014,11 @@ def _attach_statement_regions(
     statement_source_scopes: dict[int, StatementSearchSourceScope],
     layout_context: PdfBackedDocumentLayoutContext,
     config: EnrichmentConfig,
-    trusted_statement_locations: Mapping[int, CanonicalStatementLocation] | None = None,
+    trusted_statement_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan]
+    | None = None,
     trusted_proof_claims: Mapping[int, _TrustedProofClaim] | None = None,
     carried_statement_locations: Mapping[int, StatementRowLocationResult] | None = None,
-    suppressed_proof_locations: frozenset[int] = frozenset(),
+    tex_replaced_proof_texts: frozenset[int] = frozenset(),
     search_context: PreparedStatementSearchContext | None = None,
 ) -> tuple[int, StatementSpanCounts, StatementSpanCounts]:
     highlighted_count = 0
@@ -1018,7 +1035,7 @@ def _attach_statement_regions(
         trusted_statement_locations=trusted_locations,
         trusted_proof_claims=trusted_proof_claims or {},
         carried_statement_locations=carried_locations,
-        suppressed_proof_locations=suppressed_proof_locations,
+        tex_replaced_proof_texts=tex_replaced_proof_texts,
         search_context=joint_search_context,
     )
 
@@ -1027,7 +1044,7 @@ def _attach_statement_regions(
             int,
             StatementSearchSourceScope | None,
             str,
-            CanonicalStatementLocation | None,
+            CanonicalStatementLocation | LocatedSpan | None,
             LocatedSpan,
             StatementRowLocationResult | None,
             _TrustedProofAuthority | None,
@@ -1041,33 +1058,9 @@ def _attach_statement_regions(
         carried_statement_location,
         trusted_proof_authority,
     ) in enumerate(admitted):
-        trusted_statement_span = (
-            trusted_statement_location.span
-            if trusted_statement_location is not None
-            else None
-        )
         initial_statement_span = (
-            trusted_statement_location.location
+            _reconciliation_located_span(trusted_statement_location)
             if trusted_statement_location is not None
-            else LocatedSpan(
-                source_span=(
-                    (
-                        trusted_statement_location.source_span.start,
-                        trusted_statement_location.source_span.end,
-                    )
-                    if trusted_statement_location is not None
-                    and trusted_statement_location.source_span is not None
-                    else None
-                ),
-                document_span=(
-                    trusted_statement_span.start,
-                    trusted_statement_span.end,
-                ),
-                location_method="exact_raw",
-                start_evidence="raw_exact",
-                end_evidence="raw_exact",
-            )
-            if trusted_statement_span is not None
             else LocatedSpan(source_span=None, document_span=None)
         )
         prepared.append(
@@ -1107,11 +1100,6 @@ def _attach_statement_regions(
             carried_statement_location,
             trusted_proof_authority,
         ) = prepared[statement_index]
-        trusted_statement_span = (
-            trusted_statement_location.span
-            if trusted_statement_location is not None
-            else None
-        )
         next_statement_boundary = boundary_index.after(
             statement_index,
             start_at=(
@@ -1146,10 +1134,10 @@ def _attach_statement_regions(
                     end_evidence="next_statement",
                 )
 
-        proof_text = (
-            None
-            if source_index in suppressed_proof_locations
-            else statement.get("proof")
+        proof_text = statement.get("proof")
+        carried_proof_matches_semantics = carried_statement_location is not None and (
+            carried_statement_location.proof_text == proof_text
+            or source_index in tex_replaced_proof_texts
         )
         trusted_proof_claim = (
             trusted_proof_authority.claim
@@ -1167,8 +1155,8 @@ def _attach_statement_regions(
         )
         carried_proof_span = (
             carried_statement_location.proof_location
-            if carried_statement_location is not None
-            and carried_statement_location.proof_text == proof_text
+            if carried_proof_matches_semantics
+            and carried_statement_location is not None
             else None
         )
         recovery_proof_span = (
@@ -1224,7 +1212,7 @@ def _attach_statement_regions(
             )
         span_validation = (
             trusted_statement_location.validation
-            if trusted_statement_location is not None
+            if isinstance(trusted_statement_location, CanonicalStatementLocation)
             and statement_span.document_span
             == trusted_statement_location.location.document_span
             and "residual_overlap_partitioned" not in statement_span.anomalies
@@ -1254,8 +1242,8 @@ def _attach_statement_regions(
             if trusted_proof_authority is None and not needs_statement_recovery:
                 recovery_proof_span = (
                     carried_statement_location.proof_location
-                    if carried_statement_location is not None
-                    and carried_statement_location.proof_text == proof_text
+                    if carried_proof_matches_semantics
+                    and carried_statement_location is not None
                     and carried_statement_location.proof_location is not None
                     else LocatedSpan(
                         source_span=None,
@@ -1276,13 +1264,21 @@ def _attach_statement_regions(
             if proof_start is not None and proof_end is not None:
                 proof_span = recovery_proof_span
 
+        proof_location_text = (
+            carried_statement_location.proof_text
+            if carried_proof_matches_semantics
+            and source_index in tex_replaced_proof_texts
+            and carried_statement_location is not None
+            and isinstance(carried_statement_location.proof_text, str)
+            else proof_text
+        )
         proof_validation = (
             validate_statement_span(
                 document_markdown=document_markdown,
-                statement_text=proof_text,
+                statement_text=proof_location_text,
                 statement_span=proof_span,
             )
-            if isinstance(proof_text, str) and proof_text.strip()
+            if isinstance(proof_location_text, str) and proof_location_text.strip()
             else None
         )
         proof_span_is_canonical = (
@@ -1315,17 +1311,19 @@ def _attach_statement_regions(
             statement_span,
             span_validation,
         )
-        carried_statement_is_canonical = trusted_statement_location is not None
+        carried_statement_is_canonical = isinstance(
+            trusted_statement_location, CanonicalStatementLocation
+        )
         if carried_statement_is_canonical != statement_span_is_canonical:
             carried_method = (
-                trusted_statement_location.location.location_method
+                _reconciliation_located_span(trusted_statement_location).location_method
                 if trusted_statement_location is not None
                 else carried_statement_location.location.location_method
                 if carried_statement_location is not None
                 else "unlocated"
             )
             carried_span = (
-                trusted_statement_location.location.document_span
+                _reconciliation_located_span(trusted_statement_location).document_span
                 if trusted_statement_location is not None
                 else carried_statement_location.location.document_span
                 if carried_statement_location is not None
@@ -1366,7 +1364,6 @@ def _attach_statement_regions(
         carried_statement_atoms = (
             carried_statement_location.statement_atoms
             if carried_statement_location is not None
-            and carried_statement_location.statement_text == statement_text
             else ()
         )
         statement_atoms = _atoms_with_geometry(
@@ -1412,13 +1409,13 @@ def _attach_statement_regions(
 
         if (
             proof_span.best_effort_eligible
-            and isinstance(proof_text, str)
+            and isinstance(proof_location_text, str)
             and proof_span.document_span is not None
         ):
             proof_pdf_regions, proof_line_regions = _text_regions(
                 layout_context=layout_context,
                 span=proof_span.document_span,
-                text=proof_text,
+                text=proof_location_text,
                 config=config,
             )
         else:
@@ -1478,13 +1475,13 @@ def _attach_statement_regions(
         carried_proof_atoms = (
             carried_statement_location.proof_atoms
             if trusted_proof_authority is None
+            and carried_proof_matches_semantics
             and carried_statement_location is not None
-            and carried_statement_location.proof_text == proof_text
             else ()
         )
         final_proof_atom_decision = trusted_proof_authority is not None or (
-            carried_statement_location is not None
-            and carried_statement_location.proof_text == proof_text
+            carried_proof_matches_semantics
+            and carried_statement_location is not None
             and carried_statement_location.proof_decision is not None
         )
         deferred_proof_attachments.append(
@@ -1621,7 +1618,7 @@ def run_geometry_enrichment_stage(
         and proof.location_method is not None
         and proof.origin == "ocr_from_tex"
     }
-    tex_origin_proof_indices = frozenset(
+    tex_replaced_proof_texts = frozenset(
         proof.final_index
         for proof in reconciliation_result.canonical_proof_decisions
         if proof.origin == "projected_tex"
@@ -1640,7 +1637,7 @@ def run_geometry_enrichment_stage(
         trusted_statement_locations=trusted_statement_locations,
         trusted_proof_claims=trusted_proof_claims,
         carried_statement_locations=structural.statement_location_results,
-        suppressed_proof_locations=tex_origin_proof_indices,
+        tex_replaced_proof_texts=tex_replaced_proof_texts,
         search_context=structural.statement_search_context,
     )
 

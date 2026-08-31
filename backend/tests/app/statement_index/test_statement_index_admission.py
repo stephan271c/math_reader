@@ -19,7 +19,10 @@ from app.statement_index.names import (
     statement_display_name_from_parts,
 )
 from app.statement_index.repository import StatementIndexRepository
-from app.statement_index.sanitization import AppResolvedStatements
+from app.statement_index.sanitization import (
+    AppResolvedStatements,
+    project_publishable_statements,
+)
 from sqlalchemy import select
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
@@ -800,6 +803,73 @@ def test_app_resolved_statements_strips_supplied_used_by() -> None:
     sanitized = AppResolvedStatements.from_pipeline_payload(payload).as_dict()
 
     assert "used_by" not in sanitized["statements"][0]
+
+
+def test_publication_projects_trusted_rows_without_reentering_admission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = AppResolvedStatements.from_pipeline_payload(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": "Theorem",
+                    "author_label": "1",
+                    "system_number": "1",
+                    "statement": "Semantic theorem text.",
+                    "proof": "Semantic proof text without a selected range.",
+                    "markdown_start_offset": 0,
+                    "markdown_end_offset": 10,
+                    "proof_markdown_start_line": 2,
+                    "proof_markdown_end_line": 3,
+                    "proof_pdf_regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
+                    "references": [1, 2],
+                },
+                {
+                    "index": 1,
+                    "type": "Lemma",
+                    "author_label": "2",
+                    "system_number": "2",
+                    "statement": "Unlocated lemma.",
+                },
+                {
+                    "index": 2,
+                    "type": "Corollary",
+                    "author_label": "3",
+                    "system_number": "3",
+                    "statement": "Located corollary.",
+                    "markdown_start_offset": 20,
+                    "markdown_end_offset": 30,
+                },
+            ]
+        }
+    )
+
+    def reject_readmission(_payload: object) -> tuple[object, ...]:
+        raise AssertionError("trusted rows must not re-enter pipeline admission")
+
+    monkeypatch.setattr(
+        statement_sanitization,
+        "_sanitize_resolved_statements_for_app",
+        reject_readmission,
+    )
+
+    projection = project_publishable_statements(resolved)
+
+    assert projection.unlocated_statement_count == 1
+    assert projection.omitted_proof_count == 1
+    assert [row.statement_index for row in projection.statements.statement_rows()] == [
+        0,
+        2,
+    ]
+    theorem = projection.statements.as_dict()["statements"][0]
+    assert theorem["references"] == [2]
+    assert theorem["proof"] is None
+    assert not any(key.startswith("proof_") for key in theorem)
+
+    original = resolved.as_dict()["statements"][0]
+    assert original["proof"] == "Semantic proof text without a selected range."
+    assert original["references"] == [1, 2]
 
 
 async def test_statement_index_persists_canonical_sanitized_values(

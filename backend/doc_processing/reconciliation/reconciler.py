@@ -29,7 +29,7 @@ from doc_processing.tex_source.contracts import (
     canonical_display_number,
 )
 
-from ._state import _AdmittedTexRow, _FinalRow, _LlmRow
+from ._state import _AdmittedTexRow, _FinalRow, _LlmRow, _location_span
 from .contracts import (
     PageHintSearchCounts,
     ReconciledStatementPayload,
@@ -260,7 +260,7 @@ def _prepare_rows(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
-    llm_locations: Mapping[int, CanonicalStatementLocation | None],
+    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
     admitted_tex: list[_AdmittedTexRow],
     policy: ReconciliationPolicy,
     locate_missing_llm: bool,
@@ -309,10 +309,13 @@ def _paired_location_hints(
         llm = llm_by_index[decision.llm_index]
         if llm.location is None:
             continue
+        llm_span = llm.span
+        if llm_span is None:
+            continue
         hints[tex.statement.tex_id] = PairedLlmLocationHint(
             subject_id=tex.statement.tex_id,
-            markdown_start=llm.location.span.start,
-            markdown_end=llm.location.span.end,
+            markdown_start=llm_span.start,
+            markdown_end=llm_span.end,
             relationship=decision.relationship,
         )
     return hints
@@ -416,21 +419,21 @@ def _locate_admitted_tex(
             else None
         )
         bootstrap_span = bootstrap_spans.get(row.statement.tex_id)
-        if (
-            location is not None
-            and bootstrap_span is not None
-            and location.span != bootstrap_span
+        location_span = _location_span(location)
+        if location_span is not None and (
+            bootstrap_span is not None and location_span != bootstrap_span
         ):
             accepted = None
             location = None
+            location_span = None
             failure_reason = "bootstrap_anchor_changed"
         rows_by_id[row.statement.tex_id] = replace(row, location=location)
-        if location is not None:
+        if location_span is not None:
             anchors_by_id[row.statement.tex_id] = SourceOrderAnchor(
                 occurrence_id=row.statement.tex_id,
                 document_position=position,
-                markdown_start=location.span.start,
-                markdown_end=location.span.end,
+                markdown_start=location_span.start,
+                markdown_end=location_span.end,
             )
         else:
             anchors_by_id.pop(row.statement.tex_id, None)
@@ -442,8 +445,9 @@ def _locate_admitted_tex(
     duplicate_claims: defaultdict[tuple[int, int], list[str]] = defaultdict(list)
     located = list(rows_by_id.values())
     for row in located:
-        if row.location is not None:
-            duplicate_claims[(row.location.span.start, row.location.span.end)].append(
+        row_span = row.span
+        if row_span is not None:
+            duplicate_claims[(row_span.start, row_span.end)].append(
                 row.statement.tex_id
             )
     for row in located:
@@ -579,6 +583,7 @@ def _paired_row(
 
 def _standalone_tex(markdown_text: str, tex: _AdmittedTexRow) -> _FinalRow:
     location = tex.location
+    location_span = tex.span
     return _FinalRow(
         kind="tex_standalone",
         identity=tex_identity(
@@ -587,8 +592,8 @@ def _standalone_tex(markdown_text: str, tex: _AdmittedTexRow) -> _FinalRow:
             author_number=tex.admission.author_number,
         ),
         statement_text=(
-            markdown_text[location.span.start : location.span.end]
-            if location is not None
+            markdown_text[location_span.start : location_span.end]
+            if location_span is not None
             else tex.display_text
         ),
         origin="ocr" if location is not None else "tex",
@@ -638,22 +643,23 @@ def _llm_row(
     reservations: Sequence[TextSpan],
 ) -> _FinalRow | None:
     location = llm.location
+    location_span = llm.span
     retained = (
-        _subtract_reservations(markdown_text, location.span, reservations)
-        if location is not None
+        _subtract_reservations(markdown_text, location_span, reservations)
+        if location_span is not None
         else None
     )
     if location is not None and retained is None:
         return None
-    truncated = location is not None and retained != location.span
+    truncated = location_span is not None and retained != location_span
     final_location = (
         CanonicalStatementLocation.from_exact_document_span(markdown_text, retained)
         if retained is not None
         else location
     )
     text = (
-        markdown_text[final_location.span.start : final_location.span.end]
-        if truncated and final_location is not None
+        markdown_text[retained.start : retained.end]
+        if truncated and retained is not None
         else llm.payload.statement
     )
     return _FinalRow(
@@ -833,7 +839,7 @@ def _reconcile_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, CanonicalStatementLocation | None],
+    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
     policy: ReconciliationPolicy | None,
     collect_matcher_diagnostics: bool,
     locate_missing_llm: bool,
@@ -895,13 +901,14 @@ def _reconcile_statements(
     locations = geometry.locations
     anchor_by_id: dict[str, SourceOrderAnchor] = {}
     for row in tex_rows:
-        if row.location is None or row.statement.document_position is None:
+        row_span = row.span
+        if row_span is None or row.statement.document_position is None:
             continue
         anchor_by_id[row.statement.tex_id] = SourceOrderAnchor(
             occurrence_id=row.statement.tex_id,
             document_position=row.statement.document_position,
-            markdown_start=row.location.span.start,
-            markdown_end=row.location.span.end,
+            markdown_start=row_span.start,
+            markdown_end=row_span.end,
         )
     canonical_proofs, proof_searches, payloads = publish_canonical_proofs(
         payloads,
@@ -909,7 +916,11 @@ def _reconcile_statements(
         tex_result=tex_result,
         proof_admissions=proof_admissions,
         statement_anchors=tuple(anchor_by_id.values()),
-        statement_spans={index: location.span for index, location in locations.items()},
+        statement_spans={
+            index: span
+            for index, location in locations.items()
+            if (span := _location_span(location)) is not None
+        },
         policy=selected_policy,
         location_index=location_index,
         page_markdown_spans=page_markdown_spans,
@@ -928,10 +939,16 @@ def _reconcile_statements(
             tex_index=row.tex.tex_index if row.tex is not None else None,
             llm_index=row.llm.index if row.llm is not None else None,
             markdown_start_offset=(
-                locations[index].span.start if index in locations else None
+                span.start
+                if index in locations
+                and (span := _location_span(locations[index])) is not None
+                else None
             ),
             markdown_end_offset=(
-                locations[index].span.end if index in locations else None
+                span.end
+                if index in locations
+                and (span := _location_span(locations[index])) is not None
+                else None
             ),
             reason=row.reason,
         )
@@ -1026,7 +1043,7 @@ def _reconcile_admitted_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, CanonicalStatementLocation | None],
+    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
     llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,

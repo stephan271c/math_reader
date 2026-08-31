@@ -120,6 +120,7 @@ class StatementRetrievalGraphRecord:
     document_id: UUID
     statement_index: int
     name: str
+    statement_text: str
     references: tuple[int, ...]
     used_by: tuple[int, ...]
 

@@ -5,7 +5,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from doc_processing.extraction.statement_location import CanonicalStatementLocation
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    LocatedSpan,
+)
 from doc_processing.text_spans import TextSpan
 
 
@@ -13,7 +16,7 @@ from doc_processing.text_spans import TextSpan
 class ResidualGeometryResult:
     """Safe retained geometry and bounded evidence about removed overlap."""
 
-    locations: dict[int, CanonicalStatementLocation]
+    locations: dict[int, CanonicalStatementLocation | LocatedSpan]
     partition_count: int
     abstained_count: int
 
@@ -28,14 +31,14 @@ def span_contains(outer: TextSpan, inner: TextSpan) -> bool:
 
 def partition_overlapping_locations(
     markdown_text: str,
-    locations: Mapping[int, CanonicalStatementLocation],
+    locations: Mapping[int, CanonicalStatementLocation | LocatedSpan],
 ) -> ResidualGeometryResult:
     """Keep source-ordered locations and abstain from disputed ownership."""
 
     del markdown_text
 
     ordered = sorted(
-        ((index, location.span) for index, location in locations.items()),
+        ((index, _location_span(location)) for index, location in locations.items()),
         key=lambda item: item[0],
     )
     abstained: set[int] = set()
@@ -45,7 +48,7 @@ def partition_overlapping_locations(
                 abstained.add(left_index)
                 abstained.add(right_index)
 
-    result: dict[int, CanonicalStatementLocation] = {}
+    result: dict[int, CanonicalStatementLocation | LocatedSpan] = {}
     for index, _span in ordered:
         if index not in abstained:
             result[index] = locations[index]
@@ -55,6 +58,14 @@ def partition_overlapping_locations(
         partition_count=0,
         abstained_count=len(abstained),
     )
+
+
+def _location_span(location: CanonicalStatementLocation | LocatedSpan) -> TextSpan:
+    if isinstance(location, CanonicalStatementLocation):
+        return location.span
+    if location.document_span is None:
+        raise ValueError("reconciliation statement location must carry a span")
+    return TextSpan(*location.document_span)
 
 
 __all__ = [

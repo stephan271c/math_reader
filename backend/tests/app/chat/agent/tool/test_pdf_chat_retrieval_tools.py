@@ -334,6 +334,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"] == [
         {
             "name": "Theorem 9",
+            "statement_text": "Theorem 9. Retrieval metadata.",
             "references": ["Lemma 8"],
             "used_by": ["Corollary 10"],
         }
@@ -480,6 +481,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     statement = results[0]["statements"][0]
     assert statement == {
         "name": "Lemma 4.5",
+        "statement_text": "Lemma 4.5.",
         "references": ["Lemma 4.1", "Proposition 4.3"],
         "used_by": ["Theorem 4.7"],
     }

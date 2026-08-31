@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from doc_processing.extraction.parts import FlattenedStatement
-from doc_processing.extraction.statement_location import CanonicalStatementLocation
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    LocatedSpan,
+)
 from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import TexStatement
@@ -23,7 +26,7 @@ class _LlmRow:
     index: int
     payload: FlattenedStatement
     normalized: PreparedStatementContent
-    location: CanonicalStatementLocation | None
+    location: CanonicalStatementLocation | LocatedSpan | None
 
     @property
     def stable_id(self) -> str:
@@ -31,7 +34,7 @@ class _LlmRow:
 
     @property
     def span(self) -> TextSpan | None:
-        return self.location.span if self.location is not None else None
+        return _location_span(self.location)
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,11 +44,11 @@ class _AdmittedTexRow:
     display_text: str
     normalized: PreparedStatementContent
     admission: TexRenderAdmissionDecision
-    location: CanonicalStatementLocation | None
+    location: CanonicalStatementLocation | LocatedSpan | None
 
     @property
     def span(self) -> TextSpan | None:
-        return self.location.span if self.location is not None else None
+        return _location_span(self.location)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,14 +57,26 @@ class _FinalRow:
     identity: StatementIdentityDecision
     statement_text: str
     origin: StatementTextOrigin
-    location: CanonicalStatementLocation | None
+    location: CanonicalStatementLocation | LocatedSpan | None
     llm: _LlmRow | None
     tex: _AdmittedTexRow | None
     reason: str
 
     @property
     def span(self) -> TextSpan | None:
-        return self.location.span if self.location is not None else None
+        return _location_span(self.location)
+
+
+def _location_span(
+    location: CanonicalStatementLocation | LocatedSpan | None,
+) -> TextSpan | None:
+    if location is None:
+        return None
+    if isinstance(location, CanonicalStatementLocation):
+        return location.span
+    if location.document_span is None:
+        return None
+    return TextSpan(*location.document_span)
 
 
 __all__ = ["_AdmittedTexRow", "_FinalRow", "_LlmRow"]

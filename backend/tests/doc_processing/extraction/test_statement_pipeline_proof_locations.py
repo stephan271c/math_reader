@@ -624,6 +624,61 @@ async def test_proof_fragment_publishes_one_selected_range_with_geometry() -> No
     assert statement["proof_pdf_regions"]
 
 
+def test_unrelocatable_tex_proof_retains_carried_llm_range() -> None:
+    statement_text = (
+        "The compactness conclusion has enough stable words for exact location."
+    )
+    ocr_proof = (
+        "By compactness every open cover has a finite subcover which proves the claim."
+    )
+    tex_proof_text = (
+        "By compactness every open covering admits a finite subcover; hence the "
+        "claim follows."
+    )
+    markdown = f"{statement_text}\n\n{ocr_proof}"
+    extraction = build_test_extraction_stage_result(
+        markdown,
+        [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
+                    _statement_payload(statement=statement_text, proof=ocr_proof)
+                ],
+            )
+        ],
+    )
+    tex_owner = tex_statement(0, statement_text, display_number="1")
+    structural = run_structural_reconciliation_stage(
+        extraction,
+        markdown_text=markdown,
+        tex_result=tex_result(
+            (tex_owner,),
+            (tex_proof(0, tex_proof_text, owner_id=tex_owner.tex_id),),
+        ),
+    )
+    assert structural.reconciliation.canonical_proof_decisions[0].origin == (
+        "projected_tex"
+    )
+
+    geometry = run_geometry_enrichment_stage(
+        structural,
+        markdown_text=markdown,
+        layout_context=_pdf_backed_layout_context(
+            document_id="doc",
+            markdown_text=markdown,
+            ocr_blocks=[[_ocr_block(1, markdown)]],
+        ),
+        config=StatementPipelineConfig().enrichment,
+    )
+
+    [published] = geometry.statements
+    proof_start = markdown.index(ocr_proof)
+    assert published["proof"] == tex_proof_text
+    assert published["proof_markdown_start_offset"] == proof_start
+    assert published["proof_markdown_end_offset"] == proof_start + len(ocr_proof)
+    assert published["proof_location"]["text_locations"]
+
+
 async def test_duplicate_proof_text_abstains_for_all_contending_owners() -> None:
     first = "Theorem 1. The first conclusion holds."
     second = "Theorem 2. The second conclusion holds."

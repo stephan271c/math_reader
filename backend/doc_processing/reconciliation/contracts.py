@@ -7,13 +7,17 @@ import math
 from typing import TYPE_CHECKING, Literal, TypedDict
 
 from doc_processing.matching.content import ContentGateThresholds, ContentMatchScores
+from doc_processing.text_spans import TextSpan
 from doc_processing.tex_source.contracts import ProofOwnershipResolution
 
 from .source_order import SourceOrderSearchDecision
 
 if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
-    from doc_processing.extraction.statement_location import CanonicalStatementLocation
+    from doc_processing.extraction.statement_location import (
+        CanonicalStatementLocation,
+        LocatedSpan,
+    )
     from doc_processing.matching.statement_alignment import (
         StatementAlignmentObservation,
     )
@@ -382,11 +386,9 @@ class ReconciliationResult:
     page_hint_search_counts: PageHintSearchCounts = field(
         default_factory=PageHintSearchCounts
     )
-    statement_locations: tuple[tuple[int, CanonicalStatementLocation], ...] = field(
-        default_factory=tuple,
-        repr=False,
-        compare=False,
-    )
+    statement_locations: tuple[
+        tuple[int, CanonicalStatementLocation | LocatedSpan], ...
+    ] = field(default_factory=tuple, repr=False, compare=False)
     statement_alignment_observation: StatementAlignmentObservation | None = field(
         default=None,
         repr=False,
@@ -465,9 +467,22 @@ class ReconciliationResult:
         location_indices = tuple(index for index, _ in self.statement_locations)
         if location_indices != tuple(sorted(set(location_indices))):
             raise ValueError("statement locations must have unique ordered indices")
-        ordered_spans = [location.span for _, location in self.statement_locations]
+        from doc_processing.extraction.statement_location import (
+            CanonicalStatementLocation,
+        )
+
+        ordered_spans = [
+            location.span
+            if isinstance(location, CanonicalStatementLocation)
+            else TextSpan(*location.document_span)
+            if location.document_span is not None
+            else None
+            for _, location in self.statement_locations
+        ]
+        if any(span is None for span in ordered_spans):
+            raise ValueError("reconciliation statement locations must carry spans")
         if any(
-            left.end > right.start
+            left is not None and right is not None and left.end > right.start
             for left, right in zip(ordered_spans, ordered_spans[1:], strict=False)
         ):
             raise ValueError("final statement locations must not overlap")

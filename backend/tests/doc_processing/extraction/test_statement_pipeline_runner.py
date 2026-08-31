@@ -29,7 +29,10 @@ from doc_processing.extraction.parts import (
 from doc_processing.extraction.prepared_statement_search import (
     extraction_part_source_scope,
 )
-from doc_processing.extraction.region_enrichment import _pre_reconciliation_locations
+from doc_processing.extraction.region_enrichment import (
+    _pre_reconciliation_locations,
+    _selected_reconciliation_location,
+)
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
     run_post_extraction_pipeline_async,
@@ -189,6 +192,13 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
     assert result.canonical_location is None
     assert result.location.document_span is not None
     assert result.abstention_reason == "noncanonical_location"
+    selected = _selected_reconciliation_location(
+        result,
+        document_markdown=document_markdown,
+    )
+    assert selected is not None
+    assert selected.location_method == result.location.location_method
+    assert selected.location_method in {"bounded_one_sided", "weak_interval"}
 
 
 def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> None:

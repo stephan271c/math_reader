@@ -69,8 +69,8 @@ async def statement_metadata_for_retrieval_results(
     """Attach lean canonical statement graph metadata to retrieval chunks.
 
     Only statements named by selected chunks and their direct relationship
-    endpoints are read. Full statement bodies, labels, and regions stay owned by
-    explicit statement lookup.
+    endpoints are read. Semantic statement text accompanies the OCR-backed chunk;
+    labels, proof bodies, and regions stay owned by explicit statement lookup.
     """
 
     indices_by_document: dict[UUID, list[int]] = {}
@@ -126,6 +126,7 @@ async def statement_metadata_for_retrieval_results(
         for statement in statements:
             cache[(document_id, statement.statement_index)] = {
                 "name": statement.name,
+                "statement_text": statement.statement_text,
                 "references": _relationship_names_by_index(
                     statement.references,
                     statement_names_by_index=statement_names_by_index,

@@ -107,6 +107,7 @@ def retrieval_model_statement_context(
 
     return {
         "name": statement["name"],
+        "statement_text": statement["statement_text"],
         "references": statement["references"],
         "used_by": statement["used_by"],
     }
