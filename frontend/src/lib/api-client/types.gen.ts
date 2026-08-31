@@ -82,9 +82,25 @@ export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrie
  */
 export type CatalogRead = {
     /**
+     * Discovery Warning
+     */
+    discovery_warning?: string | null;
+    /**
+     * Limit
+     */
+    limit: number;
+    /**
      * Models
      */
     models: Array<ModelRead>;
+    /**
+     * Offset
+     */
+    offset: number;
+    /**
+     * Total
+     */
+    total: number;
 };
 
 /**
@@ -712,6 +728,28 @@ export type ConnectionUpsert = {
 };
 
 /**
+ * CredentialFieldRead
+ */
+export type CredentialFieldRead = {
+    /**
+     * Key
+     */
+    key: 'api_key' | 'base_url';
+    /**
+     * Label
+     */
+    label: string;
+    /**
+     * Required
+     */
+    required: boolean;
+    /**
+     * Secret
+     */
+    secret: boolean;
+};
+
+/**
  * DocumentAnnotationAppearance
  *
  * Bounded binary context needed to recreate one native stamp.
@@ -1031,7 +1069,35 @@ export type ModelRead = {
      * Api Protocol
      */
     api_protocol: 'chat_completions' | 'responses';
+    /**
+     * Available
+     */
+    available: boolean;
+    /**
+     * Cache Creation Input Cost Per Token
+     */
+    cache_creation_input_cost_per_token?: number | null;
+    /**
+     * Cache Read Input Cost Per Token
+     */
+    cache_read_input_cost_per_token?: number | null;
+    /**
+     * Catalog Revision
+     */
+    catalog_revision: string;
+    /**
+     * Catalog Source
+     */
+    catalog_source: 'litellm' | 'discovery' | 'manual';
     context: ModelContextRead;
+    /**
+     * Cost Unit
+     */
+    cost_unit: 'usd_per_token';
+    /**
+     * Deprecated
+     */
+    deprecated: boolean;
     /**
      * Display Name
      */
@@ -1040,6 +1106,30 @@ export type ModelRead = {
      * Editable
      */
     editable: boolean;
+    /**
+     * Enabled
+     */
+    enabled: boolean;
+    /**
+     * Input Cost Per Token
+     */
+    input_cost_per_token?: number | null;
+    /**
+     * Input Modalities
+     */
+    input_modalities: Array<'text' | 'image' | 'audio' | 'video'> | null;
+    /**
+     * Max Output Tokens
+     */
+    max_output_tokens?: number | null;
+    /**
+     * Output Cost Per Token
+     */
+    output_cost_per_token?: number | null;
+    /**
+     * Output Modalities
+     */
+    output_modalities: Array<'text' | 'image' | 'audio' | 'video'> | null;
     reasoning_control: ReasoningControlRead | null;
     /**
      * Remote Model Id
@@ -1230,9 +1320,25 @@ export type ProviderModelRefSchema = {
 };
 
 /**
- * ProviderRead
+ * ProviderSummaryRead
  */
-export type ProviderRead = {
+export type ProviderSummaryRead = {
+    /**
+     * Catalog Model Count
+     */
+    catalog_model_count: number;
+    /**
+     * Connected
+     */
+    connected: boolean;
+    /**
+     * Connection Enabled
+     */
+    connection_enabled: boolean;
+    /**
+     * Credential Fields
+     */
+    credential_fields: Array<CredentialFieldRead>;
     /**
      * Default Base Url
      */
@@ -1241,6 +1347,10 @@ export type ProviderRead = {
      * Display Name
      */
     display_name: string;
+    /**
+     * Enabled Model Count
+     */
+    enabled_model_count: number;
     /**
      * Slug
      */
@@ -1920,6 +2030,43 @@ export type ResolvedSelectionResponse = {
      * Text
      */
     text: string;
+};
+
+/**
+ * RouteOptionRead
+ */
+export type RouteOptionRead = {
+    /**
+     * Api Protocol
+     */
+    api_protocol: 'chat_completions' | 'responses';
+    /**
+     * Model Display Name
+     */
+    model_display_name: string;
+    /**
+     * Provider Display Name
+     */
+    provider_display_name: string;
+    /**
+     * Provider Slug
+     */
+    provider_slug: string;
+    reasoning_control: ReasoningControlRead | null;
+    /**
+     * Remote Model Id
+     */
+    remote_model_id: string;
+};
+
+/**
+ * RouteOptionsRead
+ */
+export type RouteOptionsRead = {
+    /**
+     * Models
+     */
+    models: Array<RouteOptionRead>;
 };
 
 /**
@@ -3335,7 +3482,7 @@ export type ListLlmProvidersResponses = {
      *
      * Successful Response
      */
-    200: Array<ProviderRead>;
+    200: Array<ProviderSummaryRead>;
 };
 
 export type ListLlmProvidersResponse = ListLlmProvidersResponses[keyof ListLlmProvidersResponses];
@@ -3682,7 +3829,20 @@ export type ListLlmModelsData = {
          */
         provider_slug: string;
     };
-    query?: never;
+    query?: {
+        /**
+         * Q
+         */
+        q?: string | null;
+        /**
+         * Offset
+         */
+        offset?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
     url: '/api/v1/llm/providers/{provider_slug}/models';
 };
 
@@ -4005,6 +4165,171 @@ export type UpdateManualLlmModelResponses = {
 };
 
 export type UpdateManualLlmModelResponse = UpdateManualLlmModelResponses[keyof UpdateManualLlmModelResponses];
+
+export type DisableLlmModelData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Slug
+         */
+        provider_slug: string;
+        /**
+         * Remote Model Id
+         */
+        remote_model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}/enable';
+};
+
+export type DisableLlmModelErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type DisableLlmModelError = DisableLlmModelErrors[keyof DisableLlmModelErrors];
+
+export type DisableLlmModelResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DisableLlmModelResponse = DisableLlmModelResponses[keyof DisableLlmModelResponses];
+
+export type EnableLlmModelData = {
+    body?: never;
+    path: {
+        /**
+         * Provider Slug
+         */
+        provider_slug: string;
+        /**
+         * Remote Model Id
+         */
+        remote_model_id: string;
+    };
+    query?: never;
+    url: '/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}/enable';
+};
+
+export type EnableLlmModelErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type EnableLlmModelError = EnableLlmModelErrors[keyof EnableLlmModelErrors];
+
+export type EnableLlmModelResponses = {
+    /**
+     * Successful Response
+     */
+    200: ModelRead;
+};
+
+export type EnableLlmModelResponse = EnableLlmModelResponses[keyof EnableLlmModelResponses];
+
+export type ListLlmRouteOptionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/llm/route-options';
+};
+
+export type ListLlmRouteOptionsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListLlmRouteOptionsError = ListLlmRouteOptionsErrors[keyof ListLlmRouteOptionsErrors];
+
+export type ListLlmRouteOptionsResponses = {
+    /**
+     * Successful Response
+     */
+    200: RouteOptionsRead;
+};
+
+export type ListLlmRouteOptionsResponse = ListLlmRouteOptionsResponses[keyof ListLlmRouteOptionsResponses];
 
 export type ListLlmTaskSelectionsData = {
     body?: never;

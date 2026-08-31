@@ -1,12 +1,9 @@
 import type { ProviderModelRefSchema } from "@/lib/api-client/types.gen";
 import type { ReasoningEffort } from "@/lib/chat/reasoning-control";
 import {
-  getLlmProviderConnection,
-  listLlmModels,
-  listLlmProviders,
-  type ConnectionStatusRead,
+  listLlmRouteOptions,
   type ModelRead,
-  type ProviderRead,
+  type RouteOptionsRead,
 } from "@/lib/api/llm-registry";
 import {
   listLlmTaskSelections,
@@ -57,22 +54,20 @@ export function chatModelRouteKey(
     : DEFAULT_CHAT_MODEL_KEY;
 }
 
-function connectedModelOption(
-  provider: ProviderRead,
-  connection: ConnectionStatusRead,
-  model: ModelRead,
+function enabledModelOption(
+  model: RouteOptionsRead["models"][number],
 ): ChatModelOption {
   const route = {
-    providerSlug: provider.slug,
+    providerSlug: model.provider_slug,
     remoteModelId: model.remote_model_id,
   } satisfies ProviderModelRefSchema;
   return {
-    available: connection.enabled && connection.configured !== false,
+    available: true,
     concreteRoute: route,
     key: chatModelRouteKey(route),
-    modelName: model.display_name,
-    providerName: provider.display_name,
-    providerSlug: provider.slug,
+    modelName: model.model_display_name,
+    providerName: model.provider_display_name,
+    providerSlug: model.provider_slug,
     reasoningControl: model.reasoning_control,
     route,
   };
@@ -112,31 +107,11 @@ function taskDefaultOption(
 export async function loadChatModelCatalog(
   apiUrl: string,
 ): Promise<ChatModelCatalog> {
-  const [providers, taskSelections] = await Promise.all([
-    listLlmProviders(apiUrl),
+  const [routeOptions, taskSelections] = await Promise.all([
+    listLlmRouteOptions(apiUrl),
     listLlmTaskSelections(apiUrl),
   ]);
-  const connectionsByProvider = await Promise.all(
-    providers.map(async (provider) => ({
-      connection: await getLlmProviderConnection(apiUrl, provider.slug),
-      provider,
-    })),
-  );
-  const connectedOptions = (
-    await Promise.all(
-      connectionsByProvider.flatMap(({ connection, provider }) =>
-        connection
-          ? [
-              listLlmModels(apiUrl, provider.slug).then((catalog) =>
-                catalog.models.map((model) =>
-                  connectedModelOption(provider, connection, model),
-                ),
-              ),
-            ]
-          : [],
-      ),
-    )
-  ).flat();
+  const connectedOptions = routeOptions.models.map(enabledModelOption);
   const agentDefault = taskSelections.find(
     (selection) => selection.taskKind === "agent_chat",
   );

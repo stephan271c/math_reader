@@ -130,16 +130,46 @@
       "CatalogRead": {
         "additionalProperties": false,
         "properties": {
+          "discovery_warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Warning"
+          },
+          "limit": {
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
           "models": {
             "items": {
               "$ref": "#/components/schemas/ModelRead"
             },
             "title": "Models",
             "type": "array"
+          },
+          "offset": {
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
           }
         },
         "required": [
-          "models"
+          "models",
+          "total",
+          "offset",
+          "limit"
         ],
         "title": "CatalogRead",
         "type": "object"
@@ -1330,6 +1360,39 @@
         "title": "ConnectionUpsert",
         "type": "object"
       },
+      "CredentialFieldRead": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "api_key",
+              "base_url"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "boolean"
+          },
+          "secret": {
+            "title": "Secret",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "secret",
+          "required"
+        ],
+        "title": "CredentialFieldRead",
+        "type": "object"
+      },
       "DocumentAnnotationAppearance": {
         "additionalProperties": false,
         "description": "Bounded binary context needed to recreate one native stamp.",
@@ -1861,8 +1924,58 @@
             "title": "Api Protocol",
             "type": "string"
           },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "cache_creation_input_cost_per_token": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Creation Input Cost Per Token"
+          },
+          "cache_read_input_cost_per_token": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Input Cost Per Token"
+          },
+          "catalog_revision": {
+            "title": "Catalog Revision",
+            "type": "string"
+          },
+          "catalog_source": {
+            "enum": [
+              "litellm",
+              "discovery",
+              "manual"
+            ],
+            "title": "Catalog Source",
+            "type": "string"
+          },
           "context": {
             "$ref": "#/components/schemas/ModelContextRead"
+          },
+          "cost_unit": {
+            "const": "usd_per_token",
+            "title": "Cost Unit",
+            "type": "string"
+          },
+          "deprecated": {
+            "title": "Deprecated",
+            "type": "boolean"
           },
           "display_name": {
             "title": "Display Name",
@@ -1871,6 +1984,86 @@
           "editable": {
             "title": "Editable",
             "type": "boolean"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "input_cost_per_token": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Cost Per Token"
+          },
+          "input_modalities": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "text",
+                    "image",
+                    "audio",
+                    "video"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Modalities"
+          },
+          "max_output_tokens": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Output Tokens"
+          },
+          "output_cost_per_token": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Cost Per Token"
+          },
+          "output_modalities": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "text",
+                    "image",
+                    "audio",
+                    "video"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Modalities"
           },
           "reasoning_control": {
             "anyOf": [
@@ -1892,6 +2085,14 @@
           "display_name",
           "api_protocol",
           "editable",
+          "enabled",
+          "available",
+          "deprecated",
+          "cost_unit",
+          "input_modalities",
+          "output_modalities",
+          "catalog_source",
+          "catalog_revision",
           "reasoning_control",
           "context"
         ],
@@ -2225,9 +2426,29 @@
         "title": "ProviderModelRefSchema",
         "type": "object"
       },
-      "ProviderRead": {
+      "ProviderSummaryRead": {
         "additionalProperties": false,
         "properties": {
+          "catalog_model_count": {
+            "minimum": 0.0,
+            "title": "Catalog Model Count",
+            "type": "integer"
+          },
+          "connected": {
+            "title": "Connected",
+            "type": "boolean"
+          },
+          "connection_enabled": {
+            "title": "Connection Enabled",
+            "type": "boolean"
+          },
+          "credential_fields": {
+            "items": {
+              "$ref": "#/components/schemas/CredentialFieldRead"
+            },
+            "title": "Credential Fields",
+            "type": "array"
+          },
           "default_base_url": {
             "anyOf": [
               {
@@ -2243,6 +2464,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "enabled_model_count": {
+            "minimum": 0.0,
+            "title": "Enabled Model Count",
+            "type": "integer"
+          },
           "slug": {
             "title": "Slug",
             "type": "string"
@@ -2256,9 +2482,14 @@
           "slug",
           "display_name",
           "default_base_url",
-          "supports_manual_models"
+          "supports_manual_models",
+          "credential_fields",
+          "connected",
+          "connection_enabled",
+          "enabled_model_count",
+          "catalog_model_count"
         ],
-        "title": "ProviderRead",
+        "title": "ProviderSummaryRead",
         "type": "object"
       },
       "PublicChatSelection": {
@@ -3408,6 +3639,72 @@
           "pages"
         ],
         "title": "ResolvedSelectionResponse",
+        "type": "object"
+      },
+      "RouteOptionRead": {
+        "additionalProperties": false,
+        "properties": {
+          "api_protocol": {
+            "enum": [
+              "chat_completions",
+              "responses"
+            ],
+            "title": "Api Protocol",
+            "type": "string"
+          },
+          "model_display_name": {
+            "title": "Model Display Name",
+            "type": "string"
+          },
+          "provider_display_name": {
+            "title": "Provider Display Name",
+            "type": "string"
+          },
+          "provider_slug": {
+            "title": "Provider Slug",
+            "type": "string"
+          },
+          "reasoning_control": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReasoningControlRead"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remote_model_id": {
+            "title": "Remote Model Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_slug",
+          "provider_display_name",
+          "remote_model_id",
+          "model_display_name",
+          "api_protocol",
+          "reasoning_control"
+        ],
+        "title": "RouteOptionRead",
+        "type": "object"
+      },
+      "RouteOptionsRead": {
+        "additionalProperties": false,
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/RouteOptionRead"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "RouteOptionsRead",
         "type": "object"
       },
       "SaveDocumentAnnotationsRequest": {
@@ -6152,7 +6449,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ProviderRead"
+                    "$ref": "#/components/schemas/ProviderSummaryRead"
                   },
                   "title": "Response Listllmproviders",
                   "type": "array"
@@ -6903,6 +7200,46 @@
               "title": "Provider Slug",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -7525,6 +7862,310 @@
           }
         },
         "summary": "Update Manual Model",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
+    "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}/enable": {
+      "delete": {
+        "operationId": "disableLlmModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_slug",
+            "required": true,
+            "schema": {
+              "title": "Provider Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "remote_model_id",
+            "required": true,
+            "schema": {
+              "title": "Remote Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Disable Model",
+        "tags": [
+          "llm-registry"
+        ]
+      },
+      "put": {
+        "operationId": "enableLlmModel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_slug",
+            "required": true,
+            "schema": {
+              "title": "Provider Slug",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "remote_model_id",
+            "required": true,
+            "schema": {
+              "title": "Remote Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Enable Model",
+        "tags": [
+          "llm-registry"
+        ]
+      }
+    },
+    "/api/v1/llm/route-options": {
+      "get": {
+        "operationId": "listLlmRouteOptions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteOptionsRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "List Route Options",
         "tags": [
           "llm-registry"
         ]

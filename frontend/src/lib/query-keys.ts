@@ -6,6 +6,9 @@ export const queryKeys = {
     [...queryKeys.llmProviders(), providerSlug, "connection"] as const,
   llmModels: (providerSlug: string) =>
     [...queryKeys.llmProviders(), providerSlug, "models"] as const,
+  llmProviderCatalog: (providerSlug: string, search: string, offset: number) =>
+    [...queryKeys.llmModels(providerSlug), { search, offset }] as const,
+  llmRouteOptions: () => ["backend", "llm", "route-options"] as const,
   llmModelContext: (providerSlug: string, remoteModelId: string) =>
     [
       ...queryKeys.llmProviders(),

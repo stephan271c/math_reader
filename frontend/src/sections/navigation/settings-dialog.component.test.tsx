@@ -46,6 +46,66 @@ function extractionSettings(chunkLimit = 30_000) {
   return { chunk_limit: chunkLimit };
 }
 
+function providerSummary(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    slug: "openai",
+    display_name: "OpenAI",
+    default_base_url: "https://api.openai.com/v1",
+    supports_manual_models: false,
+    credential_fields: [
+      { key: "api_key", label: "API key", required: true, secret: true },
+    ],
+    connected: false,
+    connection_enabled: false,
+    enabled_model_count: 0,
+    catalog_model_count: 0,
+    ...overrides,
+  };
+}
+
+function catalogModel(overrides: Record<string, unknown> = {}) {
+  return {
+    api_protocol: "chat_completions",
+    remote_model_id: "gpt-5",
+    display_name: "GPT-5",
+    editable: false,
+    enabled: false,
+    available: true,
+    deprecated: false,
+    max_output_tokens: null,
+    input_cost_per_token: null,
+    output_cost_per_token: null,
+    cache_read_input_cost_per_token: null,
+    cache_creation_input_cost_per_token: null,
+    cost_unit: "usd_per_token",
+    input_modalities: [],
+    output_modalities: [],
+    catalog_source: "litellm",
+    catalog_revision: "test",
+    reasoning_control: null,
+    context: {
+      status: "unavailable",
+      provider_slug: "openai",
+      remote_model_id: "gpt-5",
+      reason: "unknown",
+    },
+    ...overrides,
+  };
+}
+
+function catalog(models: unknown[], overrides: Record<string, unknown> = {}) {
+  return {
+    models,
+    total: models.length,
+    offset: 0,
+    limit: 50,
+    discovery_warning: null,
+    ...overrides,
+  };
+}
+
 function externalSourceSettings() {
   const timestamp = "2026-08-14T12:00:00Z";
   return [
@@ -123,15 +183,10 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     if (request.url.endsWith("/settings/external-sources"))
       return Response.json(externalSourceSettings());
     if (request.url.endsWith("/llm/providers")) {
-      return Response.json([
-        {
-          slug: "openai",
-          display_name: "OpenAI",
-          default_base_url: "https://api.openai.com/v1",
-          supports_manual_models: false,
-        },
-      ]);
+      return Response.json([providerSummary()]);
     }
+    if (request.url.endsWith("/llm/route-options"))
+      return Response.json({ models: [] });
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json(
         ["agent_chat", "statement_extraction", "subagent_default"].map(
@@ -160,7 +215,6 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
         ),
       );
     }
-    if (request.url.endsWith("/connection")) return Response.json(null);
     throw new Error(`Unexpected settings request: ${request.url}`);
   };
   const user = userEvent.setup();
@@ -252,10 +306,15 @@ test("statement extraction route saves its selected reasoning effort", async (t)
   const originalFetch = globalThis.fetch;
   const updates: unknown[] = [];
   const provider = {
-    slug: "zai",
-    display_name: "Z.ai",
-    default_base_url: "https://api.z.ai/api/paas/v4",
-    supports_manual_models: false,
+    ...providerSummary({
+      slug: "zai",
+      display_name: "Z.ai",
+      default_base_url: "https://api.z.ai/api/paas/v4",
+      connected: true,
+      connection_enabled: true,
+      enabled_model_count: 2,
+      catalog_model_count: 2,
+    }),
   };
   const models = [
     {
@@ -330,16 +389,17 @@ test("statement extraction route saves its selected reasoning effort", async (t)
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json(taskSelections);
     }
-    if (request.url.endsWith(`/llm/providers/${provider.slug}/connection`)) {
+    if (request.url.endsWith("/llm/route-options"))
       return Response.json({
-        base_url_override: "https://api.z.ai/api/coding/paas/v4",
-        enabled: true,
-        configured: true,
+        models: models.map((model) => ({
+          provider_slug: provider.slug,
+          provider_display_name: provider.display_name,
+          remote_model_id: model.remote_model_id,
+          model_display_name: model.display_name,
+          api_protocol: model.api_protocol,
+          reasoning_control: model.reasoning_control,
+        })),
       });
-    }
-    if (request.url.endsWith(`/llm/providers/${provider.slug}/models`)) {
-      return Response.json({ models });
-    }
     if (
       request.method === "PUT" &&
       request.url.endsWith("/llm/task-selections/statement_extraction")
@@ -380,6 +440,177 @@ test("statement extraction route saves its selected reasoning effort", async (t)
   });
 });
 
+test("provider connection reveals a searchable credential-gated model checklist", async (t) => {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  const requests: string[] = [];
+  let connected = false;
+  let enabled = false;
+  let legacyEnabled = true;
+  const knownModel = () =>
+    catalogModel({
+      remote_model_id: "gpt-5",
+      display_name: "GPT-5",
+      enabled,
+      max_output_tokens: 128_000,
+      input_cost_per_token: 0.00000125,
+      output_cost_per_token: 0.00001,
+      input_modalities: ["text", "image"],
+      output_modalities: ["text"],
+    });
+  const legacyModel = () =>
+    catalogModel({
+      remote_model_id: "gpt-legacy",
+      display_name: "GPT legacy",
+      enabled: legacyEnabled,
+      available: false,
+      deprecated: true,
+    });
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    requests.push(`${request.method} ${request.url}`);
+    if (request.url.endsWith("/settings/extraction"))
+      return Response.json(extractionSettings());
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings"))
+      return Response.json(vectorEmbeddingStatus());
+    if (request.url.endsWith("/settings/external-sources"))
+      return Response.json(externalSourceSettings());
+    if (request.url.endsWith("/llm/task-selections")) return Response.json([]);
+    if (request.url.endsWith("/llm/route-options"))
+      return Response.json({ models: [] });
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([
+        providerSummary({
+          connected,
+          connection_enabled: connected,
+          enabled_model_count: enabled ? 1 : 0,
+          catalog_model_count: connected ? 2 : 0,
+        }),
+        providerSummary({
+          slug: "groq",
+          display_name: "Groq",
+          default_base_url: "https://api.groq.com/openai/v1",
+        }),
+      ]);
+    }
+    if (
+      request.url.endsWith("/openai/connection") &&
+      request.method === "PUT"
+    ) {
+      connected = true;
+      return Response.json({
+        base_url_override: null,
+        configured: true,
+        enabled: true,
+      });
+    }
+    if (request.url.includes("/models/try-discovery")) {
+      return Response.json(
+        catalog([knownModel()], {
+          discovery_warning: "Provider discovery timed out.",
+        }),
+      );
+    }
+    if (request.url.includes("/models/gpt-5/enable")) {
+      enabled = true;
+      return Response.json(knownModel());
+    }
+    if (
+      request.url.includes("/models/gpt-legacy/enable") &&
+      request.method === "DELETE"
+    ) {
+      legacyEnabled = false;
+      return new Response(null, { status: 204 });
+    }
+    if (new URL(request.url).pathname.endsWith("/models")) {
+      return Response.json(
+        catalog([
+          knownModel(),
+          legacyModel(),
+          catalogModel({
+            remote_model_id: "unknown-model",
+            display_name: "Unknown model",
+          }),
+        ]),
+      );
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+
+  await view.findByRole("option", { name: "OpenAI" });
+  assert.ok(view.getByRole("option", { name: "Groq" }));
+  assert.equal(view.queryByText("GPT-5"), null);
+  assert.equal(view.queryByLabelText("Search models"), null);
+  assert.equal(view.queryByLabelText("Base API URL"), null);
+  assert.ok(view.getByRole("button", { name: "Advanced" }));
+
+  await user.type(view.getByLabelText("API key"), "write-only-secret");
+  await user.click(view.getByRole("button", { name: "Connect" }));
+  await view.findByLabelText("Search models");
+  assert.ok(view.getByText("GPT-5"));
+  assert.ok(view.getByText(/128,000 max output tokens/));
+  assert.ok(view.getByText(/Input modalities: text, image/));
+  assert.equal(view.getAllByText(/Output limit unknown/).length, 2);
+  assert.equal(
+    requests.some((request) => request.includes("models/try-discovery")),
+    false,
+  );
+
+  await user.type(view.getByLabelText("Search models"), "gpt");
+  await waitFor(() =>
+    assert.equal(
+      requests.some((request) => request.includes("q=gpt")),
+      true,
+    ),
+  );
+
+  const providerSelect = view.getByLabelText("Provider");
+  await user.selectOptions(providerSelect, "groq");
+  assert.equal(view.queryByLabelText("Search models"), null);
+  await user.selectOptions(providerSelect, "openai");
+  assert.equal(
+    ((await view.findByLabelText("Search models")) as HTMLInputElement).value,
+    "",
+  );
+
+  const legacyToggle = view.getByLabelText("Enable GPT legacy");
+  assert.equal((legacyToggle as HTMLInputElement).checked, true);
+  assert.equal((legacyToggle as HTMLInputElement).disabled, false);
+  await user.click(legacyToggle);
+  await waitFor(() => assert.equal(legacyEnabled, false));
+
+  await user.click(view.getByLabelText("Enable GPT-5"));
+  await waitFor(() =>
+    assert.equal(
+      requests.some((request) => request.includes("/models/gpt-5/enable")),
+      true,
+    ),
+  );
+  await waitFor(() =>
+    assert.equal(
+      (view.getByLabelText("Enable GPT-5") as HTMLInputElement).checked,
+      true,
+    ),
+  );
+  await user.click(view.getByRole("button", { name: "Try live discovery" }));
+  assert.ok(await view.findByText(/Provider discovery timed out/));
+  assert.ok(view.getByText("GPT-5"));
+});
+
 test("manual connections use manual models without manual remote refresh", async (t) => {
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog();
@@ -393,18 +624,24 @@ test("manual connections use manual models without manual remote refresh", async
   const defaultUrlSave = deferred<Response>();
   let openaiPatchCount = 0;
   const providers = [
-    {
+    providerSummary({
       slug: "openai-compatible",
       display_name: "Compatible server",
       default_base_url: null,
       supports_manual_models: true,
-    },
-    {
+      connected: true,
+      connection_enabled: true,
+      enabled_model_count: 1,
+      catalog_model_count: 2,
+    }),
+    providerSummary({
       slug: "openai",
       display_name: "OpenAI",
       default_base_url: "https://api.openai.com/v1",
       supports_manual_models: false,
-    },
+      connected: true,
+      connection_enabled: true,
+    }),
   ];
   const connections: Record<
     string,
@@ -425,13 +662,13 @@ test("manual connections use manual models without manual remote refresh", async
       configured: true,
     },
   };
-  const manualModel = {
-    api_protocol: "chat_completions",
+  const manualModel = catalogModel({
     remote_model_id: "local/model-v1",
     display_name: "Local model",
-    reasoning_control: null,
     editable: true,
-  };
+    enabled: true,
+    catalog_source: "manual",
+  });
   const discoveredModel = {
     ...manualModel,
     remote_model_id: "discovered/model-v2",
@@ -482,11 +719,10 @@ test("manual connections use manual models without manual remote refresh", async
         ),
       );
     }
-    if (request.url.endsWith("/models/refresh")) {
-      return Response.json({
-        models: [manualModel],
-      });
-    }
+    if (request.url.endsWith("/llm/route-options"))
+      return Response.json({ models: [] });
+    if (request.url.includes("/models/try-discovery"))
+      return Response.json(catalog([manualModel]));
     if (
       request.method === "PATCH" &&
       request.url.endsWith("/models/local%2Fmodel-v1")
@@ -500,7 +736,7 @@ test("manual connections use manual models without manual remote refresh", async
         ...body,
       });
     }
-    if (request.url.endsWith("/models")) {
+    if (new URL(request.url).pathname.endsWith("/models")) {
       if (request.method === "POST") {
         return Response.json(
           {
@@ -512,9 +748,9 @@ test("manual connections use manual models without manual remote refresh", async
         );
       }
       const compatible = request.url.includes("openai-compatible");
-      return Response.json({
-        models: compatible ? [manualModel, discoveredModel] : [],
-      });
+      return Response.json(
+        catalog(compatible ? [manualModel, discoveredModel] : []),
+      );
     }
     if (request.url.endsWith("/connection")) {
       const providerSlug = request.url.includes("openai-compatible")
@@ -670,11 +906,13 @@ test("manual connections use manual models without manual remote refresh", async
   });
 
   await user.selectOptions(view.getByLabelText("Provider"), "openai");
-  assert.ok(view.getByRole("button", { name: "Refresh OpenAI models" }));
+  assert.ok(view.getByRole("button", { name: "Try live discovery" }));
   assert.equal(view.queryByLabelText("Remote model ID"), null);
   await user.click(
     await view.findByRole("button", { name: "Edit OpenAI connection" }),
   );
+  assert.equal(view.queryByLabelText("Base API URL"), null);
+  await user.click(view.getByRole("button", { name: "Advanced" }));
   assert.equal(
     (view.getByLabelText("Base API URL") as HTMLInputElement).value,
     "https://openai-existing.example/v1",
@@ -759,9 +997,10 @@ test("manual connections use manual models without manual remote refresh", async
   });
   assert.equal(
     requests.some(
-      ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
+      ({ method, url }) =>
+        method === "POST" && url.endsWith("models/try-discovery"),
     ),
-    true,
+    false,
   );
 });
 
@@ -771,10 +1010,13 @@ test("deleting a provider connection requires confirmation", async (t) => {
   let deleted = false;
   let deleteRequests = 0;
   const provider = {
-    slug: "zai",
-    display_name: "Z.ai",
-    default_base_url: "https://api.z.ai/api/paas/v4",
-    supports_manual_models: false,
+    ...providerSummary({
+      slug: "zai",
+      display_name: "Z.ai",
+      default_base_url: "https://api.z.ai/api/paas/v4",
+      connected: true,
+      connection_enabled: true,
+    }),
   };
 
   globalThis.fetch = async (input, init) => {
@@ -792,14 +1034,19 @@ test("deleting a provider connection requires confirmation", async (t) => {
       return Response.json(externalSourceSettings());
     }
     if (request.url.endsWith("/llm/providers")) {
-      return Response.json([provider]);
+      return Response.json([
+        deleted
+          ? { ...provider, connected: false, connection_enabled: false }
+          : provider,
+      ]);
     }
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json([]);
     }
-    if (request.url.endsWith("/models")) {
+    if (request.url.endsWith("/llm/route-options"))
       return Response.json({ models: [] });
-    }
+    if (new URL(request.url).pathname.endsWith("/models"))
+      return Response.json(catalog([]));
     if (request.url.endsWith("/connection")) {
       if (request.method === "DELETE") {
         deleteRequests += 1;

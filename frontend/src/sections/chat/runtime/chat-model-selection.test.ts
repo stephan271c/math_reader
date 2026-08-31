@@ -11,16 +11,8 @@ test("environment task default remains a null-route backend default", async () =
   const catalog = await withMockFetch(
     async (input) => {
       const request = input instanceof Request ? input : new Request(input);
-      if (request.url.endsWith("/llm/providers")) {
-        return jsonResponse([
-          {
-            slug: "openai",
-            display_name: "OpenAI",
-            default_base_url: "https://api.openai.com/v1",
-            supports_manual_models: false,
-          },
-        ]);
-      }
+      if (request.url.endsWith("/llm/route-options"))
+        return jsonResponse({ models: [] });
       if (request.url.endsWith("/llm/task-selections")) {
         return jsonResponse([
           {
@@ -35,7 +27,6 @@ test("environment task default remains a null-route backend default", async () =
           },
         ]);
       }
-      if (request.url.endsWith("/connection")) return jsonResponse(null);
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     },
     () => loadChatModelCatalog("http://api.test"),
@@ -48,35 +39,22 @@ test("environment task default remains a null-route backend default", async () =
   assert.equal(catalog.options[0]?.available, true);
 });
 
-test("present catalog rows derive availability from provider connection state", async () => {
+test("chat options come only from the aggregate enabled route response", async () => {
+  const requestedUrls: string[] = [];
   const catalog = await withMockFetch(
     async (input) => {
       const request = input instanceof Request ? input : new Request(input);
-      if (request.url.endsWith("/llm/providers")) {
-        return jsonResponse([
-          {
-            slug: "openai",
-            display_name: "OpenAI",
-            default_base_url: "https://api.openai.com/v1",
-            supports_manual_models: false,
-          },
-        ]);
-      }
+      requestedUrls.push(request.url);
       if (request.url.endsWith("/llm/task-selections")) return jsonResponse([]);
-      if (request.url.endsWith("/connection")) {
-        return jsonResponse({
-          base_url_override: null,
-          configured: true,
-          enabled: true,
-        });
-      }
-      if (request.url.endsWith("/models")) {
+      if (request.url.endsWith("/llm/route-options")) {
         return jsonResponse({
           models: [
             {
+              provider_slug: "openai",
+              provider_display_name: "OpenAI",
               remote_model_id: "catalog-model",
-              display_name: "Catalog model",
-              editable: false,
+              model_display_name: "Catalog model",
+              api_protocol: "chat_completions",
               reasoning_control: null,
             },
           ],
@@ -90,4 +68,40 @@ test("present catalog rows derive availability from provider connection state", 
   assert.equal(catalog.options.length, 1);
   assert.equal(catalog.options[0]?.modelName, "Catalog model");
   assert.equal(catalog.options[0]?.available, true);
+  assert.equal(
+    requestedUrls.some(
+      (url) => url.includes("/providers/") || url.endsWith("/llm/providers"),
+    ),
+    false,
+  );
+});
+
+test("disabled and disconnected models cannot leak outside route options", async () => {
+  const catalog = await withMockFetch(
+    async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.url.endsWith("/llm/task-selections")) return jsonResponse([]);
+      if (request.url.endsWith("/llm/route-options")) {
+        return jsonResponse({
+          models: [
+            {
+              provider_slug: "groq",
+              provider_display_name: "Groq",
+              remote_model_id: "enabled-model",
+              model_display_name: "Enabled model",
+              api_protocol: "chat_completions",
+              reasoning_control: null,
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    },
+    () => loadChatModelCatalog("http://api.test"),
+  );
+
+  assert.deepEqual(
+    catalog.options.map((option) => option.modelName),
+    ["Enabled model"],
+  );
 });

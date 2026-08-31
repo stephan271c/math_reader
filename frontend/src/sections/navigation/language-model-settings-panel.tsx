@@ -2,7 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Pencil, RefreshCw, Trash2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -23,17 +23,21 @@ import { getExtractionSettings } from "@/lib/api/extraction-settings";
 import {
   createManualLlmModel,
   deleteLlmProviderConnection,
+  disableLlmModel,
+  enableLlmModel,
   getLlmProviderConnection,
   listLlmModels,
   listLlmProviders,
+  listLlmRouteOptions,
   putLlmProviderConnection,
-  refreshLlmModels,
+  tryDiscoverLlmModels,
   updateLlmProviderConnection,
   updateManualLlmModel,
   type ApiProtocol,
+  type CatalogRead,
   type ConnectionStatusRead,
   type ModelRead,
-  type ProviderRead,
+  type ProviderSummaryRead,
 } from "@/lib/api/llm-registry";
 import {
   listLlmTaskSelections,
@@ -75,7 +79,7 @@ function rejectsFullApiEndpoint(value: string): boolean {
 }
 
 type RouteOption = Readonly<{
-  enabled: boolean;
+  available: boolean;
   label: string;
   remoteModelId: string;
   providerSlug: string;
@@ -84,36 +88,15 @@ type RouteOption = Readonly<{
 }>;
 
 async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
-  const providers = await listLlmProviders(apiUrl);
-  const connections = await Promise.all(
-    providers.map(async (provider) => ({
-      provider,
-      connection: await getLlmProviderConnection(apiUrl, provider.slug),
-    })),
-  );
-  const catalogs = await Promise.all(
-    connections.flatMap(({ provider, connection }) =>
-      connection
-        ? [
-            listLlmModels(apiUrl, provider.slug).then((catalog) => ({
-              catalog,
-              connection,
-              provider,
-            })),
-          ]
-        : [],
-    ),
-  );
-  return catalogs.flatMap(({ provider, connection, catalog }) =>
-    catalog.models.map((model) => ({
-      enabled: connection?.enabled === true && connection.configured,
-      label: `${provider.display_name} / ${model.display_name}`,
-      remoteModelId: model.remote_model_id,
-      providerSlug: provider.slug,
-      reasoningControl: model.reasoning_control,
-      selectable: true,
-    })),
-  );
+  const response = await listLlmRouteOptions(apiUrl);
+  return response.models.map((model) => ({
+    available: true,
+    label: `${model.provider_display_name} / ${model.model_display_name}`,
+    remoteModelId: model.remote_model_id,
+    providerSlug: model.provider_slug,
+    reasoningControl: model.reasoning_control,
+    selectable: true,
+  }));
 }
 
 function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
@@ -123,7 +106,7 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     queryFn: () => listLlmTaskSelections(apiUrl),
   });
   const routes = useQuery({
-    queryKey: [...queryKeys.llmTaskSelections(), "route-options"],
+    queryKey: queryKeys.llmRouteOptions(),
     queryFn: () => loadRouteOptions(apiUrl),
   });
   const updateSelection = useMutation({
@@ -183,7 +166,7 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     selected && selection && !hasSelectedRoute
       ? [
           {
-            enabled: selection.available,
+            available: selection.available,
             label: `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (current default)`,
             providerSlug: selection.providerSlug!,
             remoteModelId: selection.remoteModelId!,
@@ -241,10 +224,10 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
               route.remoteModelId,
             ])}`}
             value={JSON.stringify([route.providerSlug, route.remoteModelId])}
-            disabled={!route.enabled || !route.selectable}
+            disabled={!route.selectable}
           >
             {route.label}
-            {route.enabled ? "" : " (unavailable)"}
+            {route.available ? "" : " (unavailable)"}
           </option>
         ))}
       </select>
@@ -290,166 +273,6 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
   );
 }
 
-function ConnectionRow({
-  apiUrl,
-  connection,
-  onDeleted,
-  onEdit,
-  provider,
-}: {
-  apiUrl: string;
-  connection: ConnectionStatusRead;
-  onDeleted: () => void;
-  onEdit: () => void;
-  provider: ProviderRead;
-}) {
-  const queryClient = useQueryClient();
-  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
-  const catalog = useQuery({
-    queryKey: queryKeys.llmModels(provider.slug),
-    queryFn: () => listLlmModels(apiUrl, provider.slug),
-  });
-  const invalidate = async () => {
-    await invalidateLlmCatalogsBestEffort(queryClient, [
-      queryKeys.llmConnection(provider.slug),
-      queryKeys.llmModels(provider.slug),
-      queryKeys.llmTaskSelections(),
-    ]);
-  };
-  const remove = useMutation({
-    mutationKey: mutationKeys.llmConnection(),
-    mutationFn: () => deleteLlmProviderConnection(apiUrl, provider.slug),
-    onSuccess: async () => {
-      setDeleteConfirmationOpen(false);
-      onDeleted();
-      await invalidate();
-    },
-    onError: () =>
-      toast.error("Unable to delete the connection.", {
-        description: "Try again. Your saved connection was not changed.",
-      }),
-  });
-  const refresh = useMutation({
-    mutationKey: mutationKeys.llmModelCatalog(),
-    mutationFn: () => refreshLlmModels(apiUrl, provider.slug),
-    onSuccess: invalidate,
-    onError: () =>
-      toast.error("Unable to refresh the model list.", {
-        description: "The saved connection was not changed.",
-      }),
-  });
-
-  return (
-    <>
-      <div className="rounded-lg border p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium">
-              {provider.display_name}
-            </p>
-            <p className="text-xs text-muted-foreground">
-              {connection.enabled && connection.configured
-                ? "Connected"
-                : "Needs attention"}{" "}
-              · {catalog.data?.models.length ?? 0} models
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            {!provider.supports_manual_models ? (
-              <Button
-                type="button"
-                size="icon"
-                variant="outline"
-                aria-label={`Refresh ${provider.display_name} models`}
-                title={`Refresh ${provider.display_name} models`}
-                disabled={remove.isPending || refresh.isPending}
-                onClick={() => refresh.mutate()}
-              >
-                <RefreshCw
-                  aria-hidden="true"
-                  className={
-                    refresh.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"
-                  }
-                />
-              </Button>
-            ) : null}
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              aria-label={`Edit ${provider.display_name} connection`}
-              title={`Edit ${provider.display_name} connection`}
-              disabled={remove.isPending}
-              onClick={onEdit}
-            >
-              <Pencil aria-hidden="true" className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              aria-label={`Delete ${provider.display_name} connection`}
-              title={`Delete ${provider.display_name} connection`}
-              disabled={remove.isPending}
-              onClick={() => setDeleteConfirmationOpen(true)}
-            >
-              <Trash2 aria-hidden="true" className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
-        {provider.supports_manual_models ? (
-          <ManualModelManager
-            apiUrl={apiUrl}
-            connection={connection}
-            models={catalog.data?.models ?? []}
-            provider={provider}
-          />
-        ) : null}
-      </div>
-      <Dialog
-        open={deleteConfirmationOpen}
-        onOpenChange={(open) => {
-          if (!remove.isPending) setDeleteConfirmationOpen(open);
-        }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>
-              Delete {provider.display_name} Connection?
-            </DialogTitle>
-            <DialogDescription>
-              This permanently deletes the saved API key and URL. Models from
-              this provider will be unavailable until you connect it again.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={remove.isPending}
-              >
-                Cancel
-              </Button>
-            </DialogClose>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={remove.isPending}
-              onClick={() => remove.mutate()}
-            >
-              {remove.isPending ? (
-                <LoaderCircle aria-hidden="true" className="animate-spin" />
-              ) : null}
-              Delete Connection
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-}
-
 function ManualModelEditor({
   apiUrl,
   connection,
@@ -459,7 +282,7 @@ function ManualModelEditor({
   apiUrl: string;
   connection: ConnectionStatusRead;
   model: ModelRead;
-  provider: ProviderRead;
+  provider: ProviderSummaryRead;
 }) {
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState(model.display_name);
@@ -560,7 +383,7 @@ function ManualModelManager({
   apiUrl: string;
   connection: ConnectionStatusRead;
   models: ModelRead[];
-  provider: ProviderRead;
+  provider: ProviderSummaryRead;
 }) {
   const queryClient = useQueryClient();
   const [remoteModelId, setRemoteModelId] = useState("");
@@ -682,32 +505,286 @@ function ManualModelManager({
   );
 }
 
+function BaseUrlField({
+  baseUrl,
+  fullApiEndpointRejected,
+  onChange,
+}: {
+  baseUrl: string;
+  fullApiEndpointRejected: boolean;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor="llm-connection-base-url">Base API URL</Label>
+      <Input
+        id="llm-connection-base-url"
+        name="llm-connection-base-url"
+        type="url"
+        inputMode="url"
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={fullApiEndpointRejected}
+        aria-describedby="llm-connection-base-url-help"
+        value={baseUrl}
+        placeholder="https://provider.example/v1"
+        onChange={(event) => onChange(event.currentTarget.value)}
+      />
+      <p
+        id="llm-connection-base-url-help"
+        className={
+          fullApiEndpointRejected
+            ? "text-xs text-destructive"
+            : "text-xs text-muted-foreground"
+        }
+      >
+        {fullApiEndpointRejected
+          ? FULL_API_ENDPOINT_ERROR
+          : "Enter the provider base URL. Choose the API protocol on each manual model."}
+      </p>
+    </div>
+  );
+}
+
+function formatCost(value: number | null | undefined): string {
+  return value == null ? "unknown" : `$${value.toPrecision(3)} / token`;
+}
+
+function ModelCatalog({
+  apiUrl,
+  catalog,
+  connection,
+  discover,
+  offset,
+  onOffsetChange,
+  onSearchChange,
+  onToggle,
+  provider,
+  search,
+  togglePending,
+}: {
+  apiUrl: string;
+  catalog: {
+    data?: CatalogRead;
+    isError: boolean;
+    isPending: boolean;
+  };
+  connection: ConnectionStatusRead;
+  discover: { isPending: boolean; mutate: () => void };
+  offset: number;
+  onOffsetChange: (offset: number) => void;
+  onSearchChange: (value: string) => void;
+  onToggle: (model: ModelRead, enabled: boolean) => void;
+  provider: ProviderSummaryRead;
+  search: string;
+  togglePending: boolean;
+}) {
+  const models = catalog.data?.models ?? [];
+  const limit = catalog.data?.limit ?? 50;
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h5 className="text-sm font-medium">Choose models</h5>
+          <p className="text-xs text-muted-foreground">
+            Enabled models appear in chat and task selectors.
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={discover.isPending}
+          onClick={() => discover.mutate()}
+        >
+          <RefreshCw
+            aria-hidden="true"
+            className={discover.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"}
+          />
+          Try live discovery
+        </Button>
+      </div>
+      <div className="grid gap-1">
+        <Label htmlFor={`llm-model-search-${provider.slug}`}>
+          Search models
+        </Label>
+        <Input
+          id={`llm-model-search-${provider.slug}`}
+          type="search"
+          value={search}
+          onChange={(event) => onSearchChange(event.currentTarget.value)}
+        />
+      </div>
+      {catalog.data?.discovery_warning ? (
+        <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+          {catalog.data.discovery_warning} The bundled catalog remains
+          available.
+        </p>
+      ) : null}
+      {catalog.isPending ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <LoaderCircle className="h-4 w-4 animate-spin" /> Loading models…
+        </div>
+      ) : catalog.isError ? (
+        <p className="text-sm text-destructive">
+          Unable to load the model catalog.
+        </p>
+      ) : models.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No matching models.</p>
+      ) : (
+        <div className="space-y-2">
+          {models.map((model) => (
+            <label
+              key={model.remote_model_id}
+              className="flex cursor-pointer items-start gap-3 rounded-md border p-3"
+            >
+              <input
+                type="checkbox"
+                className="mt-1 h-4 w-4"
+                aria-label={`Enable ${model.display_name}`}
+                checked={model.enabled}
+                disabled={
+                  togglePending ||
+                  ((!model.available || model.deprecated) && !model.enabled)
+                }
+                onChange={(event) =>
+                  onToggle(model, event.currentTarget.checked)
+                }
+              />
+              <span className="min-w-0 space-y-1">
+                <span className="block text-sm font-medium">
+                  {model.display_name}
+                  {model.deprecated ? " (deprecated)" : ""}
+                  {!model.available && !model.deprecated
+                    ? " (unavailable)"
+                    : ""}
+                </span>
+                <span className="block break-all text-xs text-muted-foreground">
+                  {model.remote_model_id} ·{" "}
+                  {model.api_protocol === "responses"
+                    ? "Responses API"
+                    : "Chat Completions"}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  {model.max_output_tokens == null
+                    ? "Output limit unknown"
+                    : `${model.max_output_tokens.toLocaleString()} max output tokens`}
+                  {" · "}Input: {formatCost(model.input_cost_per_token)}
+                  {" · "}Output: {formatCost(model.output_cost_per_token)}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  Cache read:{" "}
+                  {formatCost(model.cache_read_input_cost_per_token)}
+                  {" · "}Cache write:{" "}
+                  {formatCost(model.cache_creation_input_cost_per_token)}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  Input modalities:{" "}
+                  {model.input_modalities?.length
+                    ? model.input_modalities.join(", ")
+                    : "unknown"}
+                  {" · "}Output modalities:{" "}
+                  {model.output_modalities?.length
+                    ? model.output_modalities.join(", ")
+                    : "unknown"}
+                </span>
+                <span className="block text-xs text-muted-foreground">
+                  Estimated catalog prices; not billing-authoritative.
+                </span>
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+      <div className="flex items-center justify-between">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={offset === 0}
+          onClick={() => onOffsetChange(Math.max(0, offset - limit))}
+        >
+          Previous
+        </Button>
+        <span className="text-xs text-muted-foreground">
+          {catalog.data
+            ? `${Math.min(offset + 1, catalog.data.total)}–${Math.min(offset + models.length, catalog.data.total)} of ${catalog.data.total}`
+            : ""}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={
+            !catalog.data || offset + models.length >= catalog.data.total
+          }
+          onClick={() => onOffsetChange(offset + limit)}
+        >
+          Next
+        </Button>
+      </div>
+      {provider.supports_manual_models ? (
+        <ManualModelManager
+          apiUrl={apiUrl}
+          connection={connection}
+          models={models}
+          provider={provider}
+        />
+      ) : null}
+    </div>
+  );
+}
+
 function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const queryClient = useQueryClient();
   const providers = useQuery({
     queryKey: queryKeys.llmProviders(),
     queryFn: () => listLlmProviders(apiUrl),
   });
-  const enabledProviders = useMemo(
-    () => providers.data ?? [],
-    [providers.data],
-  );
   const [providerSlug, setProviderSlug] = useState("");
+  const availableProviders = providers.data ?? [];
   const selectedProvider =
-    enabledProviders.find((provider) => provider.slug === providerSlug) ??
-    enabledProviders[0];
+    availableProviders.find((provider) => provider.slug === providerSlug) ??
+    availableProviders[0];
   const selectedProviderSlug = selectedProvider?.slug ?? "";
-  const connection = useQuery({
-    queryKey: queryKeys.llmConnection(selectedProviderSlug || "none"),
-    queryFn: () => getLlmProviderConnection(apiUrl, selectedProviderSlug),
-    enabled: selectedProvider !== undefined,
-  });
-  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
-  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
   const [editingProviderSlug, setEditingProviderSlug] = useState<string | null>(
     null,
   );
+  const isEditing =
+    selectedProvider !== undefined &&
+    (!selectedProvider.connected ||
+      editingProviderSlug === selectedProviderSlug);
+  const connection = useQuery({
+    queryKey: queryKeys.llmConnection(selectedProviderSlug || "none"),
+    queryFn: () => getLlmProviderConnection(apiUrl, selectedProviderSlug),
+    enabled: Boolean(selectedProvider?.connected && isEditing),
+  });
+  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
+  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
+  const [advancedProviderSlug, setAdvancedProviderSlug] = useState<
+    string | null
+  >(null);
+  const [search, setSearch] = useState("");
+  const deferredSearch = useDeferredValue(search.trim());
+  const [offset, setOffset] = useState(0);
+  const catalog = useQuery({
+    queryKey: queryKeys.llmProviderCatalog(
+      selectedProviderSlug || "none",
+      deferredSearch,
+      offset,
+    ),
+    queryFn: () =>
+      listLlmModels(apiUrl, selectedProviderSlug, {
+        limit: 50,
+        offset,
+        ...(deferredSearch ? { q: deferredSearch } : {}),
+      }),
+    enabled: Boolean(
+      selectedProvider?.connected && selectedProvider.connection_enabled,
+    ),
+  });
   const [isSaving, setIsSaving] = useState(false);
+  const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
   const apiKey = apiKeys[selectedProviderSlug] ?? "";
   const baseUrl =
     baseUrls[selectedProviderSlug] ??
@@ -720,8 +797,83 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     "";
   const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
   const fullApiEndpointRejected = rejectsFullApiEndpoint(baseUrl.trim());
-  const isEditing =
-    connection.data === null || editingProviderSlug === selectedProviderSlug;
+  const requiresCustomBaseUrl = selectedProvider?.default_base_url === null;
+  const baseUrlValid = Boolean(baseUrl.trim()) && !fullApiEndpointRejected;
+
+  const invalidateRegistry = async () => {
+    if (!selectedProvider) return;
+    await invalidateLlmCatalogsBestEffort(queryClient, [
+      queryKeys.llmProviders(),
+      queryKeys.llmConnection(selectedProvider.slug),
+      queryKeys.llmModels(selectedProvider.slug),
+      queryKeys.llmRouteOptions(),
+      queryKeys.llmTaskSelections(),
+    ]);
+  };
+
+  const toggleModel = useMutation({
+    mutationKey: mutationKeys.llmModelCatalog(),
+    mutationFn: async ({
+      enabled,
+      model,
+    }: {
+      enabled: boolean;
+      model: ModelRead;
+    }) => {
+      if (enabled) {
+        await enableLlmModel(
+          apiUrl,
+          selectedProviderSlug,
+          model.remote_model_id,
+        );
+      } else {
+        await disableLlmModel(
+          apiUrl,
+          selectedProviderSlug,
+          model.remote_model_id,
+        );
+      }
+    },
+    onSuccess: invalidateRegistry,
+    onError: () => toast.error("Unable to update the model selection."),
+  });
+  const discover = useMutation({
+    mutationKey: mutationKeys.llmModelCatalog(),
+    mutationFn: () => tryDiscoverLlmModels(apiUrl, selectedProviderSlug),
+    onSuccess: async (nextCatalog) => {
+      queryClient.setQueryData(
+        queryKeys.llmProviderCatalog(
+          selectedProviderSlug,
+          deferredSearch,
+          offset,
+        ),
+        nextCatalog,
+      );
+      if (nextCatalog.discovery_warning) {
+        toast.warning("Live discovery could not be completed.", {
+          description: nextCatalog.discovery_warning,
+        });
+      }
+      await invalidateLlmCatalogsBestEffort(queryClient, [
+        queryKeys.llmRouteOptions(),
+        queryKeys.llmTaskSelections(),
+      ]);
+    },
+    onError: () =>
+      toast.warning("Live discovery could not be completed.", {
+        description: "The bundled model catalog is still available.",
+      }),
+  });
+  const remove = useMutation({
+    mutationKey: mutationKeys.llmConnection(),
+    mutationFn: () => deleteLlmProviderConnection(apiUrl, selectedProviderSlug),
+    onSuccess: async () => {
+      setDeleteConfirmationOpen(false);
+      clearDraft(selectedProviderSlug);
+      await invalidateRegistry();
+    },
+    onError: () => toast.error("Unable to delete the connection."),
+  });
 
   function clearDraft(providerSlugToClear: string) {
     setApiKeys((current) => {
@@ -739,12 +891,11 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   async function saveConnection() {
     if (
       !selectedProvider ||
-      !baseUrl.trim() ||
-      fullApiEndpointRejected ||
+      !baseUrlValid ||
       isSaving ||
-      (!connection.data && !apiKey.trim()) ||
-      (connection.data &&
-        connection.data.enabled &&
+      (!selectedProvider.connected && !apiKey.trim()) ||
+      (selectedProvider.connected &&
+        selectedProvider.connection_enabled &&
         !apiKey.trim() &&
         !baseUrlChanged)
     )
@@ -756,7 +907,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
         normalizedBaseUrl === selectedProvider.default_base_url
           ? null
           : normalizedBaseUrl;
-      if (connection.data && !apiKey.trim()) {
+      if (selectedProvider.connected && !apiKey.trim()) {
         await updateLlmProviderConnection(apiUrl, selectedProvider.slug, {
           base_url_override: baseUrlOverride,
           enabled: true,
@@ -768,25 +919,9 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           base_url_override: baseUrlOverride,
         });
       }
-      if (!selectedProvider.supports_manual_models) {
-        try {
-          await refreshLlmModels(apiUrl, selectedProvider.slug);
-        } catch {
-          toast.warning(
-            "Connection saved, but models could not be refreshed.",
-            {
-              description: "Use Refresh models to try again.",
-            },
-          );
-        }
-      }
       clearDraft(selectedProvider.slug);
       setEditingProviderSlug(null);
-      await invalidateLlmCatalogsBestEffort(queryClient, [
-        queryKeys.llmConnection(selectedProvider.slug),
-        queryKeys.llmModels(selectedProvider.slug),
-        queryKeys.llmTaskSelections(),
-      ]);
+      await invalidateRegistry();
     } catch {
       toast.error("Unable to save the connection.", {
         description: "Check the API key and URL, then try again.",
@@ -810,9 +945,8 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       <div>
         <h4 className="text-sm font-medium">Provider connections</h4>
         <p className="text-sm text-muted-foreground">
-          Select a model in Task routes to use its provider&apos;s saved API
-          key. Model lists show the current discovery cache; manual providers
-          use the models you add below.
+          Choose a provider, save its API key, then enable the models you want
+          available in chat and task routes.
         </p>
         <p className="text-sm text-muted-foreground">
           Secrets are stored by the backend and are never returned to this
@@ -829,38 +963,51 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
             clearDraft(selectedProvider.slug);
             setEditingProviderSlug(null);
             setProviderSlug(event.currentTarget.value);
+            setSearch("");
+            setOffset(0);
           }}
         >
-          {enabledProviders.map((provider) => (
+          {availableProviders.map((provider) => (
             <option value={provider.slug} key={provider.slug}>
               {provider.display_name}
+              {provider.connected ? " · connected" : ""}
             </option>
           ))}
         </select>
       </div>
-      <div className="space-y-2">
-        {connection.isPending ? (
-          <LoaderCircle className="h-4 w-4 animate-spin" />
-        ) : connection.isError ? (
-          <p className="text-sm text-destructive">
-            Unable to load the provider connection.
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
+        <div>
+          <p className="text-sm font-medium">{selectedProvider.display_name}</p>
+          <p className="text-xs text-muted-foreground">
+            {selectedProvider.connected && selectedProvider.connection_enabled
+              ? `Connected · ${selectedProvider.enabled_model_count} enabled`
+              : "Not connected."}
           </p>
-        ) : connection.data ? (
-          <ConnectionRow
-            apiUrl={apiUrl}
-            connection={connection.data}
-            onDeleted={() => clearDraft(selectedProvider.slug)}
-            onEdit={() => {
-              clearDraft(selectedProvider.slug);
-              setEditingProviderSlug(selectedProvider.slug);
-            }}
-            provider={selectedProvider}
-          />
-        ) : (
-          <p className="text-sm text-muted-foreground">Not connected.</p>
-        )}
+        </div>
+        {selectedProvider.connected ? (
+          <div className="flex gap-1">
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label={`Edit ${selectedProvider.display_name} connection`}
+              onClick={() => setEditingProviderSlug(selectedProvider.slug)}
+            >
+              <Pencil aria-hidden="true" className="h-4 w-4" />
+            </Button>
+            <Button
+              type="button"
+              size="icon"
+              variant="outline"
+              aria-label={`Delete ${selectedProvider.display_name} connection`}
+              onClick={() => setDeleteConfirmationOpen(true)}
+            >
+              <Trash2 aria-hidden="true" className="h-4 w-4" />
+            </Button>
+          </div>
+        ) : null}
       </div>
-      {!connection.isPending && !connection.isError && isEditing ? (
+      {isEditing && (!selectedProvider.connected || !connection.isPending) ? (
         <form
           className="grid gap-3 rounded-lg border p-3"
           onSubmit={(event) => {
@@ -870,13 +1017,17 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
         >
           <div>
             <h5 className="text-sm font-medium">
-              {connection.data
+              {selectedProvider.connected
                 ? `Edit ${selectedProvider.display_name} Connection`
                 : `Connect ${selectedProvider.display_name}`}
             </h5>
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="llm-connection-secret">API key</Label>
+            <Label htmlFor="llm-connection-secret">
+              {selectedProvider.credential_fields.find(
+                (field) => field.key === "api_key",
+              )?.label ?? "API key"}
+            </Label>
             <Input
               id="llm-connection-secret"
               name="llm-connection-api-key"
@@ -892,48 +1043,36 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
                 }));
               }}
             />
-            {connection.data ? (
+            {selectedProvider.connected ? (
               <p className="text-xs text-muted-foreground">
                 Leave blank to keep the current key.
               </p>
             ) : null}
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="llm-connection-base-url">Base API URL</Label>
-            <Input
-              id="llm-connection-base-url"
-              name="llm-connection-base-url"
-              type="url"
-              inputMode="url"
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={fullApiEndpointRejected}
-              aria-describedby="llm-connection-base-url-help"
-              value={baseUrl}
-              placeholder="https://provider.example/v1"
-              onChange={(event) => {
-                const value = event.currentTarget.value;
+          {requiresCustomBaseUrl ||
+          advancedProviderSlug === selectedProvider.slug ? (
+            <BaseUrlField
+              baseUrl={baseUrl}
+              fullApiEndpointRejected={fullApiEndpointRejected}
+              onChange={(value) =>
                 setBaseUrls((current) => ({
                   ...current,
                   [selectedProvider.slug]: value,
-                }));
-              }}
-            />
-            <p
-              id="llm-connection-base-url-help"
-              className={
-                fullApiEndpointRejected
-                  ? "text-xs text-destructive"
-                  : "text-xs text-muted-foreground"
+                }))
               }
+            />
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              className="justify-start"
+              onClick={() => setAdvancedProviderSlug(selectedProvider.slug)}
             >
-              {fullApiEndpointRejected
-                ? FULL_API_ENDPOINT_ERROR
-                : "Enter the provider base URL, such as https://provider.example/v1. Choose the API protocol on each model."}
-            </p>
-          </div>
+              Advanced
+            </Button>
+          )}
           <div className="flex flex-wrap justify-end gap-2">
-            {connection.data ? (
+            {selectedProvider.connected ? (
               <Button
                 type="button"
                 variant="outline"
@@ -950,11 +1089,10 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               type="submit"
               disabled={
                 isSaving ||
-                !baseUrl.trim() ||
-                fullApiEndpointRejected ||
-                (!connection.data && !apiKey.trim()) ||
-                (Boolean(connection.data) &&
-                  connection.data?.enabled === true &&
+                !baseUrlValid ||
+                (!selectedProvider.connected && !apiKey.trim()) ||
+                (selectedProvider.connected &&
+                  selectedProvider.connection_enabled &&
                   !apiKey.trim() &&
                   !baseUrlChanged)
               }
@@ -962,11 +1100,68 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               {isSaving ? (
                 <LoaderCircle aria-hidden="true" className="animate-spin" />
               ) : null}
-              {connection.data ? "Save Changes" : "Connect"}
+              {selectedProvider.connected ? "Save Changes" : "Connect"}
             </Button>
           </div>
         </form>
       ) : null}
+      {selectedProvider.connected &&
+      selectedProvider.connection_enabled &&
+      !isEditing ? (
+        <ModelCatalog
+          apiUrl={apiUrl}
+          catalog={catalog}
+          connection={{
+            base_url_override: null,
+            configured: true,
+            enabled: true,
+          }}
+          discover={discover}
+          offset={offset}
+          onOffsetChange={setOffset}
+          onSearchChange={(value) => {
+            setSearch(value);
+            setOffset(0);
+          }}
+          onToggle={(model, enabled) => toggleModel.mutate({ model, enabled })}
+          provider={selectedProvider}
+          search={search}
+          togglePending={toggleModel.isPending}
+        />
+      ) : null}
+      <Dialog
+        open={deleteConfirmationOpen}
+        onOpenChange={(open) => {
+          if (!remove.isPending) setDeleteConfirmationOpen(open);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              Delete {selectedProvider.display_name} Connection?
+            </DialogTitle>
+            <DialogDescription>
+              This deletes the saved key and hides its models until you connect
+              again.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="outline">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              Delete Connection
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

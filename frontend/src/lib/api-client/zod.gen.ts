@@ -246,6 +246,16 @@ export const zConnectionUpsert = z.strictObject({
 });
 
 /**
+ * CredentialFieldRead
+ */
+export const zCredentialFieldRead = z.strictObject({
+    key: z.enum(['api_key', 'base_url']),
+    label: z.string(),
+    required: z.boolean(),
+    secret: z.boolean()
+});
+
+/**
  * DocumentAnnotationAppearance
  *
  * Bounded binary context needed to recreate one native stamp.
@@ -646,11 +656,16 @@ export const zChatStreamRequest = z.discriminatedUnion('command', [
 ]);
 
 /**
- * ProviderRead
+ * ProviderSummaryRead
  */
-export const zProviderRead = z.strictObject({
+export const zProviderSummaryRead = z.strictObject({
+    catalog_model_count: z.int().gte(0),
+    connected: z.boolean(),
+    connection_enabled: z.boolean(),
+    credential_fields: z.array(zCredentialFieldRead),
     default_base_url: z.string().nullable(),
     display_name: z.string(),
+    enabled_model_count: z.int().gte(0),
     slug: z.string(),
     supports_manual_models: z.boolean()
 });
@@ -918,9 +933,36 @@ export const zReasoningControlRead = z.strictObject({
  */
 export const zModelRead = z.strictObject({
     api_protocol: z.enum(['chat_completions', 'responses']),
+    available: z.boolean(),
+    cache_creation_input_cost_per_token: z.number().gte(0).nullish(),
+    cache_read_input_cost_per_token: z.number().gte(0).nullish(),
+    catalog_revision: z.string(),
+    catalog_source: z.enum([
+        'litellm',
+        'discovery',
+        'manual'
+    ]),
     context: zModelContextRead,
+    cost_unit: z.literal('usd_per_token'),
+    deprecated: z.boolean(),
     display_name: z.string(),
     editable: z.boolean(),
+    enabled: z.boolean(),
+    input_cost_per_token: z.number().gte(0).nullish(),
+    input_modalities: z.array(z.enum([
+        'text',
+        'image',
+        'audio',
+        'video'
+    ])).nullable(),
+    max_output_tokens: z.int().gte(1).nullish(),
+    output_cost_per_token: z.number().gte(0).nullish(),
+    output_modalities: z.array(z.enum([
+        'text',
+        'image',
+        'audio',
+        'video'
+    ])).nullable(),
     reasoning_control: zReasoningControlRead.nullable(),
     remote_model_id: z.string()
 });
@@ -929,7 +971,30 @@ export const zModelRead = z.strictObject({
  * CatalogRead
  */
 export const zCatalogRead = z.strictObject({
-    models: z.array(zModelRead)
+    discovery_warning: z.string().nullish(),
+    limit: z.int().gte(1).lte(100),
+    models: z.array(zModelRead),
+    offset: z.int().gte(0),
+    total: z.int().gte(0)
+});
+
+/**
+ * RouteOptionRead
+ */
+export const zRouteOptionRead = z.strictObject({
+    api_protocol: z.enum(['chat_completions', 'responses']),
+    model_display_name: z.string(),
+    provider_display_name: z.string(),
+    provider_slug: z.string(),
+    reasoning_control: zReasoningControlRead.nullable(),
+    remote_model_id: z.string()
+});
+
+/**
+ * RouteOptionsRead
+ */
+export const zRouteOptionsRead = z.strictObject({
+    models: z.array(zRouteOptionRead)
 });
 
 /**
@@ -1494,7 +1559,7 @@ export const zGetDocumentStatementCitationTargetResponse = zDocumentStatementCit
  *
  * Successful Response
  */
-export const zListLlmProvidersResponse = z.array(zProviderRead);
+export const zListLlmProvidersResponse = z.array(zProviderSummaryRead);
 
 export const zDeleteLlmProviderConnectionPath = z.object({
     provider_slug: z.string()
@@ -1564,6 +1629,12 @@ export const zListLlmModelsPath = z.object({
     provider_slug: z.string()
 });
 
+export const zListLlmModelsQuery = z.object({
+    q: z.string().max(200).nullish(),
+    offset: z.int().gte(0).optional().default(0),
+    limit: z.int().gte(1).lte(100).optional().default(50)
+});
+
 /**
  * Successful Response
  */
@@ -1619,6 +1690,31 @@ export const zUpdateManualLlmModelPath = z.object({
  * Successful Response
  */
 export const zUpdateManualLlmModelResponse = zModelRead;
+
+export const zDisableLlmModelPath = z.object({
+    provider_slug: z.string(),
+    remote_model_id: z.string()
+});
+
+/**
+ * Successful Response
+ */
+export const zDisableLlmModelResponse = z.void();
+
+export const zEnableLlmModelPath = z.object({
+    provider_slug: z.string(),
+    remote_model_id: z.string()
+});
+
+/**
+ * Successful Response
+ */
+export const zEnableLlmModelResponse = zModelRead;
+
+/**
+ * Successful Response
+ */
+export const zListLlmRouteOptionsResponse = zRouteOptionsRead;
 
 /**
  * Response Listllmtaskselections

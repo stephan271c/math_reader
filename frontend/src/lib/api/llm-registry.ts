@@ -1,10 +1,13 @@
 import {
   createManualLlmModel as createManualLlmModelRequest,
+  disableLlmModel as disableLlmModelRequest,
   deleteLlmProviderConnection as deleteLlmProviderConnectionRequest,
+  enableLlmModel as enableLlmModelRequest,
   getLlmProviderConnection as getLlmProviderConnectionRequest,
   getLlmModelContext as getLlmModelContextRequest,
   listLlmModels as listLlmModelsRequest,
   listLlmProviders as listLlmProvidersRequest,
+  listLlmRouteOptions as listLlmRouteOptionsRequest,
   putLlmProviderConnection as putLlmProviderConnectionRequest,
   refreshLlmModels as refreshLlmModelsRequest,
   tryDiscoverLlmModels as tryDiscoverLlmModelsRequest,
@@ -22,7 +25,8 @@ import type {
   ModelContextRead,
   ModelContextUpdate,
   ModelRead,
-  ProviderRead,
+  ProviderSummaryRead,
+  RouteOptionsRead,
 } from "@/lib/api-client/types.gen";
 import { backendClient } from "@/lib/api/client";
 
@@ -36,12 +40,15 @@ export type {
   ModelContextRead,
   ModelContextUpdate,
   ModelRead,
-  ProviderRead,
+  ProviderSummaryRead,
+  RouteOptionsRead,
 } from "@/lib/api-client/types.gen";
 
 export type ApiProtocol = ModelRead["api_protocol"];
 
-export function listLlmProviders(apiUrl: string): Promise<ProviderRead[]> {
+export function listLlmProviders(
+  apiUrl: string,
+): Promise<ProviderSummaryRead[]> {
   return listLlmProvidersRequest({ client: backendClient(apiUrl) });
 }
 
@@ -92,10 +99,38 @@ export async function deleteLlmProviderConnection(
 export function listLlmModels(
   apiUrl: string,
   providerSlug: string,
+  options: Readonly<{ limit?: number; offset?: number; q?: string }> = {},
 ): Promise<CatalogRead> {
   return listLlmModelsRequest({
     client: backendClient(apiUrl),
     path: { provider_slug: providerSlug },
+    query: options,
+  });
+}
+
+export function listLlmRouteOptions(apiUrl: string): Promise<RouteOptionsRead> {
+  return listLlmRouteOptionsRequest({ client: backendClient(apiUrl) });
+}
+
+export function enableLlmModel(
+  apiUrl: string,
+  providerSlug: string,
+  remoteModelId: string,
+): Promise<ModelRead> {
+  return enableLlmModelRequest({
+    client: backendClient(apiUrl),
+    path: { provider_slug: providerSlug, remote_model_id: remoteModelId },
+  });
+}
+
+export async function disableLlmModel(
+  apiUrl: string,
+  providerSlug: string,
+  remoteModelId: string,
+): Promise<void> {
+  await disableLlmModelRequest({
+    client: backendClient(apiUrl),
+    path: { provider_slug: providerSlug, remote_model_id: remoteModelId },
   });
 }
 
