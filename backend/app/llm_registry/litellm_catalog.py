@@ -126,7 +126,7 @@ def build_litellm_catalog_snapshot(
     descriptor_by_litellm_provider = {
         _normalize_provider_identifier(descriptor.litellm_provider): descriptor
         for descriptor in descriptors.values()
-        if descriptor.litellm_provider is not None
+        if descriptor.catalog_strategy == "litellm"
     }
     candidates_by_provider: dict[str, dict[str, list[_ProjectedCandidate]]] = {
         slug: {} for slug in descriptors

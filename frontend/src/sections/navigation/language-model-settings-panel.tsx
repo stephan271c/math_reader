@@ -589,7 +589,7 @@ function ModelCatalog({
     isPending: boolean;
   };
   connection: ConnectionStatusRead;
-  discover: { isPending: boolean; mutate: () => void };
+  discover: { isPending: boolean; mutate: (providerSlug: string) => void };
   offset: number;
   onOffsetChange: (offset: number) => void;
   onSearchChange: (value: string) => void;
@@ -614,7 +614,7 @@ function ModelCatalog({
           size="sm"
           variant="outline"
           disabled={discover.isPending}
-          onClick={() => discover.mutate()}
+          onClick={() => discover.mutate(provider.slug)}
         >
           <RefreshCw
             aria-hidden="true"
@@ -813,12 +813,11 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const requiresCustomBaseUrl = selectedProvider?.default_base_url === null;
   const baseUrlValid = Boolean(baseUrl.trim()) && !fullApiEndpointRejected;
 
-  const invalidateRegistry = async () => {
-    if (!selectedProvider) return;
+  const invalidateRegistry = async (providerSlug: string) => {
     await invalidateLlmCatalogsBestEffort(queryClient, [
       queryKeys.llmProviders(),
-      queryKeys.llmConnection(selectedProvider.slug),
-      queryKeys.llmModels(selectedProvider.slug),
+      queryKeys.llmConnection(providerSlug),
+      queryKeys.llmModels(providerSlug),
       queryKeys.llmRouteOptions(),
       queryKeys.llmTaskSelections(),
     ]);
@@ -827,35 +826,32 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
   const toggleModel = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: async ({
+      providerSlug,
       enabled,
       model,
     }: {
+      providerSlug: string;
       enabled: boolean;
       model: ModelRead;
     }) => {
       if (enabled) {
-        await enableLlmModel(
-          apiUrl,
-          selectedProviderSlug,
-          model.remote_model_id,
-        );
+        await enableLlmModel(apiUrl, providerSlug, model.remote_model_id);
       } else {
-        await disableLlmModel(
-          apiUrl,
-          selectedProviderSlug,
-          model.remote_model_id,
-        );
+        await disableLlmModel(apiUrl, providerSlug, model.remote_model_id);
       }
     },
-    onSuccess: invalidateRegistry,
+    onSuccess: async (_result, { providerSlug }) => {
+      await invalidateRegistry(providerSlug);
+    },
     onError: () => toast.error("Unable to update the model selection."),
   });
   const discover = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(),
-    mutationFn: () => tryDiscoverLlmModels(apiUrl, selectedProviderSlug),
-    onSuccess: async () => {
+    mutationFn: (providerSlug: string) =>
+      tryDiscoverLlmModels(apiUrl, providerSlug),
+    onSuccess: async (_catalog, providerSlug) => {
       await invalidateLlmCatalogsBestEffort(queryClient, [
-        queryKeys.llmModels(selectedProviderSlug),
+        queryKeys.llmModels(providerSlug),
         queryKeys.llmRouteOptions(),
         queryKeys.llmTaskSelections(),
       ]);
@@ -871,7 +867,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     onSuccess: async () => {
       setDeleteConfirmationOpen(false);
       clearDraft(selectedProviderSlug);
-      await invalidateRegistry();
+      await invalidateRegistry(selectedProviderSlug);
     },
     onError: () => toast.error("Unable to delete the connection."),
   });
@@ -922,7 +918,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       }
       clearDraft(selectedProvider.slug);
       setEditingProviderSlug(null);
-      await invalidateRegistry();
+      await invalidateRegistry(selectedProvider.slug);
     } catch {
       toast.error("Unable to save the connection.", {
         description: "Check the API key and URL, then try again.",
@@ -1124,7 +1120,13 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
             setSearch(value);
             setOffset(0);
           }}
-          onToggle={(model, enabled) => toggleModel.mutate({ model, enabled })}
+          onToggle={(model, enabled) =>
+            toggleModel.mutate({
+              providerSlug: selectedProvider.slug,
+              model,
+              enabled,
+            })
+          }
           provider={selectedProvider}
           search={search}
           togglePending={toggleModel.isPending}

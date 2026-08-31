@@ -44,12 +44,15 @@ LangChain output through that same product-part boundary.
 - application provider descriptors are the sole configuration-policy authority:
   they own catalog strategy, live-discovery and manual-model admission,
   credential fields, default URL, adapter family, and presentation order;
+- `catalog_strategy` alone decides whether a provider participates in the bundled
+  LiteLLM projection; `litellm_provider` only maps the provider name after that
+  strategy selects LiteLLM ownership;
 - the installed LiteLLM version owns the immutable bundled baseline facts shown
   after a credential is saved: identity, protocol, output limit, estimated
   per-token costs, and modalities;
-- optional live discovery owns one bounded, versioned observation on the provider
-  connection and never replaces the bundled baseline or materializes a database
-  row per remote model;
+- the backend provider connection owns optional live discovery's one bounded,
+  versioned observation, which never replaces the bundled baseline or materializes
+  a database row per remote model;
 - manual model entries own explicit user identity, display name, and protocol;
 - sparse model enablement owns picker inclusion, while connection state gates every
   catalog and route-option read;
@@ -58,6 +61,12 @@ LangChain output through that same product-part boundary.
 - task selections retain their symbolic provider/model identity independently of
   current availability; and
 - route resolution captures the immutable invocation snapshot used by a run.
+
+The frontend discovery and model-toggle mutations own cache publication. After
+success each invalidates the initiating provider's complete model-query family plus
+the aggregate route-option and task-selection keys. Discovery never publishes the
+returned page-zero catalog directly into a filtered or paginated key, and a later
+provider selection cannot redirect either completed mutation's invalidation.
 
 The `llm_providers` row remains a durable relational identity. Its historical
 adapter, default-URL, and discovery-capability columns are legacy seed data and are

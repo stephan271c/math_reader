@@ -691,6 +691,249 @@ test("provider connection reveals a searchable credential-gated model checklist"
   assert.ok(view.getByText("GPT-5"));
 });
 
+test("discovery completion invalidates the provider that initiated it", async (t) => {
+  const client = createQueryClient();
+  const invalidateQueries = t.mock.method(client, "invalidateQueries");
+  const pendingDiscovery = deferred<Response>();
+  const originalFetch = globalThis.fetch;
+  const discoveryTargets: string[] = [];
+  const modelReads: string[] = [];
+  const providers = [
+    providerSummary({
+      connected: true,
+      connection_enabled: true,
+      catalog_model_count: 1,
+    }),
+    providerSummary({
+      slug: "groq",
+      display_name: "Groq",
+      default_base_url: "https://api.groq.com/openai/v1",
+      connected: true,
+      connection_enabled: true,
+      catalog_model_count: 1,
+    }),
+  ];
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
+    if (request.url.endsWith("/settings/ocr")) return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json(providers);
+    }
+    if (request.url.endsWith("/llm/task-selections")) return Response.json([]);
+    if (request.url.endsWith("/llm/route-options")) {
+      return Response.json({ models: [] });
+    }
+    if (url.pathname.endsWith("/models/try-discovery")) {
+      const providerSlug = url.pathname.split("/").at(-3);
+      assert.ok(providerSlug);
+      discoveryTargets.push(providerSlug);
+      return pendingDiscovery.promise;
+    }
+    if (url.pathname.endsWith("/models")) {
+      const providerSlug = url.pathname.split("/").at(-2);
+      assert.ok(providerSlug);
+      modelReads.push(providerSlug);
+      return Response.json(
+        catalog([
+          catalogModel({
+            remote_model_id: `${providerSlug}-model`,
+            display_name: `${providerSlug} model`,
+          }),
+        ]),
+      );
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(async () => {
+    try {
+      await act(async () => {
+        pendingDiscovery.resolve(Response.json(catalog([])));
+        await pendingDiscovery.promise;
+        client.clear();
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+  await view.findByText("openai model");
+
+  await user.click(view.getByRole("button", { name: "Try live discovery" }));
+  await waitFor(() => assert.deepEqual(discoveryTargets, ["openai"]));
+
+  const providerSelect = view.getByLabelText("Provider") as HTMLSelectElement;
+  assert.equal(providerSelect.disabled, false);
+  await user.selectOptions(providerSelect, "groq");
+  await view.findByText("groq model");
+
+  await act(async () => {
+    pendingDiscovery.resolve(Response.json(catalog([])));
+    await pendingDiscovery.promise;
+  });
+  await waitFor(() => {
+    const invalidatedKeys = invalidateQueries.mock.calls.map(
+      (call) =>
+        (call.arguments[0] as { queryKey?: readonly unknown[] } | undefined)
+          ?.queryKey,
+    );
+    const includesKey = (queryKey: readonly unknown[]) =>
+      invalidatedKeys.some(
+        (candidate) => JSON.stringify(candidate) === JSON.stringify(queryKey),
+      );
+    assert.ok(includesKey(queryKeys.llmModels("openai")));
+    assert.ok(includesKey(queryKeys.llmRouteOptions()));
+    assert.ok(includesKey(queryKeys.llmTaskSelections()));
+    assert.equal(includesKey(queryKeys.llmModels("groq")), false);
+  });
+  assert.deepEqual(discoveryTargets, ["openai"]);
+  assert.ok(modelReads.includes("groq"));
+});
+
+test("model toggle completion invalidates the provider that initiated it", async (t) => {
+  const client = createQueryClient();
+  const invalidateQueries = t.mock.method(client, "invalidateQueries");
+  const pendingToggle = deferred<Response>();
+  const originalFetch = globalThis.fetch;
+  const toggleTargets: string[] = [];
+  const providers = [
+    providerSummary({
+      connected: true,
+      connection_enabled: true,
+      catalog_model_count: 1,
+    }),
+    providerSummary({
+      slug: "groq",
+      display_name: "Groq",
+      default_base_url: "https://api.groq.com/openai/v1",
+      connected: true,
+      connection_enabled: true,
+      catalog_model_count: 1,
+    }),
+  ];
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const url = new URL(request.url);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
+    if (request.url.endsWith("/settings/ocr")) return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json(providers);
+    }
+    if (request.url.endsWith("/llm/task-selections")) return Response.json([]);
+    if (request.url.endsWith("/llm/route-options")) {
+      return Response.json({ models: [] });
+    }
+    if (request.method === "PUT" && url.pathname.endsWith("/enable")) {
+      const providerSlug = url.pathname.split("/").at(-4);
+      assert.ok(providerSlug);
+      toggleTargets.push(providerSlug);
+      return pendingToggle.promise;
+    }
+    if (url.pathname.endsWith("/models")) {
+      const providerSlug = url.pathname.split("/").at(-2);
+      assert.ok(providerSlug);
+      return Response.json(
+        catalog([
+          catalogModel({
+            remote_model_id: `${providerSlug}-model`,
+            display_name: `${providerSlug} model`,
+          }),
+        ]),
+      );
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(async () => {
+    try {
+      await act(async () => {
+        pendingToggle.resolve(
+          Response.json(
+            catalogModel({
+              remote_model_id: "openai-model",
+              display_name: "openai model",
+              enabled: true,
+            }),
+          ),
+        );
+        await pendingToggle.promise;
+        client.clear();
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+  await view.findByText("openai model");
+
+  await user.click(view.getByLabelText("Enable openai model"));
+  await waitFor(() => assert.deepEqual(toggleTargets, ["openai"]));
+
+  const providerSelect = view.getByLabelText("Provider") as HTMLSelectElement;
+  assert.equal(providerSelect.disabled, false);
+  await user.selectOptions(providerSelect, "groq");
+  await view.findByText("groq model");
+
+  await act(async () => {
+    pendingToggle.resolve(
+      Response.json(
+        catalogModel({
+          remote_model_id: "openai-model",
+          display_name: "openai model",
+          enabled: true,
+        }),
+      ),
+    );
+    await pendingToggle.promise;
+  });
+  await waitFor(() => {
+    const invalidatedKeys = invalidateQueries.mock.calls.map(
+      (call) =>
+        (call.arguments[0] as { queryKey?: readonly unknown[] } | undefined)
+          ?.queryKey,
+    );
+    const includesKey = (queryKey: readonly unknown[]) =>
+      invalidatedKeys.some(
+        (candidate) => JSON.stringify(candidate) === JSON.stringify(queryKey),
+      );
+    assert.ok(includesKey(queryKeys.llmModels("openai")));
+    assert.ok(includesKey(queryKeys.llmRouteOptions()));
+    assert.ok(includesKey(queryKeys.llmTaskSelections()));
+    assert.equal(includesKey(queryKeys.llmModels("groq")), false);
+  });
+  assert.deepEqual(toggleTargets, ["openai"]);
+});
+
 test("manual connections use manual models without manual remote refresh", async (t) => {
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog();

@@ -38,6 +38,14 @@ class ProviderDescriptor:
     adapter_family: AdapterFamily
     featured_order: int
 
+    def __post_init__(self) -> None:
+        if self.catalog_strategy == "litellm" and (
+            self.litellm_provider is None or not self.litellm_provider.strip()
+        ):
+            raise ValueError(
+                "LiteLLM catalog providers require a nonblank LiteLLM provider mapping."
+            )
+
 
 API_KEY_FIELD = ProviderCredentialField(
     kind="api_key",

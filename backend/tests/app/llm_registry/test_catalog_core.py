@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from datetime import date
 
 import pytest
@@ -77,6 +77,63 @@ def test_live_discovery_descriptor_requires_static_adapter_registration() -> Non
         match=r"openai \(openai\)",
     ):
         build_discovery_adapter_registry((provider_descriptor("openai"),), {})
+
+
+@pytest.mark.parametrize("litellm_provider", [None, "   "])
+def test_litellm_catalog_descriptor_requires_provider_mapping(
+    litellm_provider: str | None,
+) -> None:
+    with pytest.raises(
+        ValueError,
+        match="LiteLLM catalog providers require a nonblank LiteLLM provider mapping",
+    ):
+        replace(
+            provider_descriptor("openai"),
+            litellm_provider=litellm_provider,
+        )
+
+
+def test_manual_catalog_strategy_ignores_accidental_litellm_mapping() -> None:
+    descriptor = replace(
+        provider_descriptor("openai-compatible"),
+        litellm_provider="openai",
+    )
+
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            "gpt-test": {
+                "litellm_provider": "openai",
+                "mode": "chat",
+            }
+        },
+        revision="test",
+        descriptors={descriptor.slug: descriptor},
+    )
+
+    assert snapshot.models_for_provider(descriptor.slug) == ()
+
+
+def test_production_descriptor_strategies_preserve_catalog_projection() -> None:
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            "gpt-test": {
+                "litellm_provider": "openai",
+                "mode": "responses",
+            },
+            "openrouter/remote-test": _record(),
+        },
+        revision="test",
+        as_of=date(2026, 1, 1),
+    )
+
+    assert tuple(
+        (model.remote_model_id, model.api_protocol)
+        for model in snapshot.models_for_provider("openai")
+    ) == (("gpt-test", "responses"),)
+    assert tuple(
+        model.remote_model_id for model in snapshot.models_for_provider("openrouter")
+    ) == ("remote-test",)
+    assert snapshot.models_for_provider("openai-compatible") == ()
 
 
 def test_snapshot_normalizes_one_prefix_and_deduplicates_independent_of_order() -> None:
