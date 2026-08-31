@@ -215,7 +215,7 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "durable singleton per indexed source",
     ),
     "llm_provider_connections": TableAuthority(
-        "Current encrypted provider credential and endpoint",
+        "Current encrypted provider credential and protocol-neutral base URL",
         "LLM registry execution",
         "connection service",
         "provider lifetime; rotated in place",
@@ -227,8 +227,8 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "provider lifetime; manual-model deletion removes its exact preference",
     ),
     "llm_provider_models": TableAuthority(
-        "Current replaceable model catalog cache and durable manual entries",
-        "model picker and task selection validation",
+        "Current replaceable model catalog cache, durable manual entries, and explicit inference protocol",
+        "model picker, task selection validation, and adapter construction",
         "explicit discovery/manual model commands",
         "remote entries until replacement; manual entries for provider lifetime",
     ),

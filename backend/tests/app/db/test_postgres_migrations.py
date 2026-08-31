@@ -260,6 +260,50 @@ def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
             )
 
 
+def test_llm_model_protocol_migration_preserves_model_and_task_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0003_chat_message_search")
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO llm_provider_models "
+                    "(provider_slug, remote_model_id, display_name, "
+                    "capability_hints, discovery_source) "
+                    "VALUES ('openai', 'migration-model', 'Migration model', "
+                    "CAST(:hints AS jsonb), 'manual')"
+                ),
+                {"hints": json.dumps({"schema_version": 1, "reasoning_control": None})},
+            )
+            connection.execute(
+                text(
+                    "INSERT INTO llm_task_selections "
+                    "(task_kind, provider_slug, remote_model_id, reasoning_effort) "
+                    "VALUES ('agent_chat', 'openai', 'migration-model', NULL)"
+                )
+            )
+
+        command.upgrade(config, "0004_llm_model_api_protocol")
+
+        with engine.connect() as connection:
+            model = connection.execute(
+                text(
+                    "SELECT provider_slug, remote_model_id, api_protocol "
+                    "FROM llm_provider_models WHERE remote_model_id='migration-model'"
+                )
+            ).one()
+            selection = connection.execute(
+                text(
+                    "SELECT provider_slug, remote_model_id FROM llm_task_selections "
+                    "WHERE task_kind='agent_chat'"
+                )
+            ).one()
+
+        assert tuple(model) == ("openai", "migration-model", "chat_completions")
+        assert tuple(selection) == ("openai", "migration-model")
+
+
 def test_ordered_chat_parts_migration_aborts_on_malformed_legacy_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

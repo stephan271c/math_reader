@@ -13,6 +13,8 @@ from app.llm_registry.contracts import (
     ApiKeySecret,
     DiscoveryCredential,
     ProviderModelRef,
+    admit_api_protocol,
+    admit_http_base_url,
 )
 from app.llm_registry.discovery import OpenAICompatibleDiscoveryAdapter
 from app.llm_registry.models import LlmModelContextPreference, LlmProviderModel
@@ -761,6 +763,7 @@ def test_registry_orm_uses_symbolic_composite_model_identity() -> None:
         "provider_slug",
         "remote_model_id",
         "display_name",
+        "api_protocol",
         "capability_hints",
         "discovery_source",
     }
@@ -768,3 +771,63 @@ def test_registry_orm_uses_symbolic_composite_model_identity() -> None:
         "provider_slug",
         "remote_model_id",
     )
+
+
+@pytest.mark.parametrize("value", ["", "responses ", "chat-completions", None, 1])
+def test_api_protocol_admission_rejects_noncanonical_values(value: object) -> None:
+    with pytest.raises(ValueError, match="API protocol"):
+        admit_api_protocol(value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://opencode.ai/zen/v1/responses",
+        "https://example.test/v1/chat/completions/",
+    ],
+)
+def test_base_url_rejects_full_generation_endpoints(url: str) -> None:
+    with pytest.raises(ValueError, match="choose the API protocol on the model"):
+        admit_http_base_url(url)
+
+
+@pytest.mark.asyncio
+async def test_manual_models_on_one_base_url_preserve_distinct_protocols(
+    session_factory,
+) -> None:
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            "openai-compatible",
+            ConnectionUpsert(
+                api_key="secret",
+                base_url_override="https://opencode.ai/zen/v1",
+            ),
+        )
+        chat = await service.create_manual_model(
+            "openai-compatible",
+            ManualModelCreate(remote_model_id="chat-model"),
+        )
+        responses = await service.create_manual_model(
+            "openai-compatible",
+            ManualModelCreate(
+                remote_model_id="responses-model",
+                api_protocol="responses",
+            ),
+        )
+        updated = await service.update_manual_model(
+            "openai-compatible",
+            "chat-model",
+            ManualModelUpdate(api_protocol="responses"),
+        )
+        route = await service.resolve_model_ref(
+            ProviderModelRef("openai-compatible", "responses-model"),
+            task_kind=LlmTaskKind.AGENT_CHAT,
+            settings=Settings(_env_file=None),
+        )
+
+    assert chat.api_protocol == "chat_completions"
+    assert responses.api_protocol == "responses"
+    assert updated.api_protocol == "responses"
+    assert route.api_protocol == "responses"
+    assert route.base_url == "https://opencode.ai/zen/v1"

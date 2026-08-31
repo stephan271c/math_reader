@@ -1619,6 +1619,15 @@
       "ManualModelCreate": {
         "additionalProperties": false,
         "properties": {
+          "api_protocol": {
+            "default": "chat_completions",
+            "enum": [
+              "chat_completions",
+              "responses"
+            ],
+            "title": "Api Protocol",
+            "type": "string"
+          },
           "display_name": {
             "anyOf": [
               {
@@ -1648,16 +1657,35 @@
       "ManualModelUpdate": {
         "additionalProperties": false,
         "properties": {
+          "api_protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "chat_completions",
+                  "responses"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Protocol"
+          },
           "display_name": {
-            "maxLength": 512,
-            "minLength": 1,
-            "title": "Display Name",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
           }
         },
-        "required": [
-          "display_name"
-        ],
         "title": "ManualModelUpdate",
         "type": "object"
       },
@@ -1825,6 +1853,14 @@
       "ModelRead": {
         "additionalProperties": false,
         "properties": {
+          "api_protocol": {
+            "enum": [
+              "chat_completions",
+              "responses"
+            ],
+            "title": "Api Protocol",
+            "type": "string"
+          },
           "context": {
             "$ref": "#/components/schemas/ModelContextRead"
           },
@@ -1854,6 +1890,7 @@
         "required": [
           "remote_model_id",
           "display_name",
+          "api_protocol",
           "editable",
           "reasoning_control",
           "context"

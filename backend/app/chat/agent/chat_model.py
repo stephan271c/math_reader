@@ -12,14 +12,16 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_litellm import ChatLiteLLM
+from langchain_openai import ChatOpenAI
 from litellm.constants import LITELLM_CHAT_PROVIDERS
-from pydantic import Field
+from pydantic import Field, SecretStr
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.chat.agent.provider_retry import (
     PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
     aretry_provider_call,
     astream_provider_call,
+    langchain_chunk_has_usable_output,
     retry_provider_call,
     stream_provider_call,
 )
@@ -83,6 +85,51 @@ class ProviderRetryChatLiteLLM(ChatLiteLLM):
         )
 
 
+class ProviderRetryChatOpenAI(ChatOpenAI):
+    """ChatOpenAI Responses adapter with Math Reader's total-attempt policy."""
+
+    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        parent = super()
+        if self.streaming or kwargs.get("stream") is True:
+            return parent._generate(*args, **kwargs)
+        return retry_provider_call(
+            lambda: parent._generate(*args, **kwargs),
+            maximum_attempts=self.maximum_attempts,
+        )
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        parent = super()
+        if self.streaming or kwargs.get("stream") is True:
+            return await parent._agenerate(*args, **kwargs)
+        return await aretry_provider_call(
+            lambda: parent._agenerate(*args, **kwargs),
+            maximum_attempts=self.maximum_attempts,
+        )
+
+    def _stream(self, *args: Any, **kwargs: Any) -> Any:
+        parent = super()
+        yield from stream_provider_call(
+            lambda: parent._stream(*args, **kwargs),
+            maximum_attempts=self.maximum_attempts,
+            has_usable_output=langchain_chunk_has_usable_output,
+        )
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> Any:
+        parent = super()
+
+        async def create_stream() -> AsyncIterator[Any]:
+            return parent._astream(*args, **kwargs)
+
+        async for chunk in astream_provider_call(
+            create_stream,
+            maximum_attempts=self.maximum_attempts,
+            has_usable_output=langchain_chunk_has_usable_output,
+        ):
+            yield chunk
+
+
 class OpenRouterChatLiteLLM(ProviderRetryChatLiteLLM):
     """ChatLiteLLM variant for OpenRouter providers with strict content parsing."""
 
@@ -125,6 +172,34 @@ def create_chat_model(
         reasoning_control_kind=route.reasoning_control_kind,
         thinking_enabled=settings.llm_thinking_enabled,
     )
+    if route.api_protocol == "responses":
+        normalized_configured_family = (
+            configured_adapter_family.strip().lower().replace("-", "_")
+        )
+        if normalized_configured_family not in {"openai", "openai_compatible"}:
+            raise ValueError(
+                "Responses API requires an OpenAI or OpenAI-compatible adapter."
+            )
+        responses_options: dict[str, Any] = {}
+        if normalized_request.compatibility.reasoning_effort is not None:
+            responses_options["reasoning_effort"] = (
+                normalized_request.compatibility.reasoning_effort
+            )
+        return ProviderRetryChatOpenAI(
+            model=resolved_model_name,
+            api_key=SecretStr(api_key),
+            base_url=base_url,
+            timeout=settings.llm_timeout_seconds,
+            streaming=True,
+            stream_usage=True,
+            use_responses_api=True,
+            output_version="responses/v1",
+            max_retries=0,
+            maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+            **responses_options,
+        )
+    if route.api_protocol != "chat_completions":
+        raise ValueError(f"Unsupported LLM API protocol: {route.api_protocol!r}.")
     if adapter_family == "zai":
         extra_body = normalized_request.zai_extra_body()
         return ZaiChatModel(

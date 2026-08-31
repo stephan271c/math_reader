@@ -39,6 +39,8 @@ export type {
   ProviderRead,
 } from "@/lib/api-client/types.gen";
 
+export type ApiProtocol = ModelRead["api_protocol"];
+
 export function listLlmProviders(apiUrl: string): Promise<ProviderRead[]> {
   return listLlmProvidersRequest({ client: backendClient(apiUrl) });
 }

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
+import httpx
 import litellm
 import pytest
 from langchain_core.messages import (
@@ -15,6 +17,7 @@ from langchain_litellm import ChatLiteLLM
 
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
+    ProviderRetryChatOpenAI,
     ProviderRetryChatLiteLLM,
     create_chat_model,
 )
@@ -35,6 +38,7 @@ def _resolved_route(
     reasoning_effort: str | None = None,
     reasoning_control_kind: ReasoningControlKind | None = None,
     adapter_family: str | None = None,
+    api_protocol: str = "chat_completions",
 ) -> ResolvedLlmRoute:
     return ResolvedLlmRoute(
         provider_slug=provider,
@@ -42,6 +46,7 @@ def _resolved_route(
         remote_model_id=model,
         base_url=base_url,
         api_key_secret=ApiKeySecret(api_key or ""),
+        api_protocol=api_protocol,
         reasoning_effort=reasoning_effort,
         reasoning_control_kind=reasoning_control_kind,
     )
@@ -110,7 +115,7 @@ def test_litellm_provider_boundary_receives_raw_credential() -> None:
 
     model._create_message_dicts([HumanMessage(content="test")], stop=None)
 
-    _assert_raw_credential(provider_client.api_key, credential)
+    assert not hasattr(provider_client, "api_key")
     _assert_credential_not_rendered(model, credential)
 
 
@@ -301,10 +306,7 @@ async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
         raise AssertionError("Provider calls did not reach both configured routes.")
     for route, expected_credential in credentials.items():
         _assert_raw_credential(calls[route]["api_key"], expected_credential)
-    _assert_raw_credential(
-        calls["openai/run-a"]["shared_api_key"],
-        credentials["anthropic/run-b"],
-    )
+    assert calls["openai/run-a"]["shared_api_key"] is None
     assert calls["openai/run-a"] | {"api_key": None, "shared_api_key": None} == {
         "api_key": None,
         "shared_api_key": None,
@@ -330,6 +332,137 @@ async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
         "max_retries": 0,
         "drop_params": True,
     }
+
+
+def test_responses_route_constructs_openai_adapter_with_protocol_options() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="muse-spark-1.2-contributor-free",
+            provider="openai-compatible",
+            adapter_family="openai_compatible",
+            base_url="https://opencode.ai/zen/v1",
+            api_protocol="responses",
+        ),
+        settings=Settings(_env_file=None, llm_timeout_seconds=37),
+    )
+
+    assert isinstance(model, ProviderRetryChatOpenAI)
+    assert model.model_name == "muse-spark-1.2-contributor-free"
+    assert model.openai_api_base == "https://opencode.ai/zen/v1"
+    assert model.use_responses_api is True
+    assert model.streaming is True
+    assert model.max_retries == 0
+    assert model.request_timeout == 37
+    assert model.model_kwargs == {}
+
+
+def test_responses_route_rejects_non_openai_adapter_before_request() -> None:
+    with pytest.raises(ValueError, match="OpenAI or OpenAI-compatible"):
+        create_chat_model(
+            route=_resolved_route(
+                provider="anthropic",
+                adapter_family="anthropic",
+                api_protocol="responses",
+            ),
+            settings=Settings(_env_file=None),
+        )
+
+
+def test_responses_adapter_posts_to_responses_and_returns_langchain_chunks() -> None:
+    requests: list[httpx.Request] = []
+    response_base = {
+        "id": "resp_test",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "error": None,
+        "incomplete_details": None,
+        "instructions": None,
+        "max_output_tokens": None,
+        "model": "test-model",
+        "parallel_tool_calls": True,
+        "previous_response_id": None,
+        "reasoning": None,
+        "store": False,
+        "temperature": 1.0,
+        "text": {"format": {"type": "text"}},
+        "tool_choice": "auto",
+        "tools": [],
+        "top_p": 1.0,
+        "truncation": "disabled",
+        "user": None,
+        "metadata": {},
+    }
+    item = {
+        "id": "msg_test",
+        "type": "message",
+        "role": "assistant",
+        "status": "completed",
+        "content": [
+            {"type": "output_text", "text": "hello", "annotations": [], "logprobs": []}
+        ],
+    }
+    events = [
+        {
+            "type": "response.output_text.delta",
+            "item_id": "msg_test",
+            "output_index": 0,
+            "content_index": 0,
+            "delta": "hello",
+            "logprobs": [],
+        },
+        {
+            "type": "response.completed",
+            "response": response_base
+            | {
+                "output": [item],
+                "usage": {
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "total_tokens": 2,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                },
+            },
+        },
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        body = "".join(
+            f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+        )
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=body + "data: [DONE]\n\n",
+        )
+
+    credential = "responses-transport-credential-sentinel"
+    model = ProviderRetryChatOpenAI(
+        model="test-model",
+        api_key=credential,
+        base_url="https://provider.example/v1",
+        use_responses_api=True,
+        output_version="responses/v1",
+        streaming=True,
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+
+    chunks = list(model.stream([HumanMessage(content="hi")]))
+
+    assert [request.url.path for request in requests] == ["/v1/responses"]
+    assert all("/chat/completions" not in request.url.path for request in requests)
+    assert any(chunk.text == "hello" for chunk in chunks)
+    assert chunks[-1].usage_metadata == {
+        "input_tokens": 1,
+        "output_tokens": 1,
+        "total_tokens": 2,
+        "input_token_details": {"cache_read": 0},
+        "output_token_details": {"reasoning": 0},
+    }
+    _assert_credential_not_rendered(model, credential)
 
 
 def test_zai_provider_boundary_receives_raw_credential() -> None:

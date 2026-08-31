@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
-from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
+from app.llm_registry.contracts import ApiKeySecret, ApiProtocol, ProviderModelRef
 from app.llm_registry.model_context import ResolvedModelContext
 from doc_processing.llm_io.reasoning import ReasoningControlKind, ReasoningEffort
 
@@ -23,6 +23,7 @@ class ResolvedLlmRoute:
     remote_model_id: str
     base_url: str
     api_key_secret: ApiKeySecret = field(repr=False)
+    api_protocol: ApiProtocol = "chat_completions"
     reasoning_effort: ReasoningEffort | None = None
     reasoning_control_kind: ReasoningControlKind | None = None
     model_context: ResolvedModelContext | None = None

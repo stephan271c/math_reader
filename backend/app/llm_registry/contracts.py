@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, TypedDict
+from typing import Literal, Protocol, TypedDict, cast
 from urllib.parse import urlsplit
 import httpx
 
 
 AdapterFamily = Literal["zai", "openai", "openai_compatible", "openrouter", "anthropic"]
 DiscoveryCapability = Literal["remote", "manual"]
+ApiProtocol = Literal["chat_completions", "responses"]
 _MAX_REMOTE_MODEL_ID_LENGTH = 512
 _MAX_PROVIDER_SLUG_LENGTH = 64
 _MAX_BASE_URL_LENGTH = 2048
@@ -58,7 +59,23 @@ def admit_http_base_url(value: object) -> str | None:
         raise ValueError(
             "base URL must be HTTP(S) without credentials, query, or fragment"
         )
+    normalized_path = parsed.path.rstrip("/")
+    if normalized_path.endswith("/responses") or normalized_path.endswith(
+        "/chat/completions"
+    ):
+        raise ValueError(
+            "base URL must not include /responses or /chat/completions; "
+            "enter the provider base URL and choose the API protocol on the model"
+        )
     return admitted
+
+
+def admit_api_protocol(value: object) -> ApiProtocol:
+    """Admit one explicit model-level inference protocol."""
+
+    if value == "chat_completions" or value == "responses":
+        return cast(ApiProtocol, value)
+    raise ValueError("API protocol must be 'chat_completions' or 'responses'")
 
 
 def admit_remote_model_id(value: object) -> str:

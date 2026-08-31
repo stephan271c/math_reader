@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer
+from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db.base import Base
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
+from app.llm_registry.contracts import ApiProtocol, admit_api_protocol
 from app.llm_registry.reasoning_capabilities import ModelExecutionFactsV1
 from app.llm_registry.model_context import validate_context_limit_tokens
 from doc_processing.llm_io.reasoning import ReasoningEffort
@@ -53,6 +54,12 @@ class LlmProviderModel(Base):
     """One mutable current catalog entry for a provider's remote model ID."""
 
     __tablename__ = "llm_provider_models"
+    __table_args__ = (
+        CheckConstraint(
+            "api_protocol IN ('chat_completions', 'responses')",
+            name="ck_llm_provider_models_api_protocol",
+        ),
+    )
 
     provider_slug: Mapped[str] = mapped_column(
         ForeignKey("llm_providers.slug", ondelete="CASCADE"), primary_key=True
@@ -61,6 +68,12 @@ class LlmProviderModel(Base):
         NulStrippingString(512), primary_key=True
     )
     display_name: Mapped[str] = mapped_column(NulStrippingString(512), nullable=False)
+    api_protocol: Mapped[ApiProtocol] = mapped_column(
+        NulStrippingString(32),
+        nullable=False,
+        default="chat_completions",
+        server_default=text("'chat_completions'"),
+    )
     capability_hints: Mapped[ModelExecutionFactsV1] = mapped_column(
         NulStrippingJSON(),
         default=lambda: {"schema_version": 1, "reasoning_control": None},
@@ -70,6 +83,10 @@ class LlmProviderModel(Base):
         NulStrippingString(32), nullable=False
     )
     provider: Mapped[LlmProvider] = relationship(back_populates="models")
+
+    @validates("api_protocol")
+    def validate_api_protocol(self, _key: str, value: object) -> ApiProtocol:
+        return admit_api_protocol(value)
 
 
 class LlmModelContextPreference(Base):

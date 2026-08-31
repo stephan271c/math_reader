@@ -386,6 +386,7 @@ export const zLlmTaskKind = z.enum([
  * ManualModelCreate
  */
 export const zManualModelCreate = z.strictObject({
+    api_protocol: z.enum(['chat_completions', 'responses']).optional().default('chat_completions'),
     display_name: z.string().min(1).max(512).nullish(),
     remote_model_id: z.string().min(1).max(512)
 });
@@ -394,7 +395,8 @@ export const zManualModelCreate = z.strictObject({
  * ManualModelUpdate
  */
 export const zManualModelUpdate = z.strictObject({
-    display_name: z.string().min(1).max(512)
+    api_protocol: z.enum(['chat_completions', 'responses']).nullish(),
+    display_name: z.string().min(1).max(512).nullish()
 });
 
 /**
@@ -915,6 +917,7 @@ export const zReasoningControlRead = z.strictObject({
  * ModelRead
  */
 export const zModelRead = z.strictObject({
+    api_protocol: z.enum(['chat_completions', 'responses']),
     context: zModelContextRead,
     display_name: z.string(),
     editable: z.boolean(),

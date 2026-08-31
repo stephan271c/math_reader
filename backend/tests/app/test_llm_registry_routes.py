@@ -60,6 +60,7 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
     assert set(schemas["ModelRead"]["properties"]) == {
         "remote_model_id",
         "display_name",
+        "api_protocol",
         "editable",
         "reasoning_control",
         "context",

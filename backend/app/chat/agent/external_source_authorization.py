@@ -187,7 +187,7 @@ def _with_local_model_contract(
     if isinstance(tool, BaseTool):
         schema = tool.tool_call_schema
         if not isinstance(schema, dict):
-            schema = schema.model_json_schema()
+            schema = getattr(schema, "model_json_schema")()
         return tool.model_copy(
             update={
                 "args_schema": _local_tool_input_schema(

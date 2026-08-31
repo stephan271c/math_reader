@@ -23,6 +23,13 @@ from litellm.exceptions import (
     ServiceUnavailableError,
     Timeout,
 )
+from openai import (
+    APIConnectionError as OpenAIAPIConnectionError,
+    APIStatusError as OpenAIAPIStatusError,
+    APITimeoutError as OpenAIAPITimeoutError,
+    InternalServerError as OpenAIInternalServerError,
+    RateLimitError as OpenAIRateLimitError,
+)
 
 
 PROVIDER_MODEL_CALL_MAX_ATTEMPTS = 3
@@ -34,6 +41,10 @@ _RETRYABLE_PROVIDER_ERRORS = (
     InternalServerError,
     RateLimitError,
     ServiceUnavailableError,
+    OpenAIAPIConnectionError,
+    OpenAIAPITimeoutError,
+    OpenAIInternalServerError,
+    OpenAIRateLimitError,
 )
 
 T = TypeVar("T")
@@ -54,7 +65,9 @@ def retry_provider_call(
     for attempt in range(1, maximum_attempts + 1):
         try:
             return call()
-        except _RETRYABLE_PROVIDER_ERRORS:
+        except Exception as error:
+            if not _is_retryable_provider_error(error):
+                raise
             if attempt == maximum_attempts:
                 raise
             sleep(_retry_delay_seconds(attempt))
@@ -72,7 +85,9 @@ async def aretry_provider_call(
     for attempt in range(1, maximum_attempts + 1):
         try:
             return await call()
-        except _RETRYABLE_PROVIDER_ERRORS:
+        except Exception as error:
+            if not _is_retryable_provider_error(error):
+                raise
             if attempt == maximum_attempts:
                 raise
             await asyncio.sleep(_retry_delay_seconds(attempt))
@@ -83,10 +98,12 @@ def stream_provider_call(
     create_stream: Callable[[], Iterator[T]],
     *,
     maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    has_usable_output: Callable[[object], bool] | None = None,
 ) -> Iterator[T]:
     """Retry a provider stream only until its first usable output chunk."""
 
     _require_positive_attempt_count(maximum_attempts)
+    usable_output = has_usable_output or provider_chunk_has_usable_output
     for attempt in range(1, maximum_attempts + 1):
         stream: Iterator[T] | None = None
         usable_output_emitted = False
@@ -95,7 +112,7 @@ def stream_provider_call(
             stream = create_stream()
             for chunk in stream:
                 buffered.append(chunk)
-                if not provider_chunk_has_usable_output(chunk):
+                if not usable_output(chunk):
                     continue
                 usable_output_emitted = True
                 yield from buffered
@@ -110,8 +127,10 @@ def stream_provider_call(
         except GeneratorExit:
             _close_stream(stream)
             raise
-        except _RETRYABLE_PROVIDER_ERRORS:
+        except Exception as error:
             _close_stream(stream)
+            if not _is_retryable_provider_error(error):
+                raise
             if usable_output_emitted or attempt == maximum_attempts:
                 raise
             sleep(_retry_delay_seconds(attempt))
@@ -122,10 +141,12 @@ async def astream_provider_call(
     create_stream: Callable[[], Awaitable[AsyncIterator[T]]],
     *,
     maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    has_usable_output: Callable[[object], bool] | None = None,
 ) -> AsyncIterator[T]:
     """Retry an async provider stream only before its first usable output."""
 
     _require_positive_attempt_count(maximum_attempts)
+    usable_output = has_usable_output or provider_chunk_has_usable_output
     for attempt in range(1, maximum_attempts + 1):
         stream: AsyncIterator[T] | None = None
         usable_output_emitted = False
@@ -134,7 +155,7 @@ async def astream_provider_call(
             stream = await create_stream()
             async for chunk in stream:
                 buffered.append(chunk)
-                if not provider_chunk_has_usable_output(chunk):
+                if not usable_output(chunk):
                     continue
                 usable_output_emitted = True
                 for buffered_chunk in buffered:
@@ -155,8 +176,10 @@ async def astream_provider_call(
         except asyncio.CancelledError:
             await _aclose_stream(stream)
             raise
-        except _RETRYABLE_PROVIDER_ERRORS:
+        except Exception as error:
             await _aclose_stream(stream)
+            if not _is_retryable_provider_error(error):
+                raise
             if usable_output_emitted or attempt == maximum_attempts:
                 raise
             await asyncio.sleep(_retry_delay_seconds(attempt))
@@ -190,6 +213,35 @@ def provider_chunk_has_usable_output(chunk: object) -> bool:
         _has_items(_field(delta, field_name))
         for field_name in ("tool_calls", "function_call")
     )
+
+
+def langchain_chunk_has_usable_output(chunk: object) -> bool:
+    """Return whether one converted LangChain chunk closes the retry window."""
+
+    message = getattr(chunk, "message", chunk)
+    if _has_items(getattr(message, "tool_call_chunks", None)):
+        return True
+    blocks = getattr(message, "content_blocks", None)
+    if _is_sequence(blocks):
+        for block in blocks:
+            if not isinstance(block, Mapping):
+                continue
+            block_type = block.get("type")
+            if block_type in {
+                "tool_call",
+                "tool_call_chunk",
+                "server_tool_call",
+                "server_tool_call_chunk",
+            }:
+                return True
+            if block_type == "text" and _has_visible_value(block.get("text")):
+                return True
+            if block_type in {"reasoning", "thinking"} and any(
+                _has_visible_value(block.get(key))
+                for key in ("reasoning", "thinking", "text")
+            ):
+                return True
+    return _has_visible_value(getattr(message, "content", None))
 
 
 def _has_visible_value(value: object) -> bool:
@@ -228,6 +280,12 @@ def _require_positive_attempt_count(maximum_attempts: int) -> None:
         raise ValueError("Provider maximum attempts must be at least one.")
 
 
+def _is_retryable_provider_error(error: Exception) -> bool:
+    if isinstance(error, _RETRYABLE_PROVIDER_ERRORS):
+        return True
+    return isinstance(error, OpenAIAPIStatusError) and error.status_code in {408, 409}
+
+
 def _retry_delay_seconds(failed_attempt: int) -> float:
     return PROVIDER_RETRY_INITIAL_DELAY_SECONDS * (2 ** (failed_attempt - 1))
 
@@ -257,6 +315,7 @@ __all__ = [
     "PROVIDER_MODEL_CALL_MAX_ATTEMPTS",
     "aretry_provider_call",
     "astream_provider_call",
+    "langchain_chunk_has_usable_output",
     "provider_chunk_has_usable_output",
     "retry_provider_call",
     "stream_provider_call",

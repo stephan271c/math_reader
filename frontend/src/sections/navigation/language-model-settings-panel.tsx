@@ -30,6 +30,7 @@ import {
   refreshLlmModels,
   updateLlmProviderConnection,
   updateManualLlmModel,
+  type ApiProtocol,
   type ConnectionStatusRead,
   type ModelRead,
   type ProviderRead,
@@ -49,6 +50,29 @@ import { useSettingsStore } from "@/lib/settings-store";
 
 const SELECT_CLASS_NAME =
   "h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+
+const DEFAULT_API_PROTOCOL: ApiProtocol = "chat_completions";
+const API_PROTOCOL_OPTIONS: ReadonlyArray<{
+  label: string;
+  value: ApiProtocol;
+}> = [
+  { label: "Chat Completions", value: "chat_completions" },
+  { label: "Responses API", value: "responses" },
+];
+
+const FULL_API_ENDPOINT_ERROR =
+  "Enter the Base API URL without /responses or /chat/completions, then choose the API protocol on the model.";
+
+function rejectsFullApiEndpoint(value: string): boolean {
+  try {
+    const pathname = new URL(value).pathname.replace(/\/$/, "").toLowerCase();
+    return (
+      pathname.endsWith("/responses") || pathname.endsWith("/chat/completions")
+    );
+  } catch {
+    return false;
+  }
+}
 
 type RouteOption = Readonly<{
   enabled: boolean;
@@ -426,7 +450,7 @@ function ConnectionRow({
   );
 }
 
-function ManualModelNameEditor({
+function ManualModelEditor({
   apiUrl,
   connection,
   model,
@@ -439,11 +463,18 @@ function ManualModelNameEditor({
 }) {
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState(model.display_name);
+  const [apiProtocol, setApiProtocol] = useState<ApiProtocol>(
+    model.api_protocol,
+  );
+  const trimmedDisplayName = displayName.trim();
+  const displayNameChanged = trimmedDisplayName !== model.display_name;
+  const apiProtocolChanged = apiProtocol !== model.api_protocol;
   const update = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () =>
       updateManualLlmModel(apiUrl, provider.slug, model.remote_model_id, {
-        display_name: displayName.trim(),
+        ...(displayNameChanged ? { display_name: trimmedDisplayName } : {}),
+        ...(apiProtocolChanged ? { api_protocol: apiProtocol } : {}),
       }),
     onSuccess: async () => {
       await invalidateLlmCatalogsBestEffort(queryClient, [
@@ -451,16 +482,17 @@ function ManualModelNameEditor({
         queryKeys.llmTaskSelections(),
       ]);
     },
-    onError: () => toast.error("Unable to update the model name."),
+    onError: () => toast.error("Unable to update the model."),
   });
   const inputId = `llm-model-name-${provider.slug}-${model.remote_model_id}`;
+  const protocolInputId = `llm-model-protocol-${provider.slug}-${model.remote_model_id}`;
 
   return (
     <form
       className="grid gap-2 rounded-md bg-muted/50 p-2"
       onSubmit={(event) => {
         event.preventDefault();
-        if (displayName.trim() && displayName.trim() !== model.display_name) {
+        if (trimmedDisplayName && (displayNameChanged || apiProtocolChanged)) {
           update.mutate();
         }
       }}
@@ -471,13 +503,33 @@ function ManualModelNameEditor({
           Friendly name for {model.remote_model_id}
         </Label>
       </div>
-      <div className="flex gap-2">
-        <Input
-          id={inputId}
-          maxLength={512}
-          value={displayName}
-          onChange={(event) => setDisplayName(event.currentTarget.value)}
-        />
+      <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+        <div className="grid gap-1">
+          <Input
+            id={inputId}
+            maxLength={512}
+            value={displayName}
+            onChange={(event) => setDisplayName(event.currentTarget.value)}
+          />
+        </div>
+        <div className="grid gap-1">
+          <Label htmlFor={protocolInputId}>API protocol</Label>
+          <select
+            id={protocolInputId}
+            aria-label={`API protocol for ${model.remote_model_id}`}
+            className={SELECT_CLASS_NAME}
+            value={apiProtocol}
+            onChange={(event) =>
+              setApiProtocol(event.currentTarget.value as ApiProtocol)
+            }
+          >
+            {API_PROTOCOL_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
         <Button
           type="submit"
           size="sm"
@@ -487,8 +539,8 @@ function ManualModelNameEditor({
             update.isPending ||
             !connection.enabled ||
             !connection.configured ||
-            !displayName.trim() ||
-            displayName.trim() === model.display_name
+            !trimmedDisplayName ||
+            (!displayNameChanged && !apiProtocolChanged)
           }
         >
           {update.isPending ? <LoaderCircle className="animate-spin" /> : null}
@@ -513,16 +565,20 @@ function ManualModelManager({
   const queryClient = useQueryClient();
   const [remoteModelId, setRemoteModelId] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [apiProtocol, setApiProtocol] =
+    useState<ApiProtocol>(DEFAULT_API_PROTOCOL);
   const create = useMutation({
     mutationKey: mutationKeys.llmModelCatalog(),
     mutationFn: () =>
       createManualLlmModel(apiUrl, provider.slug, {
+        api_protocol: apiProtocol,
         remote_model_id: remoteModelId.trim(),
         ...(displayName.trim() ? { display_name: displayName.trim() } : {}),
       }),
     onSuccess: async () => {
       setRemoteModelId("");
       setDisplayName("");
+      setApiProtocol(DEFAULT_API_PROTOCOL);
       await invalidateLlmCatalogsBestEffort(queryClient, [
         queryKeys.llmModels(provider.slug),
         queryKeys.llmTaskSelections(),
@@ -549,7 +605,7 @@ function ManualModelManager({
           if (remoteModelId.trim()) create.mutate();
         }}
       >
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-2 sm:grid-cols-3">
           <div className="grid gap-1">
             <Label htmlFor={remoteModelIdInput}>Remote model ID</Label>
             <Input
@@ -570,7 +626,30 @@ function ManualModelManager({
               onChange={(event) => setDisplayName(event.currentTarget.value)}
             />
           </div>
+          <div className="grid gap-1">
+            <Label htmlFor={`llm-model-api-protocol-${provider.slug}`}>
+              API protocol
+            </Label>
+            <select
+              id={`llm-model-api-protocol-${provider.slug}`}
+              aria-label="API protocol for new model"
+              className={SELECT_CLASS_NAME}
+              value={apiProtocol}
+              onChange={(event) =>
+                setApiProtocol(event.currentTarget.value as ApiProtocol)
+              }
+            >
+              {API_PROTOCOL_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
+        <p className="text-xs text-muted-foreground">
+          Choose the protocol documented by the provider for this model.
+        </p>
         <Button
           type="submit"
           size="sm"
@@ -589,10 +668,10 @@ function ManualModelManager({
       {manualModels.length > 0 ? (
         <div className="space-y-2">
           {manualModels.map((model) => (
-            <ManualModelNameEditor
+            <ManualModelEditor
               apiUrl={apiUrl}
               connection={connection}
-              key={`${model.remote_model_id}:${model.display_name}`}
+              key={`${model.remote_model_id}:${model.display_name}:${model.api_protocol}`}
               model={model}
               provider={provider}
             />
@@ -640,6 +719,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     selectedProvider?.default_base_url ??
     "";
   const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
+  const fullApiEndpointRejected = rejectsFullApiEndpoint(baseUrl.trim());
   const isEditing =
     connection.data === null || editingProviderSlug === selectedProviderSlug;
 
@@ -660,6 +740,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     if (
       !selectedProvider ||
       !baseUrl.trim() ||
+      fullApiEndpointRejected ||
       isSaving ||
       (!connection.data && !apiKey.trim()) ||
       (connection.data &&
@@ -818,7 +899,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
             ) : null}
           </div>
           <div className="grid gap-2">
-            <Label htmlFor="llm-connection-base-url">API URL</Label>
+            <Label htmlFor="llm-connection-base-url">Base API URL</Label>
             <Input
               id="llm-connection-base-url"
               name="llm-connection-base-url"
@@ -826,6 +907,8 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
+              aria-invalid={fullApiEndpointRejected}
+              aria-describedby="llm-connection-base-url-help"
               value={baseUrl}
               placeholder="https://provider.example/v1"
               onChange={(event) => {
@@ -836,6 +919,18 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
                 }));
               }}
             />
+            <p
+              id="llm-connection-base-url-help"
+              className={
+                fullApiEndpointRejected
+                  ? "text-xs text-destructive"
+                  : "text-xs text-muted-foreground"
+              }
+            >
+              {fullApiEndpointRejected
+                ? FULL_API_ENDPOINT_ERROR
+                : "Enter the provider base URL, such as https://provider.example/v1. Choose the API protocol on each model."}
+            </p>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             {connection.data ? (
@@ -856,6 +951,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               disabled={
                 isSaving ||
                 !baseUrl.trim() ||
+                fullApiEndpointRejected ||
                 (!connection.data && !apiKey.trim()) ||
                 (Boolean(connection.data) &&
                   connection.data?.enabled === true &&

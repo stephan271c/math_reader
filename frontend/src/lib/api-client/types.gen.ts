@@ -908,6 +908,10 @@ export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_defa
  */
 export type ManualModelCreate = {
     /**
+     * Api Protocol
+     */
+    api_protocol?: 'chat_completions' | 'responses';
+    /**
      * Display Name
      */
     display_name?: string | null;
@@ -922,9 +926,13 @@ export type ManualModelCreate = {
  */
 export type ManualModelUpdate = {
     /**
+     * Api Protocol
+     */
+    api_protocol?: 'chat_completions' | 'responses' | null;
+    /**
      * Display Name
      */
-    display_name: string;
+    display_name?: string | null;
 };
 
 /**
@@ -1019,6 +1027,10 @@ export type ModelContextUpdate = {
  * ModelRead
  */
 export type ModelRead = {
+    /**
+     * Api Protocol
+     */
+    api_protocol: 'chat_completions' | 'responses';
     context: ModelContextRead;
     /**
      * Display Name

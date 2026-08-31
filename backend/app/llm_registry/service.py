@@ -234,6 +234,7 @@ class LlmRegistryService:
             )
             self.session.add(model)
         model.display_name = payload.display_name or payload.remote_model_id
+        model.api_protocol = payload.api_protocol
         model.discovery_source = "manual"
         await self._insert_missing_model_context_preferences(
             provider_slug=provider_slug,
@@ -264,7 +265,10 @@ class LlmRegistryService:
         )
         if model is None or model.discovery_source != "manual":
             raise NotFoundError("Manual LLM model was not found for this provider.")
-        model.display_name = payload.display_name
+        if payload.display_name is not None:
+            model.display_name = payload.display_name
+        if payload.api_protocol is not None:
+            model.api_protocol = payload.api_protocol
         await self._insert_missing_model_context_preferences(
             provider_slug=provider_slug,
             remote_model_ids=(model.remote_model_id,),
@@ -617,6 +621,7 @@ class LlmRegistryService:
             provider_slug=provider.slug,
             adapter_family=provider.adapter_family,
             remote_model_id=model_ref.remote_model_id,
+            api_protocol=("chat_completions" if model is None else model.api_protocol),
             base_url=base_url,
             api_key_secret=api_key,
             reasoning_effort=reasoning_effort,
@@ -1078,6 +1083,7 @@ class LlmRegistryService:
         return ModelRead(
             remote_model_id=model.remote_model_id,
             display_name=model.display_name,
+            api_protocol=model.api_protocol,
             editable=model.discovery_source == "manual",
             reasoning_control=(
                 None

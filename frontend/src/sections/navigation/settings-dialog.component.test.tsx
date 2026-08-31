@@ -259,6 +259,7 @@ test("statement extraction route saves its selected reasoning effort", async (t)
   };
   const models = [
     {
+      api_protocol: "chat_completions",
       remote_model_id: "glm-5.3",
       display_name: "GLM-5.3",
       editable: false,
@@ -269,6 +270,7 @@ test("statement extraction route saves its selected reasoning effort", async (t)
       },
     },
     {
+      api_protocol: "chat_completions",
       remote_model_id: "glm-5-turbo",
       display_name: "GLM-5-Turbo",
       editable: false,
@@ -424,6 +426,7 @@ test("manual connections use manual models without manual remote refresh", async
     },
   };
   const manualModel = {
+    api_protocol: "chat_completions",
     remote_model_id: "local/model-v1",
     display_name: "Local model",
     reasoning_control: null,
@@ -488,9 +491,13 @@ test("manual connections use manual models without manual remote refresh", async
       request.method === "PATCH" &&
       request.url.endsWith("/models/local%2Fmodel-v1")
     ) {
+      const body = JSON.parse(await request.clone().text()) as {
+        api_protocol?: "chat_completions" | "responses";
+        display_name?: string;
+      };
       return Response.json({
         ...manualModel,
-        display_name: "Readable local model",
+        ...body,
       });
     }
     if (request.url.endsWith("/models")) {
@@ -554,20 +561,40 @@ test("manual connections use manual models without manual remote refresh", async
   assert.ok(
     view.getByText("Add the exact model ID accepted by this provider."),
   );
-  assert.equal(view.queryByLabelText("API URL"), null);
+  assert.equal(view.queryByLabelText("Base API URL"), null);
   await user.click(
     view.getByRole("button", {
       name: "Edit Compatible server connection",
     }),
   );
   assert.equal(
-    (view.getByLabelText("API URL") as HTMLInputElement).value,
+    (view.getByLabelText("Base API URL") as HTMLInputElement).value,
     "http://localhost:8000/v1",
   );
 
+  const baseApiUrl = view.getByLabelText("Base API URL");
   await user.type(view.getByLabelText("API key"), "write-only");
-  await user.clear(view.getByLabelText("API URL"));
-  await user.type(view.getByLabelText("API URL"), "http://localhost:9000/v1");
+  await user.clear(baseApiUrl);
+  await user.type(baseApiUrl, "https://opencode.ai/zen/v1/responses");
+  assert.ok(
+    view.getByText(
+      "Enter the Base API URL without /responses or /chat/completions, then choose the API protocol on the model.",
+    ),
+  );
+  assert.equal(
+    (view.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement)
+      .disabled,
+    true,
+  );
+  assert.equal(
+    requests.some(
+      ({ method, url }) =>
+        method === "PUT" && url.endsWith("openai-compatible/connection"),
+    ),
+    false,
+  );
+  await user.clear(baseApiUrl);
+  await user.type(baseApiUrl, "http://localhost:9000/v1");
   await user.click(view.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => {
     assert.ok(
@@ -590,6 +617,19 @@ test("manual connections use manual models without manual remote refresh", async
     view.getByLabelText("Friendly name (optional)"),
     "New local model",
   );
+  const createProtocol = view.getByRole("combobox", {
+    name: "API protocol for new model",
+  });
+  assert.equal((createProtocol as HTMLSelectElement).value, "chat_completions");
+  assert.equal(
+    (
+      view.getByLabelText(
+        "API protocol for local/model-v1",
+      ) as HTMLSelectElement
+    ).value,
+    "chat_completions",
+  );
+  await user.selectOptions(createProtocol, "responses");
   await user.click(view.getByRole("button", { name: "Add model" }));
   await waitFor(() => {
     assert.ok(
@@ -599,6 +639,7 @@ test("manual connections use manual models without manual remote refresh", async
           url.endsWith("openai-compatible/models") &&
           JSON.stringify(body) ===
             JSON.stringify({
+              api_protocol: "responses",
               remote_model_id: "local/new-model",
               display_name: "New local model",
             }),
@@ -606,9 +647,14 @@ test("manual connections use manual models without manual remote refresh", async
     );
   });
 
-  const modelName = view.getByLabelText("Friendly name for local/model-v1");
-  await user.clear(modelName);
-  await user.type(modelName, "Readable local model");
+  client.setQueryData(composerCatalogKey, {
+    defaultOptionKey: null,
+    options: [],
+  });
+  await user.selectOptions(
+    view.getByLabelText("API protocol for local/model-v1"),
+    "responses",
+  );
   await user.click(view.getByRole("button", { name: "Save local/model-v1" }));
   await waitFor(() => {
     assert.ok(
@@ -617,9 +663,10 @@ test("manual connections use manual models without manual remote refresh", async
           method === "PATCH" &&
           url.endsWith("models/local%2Fmodel-v1") &&
           JSON.stringify(body) ===
-            JSON.stringify({ display_name: "Readable local model" }),
+            JSON.stringify({ api_protocol: "responses" }),
       ),
     );
+    assert.equal(client.getQueryState(composerCatalogKey)?.isInvalidated, true);
   });
 
   await user.selectOptions(view.getByLabelText("Provider"), "openai");
@@ -629,16 +676,16 @@ test("manual connections use manual models without manual remote refresh", async
     await view.findByRole("button", { name: "Edit OpenAI connection" }),
   );
   assert.equal(
-    (view.getByLabelText("API URL") as HTMLInputElement).value,
+    (view.getByLabelText("Base API URL") as HTMLInputElement).value,
     "https://openai-existing.example/v1",
   );
   assert.equal((view.getByLabelText("API key") as HTMLInputElement).value, "");
   let saveChanges = view.getByRole("button", { name: "Save Changes" });
   assert.equal((saveChanges as HTMLButtonElement).disabled, true);
 
-  await user.clear(view.getByLabelText("API URL"));
+  await user.clear(view.getByLabelText("Base API URL"));
   await user.type(
-    view.getByLabelText("API URL"),
+    view.getByLabelText("Base API URL"),
     "https://openai-proxy.example/v1",
   );
   await user.click(saveChanges);
@@ -666,18 +713,21 @@ test("manual connections use manual models without manual remote refresh", async
     await customUrlSave.promise;
   });
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("API URL"), null);
+    assert.equal(view.queryByLabelText("Base API URL"), null);
   });
 
   await user.click(
     view.getByRole("button", { name: "Edit OpenAI connection" }),
   );
   assert.equal(
-    (view.getByLabelText("API URL") as HTMLInputElement).value,
+    (view.getByLabelText("Base API URL") as HTMLInputElement).value,
     "https://openai-proxy.example/v1",
   );
-  await user.clear(view.getByLabelText("API URL"));
-  await user.type(view.getByLabelText("API URL"), "https://api.openai.com/v1");
+  await user.clear(view.getByLabelText("Base API URL"));
+  await user.type(
+    view.getByLabelText("Base API URL"),
+    "https://api.openai.com/v1",
+  );
   saveChanges = view.getByRole("button", { name: "Save Changes" });
   await user.click(saveChanges);
   await waitFor(() => {
@@ -705,7 +755,7 @@ test("manual connections use manual models without manual remote refresh", async
     await defaultUrlSave.promise;
   });
   await waitFor(() => {
-    assert.equal(view.queryByLabelText("API URL"), null);
+    assert.equal(view.queryByLabelText("Base API URL"), null);
   });
   assert.equal(
     requests.some(

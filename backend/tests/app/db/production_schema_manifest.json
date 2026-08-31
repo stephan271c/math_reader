@@ -1872,6 +1872,16 @@
     },
     {
       "collation": "pg_catalog.default",
+      "default": "'chat_completions'::character varying",
+      "generated": "",
+      "identity": "",
+      "name": "api_protocol",
+      "nullable": false,
+      "table": "llm_provider_models",
+      "type": "character varying(32)"
+    },
+    {
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -2740,6 +2750,15 @@
       "kind": "c",
       "name": "ck_llm_model_context_preferences_override",
       "table": "llm_model_context_preferences",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (((api_protocol)::text = ANY ((ARRAY['chat_completions'::character varying, 'responses'::character varying])::text[])))",
+      "kind": "c",
+      "name": "ck_llm_provider_models_api_protocol",
+      "table": "llm_provider_models",
       "validated": true
     },
     {

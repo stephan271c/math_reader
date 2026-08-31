@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Iterator
 
+import httpx
 import pytest
 from langchain.agents import create_agent
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessageChunk, HumanMessage
+from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from litellm.exceptions import (
     AuthenticationError,
@@ -15,6 +17,7 @@ from litellm.exceptions import (
     ServiceUnavailableError,
     Timeout,
 )
+from openai import APIStatusError
 
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 import app.chat.agent.provider_retry as provider_retry_module
@@ -22,6 +25,7 @@ from app.chat.agent.provider_retry import (
     aretry_provider_call,
     astream_provider_call,
     provider_chunk_has_usable_output,
+    langchain_chunk_has_usable_output,
     retry_provider_call,
     stream_provider_call,
 )
@@ -29,6 +33,12 @@ from app.chat.agent.provider_retry import (
 
 def _timeout() -> Timeout:
     return Timeout("transient", model="test-model", llm_provider="test-provider")
+
+
+def _openai_status_error(status_code: int) -> APIStatusError:
+    request = httpx.Request("POST", "https://provider.example/v1/responses")
+    response = httpx.Response(status_code, request=request)
+    return APIStatusError("provider status error", response=response, body=None)
 
 
 class _CloseSpyIterator:
@@ -79,6 +89,43 @@ def test_transient_provider_server_errors_are_retried(
     assert attempts == 2
 
 
+@pytest.mark.parametrize("status_code", [408, 409])
+def test_openai_transient_status_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    attempts = 0
+
+    def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise _openai_status_error(status_code)
+        return "ok"
+
+    assert retry_provider_call(call) == "ok"
+    assert attempts == 2
+
+
+def test_openai_permanent_status_is_not_retried() -> None:
+    attempts = 0
+
+    def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        raise _openai_status_error(400)
+
+    with pytest.raises(APIStatusError):
+        retry_provider_call(call)
+
+    assert attempts == 1
+
+
 @pytest.mark.parametrize("error_type", [AuthenticationError, BadRequestError])
 def test_permanent_provider_errors_are_not_retried(
     error_type: type[Exception],
@@ -119,6 +166,29 @@ async def test_async_atomic_provider_call_retries_to_success(
 
     assert await aretry_provider_call(call) == "ok"
     assert attempts == 3
+
+
+@pytest.mark.parametrize("status_code", [408, 409])
+async def test_async_openai_transient_status_is_retried_before_output(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    attempts = 0
+
+    async def call() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise _openai_status_error(status_code)
+        return "ok"
+
+    assert await aretry_provider_call(call) == "ok"
+    assert attempts == 2
 
 
 async def test_async_atomic_provider_call_exhausts_retry_budget(
@@ -188,6 +258,40 @@ def test_usable_provider_chunks_close_retry_window(chunk: object) -> None:
 )
 def test_provider_prelude_chunks_do_not_close_retry_window(chunk: object) -> None:
     assert provider_chunk_has_usable_output(chunk) is False
+
+
+@pytest.mark.parametrize(
+    "chunk",
+    [
+        ChatGenerationChunk(message=AIMessageChunk(content="answer")),
+        ChatGenerationChunk(
+            message=AIMessageChunk(
+                content=[{"type": "reasoning", "reasoning": "thinking"}]
+            )
+        ),
+        ChatGenerationChunk(
+            message=AIMessageChunk(
+                content="",
+                tool_call_chunks=[
+                    {"name": "search", "args": "{}", "id": "call-1", "index": 0}
+                ],
+            )
+        ),
+    ],
+)
+def test_converted_langchain_output_closes_retry_window(chunk: object) -> None:
+    assert langchain_chunk_has_usable_output(chunk) is True
+
+
+def test_langchain_usage_only_chunk_does_not_close_retry_window() -> None:
+    chunk = ChatGenerationChunk(
+        message=AIMessageChunk(
+            content="",
+            usage_metadata={"input_tokens": 1, "output_tokens": 0, "total_tokens": 1},
+        )
+    )
+
+    assert langchain_chunk_has_usable_output(chunk) is False
 
 
 def test_sync_transient_failure_before_usable_output_retries_without_failed_prelude(
