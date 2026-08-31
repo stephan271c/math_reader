@@ -1,6 +1,6 @@
 import "@/test/dom-test-setup";
 
-import { render, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -165,7 +165,10 @@ test("search debounces raw queries, retains results, and ignores stale responses
     timeout: 1_000,
   });
   assert.ok(view.getByText("Search result 0"));
-  assert.equal(view.getByText("Updating results…").getAttribute("role"), "status");
+  assert.equal(
+    view.getByText("Updating results…").getAttribute("role"),
+    "status",
+  );
 
   await user.clear(input);
   await user.type(input, "  newer query  ");
@@ -190,4 +193,84 @@ test("search debounces raw queries, retains results, and ignores stale responses
 
   await user.keyboard("[Escape]");
   await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
+});
+
+test("keyboard navigation scrolls only active options and Enter opens the visible result", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [{ id: "project-1", name: "Project 1" }];
+  const threads = Array.from({ length: 10 }, (_, index) =>
+    threadFixture("project-1", index),
+  );
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: { "project-1": threads },
+    onSearchRequest: () =>
+      Array.from({ length: 10 }, (_, index) =>
+        searchResult("project-1", "Project 1", index),
+      ),
+  });
+  t.after(restoreFetch);
+
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    "scrollIntoView",
+  );
+  const scrolledOptions: HTMLElement[] = [];
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: HTMLElement, options?: ScrollIntoViewOptions) {
+      assert.deepEqual(options, { block: "nearest" });
+      scrolledOptions.push(this);
+    },
+  });
+  t.after(() => {
+    if (originalScrollIntoView) {
+      Object.defineProperty(
+        HTMLElement.prototype,
+        "scrollIntoView",
+        originalScrollIntoView,
+      );
+    } else {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown })
+        .scrollIntoView;
+    }
+  });
+
+  let latestSearchParams = new URLSearchParams({ projectId: "project-1" });
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: initialData({ projects, threads }),
+      initialSearchParams: latestSearchParams.toString(),
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+
+  await user.click(await view.findByRole("button", { name: "Search chats" }));
+  const input = view.getByRole("combobox", { name: "Search chats" });
+  const options = await view.findAllByRole("option");
+  assert.equal(options.length, 10);
+  assert.equal(document.activeElement, input);
+
+  await user.keyboard("[ArrowUp]");
+  await waitFor(() => assert.equal(scrolledOptions.at(-1), options[9]));
+  assert.equal(options[9]?.getAttribute("aria-selected"), "true");
+  assert.equal(document.activeElement, input);
+
+  const scrollCount = scrolledOptions.length;
+  fireEvent.mouseMove(options[4]!);
+  assert.equal(options[4]?.getAttribute("aria-selected"), "true");
+  assert.equal(scrolledOptions.length, scrollCount);
+
+  await user.keyboard("[ArrowDown]");
+  await waitFor(() => assert.equal(scrolledOptions.at(-1), options[5]));
+  assert.equal(options[5]?.getAttribute("aria-selected"), "true");
+  assert.equal(document.activeElement, input);
+
+  await user.keyboard("[Enter]");
+  await waitFor(() => assert.equal(view.queryByRole("dialog"), null));
+  assert.equal(latestSearchParams.get("projectId"), "project-1");
+  assert.equal(latestSearchParams.get("threadId"), "project-1-thread-5");
 });

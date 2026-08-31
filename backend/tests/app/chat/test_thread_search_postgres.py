@@ -206,6 +206,191 @@ async def test_real_bm25_search_expands_distinct_threads_and_respects_scope(
     assert private_results == []
 
 
+async def test_real_bm25_thread_ranking_uses_one_winner_and_stable_ties(
+    postgres_session_factory,
+) -> None:
+    project_id = UUID("58000000-0000-0000-0000-000000000001")
+    strong_thread_id = UUID("58000000-0000-0000-0000-000000000011")
+    newer_tie_thread_id = UUID("58000000-0000-0000-0000-000000000012")
+    same_time_low_thread_id = UUID("58000000-0000-0000-0000-000000000013")
+    same_time_high_thread_id = UUID("58000000-0000-0000-0000-000000000014")
+    older_tie_thread_id = UUID("58000000-0000-0000-0000-000000000015")
+    repeated_weak_thread_id = UUID("58000000-0000-0000-0000-000000000016")
+    strong_message_id = UUID("59000000-0000-0000-0000-000000000001")
+    newer_tie_message_id = UUID("59000000-0000-0000-0000-000000000002")
+    same_time_low_message_id = UUID("59000000-0000-0000-0000-000000000003")
+    same_time_high_message_id = UUID("59000000-0000-0000-0000-000000000004")
+    older_tie_message_id = UUID("59000000-0000-0000-0000-000000000005")
+    repeated_winner_message_id = UUID("59000000-0000-0000-0000-000000000008")
+    base_time = datetime(2026, 2, 1, tzinfo=UTC)
+    weak_text = "rankoracle in one weak passage"
+    strong_text = "rankoracle rankoracle rankoracle rankoracle rankoracle rankoracle"
+
+    async with postgres_session_factory() as session:
+        session.add(Project(id=project_id, name="Ranking oracle"))
+        session.add_all(
+            [
+                ChatThread(
+                    id=strong_thread_id,
+                    project_id=project_id,
+                    title="Strong",
+                    updated_at=base_time,
+                ),
+                ChatThread(
+                    id=newer_tie_thread_id,
+                    project_id=project_id,
+                    title="Newer tie",
+                    updated_at=base_time + timedelta(days=5),
+                ),
+                ChatThread(
+                    id=same_time_low_thread_id,
+                    project_id=project_id,
+                    title="Same-time low UUID",
+                    updated_at=base_time + timedelta(days=4),
+                ),
+                ChatThread(
+                    id=same_time_high_thread_id,
+                    project_id=project_id,
+                    title="Same-time high UUID",
+                    updated_at=base_time + timedelta(days=4),
+                ),
+                ChatThread(
+                    id=older_tie_thread_id,
+                    project_id=project_id,
+                    title="Older tie",
+                    updated_at=base_time + timedelta(days=3),
+                ),
+                ChatThread(
+                    id=repeated_weak_thread_id,
+                    project_id=project_id,
+                    title="Repeated weak",
+                    updated_at=base_time + timedelta(days=2),
+                ),
+            ]
+        )
+        session.add_all(
+            [
+                _message(
+                    message_id=strong_message_id,
+                    thread_id=strong_thread_id,
+                    role=ChatMessageRole.ai,
+                    index=7,
+                    text=strong_text,
+                ),
+                _message(
+                    message_id=newer_tie_message_id,
+                    thread_id=newer_tie_thread_id,
+                    role=ChatMessageRole.human,
+                    index=0,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=same_time_low_message_id,
+                    thread_id=same_time_low_thread_id,
+                    role=ChatMessageRole.ai,
+                    index=2,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=same_time_high_message_id,
+                    thread_id=same_time_high_thread_id,
+                    role=ChatMessageRole.human,
+                    index=3,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=older_tie_message_id,
+                    thread_id=older_tie_thread_id,
+                    role=ChatMessageRole.ai,
+                    index=4,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=UUID("59000000-0000-0000-0000-000000000010"),
+                    thread_id=repeated_weak_thread_id,
+                    role=ChatMessageRole.human,
+                    index=0,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=repeated_winner_message_id,
+                    thread_id=repeated_weak_thread_id,
+                    role=ChatMessageRole.ai,
+                    index=1,
+                    text=weak_text,
+                ),
+                _message(
+                    message_id=UUID("59000000-0000-0000-0000-000000000009"),
+                    thread_id=repeated_weak_thread_id,
+                    role=ChatMessageRole.human,
+                    index=2,
+                    text=weak_text,
+                ),
+            ]
+        )
+        await session.commit()
+
+        results = await ChatThreadSearchService(session).search(
+            query="rankoracle",
+            project_id=project_id,
+            limit=6,
+        )
+
+    assert [
+        (
+            result.thread_id,
+            result.winning_message_id,
+            result.winning_message_role,
+            result.winning_message_index,
+            result.excerpt,
+        )
+        for result in results
+    ] == [
+        (
+            strong_thread_id,
+            strong_message_id,
+            ChatMessageRole.ai,
+            7,
+            strong_text,
+        ),
+        (
+            newer_tie_thread_id,
+            newer_tie_message_id,
+            ChatMessageRole.human,
+            0,
+            weak_text,
+        ),
+        (
+            same_time_low_thread_id,
+            same_time_low_message_id,
+            ChatMessageRole.ai,
+            2,
+            weak_text,
+        ),
+        (
+            same_time_high_thread_id,
+            same_time_high_message_id,
+            ChatMessageRole.human,
+            3,
+            weak_text,
+        ),
+        (
+            older_tie_thread_id,
+            older_tie_message_id,
+            ChatMessageRole.ai,
+            4,
+            weak_text,
+        ),
+        (
+            repeated_weak_thread_id,
+            repeated_winner_message_id,
+            ChatMessageRole.ai,
+            1,
+            weak_text,
+        ),
+    ]
+
+
 async def test_production_shaped_thread_search_plans_use_message_bm25_index(
     postgres_session_factory,
 ) -> None:

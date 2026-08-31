@@ -52,10 +52,12 @@ export function ChatSearchDialog({
   onSelectResult: (projectId: string, threadId: string) => Promise<void>;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement>(null);
   const requestVersionRef = useRef(0);
   const listboxId = useId();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [keyboardNavigationVersion, setKeyboardNavigationVersion] = useState(0);
   const [resultState, setResultState] = useState<ResultState>({
     results: [],
     scopeKey: "",
@@ -116,6 +118,11 @@ export function ChatSearchDialog({
     };
   }, [apiUrl, open, query, retryNonce, scope?.projectId, scopeKey]);
 
+  useEffect(() => {
+    if (keyboardNavigationVersion === 0) return;
+    activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [keyboardNavigationVersion]);
+
   const close = () => {
     setQuery("");
     setActiveIndex(0);
@@ -131,16 +138,14 @@ export function ChatSearchDialog({
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) =>
-        results.length === 0 ? 0 : (index + 1) % results.length,
-      );
+      if (results.length === 0) return;
+      setActiveIndex((index) => (index + 1) % results.length);
+      setKeyboardNavigationVersion((version) => version + 1);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) =>
-        results.length === 0
-          ? 0
-          : (index - 1 + results.length) % results.length,
-      );
+      if (results.length === 0) return;
+      setActiveIndex((index) => (index - 1 + results.length) % results.length);
+      setKeyboardNavigationVersion((version) => version + 1);
     } else if (event.key === "Enter") {
       event.preventDefault();
       selectResult(results[activeIndex]);
@@ -219,6 +224,7 @@ export function ChatSearchDialog({
               <button
                 id={`${listboxId}-option-${index}`}
                 key={`${result.project_id}:${result.thread_id}`}
+                ref={index === activeIndex ? activeOptionRef : undefined}
                 type="button"
                 aria-selected={index === activeIndex}
                 className={cn(

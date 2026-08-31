@@ -260,6 +260,52 @@ def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
             )
 
 
+def test_chat_message_search_migration_replays_frozen_v1_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.chat import search_projection
+    from doc_processing.retrieval import search_normalization
+
+    def changed_runtime_projection(*args: object, **kwargs: object) -> object:
+        raise AssertionError("migration called the later runtime chat projection")
+
+    monkeypatch.setattr(
+        search_projection,
+        "project_stored_chat_message_search",
+        changed_runtime_projection,
+    )
+    monkeypatch.setattr(
+        search_normalization,
+        "normalize_search_text",
+        lambda _text: "changed-runtime-normalization",
+    )
+
+    with _migrated_database(monkeypatch) as (config, engine):
+        revision = ScriptDirectory.from_config(config).get_revision(
+            "0003_chat_message_search"
+        )
+        assert revision is not None
+        assert "project_stored_chat_message_search" not in vars(revision.module)
+        assert "normalize_search_text" not in vars(revision.module)
+        command.upgrade(config, "0001_current_schema")
+        human_id, assistant_id = _seed_legacy_chat_rows(engine)
+        command.upgrade(config, "0002_promote_chat_message_parts")
+
+        command.upgrade(config, "0003_chat_message_search")
+
+        with engine.connect() as connection:
+            rows = {
+                str(row.id): row.search_text
+                for row in connection.execute(
+                    text("SELECT id, search_text FROM chat_messages")
+                )
+            }
+    assert rows == {
+        human_id: "x",
+        assistant_id: "first x 2 second",
+    }
+
+
 def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
