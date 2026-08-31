@@ -722,6 +722,31 @@ def test_nested_text_prefix_formula_normalizes_math_after_outer_close() -> None:
     assert "".join(block["content"] for block in blocks) == result.markdown
 
 
+def test_formula_crossing_nested_text_close_retains_outer_text_owner() -> None:
+    prefix = r"\text{ outer \textbf{ inner "
+    formula = r"x _ y } outer _ text } + z _ { 1 }"
+    expected_formula = r"x _ y } outer _ text } + z_{1}"
+    result = OcrParseResult(
+        content=CanonicalOcrContent(
+            markdown=prefix + formula,
+            blocks=[
+                [
+                    canonical_ocr_block(prefix),
+                    canonical_ocr_block(formula, label="formula"),
+                ]
+            ],
+        )
+    ).content
+
+    blocks = result.copy_blocks()[0]
+    assert result.markdown == prefix + expected_formula
+    assert tuple(block["content"] for block in blocks) == (
+        prefix,
+        expected_formula,
+    )
+    assert "".join(block["content"] for block in blocks) == result.markdown
+
+
 def test_formula_starting_after_text_close_is_not_owned_by_finished_argument() -> None:
     text = r"\text { keep x _ y }"
     formula = r" + z _ { 1 }"

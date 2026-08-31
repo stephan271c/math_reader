@@ -151,6 +151,17 @@ function deferred<T>(): {
   return { promise, resolve };
 }
 
+async function waitForModelCatalogMutationSettlement(
+  client: QueryClient,
+): Promise<void> {
+  await waitFor(() =>
+    assert.equal(
+      client.isMutating({ mutationKey: mutationKeys.llmModelCatalog() }),
+      0,
+    ),
+  );
+}
+
 function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
   return render(
     createElement(
@@ -722,7 +733,8 @@ test("discovery completion retains its initiating provider after selection chang
     if (request.url.endsWith("/settings/extraction")) {
       return Response.json(extractionSettings());
     }
-    if (request.url.endsWith("/settings/ocr")) return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
     if (request.url.endsWith("/settings/vector-embeddings")) {
       return Response.json(vectorEmbeddingStatus());
     }
@@ -769,6 +781,7 @@ test("discovery completion retains its initiating provider after selection chang
       await act(async () => {
         pendingDiscovery.resolve(Response.json(catalog([])));
         await pendingDiscovery.promise;
+        await waitForModelCatalogMutationSettlement(client);
         client.clear();
       });
     } finally {
@@ -838,7 +851,8 @@ test("model toggle keeps its initiating request provider and eventually converge
     if (request.url.endsWith("/settings/extraction")) {
       return Response.json(extractionSettings());
     }
-    if (request.url.endsWith("/settings/ocr")) return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
     if (request.url.endsWith("/settings/vector-embeddings")) {
       return Response.json(vectorEmbeddingStatus());
     }
@@ -888,6 +902,7 @@ test("model toggle keeps its initiating request provider and eventually converge
           ),
         );
         await pendingToggle.promise;
+        await waitForModelCatalogMutationSettlement(client);
         client.clear();
       });
     } finally {

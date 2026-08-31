@@ -522,7 +522,8 @@ def _prepare_assumed_math_spans(
 
         enclosing = None
         if active_arguments:
-            command_start, brace_start, brace_end = active_arguments[-1]
+            # Nested text commands remain inside their outer text-mode owner.
+            command_start, brace_start, brace_end = active_arguments[0]
             if brace_start < start:
                 enclosing = (command_start, brace_end + 1)
         expanded.append(
