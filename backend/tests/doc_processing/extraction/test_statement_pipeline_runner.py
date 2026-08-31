@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 import doc_processing.extraction.extraction_runner as extraction_runner_module
+import doc_processing.extraction.region_enrichment as region_enrichment_module
 import doc_processing.extraction.statement_location as statement_location_module
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
@@ -32,6 +33,11 @@ from doc_processing.extraction.prepared_statement_search import (
 from doc_processing.extraction.region_enrichment import (
     _pre_reconciliation_locations,
     _selected_reconciliation_location,
+    run_base_reference_graph_stage,
+    run_geometry_enrichment_stage,
+    run_statement_publication_stage,
+    run_structural_reconciliation_stage,
+    run_tex_reference_projection_stage,
 )
 from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
@@ -199,6 +205,154 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
     assert selected is not None
     assert selected.location_method == result.location.location_method
     assert selected.location_method in {"bounded_one_sided", "weak_interval"}
+
+
+@pytest.mark.parametrize(
+    (
+        "document_markdown",
+        "statement_text",
+        "proof_text",
+        "expected_method",
+        "expected_carried_atom_count",
+    ),
+    [
+        (
+            "Source leading clause. Lemma alpha beta gamma trailing source clause."
+            "\n\nProof.",
+            "Lemma alpha beta gamma trailing source clause.",
+            "Proof.",
+            "bounded_one_sided",
+            1,
+        ),
+        (
+            " ".join(
+                [
+                    *(f"token{index}" for index in range(8)),
+                    "noise0",
+                    "noise1",
+                    "noise2",
+                    "noise3",
+                    *(f"token{index}" for index in range(12, 20)),
+                ]
+            ),
+            " ".join(f"token{index}" for index in range(20)),
+            None,
+            "weak_interval",
+            2,
+        ),
+    ],
+)
+def test_standalone_best_effort_location_remains_honest_through_publication(
+    document_markdown: str,
+    statement_text: str,
+    proof_text: str | None,
+    expected_method: str,
+    expected_carried_atom_count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extraction = build_test_extraction_stage_result(
+        document_markdown,
+        [
+            _normalized_payload(
+                source_file="chunk_001.md",
+                response=[
+                    _statement_payload(statement=statement_text, proof=proof_text)
+                ],
+            )
+        ],
+    )
+    config = StatementPipelineConfig()
+    layout_context = _pdf_backed_layout_context(
+        document_id="doc",
+        markdown_text=document_markdown,
+        ocr_blocks=[[_ocr_block(0, document_markdown)]],
+    )
+
+    structural = run_structural_reconciliation_stage(
+        extraction,
+        markdown_text=document_markdown,
+    )
+    carried = structural.statement_location_results[0]
+    selected = _selected_reconciliation_location(
+        carried,
+        document_markdown=document_markdown,
+    )
+    reconciled_location = dict(structural.reconciliation.statement_locations)[0]
+
+    assert selected is not None
+    assert isinstance(reconciled_location, LocatedSpan)
+    assert reconciled_location == selected
+    assert reconciled_location.location_method == expected_method
+    assert len(carried.statement_atoms) == expected_carried_atom_count
+    assert all(not atom.canonical for atom in carried.statement_atoms)
+
+    statement_selections = []
+    original_select = (
+        region_enrichment_module.select_statement_location_atom_for_production
+    )
+
+    def record_final_atom_selection(
+        atoms,
+        *,
+        source_kind,
+        canonical_offsets,
+    ):
+        selected_atom = original_select(
+            atoms,
+            source_kind=source_kind,
+            canonical_offsets=canonical_offsets,
+        )
+        if source_kind == "statement":
+            statement_selections.append(
+                (tuple(atoms), canonical_offsets, selected_atom)
+            )
+        return selected_atom
+
+    monkeypatch.setattr(
+        region_enrichment_module,
+        "select_statement_location_atom_for_production",
+        record_final_atom_selection,
+    )
+    geometry = run_geometry_enrichment_stage(
+        structural,
+        markdown_text=document_markdown,
+        layout_context=layout_context,
+        config=config.enrichment,
+    )
+    [(final_atoms, canonical_offsets, final_atom)] = statement_selections
+    assert canonical_offsets is None
+    assert final_atom is not None
+    assert final_atom.canonical is False
+    assert final_atom.method == reconciled_location.location_method
+    assert final_atom.start_evidence == reconciled_location.start_evidence
+    assert final_atom.end_evidence == reconciled_location.end_evidence
+    assert final_atom.anomalies == reconciled_location.anomalies
+    assert final_atom.tie_count == reconciled_location.tie_count
+    assert final_atom.candidate_truncated == reconciled_location.candidate_truncated
+    matching_final_atoms = [
+        atom
+        for atom in final_atoms
+        if (atom.span.start, atom.span.end) == reconciled_location.document_span
+    ]
+    assert matching_final_atoms == [final_atom]
+
+    base = run_base_reference_graph_stage(
+        geometry,
+        layout_context=layout_context,
+        config=config.enrichment,
+        tex_result=None,
+    )
+    projection = run_tex_reference_projection_stage(base, tex_result=None)
+    publication = run_statement_publication_stage(projection, document_id="doc")
+
+    [published] = publication.resolved_statements["statements"]
+    [published_location] = published["statement_location"]["text_locations"]
+    assert published_location["role"] == "best_effort"
+    assert published_location["span"] == {
+        "start_offset": reconciled_location.document_span[0],
+        "end_offset": reconciled_location.document_span[1],
+    }
+    assert len(published["statement_location"]["text_locations"]) == 1
 
 
 def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> None:

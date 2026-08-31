@@ -4,7 +4,14 @@ from dataclasses import replace
 import json
 from pathlib import Path
 
+import pytest
+
+from doc_processing.extraction.statement_location import (
+    CanonicalStatementLocation,
+    LocatedSpan,
+)
 from doc_processing.reconciliation import reconcile_statements
+from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.tex_source.contracts import (
     TexDisplayDiagnostic,
     TexStatementDisplayProjection,
@@ -38,6 +45,36 @@ def test_no_tex_preserves_ordinary_llm_statement_identity_and_order() -> None:
     assert [row["author_label"] for row in result.statements] == ["A", "B"]
     assert [row["system_number"] for row in result.statements] == ["1", "2"]
     assert [row.kind for row in result.fragment_decisions] == ["llm", "llm"]
+
+
+@pytest.mark.parametrize("method", ["bounded_one_sided", "weak_interval"])
+def test_unchanged_standalone_best_effort_location_preserves_evidence(
+    method: str,
+) -> None:
+    body = "The standalone LLM statement retains its selected OCR evidence."
+    location = LocatedSpan(
+        source_span=(7, 7 + len(body)),
+        document_span=(0, len(body)),
+        location_method=method,  # type: ignore[arg-type]
+        start_evidence="prefix_anchor",
+        end_evidence="matched_interval",
+        structural_bounds=(0, len(body)),
+        tie_count=1,
+        anomalies=("fixture_evidence",),
+    )
+
+    result = _reconcile_admitted_statements(
+        [llm_statement(body, 0)],
+        markdown_text=body,
+        tex_result=None,
+        llm_locations={0: location},
+    )
+
+    assert result.statement_locations == ((0, location),)
+    assert result.statement_locations[0][1] is location
+    assert result.fragment_decisions[0].kind == "llm"
+    assert result.fragment_decisions[0].reason == "ordinary_llm"
+    assert result.statement_text_origins == ("llm",)
 
 
 def test_definition_observation_regression_replays_cached_extraction() -> None:
@@ -249,6 +286,40 @@ def test_unmatched_llm_middle_cut_keeps_most_tokens_then_earliest() -> None:
         "llm_truncated",
         "tex_standalone",
     ]
+    truncated_location = dict(result.statement_locations)[0]
+    assert isinstance(truncated_location, CanonicalStatementLocation)
+    assert truncated_location.location.location_method == "exact_raw"
+    assert result.statement_text_origins[0] == "ocr"
+    assert result.fragment_decisions[0].reason == "largest_token_remainder"
+
+
+def test_fully_reserved_unpaired_llm_location_is_omitted() -> None:
+    reserved = (
+        "The compact source object admits a unique coherent extension across every "
+        "boundary component."
+    )
+    unrelated = (
+        "An unrelated numerical sequence converges uniformly under a distinct "
+        "hypothesis."
+    )
+    location = LocatedSpan(
+        source_span=None,
+        document_span=(0, len(reserved)),
+        location_method="weak_interval",
+        start_evidence="ordered_alignment",
+        end_evidence="matched_interval",
+    )
+
+    result = _reconcile_admitted_statements(
+        [llm_statement(unrelated, 0, statement_type="Remark")],
+        markdown_text=reserved,
+        tex_result=tex_result((tex_statement(0, reserved, statement_type="theorem"),)),
+        llm_locations={0: location},
+    )
+
+    assert [statement["statement"] for statement in result.statements] == [reserved]
+    assert [row.kind for row in result.fragment_decisions] == ["tex_standalone"]
+    assert result.fragment_decisions[0].llm_index is None
 
 
 def test_render_bad_tex_is_invisible_to_fragment_reservation() -> None:

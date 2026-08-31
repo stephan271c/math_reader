@@ -653,7 +653,12 @@ def _llm_row(
         return None
     truncated = location_span is not None and retained != location_span
     final_location = (
-        CanonicalStatementLocation.from_exact_document_span(markdown_text, retained)
+        location
+        if retained == location_span
+        else CanonicalStatementLocation.from_exact_document_span(
+            markdown_text,
+            retained,
+        )
         if retained is not None
         else location
     )
