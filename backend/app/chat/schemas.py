@@ -25,6 +25,7 @@ from app.chat.context.selection_types import (
     ChatSelectionRect,
     validate_selection_collection_limits,
 )
+from app.chat.enums import ChatMessageRole
 from app.chat.context.snapshot import (
     ChatContextRead,
     ChatContextSnapshot,
@@ -38,6 +39,7 @@ from app.chat.public_metadata import (
     PublicUiPart,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
+from app.chat.search import CHAT_THREAD_SEARCH_EXCERPT_MAX_CHARS
 from app.llm_registry.contracts import ProviderModelRef
 from app.llm_registry.schemas import ProviderModelRefSchema
 from app.core.schemas import ORMModel
@@ -86,6 +88,28 @@ class ChatThreadSummaryRead(ORMModel):
     project_id: UUID
     title: str
     updated_at: datetime
+
+
+class ChatThreadSearchResultRead(BaseModel):
+    """Closed command-modal projection for one distinct conversation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    thread_id: UUID
+    project_id: UUID
+    project_name: str
+    title: str
+    updated_at: datetime
+    winning_message_id: UUID | None
+    winning_message_role: ChatMessageRole | None
+    winning_message_index: Annotated[int, Field(ge=0)] | None
+    excerpt: (
+        Annotated[
+            str,
+            Field(max_length=CHAT_THREAD_SEARCH_EXCERPT_MAX_CHARS),
+        ]
+        | None
+    )
 
 
 class ChatThreadDetailRead(ORMModel):

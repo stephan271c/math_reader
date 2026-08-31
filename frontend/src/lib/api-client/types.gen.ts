@@ -377,6 +377,13 @@ export type ChatHumanHistoryMessageRead = {
 };
 
 /**
+ * ChatMessageRole
+ *
+ * Visible conversation message roles.
+ */
+export type ChatMessageRole = 'human' | 'ai';
+
+/**
  * ChatStreamEditRequest
  *
  * Minimal command for replacing the latest canonical human turn.
@@ -530,6 +537,47 @@ export type ChatThreadRenameRead = {
      * Updated At
      */
     updated_at: string;
+};
+
+/**
+ * ChatThreadSearchResultRead
+ *
+ * Closed command-modal projection for one distinct conversation.
+ */
+export type ChatThreadSearchResultRead = {
+    /**
+     * Excerpt
+     */
+    excerpt: string | null;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Project Name
+     */
+    project_name: string;
+    /**
+     * Thread Id
+     */
+    thread_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+    /**
+     * Winning Message Id
+     */
+    winning_message_id: string | null;
+    /**
+     * Winning Message Index
+     */
+    winning_message_index: number | null;
+    winning_message_role: ChatMessageRole | null;
 };
 
 /**
@@ -2055,6 +2103,70 @@ export type ConnectionUpsertWritable = {
      */
     enabled?: boolean;
 };
+
+export type SearchChatThreadsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Q
+         */
+        q?: string;
+        /**
+         * Project Id
+         */
+        project_id?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/chat/search/threads';
+};
+
+export type SearchChatThreadsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type SearchChatThreadsError = SearchChatThreadsErrors[keyof SearchChatThreadsErrors];
+
+export type SearchChatThreadsResponses = {
+    /**
+     * Response Searchchatthreads
+     *
+     * Successful Response
+     */
+    200: Array<ChatThreadSearchResultRead>;
+};
+
+export type SearchChatThreadsResponse = SearchChatThreadsResponses[keyof SearchChatThreadsResponses];
 
 export type GetChatThreadData = {
     body?: never;

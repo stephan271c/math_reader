@@ -113,6 +113,13 @@ export const zChatContextReadRoot = z.discriminatedUnion('status', [
 ]);
 
 /**
+ * ChatMessageRole
+ *
+ * Visible conversation message roles.
+ */
+export const zChatMessageRole = z.enum(['human', 'ai']);
+
+/**
  * ChatThreadObservation
  *
  * Complete current canonical and process-local state for one thread.
@@ -129,6 +136,23 @@ export const zChatThreadRenameRead = z.object({
     id: z.uuid(),
     title: z.string(),
     updated_at: z.iso.datetime()
+});
+
+/**
+ * ChatThreadSearchResultRead
+ *
+ * Closed command-modal projection for one distinct conversation.
+ */
+export const zChatThreadSearchResultRead = z.strictObject({
+    excerpt: z.string().max(240).nullable(),
+    project_id: z.uuid(),
+    project_name: z.string(),
+    thread_id: z.uuid(),
+    title: z.string(),
+    updated_at: z.iso.datetime(),
+    winning_message_id: z.uuid().nullable(),
+    winning_message_index: z.int().gte(0).nullable(),
+    winning_message_role: zChatMessageRole.nullable()
 });
 
 /**
@@ -1242,6 +1266,19 @@ export const zConnectionUpsertWritable = z.strictObject({
     base_url_override: z.string().max(2048).nullish(),
     enabled: z.boolean().optional().default(true)
 });
+
+export const zSearchChatThreadsQuery = z.object({
+    q: z.string().max(500).optional().default(''),
+    project_id: z.uuid().nullish(),
+    limit: z.int().gte(1).lte(25).optional().default(10)
+});
+
+/**
+ * Response Searchchatthreads
+ *
+ * Successful Response
+ */
+export const zSearchChatThreadsResponse = z.array(zChatThreadSearchResultRead);
 
 export const zGetChatThreadPath = z.object({
     thread_id: z.uuid()

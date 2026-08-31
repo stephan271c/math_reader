@@ -49,6 +49,46 @@ def test_openapi_chat_stream_response(openapi_schema: dict) -> None:
     assert "content" not in stop_responses["204"]
 
 
+def test_openapi_ranked_thread_search_is_bounded_and_closed(
+    openapi_schema: dict,
+) -> None:
+    operation = get_operation(
+        openapi_schema,
+        "/api/v1/chat/search/threads",
+        "get",
+    )
+    parameters = {parameter["name"]: parameter for parameter in operation["parameters"]}
+    assert parameters["q"]["schema"]["maxLength"] == 500
+    assert parameters["project_id"]["required"] is False
+    assert parameters["limit"]["schema"] == {
+        "type": "integer",
+        "maximum": 25,
+        "minimum": 1,
+        "default": 10,
+        "title": "Limit",
+    }
+    response_schema = operation["responses"]["200"]["content"]["application/json"][
+        "schema"
+    ]
+    assert response_schema["items"] == {
+        "$ref": "#/components/schemas/ChatThreadSearchResultRead"
+    }
+    result = openapi_schema["components"]["schemas"]["ChatThreadSearchResultRead"]
+    assert result["additionalProperties"] is False
+    assert set(result["required"]) == {
+        "thread_id",
+        "project_id",
+        "project_name",
+        "title",
+        "updated_at",
+        "winning_message_id",
+        "winning_message_role",
+        "winning_message_index",
+        "excerpt",
+    }
+    Draft202012Validator.check_schema(result)
+
+
 def test_openapi_chat_observation_and_history_revision(openapi_schema: dict) -> None:
     history_operation = get_operation(
         openapi_schema,

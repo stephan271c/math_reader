@@ -21,7 +21,7 @@ from typing import Any, cast
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, any_, bindparam, func, literal_column, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.sql.elements import ColumnElement
@@ -39,6 +39,7 @@ from app.chat.message_parts import (
     validate_assistant_message_parts,
 )
 from app.chat.search_projection import project_chat_message_search
+from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatHistoryCursorInvalidError,
@@ -77,6 +78,7 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
+from app.projects.models import Project
 
 VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 FORK_BASE_TITLE_METADATA_KEY = "chat_fork_base_title"
@@ -105,6 +107,33 @@ class ChatThreadWorkspaceRead:
 class ProjectThreadSummaryRow:
     id: UUID
     project_id: UUID
+    title: str
+    updated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class RankedThreadSearchRow:
+    """One thread's best message within a bounded BM25 candidate set."""
+
+    thread_id: UUID
+    project_id: UUID
+    project_name: str
+    title: str
+    updated_at: datetime
+    message_id: UUID
+    message_role: ChatMessageRole
+    message_index: int
+    parts_json: dict[str, Any]
+    candidate_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class RecentThreadSearchRow:
+    """One recent thread returned when the admitted query has no terms."""
+
+    thread_id: UUID
+    project_id: UUID
+    project_name: str
     title: str
     updated_at: datetime
 
@@ -141,6 +170,91 @@ class _ChatHistoryCursor:
     canonical_revision: int
     canonical_index: int
     message_id: UUID
+
+
+def _build_ranked_thread_search_statement(
+    *,
+    normalized_query: str,
+    project_id: UUID | None,
+    candidate_limit: int,
+    result_limit: int,
+):
+    """Build the production BM25 top-k and distinct-thread ranking statement."""
+
+    bm25_query = func.to_bm25query(
+        bindparam("normalized_query", normalized_query),
+        literal_column(f"'{CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME}'"),
+    )
+    score = ChatMessage.search_text.op("<@>")(bm25_query)
+    candidate_statement = select(
+        ChatMessage.id.label("message_id"),
+        ChatMessage.thread_id,
+        ChatMessage.role.label("message_role"),
+        ChatMessage.canonical_index.label("message_index"),
+        ChatMessage.parts_json,
+        score.label("score"),
+    )
+    if project_id is not None:
+        authorized_thread_ids = (
+            select(ChatThread.id)
+            .where(ChatThread.project_id == project_id)
+            .scalar_subquery()
+        )
+        candidate_statement = candidate_statement.where(
+            ChatMessage.thread_id == any_(func.array(authorized_thread_ids))
+        )
+    # The score-first materialized inner LIMIT is the pg_textsearch top-k
+    # boundary. UUID ordering makes membership stable at its cutoff.
+    candidates = (
+        candidate_statement.order_by(score.asc(), ChatMessage.id.asc())
+        .limit(candidate_limit)
+        .cte("chat_message_search_candidates")
+        .prefix_with("MATERIALIZED")
+    )
+    genuine_candidates = (
+        select(
+            *candidates.c,
+            func.count().over().label("candidate_count"),
+        )
+        # pg_textsearch reports nonmatches as positive signed zero.
+        .where(candidates.c.score < literal_column("0.0"))
+        .cte("genuine_chat_message_search_candidates")
+    )
+    ranked_candidates = select(
+        *genuine_candidates.c,
+        func.row_number()
+        .over(
+            partition_by=genuine_candidates.c.thread_id,
+            order_by=(
+                genuine_candidates.c.score.asc(),
+                genuine_candidates.c.message_id.asc(),
+            ),
+        )
+        .label("thread_match_rank"),
+    ).cte("ranked_chat_thread_candidates")
+    return (
+        select(
+            ranked_candidates.c.thread_id,
+            ChatThread.project_id,
+            Project.name.label("project_name"),
+            ChatThread.title,
+            ChatThread.updated_at,
+            ranked_candidates.c.message_id,
+            ranked_candidates.c.message_role,
+            ranked_candidates.c.message_index,
+            ranked_candidates.c.parts_json,
+            ranked_candidates.c.candidate_count,
+        )
+        .join(ChatThread, ChatThread.id == ranked_candidates.c.thread_id)
+        .join(Project, Project.id == ChatThread.project_id)
+        .where(ranked_candidates.c.thread_match_rank == 1)
+        .order_by(
+            ranked_candidates.c.score.asc(),
+            ChatThread.updated_at.desc(),
+            ranked_candidates.c.thread_id.asc(),
+        )
+        .limit(result_limit)
+    )
 
 
 class ChatRepository:
@@ -490,6 +604,52 @@ class ChatRepository:
             statement = statement.limit(limit)
         result = await self.session.execute(statement)
         return [ProjectThreadSummaryRow(*row) for row in result.tuples()]
+
+    async def search_ranked_threads(
+        self,
+        *,
+        normalized_query: str,
+        project_id: UUID | None,
+        candidate_limit: int,
+        result_limit: int,
+    ) -> list[RankedThreadSearchRow]:
+        """Return best-message thread winners from one bounded BM25 top-k scan."""
+
+        if not normalized_query:
+            return []
+        statement = _build_ranked_thread_search_statement(
+            normalized_query=normalized_query,
+            project_id=project_id,
+            candidate_limit=candidate_limit,
+            result_limit=result_limit,
+        )
+        rows = (await self.session.execute(statement)).tuples().all()
+        return [RankedThreadSearchRow(*row) for row in rows]
+
+    async def list_recent_threads_for_search(
+        self,
+        *,
+        project_id: UUID | None,
+        limit: int,
+    ) -> list[RecentThreadSearchRow]:
+        """Return modal recent-mode rows without manufacturing message matches."""
+
+        statement = (
+            select(
+                ChatThread.id,
+                ChatThread.project_id,
+                Project.name,
+                ChatThread.title,
+                ChatThread.updated_at,
+            )
+            .join(Project, Project.id == ChatThread.project_id)
+            .order_by(ChatThread.updated_at.desc(), ChatThread.id.asc())
+            .limit(limit)
+        )
+        if project_id is not None:
+            statement = statement.where(ChatThread.project_id == project_id)
+        rows = (await self.session.execute(statement)).tuples().all()
+        return [RecentThreadSearchRow(*row) for row in rows]
 
     async def get_thread(self, thread_id: UUID) -> ChatThread | None:
         result = await self.session.scalar(

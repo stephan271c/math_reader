@@ -69,10 +69,17 @@ from app.chat.schemas import (
     ChatThreadObservation,
     ChatThreadDetailRead,
     ChatThreadSummaryRead,
+    ChatThreadSearchResultRead,
     ChatThreadRenameRead,
     ChatThreadUpdate,
     ChatThreadWorkspaceStateRead,
     ChatContextReadRoot,
+)
+from app.chat.search import (
+    CHAT_THREAD_SEARCH_DEFAULT_LIMIT,
+    CHAT_THREAD_SEARCH_MAX_LIMIT,
+    CHAT_THREAD_SEARCH_QUERY_MAX_CHARS,
+    ChatThreadSearchService,
 )
 from app.chat.streaming.response import (
     ReaderStreamingResponse,
@@ -157,6 +164,42 @@ CHAT_OBSERVATION_RESPONSE: dict[int | str, dict[str, Any]] = {
         },
     }
 }
+
+
+@router.get(
+    "/chat/search/threads",
+    response_model=list[ChatThreadSearchResultRead],
+    operation_id="searchChatThreads",
+)
+async def search_chat_threads(
+    q: str = Query(default="", max_length=CHAT_THREAD_SEARCH_QUERY_MAX_CHARS),
+    project_id: UUID | None = Query(default=None),
+    limit: int = Query(
+        default=CHAT_THREAD_SEARCH_DEFAULT_LIMIT,
+        ge=1,
+        le=CHAT_THREAD_SEARCH_MAX_LIMIT,
+    ),
+    session: AsyncSession = Depends(get_session),
+) -> list[ChatThreadSearchResultRead]:
+    results = await ChatThreadSearchService(session).search(
+        query=q,
+        project_id=project_id,
+        limit=limit,
+    )
+    return [
+        ChatThreadSearchResultRead(
+            thread_id=result.thread_id,
+            project_id=result.project_id,
+            project_name=result.project_name,
+            title=result.title,
+            updated_at=result.updated_at,
+            winning_message_id=result.winning_message_id,
+            winning_message_role=result.winning_message_role,
+            winning_message_index=result.winning_message_index,
+            excerpt=result.excerpt,
+        )
+        for result in results
+    ]
 
 
 @router.get(

@@ -64,6 +64,75 @@ async def test_chat_threads_are_listed_by_project(client) -> None:
     assert "workspaceState" not in threads[0]
 
 
+async def test_empty_thread_search_returns_global_and_project_recent_rows(
+    client,
+) -> None:
+    first_project = (
+        await client.post("/api/v1/projects", json={"name": f"First {uuid4()}"})
+    ).json()
+    second_project = (
+        await client.post("/api/v1/projects", json={"name": f"Second {uuid4()}"})
+    ).json()
+    first_thread = (
+        await client.post(
+            f"/api/v1/projects/{first_project['id']}/chat/threads",
+            headers={"Idempotency-Key": f"recent-first-{uuid4()}"},
+            json={"title": "First recent"},
+        )
+    ).json()
+    second_thread = (
+        await client.post(
+            f"/api/v1/projects/{second_project['id']}/chat/threads",
+            headers={"Idempotency-Key": f"recent-second-{uuid4()}"},
+            json={"title": "Second recent"},
+        )
+    ).json()
+
+    global_response = await client.get("/api/v1/chat/search/threads", params={"q": ""})
+    scoped_response = await client.get(
+        "/api/v1/chat/search/threads",
+        params={"project_id": first_project["id"]},
+    )
+
+    assert global_response.status_code == 200, global_response.text
+    assert {row["thread_id"] for row in global_response.json()} >= {
+        first_thread["id"],
+        second_thread["id"],
+    }
+    assert scoped_response.status_code == 200, scoped_response.text
+    assert [row["thread_id"] for row in scoped_response.json()] == [first_thread["id"]]
+    assert scoped_response.json()[0] == {
+        "thread_id": first_thread["id"],
+        "project_id": first_project["id"],
+        "project_name": first_project["name"],
+        "title": "First recent",
+        "updated_at": first_thread["updated_at"],
+        "winning_message_id": None,
+        "winning_message_role": None,
+        "winning_message_index": None,
+        "excerpt": None,
+    }
+
+
+async def test_thread_search_validates_scope_query_and_limit(client) -> None:
+    missing = await client.get(
+        "/api/v1/chat/search/threads",
+        params={"project_id": str(uuid4())},
+    )
+    too_long = await client.get(
+        "/api/v1/chat/search/threads",
+        params={"q": "x" * 501},
+    )
+    too_many = await client.get(
+        "/api/v1/chat/search/threads",
+        params={"limit": 26},
+    )
+
+    assert missing.status_code == 404
+    assert too_long.status_code == 422
+    assert too_many.status_code == 422
+
+
 async def test_thread_summary_query_work_is_history_independent(
     client,
     app_factory: AppTestFactory,
