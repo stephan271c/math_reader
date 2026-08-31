@@ -65,7 +65,7 @@ from doc_processing.extraction.statement_pipeline import (
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.ocr_normalization import (
     OCR_NORMALIZATION_REVISION,
-    normalize_canonical_ocr_content,
+    normalize_canonical_ocr_content_with_projection,
 )
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLineIndex,
@@ -298,13 +298,10 @@ def load_legacy_document(database_url: str, document_id: UUID) -> LegacyDocument
 def normalize_legacy_document(legacy: LegacyDocument) -> LegacyDocument:
     """Normalize retained OCR and rebase saved extraction partitions in O(n)."""
 
-    source_markdown = legacy.ocr_content.markdown
-    normalized_content = normalize_canonical_ocr_content(legacy.ocr_content)
+    normalization = normalize_canonical_ocr_content_with_projection(legacy.ocr_content)
+    normalized_content = normalization.content
     normalized_markdown = normalized_content.markdown
-    offset_projection = _deletion_only_offset_projection(
-        source_markdown,
-        normalized_markdown,
-    )
+    offset_projection = normalization.source_boundary_projection
     normalized_parts = tuple(
         LegacyExtractionPart(
             chunk_id=part.chunk_id,
@@ -334,24 +331,6 @@ def normalize_legacy_document(legacy: LegacyDocument) -> LegacyDocument:
         tex_source_archive=legacy.tex_source_archive,
         tex_source_sha256=legacy.tex_source_sha256,
     )
-
-
-def _deletion_only_offset_projection(source: str, normalized: str) -> tuple[int, ...]:
-    """Map every source boundary into a normalization that only deletes chars."""
-
-    projected = [0] * (len(source) + 1)
-    normalized_cursor = 0
-    for source_cursor, character in enumerate(source):
-        projected[source_cursor] = normalized_cursor
-        if (
-            normalized_cursor < len(normalized)
-            and character == normalized[normalized_cursor]
-        ):
-            normalized_cursor += 1
-    projected[len(source)] = normalized_cursor
-    if normalized_cursor != len(normalized):
-        raise ValueError("OCR normalization must only delete source characters.")
-    return tuple(projected)
 
 
 def _extraction_stage(legacy: LegacyDocument) -> ExtractionStageResult:

@@ -9,13 +9,14 @@ from uuid import UUID
 
 import pytest
 
+import scripts.recover_legacy_document as recovery_module
+from app.ingestion.ocr_providers.contracts import OcrParseResult
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from scripts.recover_legacy_document import (
     LegacyDocument,
     LegacyExtractionPart,
-    _deletion_only_offset_projection,
     _json_document,
     _load_bound_replay_payload,
     _publishable_statements,
@@ -25,6 +26,7 @@ from scripts.recover_legacy_document import (
 )
 from doc_processing.layout.artifacts.ocr_normalization import (
     OCR_NORMALIZATION_REVISION,
+    normalize_canonical_ocr_content_with_projection,
 )
 from tests.ocr_fixtures import canonical_ocr_block
 
@@ -91,7 +93,10 @@ def test_recovery_promotes_one_best_effort_span_and_filters_only_missing_targets
 
 
 def _legacy_with_spaced_math() -> LegacyDocument:
-    first = r"Prefix $\mathbb { C }$ keeps prose."
+    prefix = "Prefix $x _ "
+    mixed_formula = "{ 1 }"
+    suffix = "$ keeps prose."
+    first = prefix + mixed_formula + suffix
     second = r"\mathrm { Hom } ( A , B )"
     separator = "\n\n"
     markdown = first + separator + second
@@ -108,7 +113,11 @@ def _legacy_with_spaced_math() -> LegacyDocument:
         ocr_content=CanonicalOcrContent(
             markdown=markdown,
             blocks=[
-                [canonical_ocr_block(first)],
+                [
+                    canonical_ocr_block(prefix),
+                    canonical_ocr_block(mixed_formula, label="formula"),
+                    canonical_ocr_block(suffix),
+                ],
                 [canonical_ocr_block(second, label="formula")],
             ],
         ),
@@ -127,10 +136,13 @@ def test_recovery_normalizes_ocr_and_rebases_saved_parts_without_gaps() -> None:
     normalized = normalize_legacy_document(legacy)
 
     assert normalized.ocr_content.markdown == (
-        r"Prefix $\mathbb{C}$ keeps prose."
+        r"Prefix $x_{1}$ keeps prose."
         "\n\n"
         r"\mathrm{Hom} ( A , B )"
     )
+    assert tuple(
+        block["content"] for block in normalized.ocr_content.copy_blocks()[0]
+    ) == ("Prefix $x_", "{1}", "$ keeps prose.")
     assert normalized.ocr_content.copy_blocks()[1][0]["content"] == (
         r"\mathrm{Hom} ( A , B )"
     )
@@ -146,25 +158,45 @@ def test_recovery_normalizes_ocr_and_rebases_saved_parts_without_gaps() -> None:
     )
 
 
-def test_recovery_offset_projection_maps_boundaries_around_deleted_spaces() -> None:
-    source = r"$\mathbb { C }$"
-    normalized = r"$\mathbb{C}$"
-
-    projection = _deletion_only_offset_projection(source, normalized)
-
-    assert projection[0] == 0
-    assert projection[-1] == len(normalized)
-    assert list(projection) == sorted(projection)
-    # Every boundary inside the removed run maps to the same normalized boundary.
-    command_end = source.index("{")
-    assert projection[command_end - 1] == projection[command_end]
-    inner_close = source.index("}", command_end)
-    assert projection[inner_close - 1] == projection[inner_close]
+def test_recovery_reuses_canonical_ocr_normalization_result() -> None:
+    assert (
+        recovery_module.normalize_canonical_ocr_content_with_projection
+        is normalize_canonical_ocr_content_with_projection
+    )
 
 
-def test_recovery_offset_projection_rejects_non_deletion_changes() -> None:
-    with pytest.raises(ValueError, match="only delete"):
-        _deletion_only_offset_projection("abc", "adc")
+def test_admission_and_recovery_share_exact_repeated_character_projection() -> None:
+    source = ("x^ ", " 2")
+    payload = cast(
+        NormalizedExtractionPayload,
+        {"model": "saved-model", "response": []},
+    )
+    legacy = LegacyDocument(
+        document_id=UUID("00000000-0000-0000-0000-000000000031"),
+        title="Repeated boundary",
+        original_filename="repeated.pdf",
+        source_pdf=b"repeated-pdf",
+        ocr_content=CanonicalOcrContent(
+            markdown="".join(source),
+            blocks=[
+                [
+                    canonical_ocr_block(source[0], label="formula"),
+                    canonical_ocr_block(source[1]),
+                ]
+            ],
+        ),
+        extraction_parts=(LegacyExtractionPart("part", 0, 5, payload),),
+        tex_source_archive=None,
+        tex_source_sha256=None,
+    )
+
+    admitted = OcrParseResult(content=legacy.ocr_content).content
+    recovered = normalize_legacy_document(legacy)
+
+    assert recovered.ocr_content.markdown == admitted.markdown == "x^2"
+    assert recovered.ocr_content.copy_blocks() == admitted.copy_blocks()
+    assert tuple(block["content"] for block in admitted.copy_blocks()[0]) == ("x^", "2")
+    assert recovered.extraction_parts[0].source_end == len(admitted.markdown)
 
 
 async def test_recovery_rejects_replay_without_normalized_source_manifest(

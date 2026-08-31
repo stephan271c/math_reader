@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from doc_processing.layout.artifacts.ocr_blocks import (
     is_textual_ocr_block,
-    iter_ocr_page_blocks,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
@@ -41,6 +41,20 @@ _TEXT_MODE_COMMANDS = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class CanonicalOcrNormalizationResult:
+    """One canonical OCR document and its exact source-boundary projection."""
+
+    content: CanonicalOcrContent
+    source_boundary_projection: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _MarkdownNormalizationResult:
+    markdown: str
+    source_boundary_projection: tuple[int, ...]
+
+
 def normalize_ocr_math_whitespace(text: str, *, assume_math: bool = False) -> str:
     """Remove only insignificant horizontal TeX whitespace in recognized math.
 
@@ -48,36 +62,44 @@ def normalize_ocr_math_whitespace(text: str, *, assume_math: bool = False) -> st
     explicit TeX spacing commands, and all line boundaries are preserved.
     """
 
-    if assume_math:
-        return _normalize_math_body(text)
+    assumed_math_spans = ((0, len(text)),) if assume_math and text else ()
+    return _normalize_document_math_whitespace(
+        text,
+        assumed_math_spans=assumed_math_spans,
+    ).markdown
 
-    normalized: list[str] = []
+
+def _normalize_document_math_whitespace(
+    text: str,
+    *,
+    assumed_math_spans: Iterable[tuple[int, int]],
+) -> _MarkdownNormalizationResult:
+    """Normalize one document and own every deletion-boundary decision."""
+
+    deleted = bytearray(len(text))
+    spans = iter(assumed_math_spans)
+    assumed_span = next(spans, None)
     cursor = 0
     while cursor < len(text):
-        if text[cursor] == "`":
-            run_end = cursor + 1
-            while run_end < len(text) and text[run_end] == "`":
-                run_end += 1
-            marker = text[cursor:run_end]
-            close = text.find(marker, run_end)
-            if close < 0:
-                normalized.append(text[cursor:])
-                break
-            close += len(marker)
-            normalized.append(text[cursor:close])
-            cursor = close
+        while assumed_span is not None and assumed_span[1] <= cursor:
+            assumed_span = next(spans, None)
+
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = code_end
             continue
 
         slash_delimiter = _slash_math_delimiter_at(text, cursor)
         if slash_delimiter is not None:
             opening, closing = slash_delimiter
-            close = text.find(closing, cursor + len(opening))
+            close = _find_slash_close(text, cursor + len(opening), closing)
             if close >= 0:
-                normalized.append(opening)
-                normalized.append(
-                    _normalize_math_body(text[cursor + len(opening) : close])
+                _delete_math_body_whitespace(
+                    text,
+                    cursor + len(opening),
+                    close,
+                    deleted,
                 )
-                normalized.append(closing)
                 cursor = close + len(closing)
                 continue
 
@@ -85,24 +107,90 @@ def normalize_ocr_math_whitespace(text: str, *, assume_math: bool = False) -> st
             marker = "$$" if text.startswith("$$", cursor) else "$"
             close = _find_dollar_close(text, cursor + len(marker), marker)
             if close >= 0:
-                normalized.append(marker)
-                normalized.append(
-                    _normalize_math_body(text[cursor + len(marker) : close])
+                _delete_math_body_whitespace(
+                    text,
+                    cursor + len(marker),
+                    close,
+                    deleted,
                 )
-                normalized.append(marker)
                 cursor = close + len(marker)
                 continue
 
-        normalized.append(text[cursor])
+        if assumed_span is not None and assumed_span[0] <= cursor < assumed_span[1]:
+            transition = _next_document_context_transition(
+                text,
+                cursor,
+                assumed_span[1],
+            )
+            _delete_math_body_whitespace(text, cursor, transition, deleted)
+            cursor = transition
+            continue
+
         cursor += 1
 
-    return "".join(normalized)
+    return _materialize_deletion_normalization(text, deleted)
+
+
+def _materialize_deletion_normalization(
+    source: str,
+    deleted: bytearray,
+) -> _MarkdownNormalizationResult:
+    normalized: list[str] = []
+    projection = [0]
+    normalized_offset = 0
+    for index, char in enumerate(source):
+        if not deleted[index]:
+            normalized.append(char)
+            normalized_offset += 1
+        projection.append(normalized_offset)
+    return _MarkdownNormalizationResult(
+        markdown="".join(normalized),
+        source_boundary_projection=tuple(projection),
+    )
+
+
+def _next_document_context_transition(text: str, start: int, end: int) -> int:
+    """Find a code or math opener that the document scanner must own."""
+
+    cursor = start
+    while cursor < end:
+        text_argument = _text_mode_argument_at(text, cursor)
+        if text_argument is not None:
+            _command_end, _brace_start, brace_end = text_argument
+            cursor = brace_end + 1
+            end = max(end, cursor)
+            continue
+
+        if _code_span_end_at(text, cursor) is not None:
+            return cursor
+
+        slash_delimiter = _slash_math_delimiter_at(text, cursor)
+        if slash_delimiter is not None:
+            opening, closing = slash_delimiter
+            if _find_slash_close(text, cursor + len(opening), closing) >= 0:
+                return cursor
+
+        if text[cursor] == "$" and not _is_escaped(text, cursor):
+            marker = "$$" if text.startswith("$$", cursor) else "$"
+            if _find_dollar_close(text, cursor + len(marker), marker) >= 0:
+                return cursor
+
+        cursor += 1
+    return end
 
 
 def normalize_canonical_ocr_content(
     content: CanonicalOcrContent,
 ) -> CanonicalOcrContent:
     """Normalize the authoritative Markdown and project its block boundaries."""
+
+    return normalize_canonical_ocr_content_with_projection(content).content
+
+
+def normalize_canonical_ocr_content_with_projection(
+    content: CanonicalOcrContent,
+) -> CanonicalOcrNormalizationResult:
+    """Normalize canonical OCR while retaining the pass's exact projection."""
 
     blocks = content.copy_blocks()
     block_spans = _locate_textual_blocks(content)
@@ -111,26 +199,19 @@ def normalize_canonical_ocr_content(
         for _page_index, _block_index, start, end, label in block_spans
         if label == "formula"
     )
-    markdown_parts: list[str] = []
-    cursor = 0
-    for start, end in formula_spans:
-        markdown_parts.append(
-            normalize_ocr_math_whitespace(content.markdown[cursor:start])
-        )
-        markdown_parts.append(
-            normalize_ocr_math_whitespace(
-                content.markdown[start:end],
-                assume_math=True,
-            )
-        )
-        cursor = end
-    markdown_parts.append(normalize_ocr_math_whitespace(content.markdown[cursor:]))
-
-    normalized_markdown = "".join(markdown_parts)
-    boundary_projection = _deletion_boundary_projection(
+    assumed_math_spans = _prepare_assumed_math_spans(
         content.markdown,
-        normalized_markdown,
+        formula_spans,
     )
+    # Block labels retain provider geometry ownership, but mixed labels do not
+    # divide math syntax context. Explicit document delimiters remain authoritative;
+    # formula spans only supply assumed-math context where delimiters do not.
+    markdown_normalization = _normalize_document_math_whitespace(
+        content.markdown,
+        assumed_math_spans=assumed_math_spans,
+    )
+    normalized_markdown = markdown_normalization.markdown
+    boundary_projection = markdown_normalization.source_boundary_projection
     located_blocks = {
         (page_index, block_index): (start, end)
         for page_index, block_index, start, end, _label in block_spans
@@ -154,106 +235,121 @@ def normalize_canonical_ocr_content(
                 boundary_projection[start] : boundary_projection[end]
             ]
 
-    return CanonicalOcrContent.from_owned(
-        markdown=normalized_markdown,
-        blocks=blocks,
+    return CanonicalOcrNormalizationResult(
+        content=CanonicalOcrContent.from_owned(
+            markdown=normalized_markdown,
+            blocks=blocks,
+        ),
+        source_boundary_projection=boundary_projection,
     )
 
 
-def _normalize_math_body(text: str) -> str:
-    normalized: list[str] = []
-    segment_start = 0
-    cursor = 0
-    while cursor < len(text):
+def _delete_math_body_whitespace(
+    text: str,
+    start: int,
+    end: int,
+    deleted: bytearray,
+) -> None:
+    segment_start = start
+    cursor = start
+    while cursor < end:
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            _delete_math_syntax_whitespace(text, segment_start, cursor, deleted)
+            cursor = min(code_end, end)
+            segment_start = cursor
+            continue
+
         text_argument = _text_mode_argument_at(text, cursor)
-        if text_argument is None:
+        if text_argument is None or text_argument[2] >= end:
             cursor += 1
             continue
 
         command_end, brace_start, brace_end = text_argument
-        normalized.append(_normalize_math_syntax(text[segment_start:cursor]))
-        normalized.append(text[cursor:command_end])
-        normalized.append("{")
-        normalized.append(_normalize_text_payload(text[brace_start + 1 : brace_end]))
-        normalized.append("}")
+        _delete_math_syntax_whitespace(text, segment_start, cursor, deleted)
+        _delete_horizontal_range(deleted, command_end, brace_start)
+        _delete_text_payload_whitespace(
+            text,
+            brace_start + 1,
+            brace_end,
+            deleted,
+        )
         cursor = brace_end + 1
         segment_start = cursor
 
-    normalized.append(_normalize_math_syntax(text[segment_start:]))
-    return "".join(normalized)
+    _delete_math_syntax_whitespace(text, segment_start, end, deleted)
 
 
-def _normalize_text_payload(text: str) -> str:
+def _delete_text_payload_whitespace(
+    text: str,
+    start: int,
+    end: int,
+    deleted: bytearray,
+) -> None:
     """Normalize recognized nested TeX structure without rewriting prose."""
 
-    normalized: list[str] = []
-    cursor = 0
-    while cursor < len(text):
-        if text[cursor] == "`":
-            run_end = cursor + 1
-            while run_end < len(text) and text[run_end] == "`":
-                run_end += 1
-            marker = text[cursor:run_end]
-            close = text.find(marker, run_end)
-            if close < 0:
-                normalized.append(text[cursor:])
-                break
-            close += len(marker)
-            normalized.append(text[cursor:close])
-            cursor = close
+    cursor = start
+    while cursor < end:
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = min(code_end, end)
             continue
 
         text_argument = _text_mode_argument_at(text, cursor)
-        if text_argument is not None:
+        if text_argument is not None and text_argument[2] < end:
             command_end, brace_start, brace_end = text_argument
-            normalized.append(text[cursor:command_end])
-            normalized.append("{")
-            normalized.append(
-                _normalize_text_payload(text[brace_start + 1 : brace_end])
+            _delete_horizontal_range(deleted, command_end, brace_start)
+            _delete_text_payload_whitespace(
+                text,
+                brace_start + 1,
+                brace_end,
+                deleted,
             )
-            normalized.append("}")
             cursor = brace_end + 1
             continue
 
         slash_delimiter = _slash_math_delimiter_at(text, cursor)
         if slash_delimiter is not None:
             opening, closing = slash_delimiter
-            close = text.find(closing, cursor + len(opening))
-            if close >= 0:
-                normalized.append(opening)
-                normalized.append(
-                    _normalize_math_body(text[cursor + len(opening) : close])
+            close = _find_slash_close(text, cursor + len(opening), closing)
+            if 0 <= close < end:
+                _delete_math_body_whitespace(
+                    text,
+                    cursor + len(opening),
+                    close,
+                    deleted,
                 )
-                normalized.append(closing)
                 cursor = close + len(closing)
                 continue
 
         if text[cursor] == "$" and not _is_escaped(text, cursor):
             marker = "$$" if text.startswith("$$", cursor) else "$"
             close = _find_dollar_close(text, cursor + len(marker), marker)
-            if close >= 0:
-                normalized.append(marker)
-                normalized.append(
-                    _normalize_math_body(text[cursor + len(marker) : close])
+            if 0 <= close < end:
+                _delete_math_body_whitespace(
+                    text,
+                    cursor + len(marker),
+                    close,
+                    deleted,
                 )
-                normalized.append(marker)
                 cursor = close + len(marker)
                 continue
 
         command_end = _command_before_braced_argument(text, cursor)
         if command_end is not None:
-            normalized.append(text[cursor:command_end])
-            normalized.append("{")
-            cursor = command_end
-            while cursor < len(text) and text[cursor] in " \t":
-                cursor += 1
-            cursor += 1
-            continue
+            brace_start = command_end
+            while brace_start < end and text[brace_start] in " \t":
+                brace_start += 1
+            if brace_start < end and text[brace_start] == "{":
+                _delete_horizontal_range(deleted, command_end, brace_start)
+                cursor = brace_start + 1
+                continue
 
-        normalized.append(text[cursor])
         cursor += 1
 
-    return "".join(normalized)
+
+def _delete_horizontal_range(deleted: bytearray, start: int, end: int) -> None:
+    deleted[start:end] = b"\x01" * (end - start)
 
 
 def _command_before_braced_argument(text: str, index: int) -> int | None:
@@ -274,11 +370,40 @@ def _command_before_braced_argument(text: str, index: int) -> int | None:
     return command_end
 
 
-def _normalize_math_syntax(text: str) -> str:
-    text = _COMMAND_ARGUMENT_SPACE_RE.sub(r"\1", text)
-    text = _SCRIPT_SPACE_RE.sub(r"\1", text)
-    text = _OPEN_BRACE_SPACE_RE.sub("{", text)
-    return _CLOSE_BRACE_SPACE_RE.sub("}", text)
+def _delete_math_syntax_whitespace(
+    text: str,
+    start: int,
+    end: int,
+    deleted: bytearray,
+) -> None:
+    segment = text[start:end]
+    for match in _COMMAND_ARGUMENT_SPACE_RE.finditer(segment):
+        command_end = start + match.end(1)
+        _delete_horizontal_range(deleted, command_end, start + match.end())
+    for match in _SCRIPT_SPACE_RE.finditer(segment):
+        operator_start, operator_end = match.span(1)
+        _delete_horizontal_range(
+            deleted,
+            start + match.start(),
+            start + operator_start,
+        )
+        _delete_horizontal_range(
+            deleted,
+            start + operator_end,
+            start + match.end(),
+        )
+    for match in _OPEN_BRACE_SPACE_RE.finditer(segment):
+        _delete_horizontal_range(
+            deleted,
+            start + match.start() + 1,
+            start + match.end(),
+        )
+    for match in _CLOSE_BRACE_SPACE_RE.finditer(segment):
+        _delete_horizontal_range(
+            deleted,
+            start + match.start(),
+            start + match.end() - 1,
+        )
 
 
 def _text_mode_argument_at(text: str, index: int) -> tuple[int, int, int] | None:
@@ -309,6 +434,10 @@ def _find_balanced_brace_close(text: str, opening: int) -> int | None:
     depth = 1
     cursor = opening + 1
     while cursor < len(text):
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = code_end
+            continue
         if text[cursor] == "{" and not _is_escaped(text, cursor):
             depth += 1
         elif text[cursor] == "}" and not _is_escaped(text, cursor):
@@ -326,21 +455,25 @@ def _locate_textual_blocks(
 
     spans: list[tuple[int, int, int, int, str]] = []
     cursor = 0
-    for block in iter_ocr_page_blocks(content.borrow_blocks()):
-        start = content.markdown.find(block.content, cursor)
-        if start < 0:
-            continue
-        end = start + len(block.content)
-        spans.append(
-            (
-                block.page_index,
-                block.page_block_seq,
-                start,
-                end,
-                block.raw_block["label"],
+    for page_index, page in enumerate(content.borrow_blocks()):
+        for block_index, block in enumerate(page):
+            if not is_textual_ocr_block(block):
+                continue
+            block_content = block["content"]
+            start = content.markdown.find(block_content, cursor)
+            if start < 0:
+                continue
+            end = start + len(block_content)
+            spans.append(
+                (
+                    page_index,
+                    block_index,
+                    start,
+                    end,
+                    block["label"],
+                )
             )
-        )
-        cursor = end
+            cursor = end
     return tuple(spans)
 
 
@@ -356,21 +489,213 @@ def _merge_touching_spans(
     return tuple(merged)
 
 
-def _deletion_boundary_projection(source: str, normalized: str) -> tuple[int, ...]:
-    """Map source boundaries through this normalizer's deletion-only edits."""
+def _prepare_assumed_math_spans(
+    text: str,
+    formula_spans: tuple[tuple[int, int], ...],
+) -> tuple[tuple[int, int], ...]:
+    """Expand sorted formula spans using one forward text-command scan."""
 
-    projection = [0]
-    normalized_cursor = 0
-    for source_char in source:
-        if (
-            normalized_cursor < len(normalized)
-            and source_char == normalized[normalized_cursor]
+    text_arguments = _text_mode_argument_spans(text)
+    argument_cursor = 0
+    active_arguments: list[tuple[int, int, int]] = []
+    expanded: list[tuple[int, int]] = []
+    for start, end in formula_spans:
+        while (
+            argument_cursor < len(text_arguments)
+            and text_arguments[argument_cursor][0] < start
         ):
-            normalized_cursor += 1
-        projection.append(normalized_cursor)
-    if normalized_cursor != len(normalized):
-        raise ValueError("OCR normalization must only delete source characters.")
-    return tuple(projection)
+            argument = text_arguments[argument_cursor]
+            while active_arguments and active_arguments[-1][2] < argument[0]:
+                active_arguments.pop()
+            active_arguments.append(argument)
+            argument_cursor += 1
+        while active_arguments and active_arguments[-1][2] < end:
+            active_arguments.pop()
+
+        enclosing = None
+        if active_arguments:
+            command_start, brace_start, brace_end = active_arguments[-1]
+            if brace_start < start and end <= brace_end:
+                enclosing = (command_start, brace_end + 1)
+        expanded.append(
+            _expand_assumed_math_span(
+                text,
+                start,
+                end,
+                enclosing_text_argument=enclosing,
+            )
+        )
+    return _merge_touching_spans(expanded)
+
+
+def _text_mode_argument_spans(text: str) -> tuple[tuple[int, int, int], ...]:
+    """Discover complete text-command arguments in one forward document pass."""
+
+    arguments: list[list[int]] = []
+    brace_stack: list[int | None] = []
+    cursor = 0
+    while cursor < len(text):
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = code_end
+            continue
+        char = text[cursor]
+        if char == "{" and not _is_escaped(text, cursor):
+            command_end = cursor
+            while command_end > 0 and text[command_end - 1] in " \t":
+                command_end -= 1
+            command_start = _command_ending_at(text, command_end)
+            if (
+                command_start is not None
+                and text[command_start:command_end] in _TEXT_MODE_COMMANDS
+            ):
+                arguments.append([command_start, cursor, -1])
+                brace_stack.append(len(arguments) - 1)
+            else:
+                brace_stack.append(None)
+        elif char == "}" and not _is_escaped(text, cursor) and brace_stack:
+            argument_index = brace_stack.pop()
+            if argument_index is not None:
+                arguments[argument_index][2] = cursor
+        cursor += 1
+    return tuple(
+        (command_start, brace_start, brace_end)
+        for command_start, brace_start, brace_end in arguments
+        if brace_end >= 0
+    )
+
+
+def _expand_assumed_math_span(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    enclosing_text_argument: tuple[int, int] | None,
+) -> tuple[int, int]:
+    """Include only structural syntax that continues across a formula boundary."""
+
+    if enclosing_text_argument is not None:
+        return enclosing_text_argument
+
+    expanded_start = start
+    first = start
+    while first < end and text[first] in " \t":
+        first += 1
+
+    before = first
+    while before > 0 and text[before - 1] in " \t":
+        before -= 1
+    previous = text[before - 1] if before > 0 else ""
+
+    if first < end and text[first] in "_^}":
+        expanded_start = before
+    elif previous in "_^":
+        expanded_start = before - 1
+        while expanded_start > 0 and text[expanded_start - 1] in " \t":
+            expanded_start -= 1
+    elif first < end and text[first] == "{":
+        expanded_start = _opening_brace_context_start(text, first)
+    elif previous == "{":
+        expanded_start = _opening_brace_context_start(text, before - 1)
+
+    expanded_end = end
+    last = end
+    while last > start and text[last - 1] in " \t":
+        last -= 1
+
+    after = end
+    while after < len(text) and text[after] in " \t":
+        after += 1
+    following = text[after] if after < len(text) else ""
+
+    if first == end and following == "{":
+        context_start = _opening_brace_context_start(text, after)
+        brace_close = _find_balanced_brace_close(text, after)
+        if context_start < start and brace_close is not None:
+            return context_start, brace_close + 1
+
+    if last > start and text[last - 1] in "_^":
+        operand_end = _script_operand_end(text, last - 1)
+        if operand_end is not None:
+            expanded_end = operand_end
+    elif last > start and text[last - 1] == "{":
+        brace_close = _find_balanced_brace_close(text, last - 1)
+        if brace_close is not None:
+            expanded_end = brace_close + 1
+    elif following == "}":
+        expanded_end = after + 1
+    elif following in ("_", "^"):
+        operand_end = _script_operand_end(text, after)
+        if operand_end is not None:
+            expanded_end = operand_end
+    elif following == "{" and (
+        (last > start and text[last - 1] in "_^")
+        or _command_ending_at(text, last) is not None
+    ):
+        brace_close = _find_balanced_brace_close(text, after)
+        if brace_close is not None:
+            expanded_end = brace_close + 1
+
+    return expanded_start, expanded_end
+
+
+def _script_operand_end(text: str, operator: int) -> int | None:
+    """Return the end of one immediate braced or unbraced script operand."""
+
+    operand = operator + 1
+    while operand < len(text) and text[operand] in " \t":
+        operand += 1
+    if operand >= len(text) or text[operand] in "\r\n":
+        return None
+    if text[operand] == "{" and not _is_escaped(text, operand):
+        brace_close = _find_balanced_brace_close(text, operand)
+        return None if brace_close is None else brace_close + 1
+    if text[operand] != "\\":
+        return operand + 1
+
+    command_end = operand + 1
+    if command_end < len(text) and text[command_end].isalpha():
+        while command_end < len(text) and text[command_end].isalpha():
+            command_end += 1
+        if command_end < len(text) and text[command_end] == "*":
+            command_end += 1
+    elif command_end < len(text):
+        command_end += 1
+    return command_end
+
+
+def _opening_brace_context_start(text: str, brace_start: int) -> int:
+    """Include a command or script structurally joined to an opening brace."""
+
+    before = brace_start
+    while before > 0 and text[before - 1] in " \t":
+        before -= 1
+    command_start = _command_ending_at(text, before)
+    if command_start is not None:
+        return command_start
+    if before > 0 and text[before - 1] in ("_", "^"):
+        operator_start = before - 1
+        while operator_start > 0 and text[operator_start - 1] in " \t":
+            operator_start -= 1
+        return operator_start
+    return brace_start
+
+
+def _command_ending_at(text: str, end: int) -> int | None:
+    """Return a TeX command start when one ends at ``end``."""
+
+    cursor = end
+    if cursor > 0 and text[cursor - 1] == "*":
+        cursor -= 1
+    command_end = cursor
+    while cursor > 0 and text[cursor - 1].isalpha():
+        cursor -= 1
+    if cursor == command_end or cursor == 0 or text[cursor - 1] != "\\":
+        return None
+    command_start = cursor - 1
+    if _is_escaped(text, command_start):
+        return None
+    return command_start
 
 
 def _slash_math_delimiter_at(text: str, index: int) -> tuple[str, str] | None:
@@ -385,14 +710,42 @@ def _slash_math_delimiter_at(text: str, index: int) -> tuple[str, str] | None:
 
 def _find_dollar_close(text: str, start: int, marker: str) -> int:
     cursor = start
-    while True:
-        cursor = text.find(marker, cursor)
-        if cursor < 0:
-            return -1
-        if not _is_escaped(text, cursor):
+    while cursor < len(text):
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = code_end
+            continue
+        if text.startswith(marker, cursor) and not _is_escaped(text, cursor):
             if marker == "$$" or not text.startswith("$$", cursor):
                 return cursor
-        cursor += len(marker)
+        cursor += 1
+    return -1
+
+
+def _find_slash_close(text: str, start: int, closing: str) -> int:
+    cursor = start
+    while cursor < len(text):
+        code_end = _code_span_end_at(text, cursor)
+        if code_end is not None:
+            cursor = code_end
+            continue
+        if text.startswith(closing, cursor) and not _is_escaped(text, cursor):
+            return cursor
+        cursor += 1
+    return -1
+
+
+def _code_span_end_at(text: str, index: int) -> int | None:
+    if text[index] != "`":
+        return None
+    run_end = index + 1
+    while run_end < len(text) and text[run_end] == "`":
+        run_end += 1
+    marker = text[index:run_end]
+    close = text.find(marker, run_end)
+    if close < 0:
+        return len(text)
+    return close + len(marker)
 
 
 def _is_escaped(text: str, index: int) -> bool:
