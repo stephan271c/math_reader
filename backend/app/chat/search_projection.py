@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from app.chat.message_parts import (
-    MessagePartsDocument,
+    DecodedMessagePartsDocument,
     StoredTextPart,
     message_parts_from_storage,
 )
@@ -28,7 +28,7 @@ class ChatSearchProjection:
 
 
 def project_chat_message_search(
-    document: MessagePartsDocument,
+    document: DecodedMessagePartsDocument,
 ) -> ChatSearchProjection:
     """Project only canonical visible text parts, preserving their order."""
 

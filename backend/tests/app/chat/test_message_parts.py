@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from typing import get_args
 from uuid import UUID
 
 import pytest
+from pydantic import BaseModel
+
+import app.chat.message_parts_v1 as message_parts_v1
+import app.chat.message_parts_v2 as message_parts_v2
+import app.documents.regions as runtime_regions
 
 from app.chat.assistant_payloads import (
     AssistantProjectDocumentDisplay,
     AssistantProjectDocumentsDisplayData,
     AssistantStatementMentionAnnotationsData,
     AssistantStatementMentionOccurrence,
+    AssistantStatementSearchSourceData,
 )
 from app.chat.context.assistant_metadata import (
     AssistantProjectDocumentsResultPart,
@@ -23,6 +30,7 @@ from app.chat.message_parts import (
     MessagePartsDecodeError,
     assistant_message_parts,
     assistant_ui_parts_from_message_parts,
+    clone_message_parts,
     human_message_parts,
     human_text_from_message_parts,
     message_parts_from_storage,
@@ -115,6 +123,7 @@ def test_human_message_strict_codec_round_trip_preserves_markdown_latex_bytes() 
     stored = message_parts_to_storage(admitted)
     hydrated = message_parts_from_storage(stored, message_id=HUMAN_MESSAGE_ID)
 
+    assert MESSAGE_PARTS_SCHEMA_VERSION == 2
     assert stored == {
         "schema_version": MESSAGE_PARTS_SCHEMA_VERSION,
         "parts": [
@@ -195,7 +204,7 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
     "mutate",
     [
         pytest.param(
-            lambda raw: raw.update({"schema_version": 2}),
+            lambda raw: raw.update({"schema_version": 3}),
             id="unknown-schema-version",
         ),
         pytest.param(
@@ -272,20 +281,115 @@ def test_public_projection_contains_only_application_owned_fields() -> None:
         assert provider_field not in serialized
 
 
-def test_v1_storage_decode_does_not_call_live_payload_models(monkeypatch) -> None:
-    stored = message_parts_to_storage(
-        assistant_message_parts(
-            message_id=ASSISTANT_MESSAGE_ID,
-            ui_parts=_assistant_ui_parts(),
-        )
+def _representative_v1_document() -> dict[str, object]:
+    return {
+        "schema_version": 1,
+        "parts": [
+            {
+                "id": "tool-part-1",
+                "type": "tool-statement_search",
+                "tool_call_id": "call-1",
+                "title": "Using statement search",
+                "input": {"summary": "Query: theorem"},
+                "state": "completed",
+            },
+            {
+                "id": "source-part-1",
+                "type": "data-statement-search-source",
+                "data": {
+                    "citationId": "citation-1",
+                    "documentId": "document-1",
+                    "title": "Topology",
+                    "statementIndex": 4,
+                    "name": "Theorem 4",
+                    "target": {
+                        "kind": "pdf",
+                        "pageIndices": [2],
+                        "regions": [
+                            {
+                                "page_index": 2,
+                                "bbox_2d": [1.0, 2.0, 3.0, 4.0],
+                            }
+                        ],
+                    },
+                },
+            },
+        ],
+    }
+
+
+def _representative_v2_statement_document(*, snippet: str) -> dict[str, object]:
+    stored = deepcopy(_representative_v1_document())
+    stored["schema_version"] = 2
+    stored["parts"][0]["tool_call_id"] = "  provider/call:" + ("x" * 600) + "  "
+    stored["parts"][1]["data"].update(  # type: ignore[index]
+        {
+            "toolCallId": stored["parts"][0]["tool_call_id"],  # type: ignore[index]
+            "snippet": snippet,
+        }
     )
+    return stored
+
+
+def test_pre_change_v1_fixture_round_trips_identically() -> None:
+    stored = _representative_v1_document()
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+    assert message_parts_to_storage(hydrated) == stored
+
+
+def test_v1_rejects_whitespace_provider_ids_new_correlation_and_snake_aliases() -> None:
+    mutations = (
+        lambda raw: raw["parts"][0].update({"tool_call_id": " call-1 "}),
+        lambda raw: raw["parts"][1]["data"].update({"toolCallId": "call-1"}),
+        lambda raw: raw["parts"][1]["data"].update(
+            {"citation_id": raw["parts"][1]["data"].pop("citationId")}
+        ),
+    )
+    for mutate in mutations:
+        stored = _representative_v1_document()
+        mutate(stored)  # type: ignore[operator]
+        with pytest.raises(
+            MessagePartsDecodeError,
+            match=str(ASSISTANT_MESSAGE_ID),
+        ):
+            message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_geometry_integer_overflow_fails_with_message_identity(
+    schema_version: int,
+) -> None:
+    stored = _representative_v1_document()
+    stored["schema_version"] = schema_version
+    stored["parts"][1]["data"]["target"]["regions"][0]["bbox_2d"][0] = 10**10_000
+
+    with pytest.raises(
+        MessagePartsDecodeError,
+        match=str(ASSISTANT_MESSAGE_ID),
+    ):
+        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+
+@pytest.mark.parametrize("schema_version", [1, 2])
+def test_versioned_decode_ignores_statement_live_model_and_runtime_geometry(
+    schema_version: int,
+    monkeypatch,
+) -> None:
+    stored = _representative_v1_document()
+    stored["schema_version"] = schema_version
 
     def reject_live_decode(*_args, **_kwargs):
-        raise AssertionError("stored v1 decoding must not use live payload models")
+        raise AssertionError("stored decoding must not use live payload models")
 
     monkeypatch.setattr(
-        AssistantProjectDocumentsResultPart,
+        AssistantStatementSearchSourceData,
         "model_validate",
+        reject_live_decode,
+    )
+    monkeypatch.setattr(
+        runtime_regions,
+        "normalize_pdf_regions_for_app",
         reject_live_decode,
     )
 
@@ -295,6 +399,110 @@ def test_v1_storage_decode_does_not_call_live_payload_models(monkeypatch) -> Non
     )
 
     assert message_parts_to_storage(hydrated) == stored
+
+
+def _nested_pydantic_models(root: type[BaseModel]) -> set[type[BaseModel]]:
+    models: set[type[BaseModel]] = set()
+    pending = [root]
+    while pending:
+        model = pending.pop()
+        if model in models:
+            continue
+        models.add(model)
+        annotations = [field.annotation for field in model.model_fields.values()]
+        while annotations:
+            annotation = annotations.pop()
+            if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+                pending.append(annotation)
+            else:
+                annotations.extend(get_args(annotation))
+    return models
+
+
+def test_versioned_dto_graph_contains_only_frozen_codec_models() -> None:
+    codec_modules = {message_parts_v1.__name__, message_parts_v2.__name__}
+
+    for document_type in (
+        message_parts_v1.MessagePartsDocumentV1,
+        message_parts_v2.MessagePartsDocumentV2,
+    ):
+        nested_models = _nested_pydantic_models(document_type)
+        assert any(
+            "StatementSearchSourceData" in model.__name__ for model in nested_models
+        )
+        assert all(model.__module__ in codec_modules for model in nested_models)
+        assert not any(
+            model.__name__.startswith("Assistant") for model in nested_models
+        )
+        for model in nested_models:
+            assert all(
+                base is object
+                or base.__module__ in codec_modules
+                or base.__module__.startswith("pydantic.")
+                for base in model.__mro__
+            )
+
+
+def test_v2_supported_statement_snippet_decodes_and_projects() -> None:
+    stored = _representative_v2_statement_document(snippet="s" * 800)
+
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    ui_parts = assistant_ui_parts_from_message_parts(hydrated)
+    public_parts = project_public_message_parts(hydrated)
+
+    assert message_parts_to_storage(hydrated) == stored
+    assert ui_parts[1].data.snippet == "s" * 800
+    assert public_parts[1].data.snippet == "s" * 800
+
+
+def test_v2_oversized_statement_snippet_fails_before_hydration_or_clone() -> None:
+    stored = _representative_v2_statement_document(snippet="s" * 801)
+
+    with pytest.raises(MessagePartsDecodeError, match=str(ASSISTANT_MESSAGE_ID)):
+        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    with pytest.raises(MessagePartsDecodeError, match=str(ASSISTANT_MESSAGE_ID)):
+        clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+
+
+def test_representative_v2_documents_decode_hydrate_and_project() -> None:
+    stored_documents = (
+        message_parts_to_storage(
+            assistant_message_parts(
+                message_id=ASSISTANT_MESSAGE_ID,
+                ui_parts=_assistant_ui_parts(),
+            )
+        ),
+        _representative_v2_statement_document(snippet="supported source"),
+    )
+
+    for stored in stored_documents:
+        hydrated = message_parts_from_storage(
+            stored,
+            message_id=ASSISTANT_MESSAGE_ID,
+        )
+        ui_parts = assistant_ui_parts_from_message_parts(hydrated)
+        public_parts = project_public_message_parts(hydrated)
+
+        assert len(ui_parts) == len(hydrated.parts)
+        assert len(public_parts) == len(hydrated.parts)
+
+
+def test_equivalent_v1_and_v2_documents_project_identically() -> None:
+    v1 = message_parts_from_storage(
+        _representative_v1_document(),
+        message_id=ASSISTANT_MESSAGE_ID,
+    )
+    raw_v2 = deepcopy(_representative_v1_document())
+    raw_v2["schema_version"] = 2
+    v2 = message_parts_from_storage(raw_v2, message_id=ASSISTANT_MESSAGE_ID)
+
+    assert [
+        part.model_dump(mode="json", by_alias=True)
+        for part in project_public_message_parts(v1)
+    ] == [
+        part.model_dump(mode="json", by_alias=True)
+        for part in project_public_message_parts(v2)
+    ]
 
 
 def test_opaque_provider_ids_cannot_control_durable_part_identity() -> None:

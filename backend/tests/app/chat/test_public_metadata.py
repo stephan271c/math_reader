@@ -724,7 +724,7 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
     )
     document = message_parts_from_storage(
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "parts": [part.model_dump(mode="json", by_alias=True, exclude_none=False)],
         },
         message_id=ASSISTANT_MESSAGE_ID,

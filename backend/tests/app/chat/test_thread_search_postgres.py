@@ -9,6 +9,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
+    MESSAGE_PARTS_SCHEMA_VERSION,
     MessagePartsDocument,
     StoredReasoningPart,
     StoredTextPart,
@@ -54,7 +55,10 @@ def _message(
                 state="completed",
             ),
         )
-    document = MessagePartsDocument(schema_version=1, parts=tuple(parts))
+    document = MessagePartsDocument(
+        schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
+        parts=tuple(parts),
+    )
     return ChatMessage(
         id=message_id,
         thread_id=thread_id,

@@ -9,6 +9,7 @@ from sqlalchemy.dialects import postgresql
 import app.db.models  # noqa: F401 - registers cross-module ORM relationships
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
+    MESSAGE_PARTS_SCHEMA_VERSION,
     MessagePartsDocument,
     StoredReasoningPart,
     StoredTextPart,
@@ -100,7 +101,7 @@ def test_excerpt_is_literal_canonical_text_and_omits_reasoning() -> None:
     original = r"**Proof.** Since $\alpha \leq \beta$, the claim follows."
     storage = message_parts_to_storage(
         MessagePartsDocument(
-            schema_version=1,
+            schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
             parts=(
                 StoredReasoningPart(
                     id=f"part-{message_id}-0",
