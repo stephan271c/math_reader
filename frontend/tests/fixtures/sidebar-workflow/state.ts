@@ -59,6 +59,10 @@ export type SidebarWorkflowRequestLog = {
     threadId: string;
   }>;
   regenerateBodies: unknown[];
+  searchRequests: Array<{
+    projectId: string | null;
+    query: string;
+  }>;
   selectionHighlightResponses: Array<{
     count: number;
     documentId: string;
@@ -176,6 +180,7 @@ export function createSidebarWorkflowState(): SidebarWorkflowState {
       importedArxivDocuments: [],
       messageRequests: [],
       regenerateBodies: [],
+      searchRequests: [],
       selectionHighlightResponses: [],
       startBodies: [],
       stableAnchors: [],

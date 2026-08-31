@@ -26,6 +26,7 @@ import type {
   RetryDocumentOcrData,
   RetryDocumentRagData,
   SaveDocumentAnnotationsData,
+  SearchChatThreadsData,
   StreamChatResponseData,
   StopActiveChatResponseStreamData,
   UpdateProjectData,
@@ -219,6 +220,10 @@ export const apiRoutes = {
     "PUT",
     documentAnnotationsUrl,
   )({ document_id: "documentId" }),
+  searchChatThreads: route<SearchChatThreadsData>(
+    "GET",
+    "/api/v1/chat/search/threads",
+  )({}),
   streamChatResponse: route<StreamChatResponseData>(
     "POST",
     "/api/v1/chat/threads/{thread_id}/stream",

@@ -17,7 +17,10 @@ import { toast, type ToastT } from "sonner";
 
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ProjectActionsProvider } from "@/hooks/use-project-actions";
-import type { ChatThreadSummaryRead } from "@/lib/api-client/types.gen";
+import type {
+  ChatThreadSearchResultRead,
+  ChatThreadSummaryRead,
+} from "@/lib/api-client/types.gen";
 import type {
   ProjectDocumentSummaryRead,
   ProjectRead,
@@ -251,6 +254,7 @@ function installSidebarFetchMock({
   onCreateProject,
   onDeleteProject,
   onRenameProject,
+  onSearchRequest,
   onThreadRequest,
 }: {
   documentsByProject?: Record<string, ProjectDocumentSummaryRead[]>;
@@ -262,6 +266,13 @@ function installSidebarFetchMock({
     projectId: string,
     name: string,
   ) => ProjectRead | Promise<ProjectRead | Response | void> | Response | void;
+  onSearchRequest?: (
+    url: URL,
+    request: Request,
+  ) =>
+    | ChatThreadSearchResultRead[]
+    | Promise<ChatThreadSearchResultRead[] | Response>
+    | Response;
   onThreadRequest?: (url: URL) => void;
 }) {
   const originalFetch = globalThis.fetch;
@@ -280,6 +291,16 @@ function installSidebarFetchMock({
         ({ id: `project-${projects.length + 1}`, name } satisfies ProjectRead);
       projects.unshift(project);
       return Response.json(project, { status: 201 });
+    }
+
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/chat/search/threads"
+    ) {
+      const response = await onSearchRequest?.(url, request);
+      return response instanceof Response
+        ? response
+        : Response.json(response ?? []);
     }
 
     const projectPathMatch = url.pathname.match(

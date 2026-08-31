@@ -37,6 +37,42 @@ export function threadHandlers(
   return [
     async (context) => {
       const { request, route, url } = context;
+      if (matchApiRoute(context, apiRoutes.searchChatThreads)) {
+        const query = url.searchParams.get("q") ?? "";
+        const projectId = url.searchParams.get("project_id");
+        const limit = Number(url.searchParams.get("limit") ?? "10");
+        state.log.searchRequests.push({ projectId, query });
+        const projectNames = new Map(
+          state.projects.map((project) => [project.id, project.name]),
+        );
+        const normalizedQuery = query.toLocaleLowerCase();
+        const results = Object.entries(state.threadsByProject)
+          .flatMap(([candidateProjectId, threads]) =>
+            projectId && projectId !== candidateProjectId
+              ? []
+              : (threads ?? []).map((thread) => ({
+                  excerpt: null,
+                  project_id: candidateProjectId,
+                  project_name:
+                    projectNames.get(candidateProjectId) ?? "Unknown project",
+                  thread_id: thread.id,
+                  title: thread.title,
+                  updated_at: thread.updated_at,
+                  winning_message_id: null,
+                  winning_message_index: null,
+                  winning_message_role: null,
+                })),
+          )
+          .filter((result) =>
+            normalizedQuery.length === 0
+              ? true
+              : result.title.toLocaleLowerCase().includes(normalizedQuery),
+          )
+          .slice(0, limit);
+        await fulfillJson(route, results);
+        return true;
+      }
+
       const threadsMatch = matchApiRoute(
         context,
         apiRoutes.listProjectChatThreads,

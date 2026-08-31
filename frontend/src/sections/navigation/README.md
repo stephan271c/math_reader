@@ -14,7 +14,11 @@ directory connects those systems to navigation UI without replacing them.
 ## Structure
 
 - `navigation-sidebar.tsx` is the feature entry point. It selects the project
-  browser or selected-project pane from the workspace navigation presentation.
+  browser or selected-project pane from the workspace navigation presentation
+  and owns the single controlled chat-search dialog shared by both headers.
+- `chat-search-dialog.tsx` renders the bounded command-style search surface.
+  Project-browser invocation is global, while selected-project invocation sends
+  that project ID and identifies the scope in the input placeholder.
 - `ProjectFolderSidebar.tsx`, `ProjectFolderRow.tsx`, and
   `ProjectFolderThreadList.tsx` render the project tree, inline project actions,
   and bounded thread previews.
@@ -67,6 +71,21 @@ the workspace provider stack, including workspace scope/navigation, project
 actions, TanStack Query, chat runtime, and PDF-viewer providers. Consumers
 should issue navigation through the workspace command hook rather than importing
 pane internals or manipulating route parameters directly.
+
+Chat search is intentionally a modal navigation action, not a persistent sidebar
+filter or a route. Empty input requests backend-provided recent chats; nonempty
+input is briefly debounced and sent verbatim. The backend owns filtering, ranking,
+deduplication, and recent ordering, so the modal renders the returned order and
+does not search paginated thread-list caches. Search request state is isolated
+from those caches, and selecting a result calls `selectProjectThread` with its
+project and thread IDs.
+
+The dialog autofocuses its search field, traps focus through the shared Radix
+dialog primitive, and restores focus to the invoking header button when closed.
+Arrow Up and Arrow Down move the active result, Enter opens it, and Escape closes
+the dialog. Global rows show their project name; project-scoped rows omit that
+redundant label. Async completions are fenced by open state, scope, and query so an
+older request cannot replace current results.
 
 Most other exports are feature-internal composition seams or focused contracts
 for tests. There is intentionally no barrel export for the directory.

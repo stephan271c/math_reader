@@ -7,6 +7,7 @@ import {
   Folder,
   MessageSquareText,
   PanelLeftClose,
+  Search,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -28,11 +29,13 @@ import {
   type NavigationPresentation,
   type SelectedProjectHighlightedTab,
 } from "@/sections/workspace/workspace-navigation";
+import type { ChatSearchScope } from "@/sections/navigation/chat-search-dialog";
 
 interface SelectedProjectNavigationPaneProps {
   presentation: Extract<NavigationPresentation, { view: "project" }>;
   onBack: () => void;
   onCollapse: () => void;
+  onSearch: (scope: ChatSearchScope, trigger: HTMLElement) => void;
 }
 
 function DetailTabButton({
@@ -65,6 +68,7 @@ export function SelectedProjectNavigationPane({
   presentation,
   onBack,
   onCollapse,
+  onSearch,
 }: SelectedProjectNavigationPaneProps) {
   const { apiUrl, loading, projects, requestedProjectId, threadId } =
     useWorkspaceScope();
@@ -144,6 +148,27 @@ export function SelectedProjectNavigationPane({
           <div className="flex shrink-0 items-center gap-1">
             <SettingsDialog apiUrl={apiUrl} />
             <ThemeToggle />
+            {selectedProject ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
+                title="Search chats"
+                aria-label="Search chats"
+                onClick={(event) =>
+                  onSearch(
+                    {
+                      projectId: selectedProject.id,
+                      projectName: selectedProject.name,
+                    },
+                    event.currentTarget,
+                  )
+                }
+              >
+                <Search className="size-4" />
+              </Button>
+            ) : null}
             {selectedProject && (
               <ProjectActionMenu
                 disabled={renameAction.renamePending}

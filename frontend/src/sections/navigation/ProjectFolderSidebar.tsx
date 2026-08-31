@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { FolderPlus, PanelLeftClose } from "lucide-react";
+import { FolderPlus, PanelLeftClose, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -19,14 +19,17 @@ import { useCreateProjectDraft } from "@/sections/navigation/use-create-project-
 import { useProjectManagementActions } from "@/sections/navigation/use-project-management-actions";
 import { SettingsDialog } from "@/sections/navigation/settings-dialog";
 import { PROJECT_FOLDER_THREAD_PREVIEW_PROFILE } from "@/sections/navigation/thread-pagination-profile";
+import type { ChatSearchScope } from "@/sections/navigation/chat-search-dialog";
 
 const DEFAULT_VISIBLE_THREAD_COUNT =
   PROJECT_FOLDER_THREAD_PREVIEW_PROFILE.pagination.initialVisibleCount;
 
 export function ProjectFolderSidebar({
   onCollapse,
+  onSearch,
 }: {
   onCollapse: () => void;
+  onSearch: (scope: ChatSearchScope, trigger: HTMLElement) => void;
 }) {
   const { activeProjectId, apiUrl, loading, projects, threadId } =
     useWorkspaceScope();
@@ -126,6 +129,16 @@ export function ProjectFolderSidebar({
           <div className="flex shrink-0 items-center gap-1">
             <SettingsDialog apiUrl={apiUrl} />
             <ThemeToggle />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              title="Search chats"
+              aria-label="Search chats"
+              onClick={(event) => onSearch(null, event.currentTarget)}
+            >
+              <Search className="size-4" />
+            </Button>
             <Button
               type="button"
               variant="ghost"
