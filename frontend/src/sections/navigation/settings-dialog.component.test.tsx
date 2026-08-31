@@ -691,13 +691,15 @@ test("provider connection reveals a searchable credential-gated model checklist"
   assert.ok(view.getByText("GPT-5"));
 });
 
-test("discovery completion invalidates the provider that initiated it", async (t) => {
+test("discovery completion retains its initiating provider after selection changes", async (t) => {
   const client = createQueryClient();
-  const invalidateQueries = t.mock.method(client, "invalidateQueries");
+  client.setQueryDefaults(queryKeys.llmModels("openai"), {
+    staleTime: Infinity,
+  });
   const pendingDiscovery = deferred<Response>();
   const originalFetch = globalThis.fetch;
   const discoveryTargets: string[] = [];
-  const modelReads: string[] = [];
+  let openaiDiscovered = false;
   const providers = [
     providerSummary({
       connected: true,
@@ -743,12 +745,17 @@ test("discovery completion invalidates the provider that initiated it", async (t
     if (url.pathname.endsWith("/models")) {
       const providerSlug = url.pathname.split("/").at(-2);
       assert.ok(providerSlug);
-      modelReads.push(providerSlug);
       return Response.json(
         catalog([
           catalogModel({
-            remote_model_id: `${providerSlug}-model`,
-            display_name: `${providerSlug} model`,
+            remote_model_id:
+              providerSlug === "openai" && openaiDiscovered
+                ? "openai-discovered-model"
+                : `${providerSlug}-model`,
+            display_name:
+              providerSlug === "openai" && openaiDiscovered
+                ? "OpenAI discovered model"
+                : `${providerSlug} model`,
           }),
         ]),
       );
@@ -782,36 +789,33 @@ test("discovery completion invalidates the provider that initiated it", async (t
   assert.equal(providerSelect.disabled, false);
   await user.selectOptions(providerSelect, "groq");
   await view.findByText("groq model");
+  const groqDiscovery = view.getByRole("button", {
+    name: "Try live discovery",
+  });
+  assert.equal(groqDiscovery.hasAttribute("disabled"), true);
+  assert.equal(providerSelect.disabled, false);
 
   await act(async () => {
+    openaiDiscovered = true;
     pendingDiscovery.resolve(Response.json(catalog([])));
-    await pendingDiscovery.promise;
   });
   await waitFor(() => {
-    const invalidatedKeys = invalidateQueries.mock.calls.map(
-      (call) =>
-        (call.arguments[0] as { queryKey?: readonly unknown[] } | undefined)
-          ?.queryKey,
-    );
-    const includesKey = (queryKey: readonly unknown[]) =>
-      invalidatedKeys.some(
-        (candidate) => JSON.stringify(candidate) === JSON.stringify(queryKey),
-      );
-    assert.ok(includesKey(queryKeys.llmModels("openai")));
-    assert.ok(includesKey(queryKeys.llmRouteOptions()));
-    assert.ok(includesKey(queryKeys.llmTaskSelections()));
-    assert.equal(includesKey(queryKeys.llmModels("groq")), false);
+    assert.equal(groqDiscovery.hasAttribute("disabled"), false);
+    assert.deepEqual(discoveryTargets, ["openai"]);
+    assert.equal(providerSelect.value, "groq");
+    assert.ok(view.getByText("groq model"));
   });
-  assert.deepEqual(discoveryTargets, ["openai"]);
-  assert.ok(modelReads.includes("groq"));
+
+  await user.selectOptions(providerSelect, "openai");
+  await view.findByText("OpenAI discovered model");
 });
 
-test("model toggle completion invalidates the provider that initiated it", async (t) => {
+test("model toggle keeps its initiating request provider and eventually converges", async (t) => {
   const client = createQueryClient();
-  const invalidateQueries = t.mock.method(client, "invalidateQueries");
   const pendingToggle = deferred<Response>();
   const originalFetch = globalThis.fetch;
   const toggleTargets: string[] = [];
+  let openaiEnabled = false;
   const providers = [
     providerSummary({
       connected: true,
@@ -862,6 +866,7 @@ test("model toggle completion invalidates the provider that initiated it", async
           catalogModel({
             remote_model_id: `${providerSlug}-model`,
             display_name: `${providerSlug} model`,
+            enabled: providerSlug === "openai" && openaiEnabled,
           }),
         ]),
       );
@@ -903,8 +908,14 @@ test("model toggle completion invalidates the provider that initiated it", async
   assert.equal(providerSelect.disabled, false);
   await user.selectOptions(providerSelect, "groq");
   await view.findByText("groq model");
+  const groqToggle = view.getByLabelText(
+    "Enable groq model",
+  ) as HTMLInputElement;
+  assert.equal(groqToggle.disabled, true);
+  assert.equal(providerSelect.disabled, false);
 
   await act(async () => {
+    openaiEnabled = true;
     pendingToggle.resolve(
       Response.json(
         catalogModel({
@@ -914,24 +925,21 @@ test("model toggle completion invalidates the provider that initiated it", async
         }),
       ),
     );
-    await pendingToggle.promise;
   });
   await waitFor(() => {
-    const invalidatedKeys = invalidateQueries.mock.calls.map(
-      (call) =>
-        (call.arguments[0] as { queryKey?: readonly unknown[] } | undefined)
-          ?.queryKey,
-    );
-    const includesKey = (queryKey: readonly unknown[]) =>
-      invalidatedKeys.some(
-        (candidate) => JSON.stringify(candidate) === JSON.stringify(queryKey),
-      );
-    assert.ok(includesKey(queryKeys.llmModels("openai")));
-    assert.ok(includesKey(queryKeys.llmRouteOptions()));
-    assert.ok(includesKey(queryKeys.llmTaskSelections()));
-    assert.equal(includesKey(queryKeys.llmModels("groq")), false);
+    assert.equal(groqToggle.disabled, false);
+    assert.deepEqual(toggleTargets, ["openai"]);
+    assert.equal(providerSelect.value, "groq");
+    assert.ok(view.getByText("groq model"));
   });
-  assert.deepEqual(toggleTargets, ["openai"]);
+
+  await user.selectOptions(providerSelect, "openai");
+  await waitFor(() => {
+    assert.equal(
+      (view.getByLabelText("Enable openai model") as HTMLInputElement).checked,
+      true,
+    );
+  });
 });
 
 test("manual connections use manual models without manual remote refresh", async (t) => {

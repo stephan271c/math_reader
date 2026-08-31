@@ -62,10 +62,12 @@ LangChain output through that same product-part boundary.
 - route resolution captures the immutable invocation snapshot used by a run.
 
 The frontend discovery and model-toggle mutations own cache publication. After
-success each invalidates the initiating provider's complete model-query family plus
-the aggregate route-option and task-selection keys. Discovery never publishes the
-returned page-zero catalog directly into a filtered or paginated key, and a later
-provider selection cannot redirect either completed mutation's invalidation.
+success each uses its captured provider identity to refresh that provider's complete
+model-query family plus aggregate registry data. Discovery never publishes the
+returned page-zero catalog directly into a filtered or paginated key. A later
+provider selection cannot redirect the request or its explicit success target;
+provider-root invalidation may harmlessly refresh other related provider queries as
+part of eventual canonical cache convergence.
 
 The `llm_providers` row remains a durable relational identity. Its historical
 adapter, default-URL, and discovery-capability columns are legacy seed data and are
