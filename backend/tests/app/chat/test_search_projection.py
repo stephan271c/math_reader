@@ -28,7 +28,7 @@ from app.chat.message_parts import (
 )
 from app.chat.models import ChatMessage
 from app.chat.search_projection import (
-    CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME,
+    CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME,
     CHAT_SEARCH_NORMALIZATION_PROFILE,
     project_chat_message_search,
     project_stored_chat_message_search,
@@ -179,18 +179,19 @@ def test_stored_projection_fails_fast_on_undecodable_parts() -> None:
         project_stored_chat_message_search(raw, message_id=MESSAGE_ID)
 
 
-def test_chat_message_model_declares_named_english_bm25_index() -> None:
+def test_chat_message_model_declares_named_simple_fts_gin_index() -> None:
     index = next(
         index
         for index in ChatMessage.__table__.indexes
-        if index.name == CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
+        if index.name == CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME
     )
 
     ddl = str(CreateIndex(index).compile(dialect=postgresql.dialect()))
 
     assert ddl == (
-        "CREATE INDEX ix_chat_messages_search_text_english_bm25 "
-        "ON chat_messages USING bm25 (search_text) WITH (text_config = 'english')"
+        "CREATE INDEX ix_chat_messages_search_text_simple_fts_gin "
+        "ON chat_messages USING gin "
+        "(to_tsvector('simple'::regconfig, search_text))"
     )
 
 

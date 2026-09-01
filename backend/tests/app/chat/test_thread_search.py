@@ -21,13 +21,11 @@ from app.chat.repository import (
     RankedThreadSearchRow,
     _build_ranked_thread_search_statement,
 )
-from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
-from app.chat.search import (
-    CHAT_THREAD_SEARCH_MAX_CANDIDATES,
-    ChatThreadSearchService,
-    expanded_candidate_limit,
-    initial_candidate_limit,
-    original_text_excerpt,
+from app.chat.search import ChatThreadSearchService, original_text_excerpt
+from app.chat.search_query import (
+    ChatSearchPrefixQuery,
+    compile_chat_search_prefix_query,
+    normalize_chat_search_terms,
 )
 
 
@@ -35,7 +33,6 @@ def _ranked_row(
     *,
     thread_id: UUID,
     message_id: UUID,
-    candidate_count: int,
     text: str,
 ) -> RankedThreadSearchRow:
     return RankedThreadSearchRow(
@@ -50,26 +47,63 @@ def _ranked_row(
         parts_json=message_parts_to_storage(
             human_message_parts(message_id=message_id, text=text)
         ),
-        candidate_count=candidate_count,
     )
 
 
-def test_candidate_limits_expand_but_remain_hard_bounded() -> None:
-    assert initial_candidate_limit(1) == 50
-    assert initial_candidate_limit(25) == 125
-    assert expanded_candidate_limit(50) == 100
-    assert expanded_candidate_limit(400) == CHAT_THREAD_SEARCH_MAX_CANDIDATES
-    assert expanded_candidate_limit(CHAT_THREAD_SEARCH_MAX_CANDIDATES) == 500
+@pytest.mark.parametrize(
+    ("normalized_query", "expected"),
+    [
+        ("alpha beta", ChatSearchPrefixQuery("alpha:* | beta:*")),
+        ("tensor_map_v2 45", ChatSearchPrefixQuery("tensor_map_v2:* | 45:*")),
+        ("", None),
+        ("   ", None),
+    ],
+)
+def test_prefix_query_compiler_accepts_only_normalized_lexical_terms(
+    normalized_query: str,
+    expected: ChatSearchPrefixQuery | None,
+) -> None:
+    assert compile_chat_search_prefix_query(normalized_query) == expected
+
+
+@pytest.mark.parametrize(
+    "normalized_query",
+    ["alpha | beta", "alpha:*", "(alpha)", "alpha & beta", "alpha\\beta"],
+)
+def test_prefix_query_compiler_rejects_tsquery_syntax(
+    normalized_query: str,
+) -> None:
+    with pytest.raises(ValueError, match="normalized lexical alphabet"):
+        compile_chat_search_prefix_query(normalized_query)
+
+
+def test_prefix_query_value_rejects_uncompiled_input() -> None:
+    with pytest.raises(ValueError, match="validated terms only"):
+        ChatSearchPrefixQuery("alpha:* | beta & gamma:*")
+
+
+@pytest.mark.parametrize(
+    ("raw_query", "expected"),
+    [
+        ('"alpha" OR beta:* & gamma\\delta', "alpha beta gamma delta"),
+        ("α OR \\beta", "alpha beta"),
+        ("OR --", ""),
+    ],
+)
+def test_chat_query_normalization_removes_operator_structure(
+    raw_query: str,
+    expected: str,
+) -> None:
+    assert normalize_chat_search_terms(raw_query) == expected
 
 
 @pytest.mark.parametrize("project_id", [None, uuid4()])
-def test_ranked_statement_preserves_bm25_top_k_before_thread_collapse(
+def test_ranked_statement_uses_bound_prefix_fts_before_thread_collapse(
     project_id: UUID | None,
 ) -> None:
     statement = _build_ranked_thread_search_statement(
-        normalized_query="alpha beta",
+        prefix_query=ChatSearchPrefixQuery("alpha:* | beta:*"),
         project_id=project_id,
-        candidate_limit=50,
         result_limit=10,
     )
     rendered = str(
@@ -79,21 +113,37 @@ def test_ranked_statement_preserves_bm25_top_k_before_thread_collapse(
         )
     )
 
-    assert "chat_message_search_candidates AS MATERIALIZED" in rendered
-    assert (
-        "chat_messages.search_text <@> to_bm25query("
-        f"'alpha beta', '{CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME}')"
-    ) in rendered
-    assert "ORDER BY (chat_messages.search_text <@>" in rendered
-    assert "chat_messages.id ASC" in rendered
-    assert "LIMIT 50" in rendered
-    assert "chat_message_search_candidates.score < 0.0" in rendered
-    assert "PARTITION BY genuine_chat_message_search_candidates.thread_id" in rendered
+    assert "matching_chat_messages AS" in rendered
+    assert "to_tsvector('simple'::regconfig, chat_messages.search_text)" in rendered
+    assert "@@ to_tsquery('simple'::regconfig, 'alpha:* | beta:*')" in rendered
+    assert "ts_rank_cd(" in rendered
+    assert "PARTITION BY matching_chat_messages.thread_id" in rendered
+    assert "matching_chat_messages.rank DESC" in rendered
+    assert "matching_chat_messages.message_id ASC" in rendered
+    assert "ranked_chat_messages.rank DESC" in rendered
     assert "chat_threads.updated_at DESC" in rendered
+    matching_sql, ranked_and_final_sql = rendered.split(
+        "ranked_chat_messages AS",
+        maxsplit=1,
+    )
+    ranked_sql, final_sql = ranked_and_final_sql.split(
+        "SELECT ranked_chat_messages.thread_id",
+        maxsplit=1,
+    )
+    assert "chat_messages.role" not in matching_sql
+    assert "chat_messages.canonical_index" not in matching_sql
+    assert "chat_messages.parts_json" not in matching_sql
+    assert "parts_json" not in ranked_sql
+    assert "JOIN chat_messages ON chat_messages.id" in final_sql
+    assert "chat_messages.role AS message_role" in final_sql
+    assert "chat_messages.canonical_index AS message_index" in final_sql
+    assert "chat_messages.parts_json" in final_sql
     if project_id is None:
+        assert "JOIN chat_threads" not in matching_sql
         assert "chat_threads.project_id =" not in rendered
     else:
-        assert f"chat_threads.project_id = '{project_id}'" in rendered
+        assert "JOIN chat_threads" in matching_sql
+        assert f"chat_threads.project_id = '{project_id}'" in matching_sql
 
 
 def test_excerpt_is_literal_canonical_text_and_omits_reasoning() -> None:
@@ -126,39 +176,32 @@ def test_excerpt_is_literal_canonical_text_and_omits_reasoning() -> None:
     assert "schema_version" not in excerpt
 
 
-async def test_service_expands_concentrated_candidates_until_distinct_threads(
+async def test_service_executes_one_ranked_search_for_non_empty_query(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_message_id = uuid4()
     second_message_id = uuid4()
-    calls: list[int] = []
+    calls: list[ChatSearchPrefixQuery] = []
 
     async def search_ranked_threads(
         _repository: ChatRepository,
         *,
-        normalized_query: str,
+        prefix_query: ChatSearchPrefixQuery,
         project_id: UUID | None,
-        candidate_limit: int,
         result_limit: int,
     ) -> list[RankedThreadSearchRow]:
-        assert normalized_query == "alpha"
         assert project_id is None
         assert result_limit == 2
-        calls.append(candidate_limit)
-        first = _ranked_row(
-            thread_id=uuid4(),
-            message_id=first_message_id,
-            candidate_count=candidate_limit,
-            text="first alpha",
-        )
-        if len(calls) == 1:
-            return [first]
+        calls.append(prefix_query)
         return [
-            first,
+            _ranked_row(
+                thread_id=uuid4(),
+                message_id=first_message_id,
+                text="first alpha",
+            ),
             _ranked_row(
                 thread_id=uuid4(),
                 message_id=second_message_id,
-                candidate_count=candidate_limit,
                 text="second alpha",
             ),
         ]
@@ -174,7 +217,7 @@ async def test_service_expands_concentrated_candidates_until_distinct_threads(
         limit=2,
     )
 
-    assert calls == [50, 100]
+    assert calls == [ChatSearchPrefixQuery("alpha:*")]
     assert [result.winning_message_id for result in results] == [
         first_message_id,
         second_message_id,
@@ -185,7 +228,7 @@ async def test_operator_only_query_returns_no_matches_without_search(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fail_ranked(*args: object, **kwargs: object) -> None:
-        pytest.fail("normalized-empty recent mode executed BM25")
+        pytest.fail("normalized-empty recent mode executed FTS")
 
     async def fail_recent(*args: object, **kwargs: object) -> None:
         pytest.fail("operator-only input entered recent mode")
@@ -209,7 +252,7 @@ async def test_whitespace_query_uses_recent_mode_without_ranked_search(
     recent_calls: list[int] = []
 
     async def fail_ranked(*args: object, **kwargs: object) -> None:
-        pytest.fail("blank input executed BM25")
+        pytest.fail("blank input executed FTS")
 
     async def no_recent(
         _repository: ChatRepository,

@@ -21,7 +21,7 @@ from typing import Any, cast
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import and_, any_, bindparam, func, literal_column, or_, select, update
+from sqlalchemy import and_, bindparam, func, literal_column, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.sql.elements import ColumnElement
@@ -39,7 +39,7 @@ from app.chat.message_parts import (
     validate_assistant_message_parts,
 )
 from app.chat.search_projection import project_chat_message_search
-from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
+from app.chat.search_query import ChatSearchPrefixQuery
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
     ChatHistoryCursorInvalidError,
@@ -113,7 +113,7 @@ class ProjectThreadSummaryRow:
 
 @dataclass(frozen=True, slots=True)
 class RankedThreadSearchRow:
-    """One thread's best message within a bounded BM25 candidate set."""
+    """One thread's highest-ranked visible message."""
 
     thread_id: UUID
     project_id: UUID
@@ -124,7 +124,6 @@ class RankedThreadSearchRow:
     message_role: ChatMessageRole
     message_index: int
     parts_json: dict[str, Any]
-    candidate_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,84 +173,66 @@ class _ChatHistoryCursor:
 
 def _build_ranked_thread_search_statement(
     *,
-    normalized_query: str,
+    prefix_query: ChatSearchPrefixQuery,
     project_id: UUID | None,
-    candidate_limit: int,
     result_limit: int,
 ):
-    """Build the production BM25 top-k and distinct-thread ranking statement."""
+    """Build one scoped prefix-FTS query and select one winner per thread."""
 
-    bm25_query = func.to_bm25query(
-        bindparam("normalized_query", normalized_query),
-        literal_column(f"'{CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME}'"),
+    simple_config = literal_column("'simple'::regconfig")
+    search_vector = func.to_tsvector(simple_config, ChatMessage.search_text)
+    tsquery = func.to_tsquery(
+        simple_config,
+        bindparam("prefix_tsquery", prefix_query.value),
     )
-    score = ChatMessage.search_text.op("<@>")(bm25_query)
-    candidate_statement = select(
+    # The default ts_rank_cd normalization option (zero) keeps PostgreSQL's
+    # cover-density rank unmodified; stable IDs settle otherwise equal ranks.
+    rank = func.ts_rank_cd(search_vector, tsquery)
+    matching_statement = select(
         ChatMessage.id.label("message_id"),
         ChatMessage.thread_id,
-        ChatMessage.role.label("message_role"),
-        ChatMessage.canonical_index.label("message_index"),
-        ChatMessage.parts_json,
-        score.label("score"),
-    )
+        rank.label("rank"),
+    ).where(search_vector.bool_op("@@")(tsquery))
     if project_id is not None:
-        authorized_thread_ids = (
-            select(ChatThread.id)
-            .where(ChatThread.project_id == project_id)
-            .scalar_subquery()
+        matching_statement = matching_statement.join(
+            ChatThread,
+            ChatThread.id == ChatMessage.thread_id,
+        ).where(
+            ChatThread.project_id == project_id,
         )
-        candidate_statement = candidate_statement.where(
-            ChatMessage.thread_id == any_(func.array(authorized_thread_ids))
-        )
-    # The score-first materialized inner LIMIT is the pg_textsearch top-k
-    # boundary. UUID ordering makes membership stable at its cutoff.
-    candidates = (
-        candidate_statement.order_by(score.asc(), ChatMessage.id.asc())
-        .limit(candidate_limit)
-        .cte("chat_message_search_candidates")
-        .prefix_with("MATERIALIZED")
-    )
-    genuine_candidates = (
-        select(
-            *candidates.c,
-            func.count().over().label("candidate_count"),
-        )
-        # pg_textsearch reports nonmatches as positive signed zero.
-        .where(candidates.c.score < literal_column("0.0"))
-        .cte("genuine_chat_message_search_candidates")
-    )
-    ranked_candidates = select(
-        *genuine_candidates.c,
+    matching_messages = matching_statement.cte("matching_chat_messages")
+    ranked_messages = select(
+        *matching_messages.c,
         func.row_number()
         .over(
-            partition_by=genuine_candidates.c.thread_id,
+            partition_by=matching_messages.c.thread_id,
             order_by=(
-                genuine_candidates.c.score.asc(),
-                genuine_candidates.c.message_id.asc(),
+                matching_messages.c.rank.desc(),
+                matching_messages.c.message_id.asc(),
             ),
         )
         .label("thread_match_rank"),
-    ).cte("ranked_chat_thread_candidates")
+    ).cte("ranked_chat_messages")
     return (
         select(
-            ranked_candidates.c.thread_id,
+            ranked_messages.c.thread_id,
             ChatThread.project_id,
             Project.name.label("project_name"),
             ChatThread.title,
             ChatThread.updated_at,
-            ranked_candidates.c.message_id,
-            ranked_candidates.c.message_role,
-            ranked_candidates.c.message_index,
-            ranked_candidates.c.parts_json,
-            ranked_candidates.c.candidate_count,
+            ranked_messages.c.message_id,
+            ChatMessage.role.label("message_role"),
+            ChatMessage.canonical_index.label("message_index"),
+            ChatMessage.parts_json,
         )
-        .join(ChatThread, ChatThread.id == ranked_candidates.c.thread_id)
+        .join(ChatMessage, ChatMessage.id == ranked_messages.c.message_id)
+        .join(ChatThread, ChatThread.id == ranked_messages.c.thread_id)
         .join(Project, Project.id == ChatThread.project_id)
-        .where(ranked_candidates.c.thread_match_rank == 1)
+        .where(ranked_messages.c.thread_match_rank == 1)
         .order_by(
-            ranked_candidates.c.score.asc(),
+            ranked_messages.c.rank.desc(),
             ChatThread.updated_at.desc(),
-            ranked_candidates.c.thread_id.asc(),
+            ranked_messages.c.thread_id.asc(),
         )
         .limit(result_limit)
     )
@@ -608,19 +589,15 @@ class ChatRepository:
     async def search_ranked_threads(
         self,
         *,
-        normalized_query: str,
+        prefix_query: ChatSearchPrefixQuery,
         project_id: UUID | None,
-        candidate_limit: int,
         result_limit: int,
     ) -> list[RankedThreadSearchRow]:
-        """Return best-message thread winners from one bounded BM25 top-k scan."""
+        """Return best-message thread winners from one built-in FTS query."""
 
-        if not normalized_query:
-            return []
         statement = _build_ranked_thread_search_statement(
-            normalized_query=normalized_query,
+            prefix_query=prefix_query,
             project_id=project_id,
-            candidate_limit=candidate_limit,
             result_limit=result_limit,
         )
         rows = (await self.session.execute(statement)).tuples().all()

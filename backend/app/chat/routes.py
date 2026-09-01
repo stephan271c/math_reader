@@ -96,7 +96,7 @@ from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
 from app.llm_registry.contracts import ProviderModelRef
 from app.llm_registry.provenance import model_execution_ref_from_route
-from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
 
 router = APIRouter()
@@ -433,7 +433,7 @@ async def get_chat_thread_context(
                 reason="accounting_unavailable",
             )
         )
-    route = await LlmRegistryService(session).resolve_context_model_ref(
+    route = await LlmTaskRouter(session).resolve_context_model_ref(
         ProviderModelRef(provider_slug, remote_model_id),
         task_kind=LlmTaskKind.AGENT_CHAT,
         settings=request.app.state.settings,

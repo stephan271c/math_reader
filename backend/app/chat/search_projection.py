@@ -16,7 +16,9 @@ from doc_processing.retrieval.search_normalization import (
 )
 
 CHAT_SEARCH_NORMALIZATION_PROFILE = SEARCH_NORMALIZATION_PROFILE
-CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME = "ix_chat_messages_search_text_english_bm25"
+CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME = (
+    "ix_chat_messages_search_text_simple_fts_gin"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +56,7 @@ def project_stored_chat_message_search(
 
 
 __all__ = [
-    "CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME",
+    "CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME",
     "CHAT_SEARCH_NORMALIZATION_PROFILE",
     "ChatSearchProjection",
     "project_chat_message_search",

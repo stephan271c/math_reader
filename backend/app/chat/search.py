@@ -11,19 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import StoredTextPart, message_parts_from_storage
 from app.chat.repository import ChatRepository, RankedThreadSearchRow
+from app.chat.search_query import (
+    compile_chat_search_prefix_query,
+    normalize_chat_search_terms,
+)
 from app.projects.exceptions import ProjectNotFoundError
 from app.projects.repository import ProjectsRepository
-from doc_processing.retrieval.search_normalization import normalize_bm25_query
 
 CHAT_THREAD_SEARCH_DEFAULT_LIMIT = 10
 CHAT_THREAD_SEARCH_MAX_LIMIT = 25
 CHAT_THREAD_SEARCH_QUERY_MAX_CHARS = 500
 CHAT_THREAD_SEARCH_EXCERPT_MAX_CHARS = 240
-# A ten-result command modal normally scans five message hits per desired thread.
-# Expansion handles concentrated hits, while the cap keeps every request bounded.
-CHAT_THREAD_SEARCH_CANDIDATE_MULTIPLIER = 5
-CHAT_THREAD_SEARCH_MIN_CANDIDATES = 50
-CHAT_THREAD_SEARCH_MAX_CANDIDATES = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,24 +35,6 @@ class ChatThreadSearchResult:
     winning_message_role: ChatMessageRole | None
     winning_message_index: int | None
     excerpt: str | None
-
-
-def initial_candidate_limit(result_limit: int) -> int:
-    """Return the first independently bounded message candidate count."""
-
-    return min(
-        CHAT_THREAD_SEARCH_MAX_CANDIDATES,
-        max(
-            CHAT_THREAD_SEARCH_MIN_CANDIDATES,
-            result_limit * CHAT_THREAD_SEARCH_CANDIDATE_MULTIPLIER,
-        ),
-    )
-
-
-def expanded_candidate_limit(current_limit: int) -> int:
-    """Geometrically expand a candidate scan without exceeding its hard cap."""
-
-    return min(CHAT_THREAD_SEARCH_MAX_CANDIDATES, current_limit * 2)
 
 
 def original_text_excerpt(*, parts_json: object, message_id: UUID) -> str:
@@ -85,7 +65,7 @@ def _ranked_result(row: RankedThreadSearchRow) -> ChatThreadSearchResult:
 
 
 class ChatThreadSearchService:
-    """Authorize scope, select recent/ranked mode, and expand ranked candidates."""
+    """Authorize scope and select recent or ranked prefix-search mode."""
 
     def __init__(self, session: AsyncSession) -> None:
         self._repository = ChatRepository(session)
@@ -121,40 +101,25 @@ class ChatThreadSearchService:
                 for row in rows
             ]
 
-        normalized_query = normalize_bm25_query(query)
-        if not normalized_query:
+        prefix_query = compile_chat_search_prefix_query(
+            normalize_chat_search_terms(query)
+        )
+        if prefix_query is None:
             return []
-
-        candidate_limit = initial_candidate_limit(limit)
-        while True:
-            rows = await self._repository.search_ranked_threads(
-                normalized_query=normalized_query,
-                project_id=project_id,
-                candidate_limit=candidate_limit,
-                result_limit=limit,
-            )
-            if len(rows) >= limit:
-                return [_ranked_result(row) for row in rows]
-            genuine_candidate_count = rows[0].candidate_count if rows else 0
-            if (
-                genuine_candidate_count < candidate_limit
-                or candidate_limit >= CHAT_THREAD_SEARCH_MAX_CANDIDATES
-            ):
-                return [_ranked_result(row) for row in rows]
-            candidate_limit = expanded_candidate_limit(candidate_limit)
+        rows = await self._repository.search_ranked_threads(
+            prefix_query=prefix_query,
+            project_id=project_id,
+            result_limit=limit,
+        )
+        return [_ranked_result(row) for row in rows]
 
 
 __all__ = [
-    "CHAT_THREAD_SEARCH_CANDIDATE_MULTIPLIER",
     "CHAT_THREAD_SEARCH_DEFAULT_LIMIT",
     "CHAT_THREAD_SEARCH_EXCERPT_MAX_CHARS",
-    "CHAT_THREAD_SEARCH_MAX_CANDIDATES",
     "CHAT_THREAD_SEARCH_MAX_LIMIT",
-    "CHAT_THREAD_SEARCH_MIN_CANDIDATES",
     "CHAT_THREAD_SEARCH_QUERY_MAX_CHARS",
     "ChatThreadSearchResult",
     "ChatThreadSearchService",
-    "expanded_candidate_limit",
-    "initial_candidate_limit",
     "original_text_excerpt",
 ]
