@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
+
+from doc_processing.llm_io.api_protocol import ApiProtocol
+from doc_processing.llm_io.reasoning import ReasoningControlKind
 
 # ── Pipeline-specific defaults (owned here, not imported) ──────────────
 _DEFAULT_MODEL = "GLM-5"
@@ -60,6 +63,7 @@ class NormalizedExtractionPayload(TypedDict):
 
     source_file: str
     model: str
+    api_protocol: NotRequired[ApiProtocol]
     usage: dict[str, object]
     finish_reason: str | None
     reasoning: list[object]
@@ -112,7 +116,13 @@ class ExtractionConfig:
     api_key: str | None = field(default=None, repr=False)
     base_url: str | None = None
     custom_llm_provider: str = "openai"
+    api_protocol: ApiProtocol = "chat_completions"
+    adapter_family: str | None = None
+    timeout_seconds: float = 1200.0
+    retries_after_initial: int = 0
     reasoning_effort: str | None = None
+    reasoning_control_kind: ReasoningControlKind | None = None
+    thinking_enabled: bool = False
     prompt_file: Path = DEFAULT_EXTRACTION_PROMPT_FILE
     concurrency: int = _DEFAULT_CONCURRENCY
     delay_seconds: float = _DEFAULT_DELAY_SECONDS

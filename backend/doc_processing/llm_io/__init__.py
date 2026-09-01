@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from .api_protocol import ApiProtocol, admit_api_protocol
     from .client_config import get_client
     from .litellm_client import send_llm_request
     from .payloads import (
@@ -10,19 +11,29 @@ if TYPE_CHECKING:
         extract_response_text,
         normalize_llm_payload,
     )
+    from .responses_adapter import responses_chat_openai_kwargs
 
 __all__ = [
+    "ApiProtocol",
+    "admit_api_protocol",
     "extract_json_from_text",
     "extract_response_text",
     "get_client",
     "normalize_llm_payload",
+    "responses_chat_openai_kwargs",
     "send_llm_request",
 ]
 
 _LAZY_EXPORTS = {
+    "ApiProtocol": (".api_protocol", "ApiProtocol"),
+    "admit_api_protocol": (".api_protocol", "admit_api_protocol"),
     "extract_json_from_text": (".payloads", "extract_json_from_text"),
     "extract_response_text": (".payloads", "extract_response_text"),
     "normalize_llm_payload": (".payloads", "normalize_llm_payload"),
+    "responses_chat_openai_kwargs": (
+        ".responses_adapter",
+        "responses_chat_openai_kwargs",
+    ),
     "get_client": (".client_config", "get_client"),
     "send_llm_request": (".litellm_client", "send_llm_request"),
 }

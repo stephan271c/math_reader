@@ -102,12 +102,7 @@ def install_statement_litellm_transport(
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fake_acompletion,
-            RuntimeError,
-            RuntimeError,
-            RuntimeError,
-        ),
+        lambda: fake_acompletion,
     )
     return calls
 

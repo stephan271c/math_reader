@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from typing import cast
 from uuid import UUID, uuid4
 
@@ -363,7 +362,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
     "detail",
     [PipelineDiagnosticDetail.STANDARD, PipelineDiagnosticDetail.VERBOSE],
 )
-async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
+async def test_invalid_output_is_not_retried_and_persists_safe_attempt_metadata(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
     detail: PipelineDiagnosticDetail,
@@ -377,18 +376,6 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         blocks=canonical_ocr_payload(source_text, index=1),
     )
     provider_calls = 0
-    statement_text = "statement-text-must-not-persist-in-diagnostics"
-    proof_text = "proof-text-must-not-persist-in-diagnostics"
-    accepted_statement = {
-        "type": "Theorem",
-        "author_label": "1",
-        "system_number": "1",
-        "inferred": False,
-        "statement": statement_text,
-        "proof": proof_text,
-        "references": [],
-        "equations": [],
-    }
 
     class _Completion:
         def __init__(self, content: str) -> None:
@@ -414,13 +401,7 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
         nonlocal provider_calls
         del kwargs
         provider_calls += 1
-        return _Completion(
-            (
-                "raw-secret-not-json"
-                if provider_calls == 1
-                else json.dumps({"response": [accepted_statement]})
-            )
-        )
+        return _Completion("raw-secret-not-json")
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
@@ -429,45 +410,39 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
 
     _stub_statement_storage(monkeypatch)
 
-    statement_count = await StatementExtractionService(
-        session_factory,
-        settings=Settings(
-            _env_file=None,
-            pipeline_diagnostic_detail=detail,
-        ),
-    ).run_statement_extraction(
-        document_id=document_id,
-        expected_generation_id=await _generation(session_factory, document_id),
-        config=StatementPipelineConfig(
-            extraction=ExtractionConfig(
-                api_key="api-key-should-not-persist",
-                base_url="https://example.test",
-                custom_llm_provider="openrouter",
-                model="provider/model",
-                concurrency=1,
-                delay_seconds=0,
-                delay_after_request=0,
-            )
-        ),
-    )
+    with pytest.raises(ExtractionOutputContractError):
+        await StatementExtractionService(
+            session_factory,
+            settings=Settings(
+                _env_file=None,
+                pipeline_diagnostic_detail=detail,
+            ),
+        ).run_statement_extraction(
+            document_id=document_id,
+            expected_generation_id=await _generation(session_factory, document_id),
+            config=StatementPipelineConfig(
+                extraction=ExtractionConfig(
+                    api_key="api-key-should-not-persist",
+                    base_url="https://example.test",
+                    custom_llm_provider="openrouter",
+                    model="provider/model",
+                    concurrency=1,
+                    delay_seconds=0,
+                    delay_after_request=0,
+                )
+            ),
+        )
 
-    assert statement_count == 1
-    assert provider_calls == 2
+    assert provider_calls == 1
     usage_events = await _llm_usage_events(session_factory, document_id)
-    assert len(usage_events) == 2
-    assert len({event.llm_call_id for event in usage_events}) == 2
+    assert len(usage_events) == 1
     assert all(event.success is True for event in usage_events)
 
     stage_events = await _statement_observability_events(session_factory, document_id)
     output_attempts = _output_attempt_events(stage_events)
-    assert len(output_attempts) == 2
-    failed_attempt, completed_attempt = output_attempts
-    assert failed_attempt.status == "failed"
-    assert completed_attempt.status == "completed"
-    if detail is PipelineDiagnosticDetail.VERBOSE:
-        assert _single_terminal_chunk_event(stage_events).status == "completed"
-    else:
-        assert _chunk_events(stage_events) == []
+    assert len(output_attempts) == 1
+    assert output_attempts[0].status == "failed"
+    assert _chunk_events(stage_events) == []
 
     persisted_text = _persisted_payload_text(
         usage_events=usage_events,
@@ -475,13 +450,11 @@ async def test_output_retry_persists_safe_attempt_metadata_and_distinct_usage(
     )
     assert "raw-secret-not-json" not in persisted_text
     assert source_text not in persisted_text
-    assert statement_text not in persisted_text
-    assert proof_text not in persisted_text
     assert "Output correction:" not in persisted_text
     assert "api-key-should-not-persist" not in persisted_text
 
 
-async def test_standard_exhausted_output_retry_persists_two_safe_failures(
+async def test_standard_invalid_output_persists_one_safe_failure(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -543,12 +516,12 @@ async def test_standard_exhausted_output_retry_persists_two_safe_failures(
             ),
         )
 
-    assert provider_calls == 2
+    assert provider_calls == 1
     usage_events = await _llm_usage_events(session_factory, document_id)
-    assert len(usage_events) == 2
+    assert len(usage_events) == 1
     stage_events = await _statement_observability_events(session_factory, document_id)
     output_attempts = _output_attempt_events(stage_events)
-    assert len(output_attempts) == 2
+    assert len(output_attempts) == 1
     assert _chunk_events(stage_events) == []
     assert all(event.status == "failed" for event in output_attempts)
     persisted_text = _persisted_payload_text(

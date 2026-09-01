@@ -17,6 +17,7 @@ from doc_processing.reconciliation.observability import (
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
 from app.observability.contracts import LlmUsageObserver
+from doc_processing.llm_io.api_protocol import ApiProtocol, admit_api_protocol
 
 from .chunks import build_markdown_chunks
 from .contracts import ExtractionStageResult, StatementPipelineConfig
@@ -48,6 +49,7 @@ class StatementPipelineResult:
 
     _payload: dict[str, Any]
     reconciliation_summary: ReconciliationObservabilitySummary | None
+    actual_protocols: tuple[ApiProtocol, ...]
 
     def __init__(self, *args: object, **kwargs: object) -> None:
         del args, kwargs
@@ -62,6 +64,7 @@ class StatementPipelineResult:
         enrichment: Mapping[str, Any],
         resolved_statements: Mapping[str, Any],
         reconciliation_summary: ReconciliationObservabilitySummary | None,
+        actual_protocols: tuple[ApiProtocol, ...] = (),
     ) -> StatementPipelineResult:
         """Serialize an optional typed reconciliation side result."""
 
@@ -70,6 +73,18 @@ class StatementPipelineResult:
             ReconciliationObservabilitySummary,
         ):
             raise ValueError("pipeline reconciliation summary is not typed")
+        admitted_protocols = tuple(
+            admit_api_protocol(protocol) for protocol in actual_protocols
+        )
+        if admitted_protocols not in (
+            (),
+            ("chat_completions",),
+            ("responses",),
+            ("chat_completions", "responses"),
+        ):
+            raise ValueError(
+                "pipeline actual protocols must be a deterministic closed set"
+            )
         resolved_payload = dict(resolved_statements)
         raw_resolved_summary = resolved_payload.get("summary")
         if not isinstance(raw_resolved_summary, dict):
@@ -116,6 +131,7 @@ class StatementPipelineResult:
             },
         )
         object.__setattr__(instance, "reconciliation_summary", reconciliation_summary)
+        object.__setattr__(instance, "actual_protocols", admitted_protocols)
         return instance
 
     def to_payload(self) -> dict[str, Any]:
@@ -128,6 +144,24 @@ class StatementPipelineResult:
         """Expose only the resolver subtree for trusted application projection."""
 
         return self._payload["resolved_statements"]
+
+
+def _actual_extraction_protocols(
+    extraction: ExtractionStageResult,
+) -> tuple[ApiProtocol, ...]:
+    """Return a complete deterministic set, or no claim for legacy parts."""
+
+    observed: set[ApiProtocol] = set()
+    for part in extraction.parts:
+        protocol = part.payload.get("api_protocol")
+        if protocol is None:
+            return ()
+        observed.add(protocol)
+    return tuple(
+        protocol
+        for protocol in ("chat_completions", "responses")
+        if protocol in observed
+    )
 
 
 async def run_statement_pipeline_async(
@@ -311,6 +345,7 @@ async def run_post_extraction_pipeline_async(
         enrichment=publication.enrichment,
         resolved_statements=publication.resolved_statements,
         reconciliation_summary=publication.reconciliation_summary,
+        actual_protocols=_actual_extraction_protocols(extraction),
     )
 
 

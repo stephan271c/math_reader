@@ -26,7 +26,7 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
         def __init__(self, session) -> None:
             del session
 
-        async def resolve_model_ref(
+        async def resolve_captured_reference(
             self,
             model_ref,
             *,
@@ -34,10 +34,12 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
             settings,
             reasoning_effort,
             captured_api_protocol,
+            captured_reasoning_control_kind,
         ):
             del settings
             calls.append((model_ref, task_kind, reasoning_effort))
             assert captured_api_protocol == "chat_completions"
+            assert captured_reasoning_control_kind == "effort"
             return SimpleNamespace(
                 api_key=provider_state["api_key"],
                 remote_model_id=model_ref.remote_model_id,
@@ -45,11 +47,12 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
                 adapter_family="openai",
                 base_url=provider_state["base_url"],
                 reasoning_effort=reasoning_effort,
+                reasoning_control_kind=captured_reasoning_control_kind,
                 api_protocol="chat_completions",
             )
 
     monkeypatch.setattr(
-        "app.ingestion.extraction_config_handoff.LlmRegistryService",
+        "app.ingestion.extraction_config_handoff.LlmTaskRouter",
         _Registry,
     )
     reference = ExtractionConfigReference(
@@ -60,6 +63,7 @@ async def test_worker_resolves_symbolic_pair_against_current_provider_state(
         chunk_limit=12_000,
         api_protocol="chat_completions",
         reasoning_effort="high",
+        reasoning_control_kind="effort",
     ).to_task_arg()
     resolver = ExtractionConfigResolver(session_factory, settings=get_settings())
 

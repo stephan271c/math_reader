@@ -18,7 +18,7 @@ from app.ingestion.schemas import (
     AdmittedExtractionPipelineConfig,
     ExtractionPipelineConfig,
 )
-from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
 from app.projects.extraction_config_forms import extraction_config_from_upload_form
 
@@ -35,14 +35,14 @@ async def resolve_request_extraction_config(
 ) -> AdmittedExtractionPipelineConfig | None:
     """Resolve the backend task route plus the browser-owned chunk option."""
     try:
-        registry = LlmRegistryService(session)
-        selection = await registry.get_task_selection(
+        router = LlmTaskRouter(session)
+        selection = await router.get_task_selection(
             LlmTaskKind.STATEMENT_EXTRACTION,
             settings=settings,
         )
         if not selection.configured:
             return None
-        route = await registry.resolve_route(
+        route = await router.resolve_route(
             LlmTaskKind.STATEMENT_EXTRACTION,
             settings=settings,
         )
@@ -58,6 +58,7 @@ async def resolve_request_extraction_config(
                 else settings.app_extraction_chunk_max_chars
             ),
             reasoning_effort=route.reasoning_effort,
+            reasoning_control_kind=route.reasoning_control_kind,
         )
     except ValidationError as exc:
         raise _request_validation_error(exc) from exc

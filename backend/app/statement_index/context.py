@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
-from app.rag.retrieval_results import RetrievalResult
 from app.documents.alignment.resolver import (
     MarkdownGeometrySpan,
     resolve_geometry_for_markdown_spans,
@@ -17,6 +16,7 @@ from app.documents.regions import (
     page_indices_from_app_regions,
     preferred_citation_target,
 )
+from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.names import require_statement_display_name_from_parts
 from app.statement_index.schemas import (
@@ -69,8 +69,9 @@ async def statement_metadata_for_retrieval_results(
     """Attach lean canonical statement graph metadata to retrieval chunks.
 
     Only statements named by selected chunks and their direct relationship
-    endpoints are read. Semantic statement text accompanies the OCR-backed chunk;
-    labels, proof bodies, and regions stay owned by explicit statement lookup.
+    endpoints are read. Full source text stays in the selected chunk, missing
+    statement/proof counterparts are separate companions, and reconciled text stays
+    owned by explicit statement lookup.
     """
 
     indices_by_document: dict[UUID, list[int]] = {}
@@ -126,7 +127,6 @@ async def statement_metadata_for_retrieval_results(
         for statement in statements:
             cache[(document_id, statement.statement_index)] = {
                 "name": statement.name,
-                "statement_text": statement.statement_text,
                 "references": _relationship_names_by_index(
                     statement.references,
                     statement_names_by_index=statement_names_by_index,

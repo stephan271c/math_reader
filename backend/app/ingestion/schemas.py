@@ -2,11 +2,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from litellm.constants import LITELLM_CHAT_PROVIDERS
 
 from app.llm_registry.contracts import ApiProtocol, admit_api_protocol
-from doc_processing.llm_io.reasoning import validate_reasoning_effort
+from doc_processing.llm_io.reasoning import (
+    ReasoningControlKind,
+    normalize_reasoning_control,
+    validate_reasoning_effort,
+)
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
 _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
@@ -30,6 +34,7 @@ class AdmittedExtractionPipelineConfig(BaseModel):
     api_protocol: ApiProtocol
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
+    reasoning_control_kind: ReasoningControlKind | None
 
     @field_validator(
         "provider_slug", "remote_model_id", "reasoning_effort", mode="before"
@@ -51,6 +56,14 @@ class AdmittedExtractionPipelineConfig(BaseModel):
     def _validate_api_protocol(cls, value: object) -> ApiProtocol:
         return admit_api_protocol(value)
 
+    @model_validator(mode="after")
+    def _validate_reasoning_control(self) -> AdmittedExtractionPipelineConfig:
+        normalize_reasoning_control(
+            reasoning_effort=self.reasoning_effort,
+            control_kind=self.reasoning_control_kind,
+        )
+        return self
+
 
 class ResolvedExtractionPipelineConfig(BaseModel):
     """Current executable LLM settings returned only at a resolution boundary."""
@@ -58,14 +71,26 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     api_key: str = Field(min_length=1, repr=False, exclude=True)
+    provider_slug: str = Field(min_length=1, max_length=64, exclude=True)
     model: str = Field(min_length=1)
     provider: str = Field(min_length=1)
     base_url: str = Field(min_length=1)
+    api_protocol: ApiProtocol
     chunk_limit: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
+    reasoning_control_kind: ReasoningControlKind | None = Field(
+        default=None, exclude=True
+    )
     adapter_family: str | None = Field(default=None, min_length=1, exclude=True)
 
-    @field_validator("api_key", "model", "base_url", "reasoning_effort", mode="before")
+    @field_validator(
+        "api_key",
+        "provider_slug",
+        "model",
+        "base_url",
+        "reasoning_effort",
+        mode="before",
+    )
     @classmethod
     def _strip_required_string(cls, value: Any) -> Any:
         if not isinstance(value, str):
@@ -84,6 +109,11 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     @classmethod
     def _validate_reasoning_effort(cls, value: str | None) -> str | None:
         return _validate_reasoning_effort_value(value)
+
+    @field_validator("api_protocol", mode="before")
+    @classmethod
+    def _validate_api_protocol(cls, value: object) -> ApiProtocol:
+        return admit_api_protocol(value)
 
 
 def _normalize_provider_value(value: str) -> str:

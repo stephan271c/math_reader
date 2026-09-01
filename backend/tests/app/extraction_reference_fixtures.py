@@ -22,4 +22,5 @@ def emergency_extraction_reference(
         chunk_limit=chunk_limit,
         api_protocol="chat_completions",
         reasoning_effort=reasoning_effort,
+        reasoning_control_kind=None,
     )

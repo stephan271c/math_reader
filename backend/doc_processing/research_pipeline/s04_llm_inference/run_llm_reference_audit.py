@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.core.config import Settings
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
@@ -967,7 +968,10 @@ async def process_files_async(
     if not api_key:
         raise ValueError("A LiteLLM API key is required for reference audit requests.")
     required_api_key: str = api_key
-    client = get_client(api_key=required_api_key)
+    client = get_client(
+        api_key=required_api_key,
+        retries_after_initial=Settings().llm_retries_after_initial,
+    )
 
     async def run_batch_job(
         batch_job: StatementBatchJob, idx: int, total: int

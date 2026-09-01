@@ -18,6 +18,7 @@ from doc_processing.extraction.contracts import (
     ExtractedStatementPayload,
     NormalizedExtractionPayload,
 )
+from doc_processing.llm_io.api_protocol import admit_api_protocol
 from core.digests import canonical_json_sha256
 
 
@@ -47,9 +48,12 @@ def extraction_checkpoint_input_fingerprint(
 def _serialize_normalized_result(
     payload: NormalizedExtractionPayload,
 ) -> dict[str, object]:
-    """Persist result semantics without provider telemetry or reasoning traces."""
+    """Persist result semantics and concrete protocol without provider traces."""
 
-    return {"response": list(payload["response"])}
+    result: dict[str, object] = {"response": list(payload["response"])}
+    if "api_protocol" in payload:
+        result["api_protocol"] = payload["api_protocol"]
+    return result
 
 
 def _hydrate_normalized_result(
@@ -58,7 +62,10 @@ def _hydrate_normalized_result(
     document_id: UUID,
     chunk: MarkdownChunk,
 ) -> NormalizedExtractionPayload:
-    if not isinstance(result_json, dict) or set(result_json) != {"response"}:
+    if not isinstance(result_json, dict) or set(result_json) not in (
+        {"response"},
+        {"response", "api_protocol"},
+    ):
         raise DocumentStatementExtractionCheckpointInvariantError(
             "Document statement extraction checkpoint invariant failed for "
             f"document_id={document_id}, chunk_id={chunk.chunk_id}: normalized "
@@ -75,7 +82,7 @@ def _hydrate_normalized_result(
         )
     # Downstream deterministic processing reads source_file and response only.
     # Telemetry belongs to logs/metrics and is intentionally not reconstructed.
-    return {
+    payload: NormalizedExtractionPayload = {
         "source_file": f"{chunk.chunk_id}.md",
         "model": "checkpoint",
         "usage": {},
@@ -84,6 +91,16 @@ def _hydrate_normalized_result(
         "raw_response_chars": 0,
         "response": cast(list[ExtractedStatementPayload], response),
     }
+    if "api_protocol" in result_json:
+        try:
+            payload["api_protocol"] = admit_api_protocol(result_json["api_protocol"])
+        except ValueError:
+            raise DocumentStatementExtractionCheckpointInvariantError(
+                "Document statement extraction checkpoint invariant failed for "
+                f"document_id={document_id}, chunk_id={chunk.chunk_id}: API "
+                "protocol is invalid."
+            ) from None
+    return payload
 
 
 class DocumentStatementExtractionCheckpointStore:

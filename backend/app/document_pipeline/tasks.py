@@ -240,13 +240,20 @@ def _build_statement_pipeline_config(
     statement_config = StatementPipelineContractConfig(
         extraction_chunk_limit=config.chunk_limit
     )
+
     statement_config.extraction = ExtractionConfig(
         provider="llm",
         api_key=config.api_key,
         base_url=config.base_url,
         custom_llm_provider=config.provider,
         model=config.model,
+        api_protocol=config.api_protocol,
+        adapter_family=config.adapter_family,
+        timeout_seconds=settings.llm_timeout_seconds,
+        retries_after_initial=settings.llm_retries_after_initial,
         reasoning_effort=config.reasoning_effort,
+        reasoning_control_kind=config.reasoning_control_kind,
+        thinking_enabled=settings.llm_thinking_enabled,
         concurrency=settings.app_extraction_concurrency,
         delay_seconds=settings.app_extraction_delay_seconds,
         delay_after_request=settings.app_extraction_delay_after_request,
@@ -362,7 +369,10 @@ async def process_document_statements(
         await statement_service.run_statement_extraction(
             document_id=document_id,
             expected_generation_id=expected_generation_id,
-            config=_build_statement_pipeline_config(parsed_config, settings=settings),
+            config=_build_statement_pipeline_config(
+                parsed_config,
+                settings=settings,
+            ),
             expected_task_id=statement_task_id,
             correlation=task_correlation,
         )

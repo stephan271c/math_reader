@@ -1309,6 +1309,7 @@ async def test_process_document_statements_task_noops_when_document_was_deleted(
             model_ref=ProviderModelRef("openai", "gpt-test"),
             chunk_limit=10_000,
             api_protocol="chat_completions",
+            reasoning_control_kind=None,
         ).to_task_arg(),
         expected_generation_id=uuid4(),
         settings=pipeline_tasks.settings,

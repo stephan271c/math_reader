@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -12,8 +13,17 @@ from app.document_pipeline.state import (
     StatementPublicationStateStaleError,
     StatementPublicationSourceStaleError,
 )
-from app.documents.enums import DocumentStatus, RAGIndexingState
-from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
+from app.documents.enums import (
+    DocumentStatus,
+    RAGIndexingState,
+    StatementExtractionProtocolProvenance,
+)
+from app.documents.models import (
+    Document,
+    DocumentAlignmentPage,
+    DocumentArtifact,
+    DocumentStatementExtractionCheckpoint,
+)
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
@@ -354,6 +364,70 @@ async def test_statement_state_storage_claims_matching_source_and_replaces_outpu
     assert chunks == []
     assert document.status == DocumentStatus.chunks_pending
     assert document.processing_progress_json is None
+
+
+async def test_statement_publication_retains_mixed_protocol_after_cleanup(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    async with session_factory() as session:
+        document = _pending_document(document_id)
+        document.statement_extraction_config_reference_json = {
+            "provider_slug": "openai",
+            "remote_model_id": "test-model",
+        }
+        artifact = DocumentArtifact(
+            document_id=document_id,
+            source_pdf=b"%PDF-1.4 current",
+            ocr_markdown=OCR_MARKDOWN,
+            ocr_blocks_json=[],
+            ocr_revision=1,
+        )
+        session.add_all(
+            [
+                document,
+                artifact,
+                DocumentStatementExtractionCheckpoint(
+                    document_id=document_id,
+                    pipeline_generation_id=document.pipeline_generation_id,
+                    chunk_id="chunk_001",
+                    input_fingerprint="f" * 64,
+                    normalized_result_json={
+                        "response": [],
+                        "api_protocol": "responses",
+                    },
+                    expires_at=datetime.now(UTC) + timedelta(hours=1),
+                ),
+            ]
+        )
+        await session.flush()
+
+        await DocumentPipelineStateService(session).store_statement_success(
+            document_id=document_id,
+            expected_generation_id=document.pipeline_generation_id,
+            app_resolved_statements=_app_resolved({"statements": []}),
+            ocr_markdown=OCR_MARKDOWN,
+            expected_ocr_revision=1,
+            actual_protocols=("chat_completions", "responses"),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        stored = await session.get(Document, document_id)
+        checkpoints = list(
+            await session.scalars(
+                select(DocumentStatementExtractionCheckpoint).where(
+                    DocumentStatementExtractionCheckpoint.document_id == document_id
+                )
+            )
+        )
+
+    assert stored is not None
+    assert stored.statement_extraction_protocol == (
+        StatementExtractionProtocolProvenance.mixed
+    )
+    assert stored.statement_extraction_config_reference_json is None
+    assert checkpoints == []
 
 
 async def test_late_same_generation_statement_delivery_preserves_current_rag_work(

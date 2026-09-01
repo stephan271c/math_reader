@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.core.exceptions import UnprocessableEntityError
 from app.ingestion.schemas import (
     AdmittedExtractionPipelineConfig,
     ResolvedExtractionPipelineConfig,
@@ -20,9 +19,14 @@ from app.llm_registry.contracts import (
     ProviderModelRef,
     admit_api_protocol,
 )
-from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
-from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
+from doc_processing.llm_io.reasoning import (
+    ReasoningControlKind,
+    ReasoningEffort,
+    normalize_reasoning_control,
+    validate_reasoning_effort,
+)
 
 
 ExtractionConfigReferencePayload = dict[str, object]
@@ -35,6 +39,7 @@ class ExtractionConfigReference:
     model_ref: ProviderModelRef
     chunk_limit: int
     api_protocol: ApiProtocol
+    reasoning_control_kind: ReasoningControlKind | None
     reasoning_effort: ReasoningEffort | None = None
 
     def __post_init__(self) -> None:
@@ -56,6 +61,12 @@ class ExtractionConfigReference:
             "api_protocol",
             admit_api_protocol(self.api_protocol),
         )
+        if self.reasoning_control_kind not in {None, "effort", "toggle"}:
+            raise ValueError("Extraction reasoning control kind is invalid.")
+        normalize_reasoning_control(
+            reasoning_effort=self.reasoning_effort,
+            control_kind=self.reasoning_control_kind,
+        )
 
     @property
     def provider_slug(self) -> str:
@@ -71,6 +82,7 @@ class ExtractionConfigReference:
             "remote_model_id": self.remote_model_id,
             "api_protocol": self.api_protocol,
             "reasoning_effort": self.reasoning_effort,
+            "reasoning_control_kind": self.reasoning_control_kind,
             "chunk_limit": self.chunk_limit,
         }
 
@@ -95,6 +107,7 @@ def parse_extraction_config_reference(
         "remote_model_id",
         "api_protocol",
         "reasoning_effort",
+        "reasoning_control_kind",
         "chunk_limit",
     }
     _require_exact_keys(value, required_keys)
@@ -114,6 +127,7 @@ def parse_extraction_config_reference(
         chunk_limit=chunk_limit,
         api_protocol=api_protocol,
         reasoning_effort=validate_reasoning_effort(value.get("reasoning_effort")),
+        reasoning_control_kind=_reasoning_control_kind(value["reasoning_control_kind"]),
     )
 
 
@@ -137,26 +151,29 @@ class ExtractionConfigResolver:
     ) -> ResolvedExtractionPipelineConfig:
         del document_id
         reference = parse_extraction_config_reference(reference_arg)
-        require_statement_extraction_protocol(reference.api_protocol)
         async with self.session_factory() as session:
-            route = await LlmRegistryService(session).resolve_model_ref(
+            route = await LlmTaskRouter(session).resolve_captured_reference(
                 reference.model_ref,
                 task_kind=LlmTaskKind.STATEMENT_EXTRACTION,
                 settings=self.settings,
                 reasoning_effort=reference.reasoning_effort,
                 captured_api_protocol=reference.api_protocol,
+                captured_reasoning_control_kind=(reference.reasoning_control_kind),
             )
         return ResolvedExtractionPipelineConfig(
             api_key=route.api_key,
+            provider_slug=route.provider_slug,
             model=route.remote_model_id,
             provider=(
                 "custom_openai"
-                if route.provider_slug == "openai-compatible"
+                if route.provider_slug in {"openai-compatible", "opencode"}
                 else route.provider_slug
             ),
             base_url=route.base_url,
+            api_protocol=route.api_protocol,
             chunk_limit=reference.chunk_limit,
             reasoning_effort=route.reasoning_effort,
+            reasoning_control_kind=route.reasoning_control_kind,
             adapter_family=route.adapter_family,
         )
 
@@ -167,7 +184,6 @@ def reference_from_admitted_config(
     """Lower an admitted request selection to the sole safe queue identity."""
 
     api_protocol = admit_api_protocol(config.api_protocol)
-    require_statement_extraction_protocol(api_protocol)
     return ExtractionConfigReference(
         model_ref=ProviderModelRef(
             provider_slug=config.provider_slug,
@@ -176,32 +192,20 @@ def reference_from_admitted_config(
         chunk_limit=config.chunk_limit,
         api_protocol=api_protocol,
         reasoning_effort=validate_reasoning_effort(config.reasoning_effort),
+        reasoning_control_kind=config.reasoning_control_kind,
     )
-
-
-def require_statement_extraction_protocol(
-    api_protocol: ApiProtocol,
-) -> None:
-    """Reject the unsupported extraction protocol before publication."""
-
-    if api_protocol == "responses":
-        raise UnprocessableEntityError(
-            "Statement extraction supports only Chat Completions models; "
-            "API protocol 'responses' is unsupported."
-        )
 
 
 def admit_statement_extraction_reference(
     value: Mapping[str, Any] | ExtractionConfigReference,
 ) -> ExtractionConfigReference:
-    """Parse one publication reference and reject a known Responses route."""
+    """Parse one closed publication reference."""
 
     reference = (
         value
         if isinstance(value, ExtractionConfigReference)
         else parse_extraction_config_reference(value)
     )
-    require_statement_extraction_protocol(reference.api_protocol)
     return reference
 
 
@@ -218,3 +222,11 @@ def _require_exact_keys(value: Mapping[str, Any], allowed: set[str]) -> None:
             "Extraction execution reference is missing required fields: "
             + ", ".join(sorted(missing))
         )
+
+
+def _reasoning_control_kind(value: object) -> ReasoningControlKind | None:
+    if value is None:
+        return None
+    if value not in {"effort", "toggle"}:
+        raise ValueError("Extraction reasoning control kind is invalid.")
+    return cast(ReasoningControlKind, value)

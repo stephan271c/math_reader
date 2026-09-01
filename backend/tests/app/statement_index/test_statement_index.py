@@ -3,8 +3,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 from uuid import uuid4
 
-import app.statement_index.name_search as statement_name_search_module
 import pytest
+from sqlalchemy import func, select
+
+import app.statement_index.name_search as statement_name_search_module
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
@@ -32,7 +34,6 @@ from app.statement_index.schemas import (
     StatementIndexRecord,
     StatementRetrievalGraphRecord,
 )
-from sqlalchemy import func, select
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.app.statement_index.statement_index_test_support import (
     OCR_MARKDOWN,
@@ -283,13 +284,12 @@ async def test_statement_metadata_for_retrieval_results_is_targeted_and_ordered(
     lemma_context = contexts[(document_id, "chunk-a")][0]
     assert lemma_context == {
         "name": "Lemma 4.5",
-        "statement_text": "Lemma 4.5.",
         "references": ["Theorem 4.1"],
         "used_by": ["Corollary 4.6"],
     }
 
 
-async def test_retrieval_metadata_preserves_semantic_text_beside_ocr_chunk() -> None:
+async def test_retrieval_metadata_omits_semantic_text_beside_ocr_chunk() -> None:
     document_id = uuid4()
     ocr_chunk = r"Theorem 7. Let $x^{\prime}$ be fixed."
     semantic_statement = r"Theorem 7. Let $x^\prime$ be fixed."
@@ -342,11 +342,11 @@ async def test_retrieval_metadata_preserves_semantic_text_beside_ocr_chunk() -> 
     assert contexts[(document_id, result.chunk_id)] == [
         {
             "name": "Theorem 7",
-            "statement_text": semantic_statement,
             "references": [],
             "used_by": [],
         }
     ]
+    assert semantic_statement not in str(contexts)
 
 
 async def test_statement_metadata_for_retrieval_results_rejects_unresolved_indices(

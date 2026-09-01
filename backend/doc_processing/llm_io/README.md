@@ -12,12 +12,17 @@ adapters respectively.
 
 ## Structure
 
+- `api_protocol.py` owns the closed Chat Completions/Responses protocol contract.
 - `client_config.py` validates credentials and reasoning effort, then produces the
   explicit provider, endpoint, timeout, request-body, and model-kwargs contract used
   by the transport.
-- `litellm_client.py` lazily loads LiteLLM, sends one system/user request, applies the
-  retry policy, converts the completion to a dictionary, and reports best-effort
+- `litellm_client.py` lazily loads LiteLLM, sends one system/user request with the
+  selected library retry count, converts the completion to a dictionary, and reports best-effort
   success or failure telemetry through an async usage observer.
+- `responses_adapter.py` owns the shared `ChatOpenAI` Responses request options used
+  by extraction and application chat.
+- `text_generation.py` selects the captured protocol and returns one normalized text
+  result without exposing provider response objects to extraction.
 - `jobs.py` loads required prompts and runs independent async workers with bounded
   concurrency, optional start/success delays, cooperative stop checks, ordered
   results, and orchestration-critical result callbacks.
@@ -35,9 +40,10 @@ adapters respectively.
 ```text
 provider settings + API key
     -> LiteLLMClientConfig
-prompt + content + model
-    -> send_llm_request -> completion dictionary
-                         -> async usage telemetry callback
+prompt + content + model + captured protocol
+    -> generate_text -> Chat Completions or Responses adapter
+                     -> normalized text result
+                     -> async provider-usage telemetry callback
 completion or canonical artifact
     -> payload normalization -> metadata + response list
 ```
@@ -49,7 +55,7 @@ fails, unscheduled or unfinished work is stopped and the callback exception esca
 
 ## Usage
 
-Use `get_client` followed by `send_llm_request` for a live request. Production
+Use `get_client` followed by `generate_text` for protocol-neutral extraction. Production
 extraction and research runners import `load_prompt_file` and `run_llm_jobs` directly
 from `jobs`. Use `normalize_llm_payload` when admitting a generic serialized
 completion envelope and the functions in `usage` only at provider/accounting adapter
@@ -67,12 +73,19 @@ validation.
   efforts fail before provider work begins.
 - Z.AI routes receive `thinking` controls in `extra_body`; other supported routes use
   LiteLLM model kwargs only for enabled, non-default reasoning effort.
-- Only rate limits, connection failures, and HTTP 5xx API errors receive exponential
-  backoff. Non-retryable provider errors and local completion-conversion failures
-  preserve their original exception.
+- Ordinary failure classification and backoff belong to the selected LiteLLM wrapper
+  or provider SDK layer; the application supplies only the bounded retry count.
+  Streaming keeps both library retry layers disabled beneath its bounded pre-output
+  gate, and local completion-conversion failures preserve their original exception.
+- An exact structured wrong-endpoint response may start one alternate protocol leg.
+  After that leg succeeds, `generate_text` updates the caller-owned client protocol so
+  later calls in the same extraction run use the working endpoint directly. This
+  state is neither persisted nor published as model capability metadata.
 - A usage observer must expose an async callback and is validated before the request.
-  Accounting construction or storage failure is logged without changing provider
-  success or replacing a provider exception; task cancellation still propagates.
+  Usage success means the provider returned a valid completion message; later refusal,
+  empty text, incomplete output, or statement-contract rejection belongs to extraction
+  output-attempt telemetry. Accounting failure is logged without changing either
+  provider or extraction outcomes; task cancellation still propagates.
 - Raw provider completions are admitted only under `raw_completion`. Canonical
   artifacts require a list-valued `response`, so a bare provider completion with
   `choices` is not canonical. Current fields are projected directly; normalization

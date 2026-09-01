@@ -30,6 +30,14 @@ class RAGIndexingState(StrEnum):
     interrupted = "interrupted"
 
 
+class StatementExtractionProtocolProvenance(StrEnum):
+    """Actual protocol set used by one published statement extraction."""
+
+    chat_completions = "chat_completions"
+    responses = "responses"
+    mixed = "mixed"
+
+
 class DocumentChatAnchorSource(StrEnum):
     """Persisted origin for a document/chat selection anchor."""
 

@@ -6,7 +6,6 @@ from uuid import UUID, uuid4
 import pytest
 
 import app.document_pipeline.tasks as pipeline_tasks
-from app.core.exceptions import UnprocessableEntityError
 from app.document_pipeline.flow import (
     DocumentPipelineFlow,
     PipelinePhase,
@@ -120,7 +119,7 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     )
 
 
-async def test_continue_after_ocr_rejects_responses_and_records_failure(
+async def test_continue_after_ocr_enqueues_captured_responses_route(
     session_factory,
     app_factory,
     monkeypatch: pytest.MonkeyPatch,
@@ -141,28 +140,26 @@ async def test_continue_after_ocr_rejects_responses_and_records_failure(
     reference = emergency_extraction_reference().to_task_arg()
     reference["api_protocol"] = "responses"
 
-    with pytest.raises(
-        UnprocessableEntityError,
-        match="API protocol 'responses' is unsupported",
-    ):
-        await DocumentPipelineFlow(
-            session_factory,
-            statement_publisher,
-            rag_dispatcher,
-        ).continue_after(
-            PipelinePhase.OCR,
-            document_id=document_id,
-            expected_generation_id=generation_id,
-            extraction_config_reference=reference,
-            correlation=CorrelationSnapshot(parent_request_id="req_parent"),
-        )
+    outcome = await DocumentPipelineFlow(
+        session_factory,
+        statement_publisher,
+        rag_dispatcher,
+    ).continue_after(
+        PipelinePhase.OCR,
+        document_id=document_id,
+        expected_generation_id=generation_id,
+        extraction_config_reference=reference,
+        correlation=CorrelationSnapshot(parent_request_id="req_parent"),
+    )
 
-    assert apply_async.calls == []
+    assert outcome == PipelineTaskOutcome.COMPLETED
+    assert apply_async.calls == ["apply_async"]
+    assert apply_async.args == [document_id, reference]
     assert rag_dispatcher.calls == []
     await _assert_document_status(
         session_factory,
         document_id=document_id,
-        status=DocumentStatus.statement_failed,
+        status=DocumentStatus.statements_pending,
     )
 
 

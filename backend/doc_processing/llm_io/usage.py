@@ -184,6 +184,33 @@ def litellm_completion_cost(
     return calculated_cost
 
 
+def litellm_token_cost(
+    *,
+    model: str,
+    normalized_usage: NormalizedLlmUsage,
+) -> Decimal | None:
+    """Calculate known-model text cost from normalized token counts."""
+
+    if normalized_usage.input_tokens is None or normalized_usage.output_tokens is None:
+        return None
+    try:
+        from litellm import cost_per_token
+
+        input_cost, output_cost = cost_per_token(
+            model=model,
+            prompt_tokens=normalized_usage.input_tokens,
+            completion_tokens=normalized_usage.output_tokens,
+            cache_read_input_tokens=normalized_usage.cached_input_tokens or 0,
+            call_type="responses",
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    return _decimal_value(
+        input_cost + output_cost,
+        field_name="calculated token cost",
+    )
+
+
 def langchain_usage_metadata_from_raw_usage(usage: Any) -> UsageMetadata | None:
     """Build LangChain ``UsageMetadata`` only when required token totals exist."""
 

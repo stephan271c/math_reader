@@ -20,7 +20,10 @@ from app.observability.contracts import LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
-from doc_processing.llm_io.litellm_client import send_llm_request
+from doc_processing.llm_io.text_generation import (
+    TextGenerationResponseError,
+    generate_text as send_llm_request,
+)
 
 from .chunks import MarkdownChunk
 from .contracts import (
@@ -31,7 +34,6 @@ from .contracts import (
 )
 from .normalization import (
     ExtractionOutputContractError,
-    ExtractionOutputFailureReason,
     NormalizedExtractionAttempt,
     classify_extraction_completion,
 )
@@ -51,37 +53,6 @@ from .progress import (
 logger = logging.getLogger(__name__)
 
 EXTRACTION_CHECKPOINT_SCHEMA_VERSION = 1
-OUTPUT_ATTEMPT_MAX = 2
-
-_OUTPUT_CORRECTIONS = {
-    ExtractionOutputFailureReason.NO_CONTENT: (
-        "The prior response was empty. Return only the complete required JSON array."
-    ),
-    ExtractionOutputFailureReason.MALFORMED_JSON: (
-        "The prior response was not one complete JSON document. Return only the "
-        "complete required JSON array."
-    ),
-    ExtractionOutputFailureReason.INCOMPLETE_FINISH_REASON: (
-        "The prior response was incomplete. Return only the complete required JSON "
-        "array."
-    ),
-    ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL: (
-        "The prior response used the wrong top-level JSON type. Return only the "
-        "required JSON array."
-    ),
-    ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE: (
-        "The prior response used an unsupported JSON object wrapper. Return only "
-        "the required JSON array."
-    ),
-    ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY: (
-        "The prior response returned one bare object. Return the complete required "
-        "JSON array, including every statement in the source."
-    ),
-    ExtractionOutputFailureReason.INVALID_CANDIDATES: (
-        "The prior response omitted or invalidated required statement fields. Return "
-        "only the complete required JSON array with every required field."
-    ),
-}
 
 
 class StatementExtractionCheckpoint(Protocol):
@@ -143,9 +114,13 @@ def build_extraction_run_key(
             "prompt_sha256": sha256_hex(system_prompt),
             "provider": config.provider,
             "custom_llm_provider": config.custom_llm_provider,
+            "api_protocol": config.api_protocol,
+            "adapter_family": config.adapter_family,
             "model": config.model,
             "base_url": config.base_url,
             "reasoning_effort": config.reasoning_effort,
+            "reasoning_control_kind": config.reasoning_control_kind,
+            "thinking_enabled": config.thinking_enabled,
         }
     )
 
@@ -163,13 +138,6 @@ def _extraction_part_from_payload(
         payload=payload,
         source_metadata=dict(chunk.metadata),
     )
-
-
-def _corrective_system_prompt(
-    system_prompt: str,
-    reason: ExtractionOutputFailureReason,
-) -> str:
-    return f"{system_prompt}\n\nOutput correction: {_OUTPUT_CORRECTIONS[reason]}"
 
 
 async def _notify_output_attempt(
@@ -204,48 +172,37 @@ async def _extract_markdown_chunk(
         started_at = perf_counter()
     else:
         started_at = None
-    llm_call_id: str | None = None
-    normalized_attempt: NormalizedExtractionAttempt | None = None
-    output_attempt = 0
-    retry_reason: ExtractionOutputFailureReason | None = None
     try:
-        for output_attempt in range(1, OUTPUT_ATTEMPT_MAX + 1):
-            llm_call_id = f"llm_{uuid4()}"
-            attempt_system_prompt = (
-                system_prompt
-                if retry_reason is None
-                else _corrective_system_prompt(system_prompt, retry_reason)
-            )
+        try:
             completion = await send_llm_request(
                 client,
                 chunk.source_text,
-                attempt_system_prompt,
+                system_prompt,
                 model,
-                llm_call_id=llm_call_id,
+                llm_call_id=f"llm_{uuid4()}",
                 usage_observer=usage_observer,
             )
-            try:
-                normalized_attempt = classify_extraction_completion(
+        except TextGenerationResponseError:
+            if diagnostics_enabled:
+                await _notify_output_attempt(
+                    observer,
+                    status=StatementTelemetryStatus.FAILED,
+                )
+            raise
+        try:
+            normalized_attempt: NormalizedExtractionAttempt = (
+                classify_extraction_completion(
                     Path(f"{chunk.chunk_id}.md"),
                     completion,
-                    allow_singleton=output_attempt == OUTPUT_ATTEMPT_MAX,
                 )
-            except ExtractionOutputContractError as exc:
-                if diagnostics_enabled:
-                    await _notify_output_attempt(
-                        observer,
-                        status=StatementTelemetryStatus.FAILED,
-                    )
-                if output_attempt == OUTPUT_ATTEMPT_MAX:
-                    raise
-                retry_reason = exc.reason
-                continue
-            break
-
-        if normalized_attempt is None:
-            raise RuntimeError(
-                "Statement extraction output attempts produced no result."
             )
+        except ExtractionOutputContractError:
+            if diagnostics_enabled:
+                await _notify_output_attempt(
+                    observer,
+                    status=StatementTelemetryStatus.FAILED,
+                )
+            raise
 
         payload = normalized_attempt.payload
         payload["source_file"] = f"{chunk.chunk_id}.md"
@@ -378,7 +335,13 @@ async def _run_llm_extraction(
         api_key=config.api_key,
         base_url=config.base_url,
         custom_llm_provider=config.custom_llm_provider,
+        api_protocol=config.api_protocol,
+        adapter_family=config.adapter_family,
+        timeout=config.timeout_seconds,
+        retries_after_initial=config.retries_after_initial,
         reasoning_effort=config.reasoning_effort,
+        reasoning_control_kind=config.reasoning_control_kind,
+        thinking_enabled=config.thinking_enabled,
     )
     try:
         planned_chunk_indices = {

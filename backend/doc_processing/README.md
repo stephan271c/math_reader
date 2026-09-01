@@ -18,9 +18,10 @@ SQLAlchemy, or application repositories.
 - `latex_utils/` and `markdown/` provide shared source-preserving syntax,
   normalization, statement vocabulary, reference parsing, structural scans,
   and protected chunk planning.
-- `llm_io/` owns provider request/configuration, bounded job scheduling, generic
-  completion envelopes, and usage projection. `extraction/` applies the strict
-  statement schema and orchestrates OCR-Markdown extraction.
+- `llm_io/` owns API-protocol admission, provider request/configuration, bounded job
+  scheduling, protocol-neutral text results, generic completion envelopes, and usage
+  projection. `extraction/` applies the strict statement schema and orchestrates
+  OCR-Markdown extraction.
 - `matching/` builds evidence and one-to-one statement assignments;
   `reconciliation/` merges TeX/LLM identities, bounded repairs, and proofs.
 - `references/` resolves statement and equation targets, reverse links, and

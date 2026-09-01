@@ -12,7 +12,11 @@ from app.document_pipeline.state import (
     OcrPublicationSourceStaleError,
     StatementExtractionOwnershipLostError,
 )
-from app.documents.enums import DocumentStatus, RAGIndexingState
+from app.documents.enums import (
+    DocumentStatus,
+    RAGIndexingState,
+    StatementExtractionProtocolProvenance,
+)
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -452,9 +456,11 @@ async def test_statement_extraction_checkpoint_persists_and_loads_matching_parts
         metadata={},
     )
     payload = _normalized_extraction_payload("Statement text.")
+    payload["api_protocol"] = "chat_completions"
 
     await cache.store_part(run_key="a" * 64, chunk=chunk, payload=payload)
     updated_payload = _normalized_extraction_payload("Updated statement text.")
+    updated_payload["api_protocol"] = "responses"
     await cache.store_part(
         run_key="a" * 64,
         chunk=chunk,
@@ -469,11 +475,15 @@ async def test_statement_extraction_checkpoint_persists_and_loads_matching_parts
             )
         )
         assert row is not None
-        assert row.normalized_result_json == {"response": updated_payload["response"]}
+        assert row.normalized_result_json == {
+            "api_protocol": "responses",
+            "response": updated_payload["response"],
+        }
 
     cached = await cache.load_parts(run_key="a" * 64, chunks=[chunk])
 
     assert cached["chunk_001"]["response"] == updated_payload["response"]
+    assert cached["chunk_001"]["api_protocol"] == "responses"
     assert cached["chunk_001"]["reasoning"] == []
     assert cached["chunk_001"]["usage"] == {}
 
@@ -802,6 +812,9 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         current_document.rag_indexing_state = RAGIndexingState.completed
         current_document.rag_indexing_run_token = uuid4()
         current_document.rag_embedding_plan_key = "a" * 64
+        current_document.statement_extraction_protocol = (
+            StatementExtractionProtocolProvenance.responses
+        )
         session.add(
             DocumentChunk(
                 document_id=document_id,
@@ -885,6 +898,7 @@ async def test_pipeline_state_store_ocr_success_invalidates_downstream_outputs(
         assert document.rag_indexing_state is None
         assert document.rag_indexing_run_token is None
         assert document.rag_embedding_plan_key is None
+        assert document.statement_extraction_protocol is None
         assert artifact.ocr_markdown == "new markdown"
         assert artifact.ocr_revision == old_ocr_revision + 1
         assert artifact.source_pdf == source_pdf

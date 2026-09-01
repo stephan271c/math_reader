@@ -21,6 +21,7 @@ _REFERENCE = ExtractionConfigReference(
     ),
     chunk_limit=1000,
     api_protocol="chat_completions",
+    reasoning_control_kind=None,
 )
 _REFERENCE_KEY = "openai:gpt-test"
 

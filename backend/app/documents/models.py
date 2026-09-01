@@ -35,6 +35,7 @@ from app.documents.enums import (
     DocumentChatAnchorSource,
     DocumentStatus,
     RAGIndexingState,
+    StatementExtractionProtocolProvenance,
 )
 from app.documents.progress import DocumentProcessingProgress
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
@@ -79,6 +80,11 @@ class Document(UUIDPrimaryKeyMixin, Base):
             "(statement_extraction_lease_expires_at IS NULL)",
             name="ck_documents_statement_extraction_lease_pair",
         ),
+        CheckConstraint(
+            "statement_extraction_protocol IN "
+            "('chat_completions', 'responses', 'mixed')",
+            name="ck_documents_statement_extraction_protocol",
+        ),
     )
 
     title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
@@ -119,6 +125,18 @@ class Document(UUIDPrimaryKeyMixin, Base):
     # instead of resolving a newer task default.
     statement_extraction_config_reference_json: Mapped[dict[str, Any] | None] = (
         mapped_column(NulStrippingJSON(), nullable=True)
+    )
+    # Final, generation-owned provenance projected from all completed chunk
+    # results before their temporary checkpoints are removed.
+    statement_extraction_protocol: Mapped[
+        StatementExtractionProtocolProvenance | None
+    ] = mapped_column(
+        Enum(
+            StatementExtractionProtocolProvenance,
+            native_enum=False,
+            length=32,
+        ),
+        nullable=True,
     )
     # A run token plus pipeline generation fences resumable embedding writes.
     rag_indexing_state: Mapped[RAGIndexingState | None] = mapped_column(

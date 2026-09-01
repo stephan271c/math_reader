@@ -294,6 +294,7 @@ class StatementExtractionService:
                 ocr_markdown=ocr_markdown,
                 expected_ocr_revision=expected_ocr_revision,
                 expected_task_id=expected_task_id,
+                actual_protocols=result.actual_protocols,
             )
             await session.commit()
             return len(app_resolved_statements.statement_rows())

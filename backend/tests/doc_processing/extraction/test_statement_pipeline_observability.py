@@ -8,8 +8,10 @@ import logging
 
 import pymupdf
 import pytest
+from langchain_core.messages import AIMessage
 
 import doc_processing.extraction.observability as statement_observability
+from app.observability.contracts import LlmUsageTelemetry
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,
@@ -26,10 +28,12 @@ from doc_processing.extraction.observability import (
     StatementTelemetryStatus,
     notify_statement_observer,
 )
+from doc_processing.extraction.normalization import ExtractionOutputContractError
 from doc_processing.extraction.statement_pipeline import (
     run_statement_pipeline_async,
 )
 from doc_processing.llm_io.jobs import LLMJobResult
+from doc_processing.llm_io.text_generation import TextGenerationResponseError
 from doc_processing.layout.artifacts.ocr_blocks import OcrTextBlock
 from doc_processing.layout.document_layout import build_document_layout_context
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
@@ -144,13 +148,24 @@ class _RecordingObserver:
         self.events.append(asdict(record))
 
 
+class _UsageObserver:
+    operation = "statement_extraction"
+
+    def __init__(self) -> None:
+        self.records: list[LlmUsageTelemetry] = []
+
+    async def record_llm_usage(self, telemetry: LlmUsageTelemetry) -> None:
+        self.records.append(telemetry)
+
+
 async def _run_one_chunk_output_attempt_scenario(
     monkeypatch: pytest.MonkeyPatch,
     send_behavior: Callable[..., Awaitable[dict[str, object]]],
     *,
     include_diagnostic_details: bool,
+    observer: _RecordingObserver | None = None,
 ) -> tuple[list[ExtractionPart], _RecordingObserver]:
-    observer = _RecordingObserver()
+    observer = observer or _RecordingObserver()
 
     class _FakeClient:
         async def close(self) -> None:
@@ -526,7 +541,7 @@ async def test_optional_field_repair_is_observable_without_output_retry(
     assert output_attempts[0]["status"] == "completed"
 
 
-async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
+async def test_malformed_output_has_one_failed_attempt_and_one_call_id(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     request_call_ids: list[str] = []
@@ -534,24 +549,171 @@ async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args
         request_call_ids.append(kwargs["llm_call_id"])
-        if len(request_call_ids) == 1:
-            completion = _provider_completion([])
-            completion["choices"][0]["message"]["content"] = "not-json"
-            return completion
-        return _provider_completion([])
+        completion = _provider_completion([])
+        completion["choices"][0]["message"]["content"] = "not-json"
+        return completion
 
-    _, observer = await _run_one_chunk_output_attempt_scenario(
-        monkeypatch,
-        fake_send,
-        include_diagnostic_details=False,
-    )
+    observer = _RecordingObserver()
+    with pytest.raises(ExtractionOutputContractError):
+        await _run_one_chunk_output_attempt_scenario(
+            monkeypatch,
+            fake_send,
+            include_diagnostic_details=False,
+            observer=observer,
+        )
 
     attempts = [
         event for event in observer.events if event["stage"] == "output_attempt"
     ]
-    assert [event["status"] for event in attempts] == ["failed", "completed"]
-    assert len(set(request_call_ids)) == 2
+    assert [event["status"] for event in attempts] == ["failed"]
+    assert len(request_call_ids) == 1
     assert _terminal_chunk_events(observer.events) == []
+
+
+async def test_terminal_rejected_content_emits_failed_output_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observer = _RecordingObserver()
+
+    async def reject_content(*args, **kwargs):  # type: ignore[no-untyped-def]
+        del args, kwargs
+        raise TextGenerationResponseError("Responses extraction was refused.")
+
+    with pytest.raises(TextGenerationResponseError, match="refused"):
+        await _run_one_chunk_output_attempt_scenario(
+            monkeypatch,
+            reject_content,
+            include_diagnostic_details=False,
+            observer=observer,
+        )
+
+    attempts = [
+        event for event in observer.events if event["stage"] == "output_attempt"
+    ]
+    assert [event["status"] for event in attempts] == ["failed"]
+
+
+@pytest.mark.parametrize("api_protocol", ["chat_completions", "responses"])
+async def test_valid_rejected_provider_message_has_two_stage_telemetry(
+    monkeypatch: pytest.MonkeyPatch,
+    api_protocol: str,
+) -> None:
+    if api_protocol == "chat_completions":
+
+        async def rejected_completion(**_kwargs: object) -> dict[str, object]:
+            return {
+                "model": "provider-model",
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": None,
+                            "refusal": "cannot comply",
+                        },
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(
+            "doc_processing.llm_io.litellm_client._load_litellm_runtime",
+            lambda: rejected_completion,
+        )
+        monkeypatch.setattr(
+            "doc_processing.llm_io.litellm_client.litellm_completion_cost",
+            lambda *_args, **_kwargs: None,
+        )
+    else:
+        provider_message = AIMessage(
+            content=[{"type": "refusal", "refusal": "cannot comply"}],
+            response_metadata={
+                "status": "completed",
+                "model_name": "provider-model",
+            },
+            usage_metadata={
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "total_tokens": 2,
+            },
+        )
+
+        class _ResponsesModel:
+            async def ainvoke(self, _messages):
+                return provider_message
+
+        monkeypatch.setattr(
+            "doc_processing.llm_io.text_generation._create_responses_model",
+            lambda *_args: _ResponsesModel(),
+        )
+
+    statement_observer = _RecordingObserver()
+    usage_observer = _UsageObserver()
+    with pytest.raises(TextGenerationResponseError, match="refused"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://provider.example/v1",
+                custom_llm_provider="custom_openai",
+                adapter_family="openai_compatible",
+                api_protocol=api_protocol,
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            system_prompt="Extract statements.",
+            checkpointed_payloads={},
+            observer=statement_observer,
+            usage_observer=usage_observer,
+        )
+
+    assert [record.success for record in usage_observer.records] == [True]
+    output_attempts = [
+        event
+        for event in statement_observer.events
+        if event["stage"] == "output_attempt"
+    ]
+    assert [event["status"] for event in output_attempts] == ["failed"]
+
+
+async def test_unsupported_responses_sdk_object_is_only_usage_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _ResponsesModel:
+        async def ainvoke(self, _messages):
+            return object()
+
+    monkeypatch.setattr(
+        "doc_processing.llm_io.text_generation._create_responses_model",
+        lambda *_args: _ResponsesModel(),
+    )
+    statement_observer = _RecordingObserver()
+    usage_observer = _UsageObserver()
+
+    with pytest.raises(TypeError, match="unsupported message object"):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+            ExtractionConfig(
+                api_key="key",
+                base_url="https://provider.example/v1",
+                custom_llm_provider="custom_openai",
+                adapter_family="openai_compatible",
+                api_protocol="responses",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            system_prompt="Extract statements.",
+            checkpointed_payloads={},
+            observer=statement_observer,
+            usage_observer=usage_observer,
+        )
+
+    assert [record.success for record in usage_observer.records] == [False]
+    assert [record.error_type for record in usage_observer.records] == ["TypeError"]
+    assert not any(
+        event["stage"] == "output_attempt" for event in statement_observer.events
+    )
 
 
 @pytest.mark.parametrize(
@@ -570,8 +732,8 @@ async def test_output_retry_attempts_preserve_order_and_distinct_call_ids(
             _statement_payload(statement="Singleton repaired candidate")
             | {"author_label": {"unexpected": True}},
             "stop",
-            "singleton_requires_retry",
-            id="singleton-retry",
+            "unsupported_top_level",
+            id="singleton",
         ),
         pytest.param(
             [
@@ -605,18 +767,22 @@ async def test_failed_output_attempt_records_available_repaired_candidate_count(
             completion["choices"][0]["finish_reason"] = finish_reason
         return completion
 
-    _, observer = await _run_one_chunk_output_attempt_scenario(
-        monkeypatch,
-        fake_send,
-        include_diagnostic_details=False,
-    )
+    observer = _RecordingObserver()
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        await _run_one_chunk_output_attempt_scenario(
+            monkeypatch,
+            fake_send,
+            include_diagnostic_details=False,
+            observer=observer,
+        )
 
     attempts = [
         event for event in observer.events if event["stage"] == "output_attempt"
     ]
-    assert provider_calls == 2
-    assert [event["status"] for event in attempts] == ["failed", "completed"]
-    assert expected_classification
+    assert provider_calls == 1
+    assert [event["status"] for event in attempts] == ["failed"]
+    assert exc_info.value.reason.value == expected_classification
+    assert exc_info.value.repaired_optional_candidate_count == 1
 
 
 async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
@@ -741,7 +907,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
     assert all(record.exc_info is None for record in caplog.records)
 
 
-async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
+async def test_output_attempt_telemetry_failure_does_not_mask_contract_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     provider_calls = 0
@@ -766,9 +932,7 @@ async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
         nonlocal provider_calls
         del args, kwargs
         provider_calls += 1
-        if provider_calls == 1:
-            return {"choices": [{"message": {"content": "not-json"}}]}
-        return _provider_completion([])
+        return {"choices": [{"message": {"content": "not-json"}}]}
 
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.get_client",
@@ -779,31 +943,31 @@ async def test_output_attempt_telemetry_failure_does_not_change_retry_or_cache(
         fake_send,
     )
 
-    parts = await _run_llm_extraction(
-        [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
-        ExtractionConfig(
-            api_key="key",
-            concurrency=1,
-            delay_seconds=0,
-            delay_after_request=0,
-        ),
-        system_prompt="Extract statements.",
-        checkpointed_payloads={},
-        checkpoint_context=ExtractionCheckpointContext(
-            checkpoint=_FakeCheckpoint(),
-            run_key="test-run-key",
-        ),
-        progress_callback=lambda completed, total: progress_calls.append(
-            (completed, total)
-        ),
-        observer=_FailingAttemptObserver(),
-        include_diagnostic_details=False,
-    )
+    with pytest.raises(ExtractionOutputContractError):
+        await _run_llm_extraction(
+            [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
+            ExtractionConfig(
+                api_key="key",
+                concurrency=1,
+                delay_seconds=0,
+                delay_after_request=0,
+            ),
+            system_prompt="Extract statements.",
+            checkpointed_payloads={},
+            checkpoint_context=ExtractionCheckpointContext(
+                checkpoint=_FakeCheckpoint(),
+                run_key="test-run-key",
+            ),
+            progress_callback=lambda completed, total: progress_calls.append(
+                (completed, total)
+            ),
+            observer=_FailingAttemptObserver(),
+            include_diagnostic_details=False,
+        )
 
-    assert provider_calls == 2
-    assert stored_chunks == ["chunk_001"]
-    assert progress_calls == [(1, 1)]
-    assert len(parts) == 1
+    assert provider_calls == 1
+    assert stored_chunks == []
+    assert progress_calls == []
 
 
 async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
@@ -1368,12 +1532,7 @@ async def test_provider_failure_emits_only_aggregate_failure(
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (
-            fail_acompletion,
-            _ConnectionFailure,
-            _ProviderFailure,
-            _RateLimitFailure,
-        ),
+        lambda: fail_acompletion,
     )
 
     caplog.set_level(

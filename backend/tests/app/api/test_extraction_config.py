@@ -30,9 +30,11 @@ def test_resolved_extraction_secret_is_execution_only_and_never_serialized() -> 
     sentinel = "sentinel-extraction-credential"
     config = ResolvedExtractionPipelineConfig(
         api_key=sentinel,
+        provider_slug="openai",
         model="remote-model",
         provider="openai",
         base_url="https://provider.example/v1",
+        api_protocol="chat_completions",
         chunk_limit=10_000,
     )
 

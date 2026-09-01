@@ -6,7 +6,6 @@ not import app persistence recorders or directly persist database rows.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 import inspect
 import logging
@@ -22,18 +21,20 @@ from app.observability.contracts import (
 )
 
 from .client_config import LiteLLMClientConfig, get_client
+from .api_protocol import ApiProtocol
+from .protocol_correction import (
+    ProviderProtocolMismatchError,
+    classify_protocol_mismatch,
+)
+from .litellm_retry import litellm_retry_options
 from .usage import (
     litellm_completion_cost,
     normalize_llm_usage,
 )
 
-MAX_RETRIES = 5
-INITIAL_RETRY_DELAY = 10.0
-
 logger = logging.getLogger(__name__)
 
 _dotenv_loaded = False
-_COMPLETION_MISSING = object()
 
 
 class LlmUsageObserverContractError(TypeError):
@@ -52,9 +53,8 @@ def _load_litellm_runtime():
         _dotenv_loaded = True
 
     from litellm import acompletion
-    from litellm.exceptions import APIConnectionError, APIError, RateLimitError
 
-    return acompletion, APIConnectionError, APIError, RateLimitError
+    return acompletion
 
 
 async def send_llm_request(
@@ -65,68 +65,56 @@ async def send_llm_request(
     *,
     llm_call_id: str | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    api_protocol: ApiProtocol | None = None,
 ) -> dict:
-    """Send one LiteLLM request and notify the usage observer once per outcome.
-
-    Rate limits, connection failures, and HTTP 5xx API errors use exponential
-    backoff. Non-retryable failures and exhausted retries emit failure telemetry
-    before the original exception is raised.
-    """
+    """Send one LiteLLM request with one explicit library-owned retry count."""
     if usage_observer is not None:
         _validate_usage_observer(usage_observer)
-    acompletion, APIConnectionError, APIError, RateLimitError = _load_litellm_runtime()
-    retry_delay = INITIAL_RETRY_DELAY
+    acompletion = _load_litellm_runtime()
     llm_call_id = llm_call_id or f"llm_{uuid4()}"
     request_start = perf_counter()
-    completion: Any = _COMPLETION_MISSING
-
-    for attempt in range(MAX_RETRIES):
-        try:
-            completion = await acompletion(
-                custom_llm_provider=client.custom_llm_provider,
-                base_url=client.base_url,
-                api_key=client.api_key,
-                timeout=client.timeout,
-                extra_headers=client.extra_headers,
-                model=model,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": content},
-                ],
-                extra_body=client.extra_body,
-                **(client.model_kwargs or {}),
+    request_options = {
+        **(client.model_kwargs or {}),
+        "custom_llm_provider": client.custom_llm_provider,
+        "base_url": client.base_url,
+        "api_key": client.api_key,
+        "timeout": client.timeout,
+        "extra_headers": client.extra_headers,
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": content},
+        ],
+        "extra_body": client.extra_body,
+        **litellm_retry_options(
+            custom_llm_provider=client.custom_llm_provider,
+            retries_after_initial=client.retries_after_initial,
+            streaming=False,
+        ),
+    }
+    try:
+        completion = await acompletion(**request_options)
+    except Exception as exc:  # noqa: BLE001
+        mismatch = (
+            None
+            if api_protocol is None
+            else classify_protocol_mismatch(
+                exc,
+                attempted_protocol=api_protocol,
             )
-        except Exception as exc:  # noqa: BLE001
-            status_code = getattr(exc, "status_code", None)
-            retryable = (
-                isinstance(exc, (RateLimitError, APIConnectionError))
-                or isinstance(status_code, int)
-                and status_code >= 500
-            )
-            if retryable and attempt < MAX_RETRIES - 1:
-                logger.warning(
-                    "Retryable %s error %s (attempt %d/%d). Retrying in %.1fs.",
-                    "API" if isinstance(exc, APIError) else "provider",
-                    type(exc).__name__,
-                    attempt + 1,
-                    MAX_RETRIES,
-                    retry_delay,
-                )
-                await asyncio.sleep(retry_delay)
-                retry_delay *= 2
-                continue
-            await _record_litellm_failure(
-                llm_call_id=llm_call_id,
-                usage_observer=usage_observer,
-                duration_ms=_duration_ms(request_start),
-                exc=exc,
-            )
-            raise
-        else:
-            break
-
-    if completion is _COMPLETION_MISSING:
-        raise RuntimeError("LiteLLM request loop completed without a response.")
+        )
+        await _record_litellm_failure(
+            llm_call_id=llm_call_id,
+            usage_observer=usage_observer,
+            duration_ms=_duration_ms(request_start),
+            exc=exc,
+        )
+        if mismatch is not None:
+            raise ProviderProtocolMismatchError(
+                mismatch,
+                provider_error=exc,
+            ) from exc
+        raise
 
     try:
         completion_dump = _completion_model_dump(completion)
@@ -248,10 +236,8 @@ def _duration_ms(start: float) -> int:
 
 
 __all__ = [
-    "INITIAL_RETRY_DELAY",
     "LiteLLMClientConfig",
     "LlmUsageObserverContractError",
-    "MAX_RETRIES",
     "get_client",
     "send_llm_request",
 ]

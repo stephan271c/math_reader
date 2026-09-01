@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from app.core.config import Settings
 from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
 from doc_processing.extraction.normalization import (
     as_normalized_extraction_payload,
@@ -199,7 +200,11 @@ async def process_files_async(
         return 0, skipped, 0
 
     # Initialize client
-    client = get_client(api_key=api_key, base_url=base_url)
+    client = get_client(
+        api_key=api_key,
+        base_url=base_url,
+        retries_after_initial=Settings().llm_retries_after_initial,
+    )
 
     # Process files with controlled concurrency
     processed = 0

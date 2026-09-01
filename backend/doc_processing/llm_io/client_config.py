@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlparse
 
+from doc_processing.llm_io.api_protocol import ApiProtocol, admit_api_protocol
+from doc_processing.llm_io.reasoning import ReasoningControlKind
 from doc_processing.llm_io.reasoning import validate_reasoning_effort
 
 
@@ -22,7 +24,13 @@ class LiteLLMClientConfig:
     base_url: str | None
     extra_headers: dict[str, str] | None
     custom_llm_provider: str = "openai"
+    api_protocol: ApiProtocol = "chat_completions"
+    adapter_family: str | None = None
     timeout: float = 1200.0
+    retries_after_initial: int = 0
+    reasoning_effort: str | None = None
+    reasoning_control_kind: ReasoningControlKind | None = None
+    thinking_enabled: bool = False
     extra_body: dict[str, Any] | None = None
     model_kwargs: dict[str, Any] | None = None
 
@@ -35,7 +43,13 @@ def get_client(
     api_key: str | None = None,
     base_url: str | None = None,
     custom_llm_provider: str | None = None,
+    api_protocol: ApiProtocol = "chat_completions",
+    adapter_family: str | None = None,
+    timeout: float = 1200.0,
+    retries_after_initial: int = 0,
     reasoning_effort: str | None = None,
+    reasoning_control_kind: ReasoningControlKind | None = None,
+    thinking_enabled: bool = False,
 ) -> LiteLLMClientConfig:
     """Validate runtime credentials and return provider-specific LiteLLM options."""
 
@@ -46,12 +60,20 @@ def get_client(
 
     resolved_base_url = base_url
     resolved_custom_provider = custom_llm_provider or "openai"
+    resolved_protocol = admit_api_protocol(api_protocol)
     reasoning_effort = validate_reasoning_effort(reasoning_effort)
     return LiteLLMClientConfig(
         api_key=api_key,
         base_url=resolved_base_url,
         extra_headers=None,
         custom_llm_provider=resolved_custom_provider,
+        api_protocol=resolved_protocol,
+        adapter_family=adapter_family or resolved_custom_provider,
+        timeout=timeout,
+        retries_after_initial=retries_after_initial,
+        reasoning_effort=reasoning_effort,
+        reasoning_control_kind=reasoning_control_kind,
+        thinking_enabled=thinking_enabled,
         extra_body=_extra_body(
             custom_llm_provider=resolved_custom_provider,
             base_url=resolved_base_url,
@@ -106,7 +128,7 @@ def _model_kwargs(
 def _is_zai_route(provider: str, base_url: str | None) -> bool:
     if provider == "zai":
         return True
-    if provider not in {"openai", "openai_like", "custom_openai"}:
+    if provider not in {"openai", "custom_openai"}:
         return False
     hostname = urlparse(base_url or "").hostname or ""
     return hostname == "z.ai" or hostname.endswith(".z.ai")

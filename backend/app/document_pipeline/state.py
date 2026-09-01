@@ -14,7 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.results import dml_rowcount
 from app.documents.repositories.artifacts import DocumentArtifactRepository
-from app.documents.enums import DocumentStatus
+from app.documents.enums import (
+    DocumentStatus,
+    StatementExtractionProtocolProvenance,
+)
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -32,6 +35,7 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     PdfLineIndex,
 )
+from doc_processing.llm_io.api_protocol import ApiProtocol
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 
 
@@ -556,6 +560,7 @@ class DocumentPipelineStateService:
             )
         document.status = status
         document.processing_progress_json = None
+        document.statement_extraction_protocol = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
         # OCR replacement invalidates every downstream artifact keyed by OCR text
@@ -584,6 +589,7 @@ class DocumentPipelineStateService:
         ocr_markdown: str,
         expected_ocr_revision: int,
         expected_task_id: str | None = None,
+        actual_protocols: tuple[ApiProtocol, ...] = (),
         status: DocumentStatus = DocumentStatus.chunks_pending,
     ) -> Document:
         """Store statements only if they match the current OCR artifact.
@@ -616,6 +622,9 @@ class DocumentPipelineStateService:
             document_id=document_id,
             app_resolved_statements=app_resolved_statements,
             ocr_markdown=ocr_markdown,
+        )
+        document.statement_extraction_protocol = (
+            _statement_extraction_protocol_provenance(actual_protocols)
         )
         await self.session.execute(
             delete(DocumentChunk).where(DocumentChunk.document_id == document_id)
@@ -700,6 +709,7 @@ class DocumentPipelineStateService:
         document.pipeline_generation_id = new_generation_id
         document.status = DocumentStatus.uploaded
         document.processing_progress_json = None
+        document.statement_extraction_protocol = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
         await self.session.flush()
@@ -807,6 +817,22 @@ def _clear_statement_extraction_lease(document: Document) -> None:
     document.statement_extraction_task_id = None
     document.statement_extraction_lease_expires_at = None
     document.statement_extraction_config_reference_json = None
+
+
+def _statement_extraction_protocol_provenance(
+    actual_protocols: tuple[ApiProtocol, ...],
+) -> StatementExtractionProtocolProvenance | None:
+    """Collapse the closed actual protocol set into one durable scalar."""
+
+    if actual_protocols == ():
+        return None
+    if actual_protocols == ("chat_completions",):
+        return StatementExtractionProtocolProvenance.chat_completions
+    if actual_protocols == ("responses",):
+        return StatementExtractionProtocolProvenance.responses
+    if actual_protocols == ("chat_completions", "responses"):
+        return StatementExtractionProtocolProvenance.mixed
+    raise ValueError("Actual extraction protocols must be a deterministic closed set.")
 
 
 async def begin_fresh_pipeline_generation(

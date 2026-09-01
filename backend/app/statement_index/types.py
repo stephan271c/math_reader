@@ -114,7 +114,6 @@ class StatementRetrievalMetadataResult(TypedDict):
     """Lean graph metadata nested under an ordinary retrieved chunk."""
 
     name: str
-    statement_text: str
     references: list[str]
     used_by: list[str]
 

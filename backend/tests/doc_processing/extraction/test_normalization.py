@@ -17,6 +17,7 @@ from doc_processing.extraction.normalization import (
     normalize_extraction_completion,
 )
 from doc_processing.latex_utils.statements.types import STATEMENT_ENVIRONMENTS
+from doc_processing.llm_io.text_generation import TextGenerationResult
 
 
 EXPECTED_ACCEPTED_STATEMENT_TYPES = {
@@ -118,6 +119,33 @@ def test_normalized_extraction_completion_preserves_artifact_shape() -> None:
     assert normalized["reasoning"][0]["text"] == "checked"
     assert isinstance(normalized["raw_response_chars"], int)
     assert normalized["response"] == [_statement()]
+
+
+def test_protocol_neutral_text_result_preserves_extraction_contract() -> None:
+    text = json.dumps([_statement()])
+
+    normalized = normalize_extraction_completion(
+        Path("chunk_001.md"),
+        TextGenerationResult(
+            text=text,
+            model="responses-model",
+            usage={"input_tokens": 3, "output_tokens": 4, "total_tokens": 7},
+            finish_reason="completed",
+            reasoning=[{"type": "reasoning", "text": "checked"}],
+            api_protocol="responses",
+        ),
+    )
+
+    assert normalized == {
+        "source_file": "chunk_001.md",
+        "model": "responses-model",
+        "api_protocol": "responses",
+        "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7},
+        "finish_reason": "completed",
+        "reasoning": [{"type": "reasoning", "text": "checked"}],
+        "raw_response_chars": len(text),
+        "response": [_statement()],
+    }
     assert set(normalized["response"][0]["references"][0]) == {
         "raw",
         "kind",
@@ -151,22 +179,15 @@ def test_valid_empty_response_is_successful(response: object) -> None:
     assert normalized["response"] == []
 
 
-def test_complete_singleton_requires_first_attempt_retry_but_is_accepted_second() -> (
-    None
-):
+def test_complete_singleton_is_not_a_complete_extraction_payload() -> None:
     completion = _completion(_statement())
 
     with pytest.raises(ExtractionOutputContractError) as exc_info:
         normalize_extraction_completion(Path("chunk.md"), completion)
 
-    assert (
-        exc_info.value.reason is ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY
-    )
-    assert normalize_extraction_completion(
-        Path("chunk.md"),
-        completion,
-        allow_singleton=True,
-    )["response"] == [_statement()]
+    assert exc_info.value.reason is ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL
+    assert exc_info.value.raw_candidate_count == 1
+    assert exc_info.value.admitted_candidate_count == 1
 
 
 def test_truncated_array_inner_statement_is_malformed_not_singleton() -> None:
@@ -178,7 +199,6 @@ def test_truncated_array_inner_statement_is_malformed_not_singleton() -> None:
         normalize_extraction_completion(
             Path("chunk.md"),
             completion,
-            allow_singleton=True,
         )
 
     assert exc_info.value.reason is ExtractionOutputFailureReason.MALFORMED_JSON

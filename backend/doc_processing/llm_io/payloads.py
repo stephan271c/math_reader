@@ -312,6 +312,18 @@ def parse_provider_completion_json(
             raw_response_chars=None,
         )
 
+    return parse_text_generation_json(raw_response_text)
+
+
+def parse_text_generation_json(raw_response_text: str) -> ParsedProviderJson:
+    """Parse JSON from one provider-neutral generated text value."""
+
+    if not isinstance(raw_response_text, str):
+        raise ProviderJsonParseError(
+            "Generated response text must be a string",
+            reason=ProviderJsonParseFailure.NO_CONTENT,
+            raw_response_chars=None,
+        )
     raw_response_chars = len(raw_response_text)
     stripped = raw_response_text.strip()
     if not stripped:

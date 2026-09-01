@@ -25,7 +25,10 @@ from doc_processing.llm_io.payloads import (
     ProviderJsonProvenance,
     parse_provider_completion_json,
     parse_provider_completion_payload,
+    parse_text_generation_json,
 )
+from doc_processing.llm_io.text_generation import TextGenerationResult
+from doc_processing.llm_io.api_protocol import admit_api_protocol
 
 EXTRACTION_STATEMENT_TYPES = frozenset(
     canonical.title() for canonical in STATEMENT_ENVIRONMENTS
@@ -41,19 +44,19 @@ NORMALIZED_EXTRACTION_PAYLOAD_KEYS = {
     "raw_response_chars",
     "response",
 }
+_NORMALIZED_EXTRACTION_OPTIONAL_KEYS = {"api_protocol"}
 
 logger = logging.getLogger(__name__)
 
 
 class ExtractionOutputFailureReason(StrEnum):
-    """Stable retry classifications for one provider output attempt."""
+    """Stable contract-failure classifications for one provider output."""
 
     NO_CONTENT = "no_content"
     MALFORMED_JSON = "malformed_json"
     INCOMPLETE_FINISH_REASON = "incomplete_finish_reason"
     UNSUPPORTED_TOP_LEVEL = "unsupported_top_level"
     UNSUPPORTED_RESPONSE_ENVELOPE = "unsupported_response_envelope"
-    SINGLETON_REQUIRES_RETRY = "singleton_requires_retry"
     INVALID_CANDIDATES = "invalid_candidates"
 
 
@@ -407,15 +410,21 @@ def _completion_finish_reason(completion: dict[str, Any]) -> str | None:
 
 def classify_extraction_completion(
     source_file: Path,
-    completion: dict[str, Any],
-    *,
-    allow_singleton: bool = False,
+    completion: dict[str, Any] | TextGenerationResult,
 ) -> NormalizedExtractionAttempt:
-    """Classify one complete provider message as checkpointable or retryable output."""
+    """Classify one complete provider message as checkpointable output."""
 
-    finish_reason = _completion_finish_reason(completion)
+    finish_reason = (
+        completion.finish_reason
+        if isinstance(completion, TextGenerationResult)
+        else _completion_finish_reason(completion)
+    )
     try:
-        parsed_json = parse_provider_completion_json(completion)
+        parsed_json = (
+            parse_text_generation_json(completion.text)
+            if isinstance(completion, TextGenerationResult)
+            else parse_provider_completion_json(completion)
+        )
     except ProviderJsonParseError as exc:
         reason = (
             ExtractionOutputFailureReason.NO_CONTENT
@@ -429,11 +438,23 @@ def classify_extraction_completion(
             raw_response_chars=exc.raw_response_chars,
         ) from exc
 
-    normalized = _normalized_payload_from_completion(
-        source_file,
-        completion,
-        parsed_json=parsed_json,
-    )
+    if isinstance(completion, TextGenerationResult):
+        normalized = {
+            "source_file": str(source_file),
+            "model": completion.model,
+            "api_protocol": completion.api_protocol,
+            "usage": completion.usage,
+            "finish_reason": completion.finish_reason,
+            "reasoning": completion.reasoning,
+            "raw_response_chars": parsed_json.raw_response_chars,
+            "response": parsed_json.value,
+        }
+    else:
+        normalized = _normalized_payload_from_completion(
+            source_file,
+            completion,
+            parsed_json=parsed_json,
+        )
     finish_reason = normalized.get("finish_reason")
     raw_candidate_count, admitted_candidate_count = _candidate_counts(parsed_json.value)
 
@@ -452,7 +473,7 @@ def classify_extraction_completion(
         )
 
     parsed_value = parsed_json.value
-    singleton = False
+    bare_singleton = False
     if isinstance(parsed_value, list):
         raw_items = parsed_value
     elif isinstance(parsed_value, dict):
@@ -474,7 +495,7 @@ def classify_extraction_completion(
                     raw_candidate_count=1,
                     admitted_candidate_count=0,
                 )
-            singleton = True
+            bare_singleton = True
             raw_items = [parsed_value]
     else:
         raise _output_contract_error(
@@ -520,10 +541,10 @@ def classify_extraction_completion(
             repaired_optional_candidate_count=repaired_optional_candidate_count,
         )
 
-    if singleton and not allow_singleton:
+    if bare_singleton:
         raise _output_contract_error(
-            "Statement extraction returned a bare singleton object",
-            reason=ExtractionOutputFailureReason.SINGLETON_REQUIRES_RETRY,
+            "Statement extraction requires a top-level JSON array",
+            reason=ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL,
             parsed_json=parsed_json,
             finish_reason=finish_reason,
             raw_candidate_count=1,
@@ -576,17 +597,11 @@ def classify_extraction_completion(
 
 def normalize_extraction_completion(
     source_file: Path,
-    completion: dict[str, Any],
-    *,
-    allow_singleton: bool = False,
+    completion: dict[str, Any] | TextGenerationResult,
 ) -> NormalizedExtractionPayload:
-    """Convert one complete provider completion into a checkpointable chunk payload."""
+    """Convert one complete generated result into a checkpointable chunk payload."""
 
-    return classify_extraction_completion(
-        source_file,
-        completion,
-        allow_singleton=allow_singleton,
-    ).payload
+    return classify_extraction_completion(source_file, completion).payload
 
 
 def as_normalized_extraction_payload(
@@ -600,7 +615,12 @@ def as_normalized_extraction_payload(
         )
 
     actual_keys = set(payload)
-    if actual_keys != NORMALIZED_EXTRACTION_PAYLOAD_KEYS:
+    if actual_keys not in {
+        frozenset(NORMALIZED_EXTRACTION_PAYLOAD_KEYS),
+        frozenset(
+            NORMALIZED_EXTRACTION_PAYLOAD_KEYS | _NORMALIZED_EXTRACTION_OPTIONAL_KEYS
+        ),
+    }:
         raise ValueError(
             "Normalized extraction payload keys mismatch: "
             f"expected {sorted(NORMALIZED_EXTRACTION_PAYLOAD_KEYS)}, "
@@ -614,6 +634,12 @@ def as_normalized_extraction_payload(
     model = payload.get("model")
     if not isinstance(model, str):
         raise ValueError("Normalized extraction payload model is not a string")
+
+    api_protocol = (
+        admit_api_protocol(payload["api_protocol"])
+        if "api_protocol" in payload
+        else None
+    )
 
     usage = payload.get("usage")
     if not isinstance(usage, dict):
@@ -641,18 +667,18 @@ def as_normalized_extraction_payload(
         for statement_index, item in enumerate(raw_items)
     ]
 
-    return cast(
-        NormalizedExtractionPayload,
-        {
-            "source_file": source_file,
-            "model": model,
-            "usage": usage,
-            "finish_reason": finish_reason,
-            "reasoning": reasoning,
-            "raw_response_chars": raw_response_chars,
-            "response": response,
-        },
-    )
+    normalized: dict[str, object] = {
+        "source_file": source_file,
+        "model": model,
+        "usage": usage,
+        "finish_reason": finish_reason,
+        "reasoning": reasoning,
+        "raw_response_chars": raw_response_chars,
+        "response": response,
+    }
+    if api_protocol is not None:
+        normalized["api_protocol"] = api_protocol
+    return cast(NormalizedExtractionPayload, normalized)
 
 
 __all__ = [

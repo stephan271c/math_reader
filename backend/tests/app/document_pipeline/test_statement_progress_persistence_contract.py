@@ -11,7 +11,10 @@ from app.document_pipeline.state import (
     DocumentPipelineDocumentMissing,
     DocumentPipelineStateService,
 )
-from app.documents.enums import DocumentStatus
+from app.documents.enums import (
+    DocumentStatus,
+    StatementExtractionProtocolProvenance,
+)
 from app.documents.models import (
     Document,
     DocumentStatementExtractionCheckpoint,
@@ -128,6 +131,9 @@ async def test_statement_progress_persistence_failure_is_best_effort(
         assert statement_count == 0
         assert document.status == DocumentStatus.chunks_pending
         assert document.processing_progress_json is None
+        assert document.statement_extraction_protocol == (
+            StatementExtractionProtocolProvenance.chat_completions
+        )
         statements = (
             await session.scalars(
                 select(DocumentStatement).where(
