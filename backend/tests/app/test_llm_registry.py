@@ -34,6 +34,7 @@ from app.llm_registry.schemas import (
     ModelContextRead,
     ModelContextUpdate,
 )
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.service import LlmRegistryService
 from app.llm_registry.task_routing import LlmTaskKind
 
@@ -48,6 +49,17 @@ class _SequencedTransport(httpx.AsyncBaseTransport):
         response = self.responses.pop(0)
         response.request = request
         return response
+
+
+@pytest.fixture(autouse=True)
+def deterministic_manual_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def resolve_chat_protocol(**_kwargs: object) -> str:
+        return "chat_completions"
+
+    monkeypatch.setattr(
+        "app.llm_registry.service.resolve_model_api_protocol",
+        resolve_chat_protocol,
+    )
 
 
 @pytest.fixture
@@ -165,7 +177,7 @@ async def test_catalog_route_resolution_does_not_insert_context_preferences(
         assert session.bind is not None
         event.listen(session.bind.sync_engine, "before_cursor_execute", capture_sql)
         try:
-            route = await service.resolve_route(
+            route = await LlmTaskRouter(session).resolve_route(
                 LlmTaskKind.STATEMENT_EXTRACTION,
                 settings=Settings(_env_file=None),
                 route_ref=ref,
@@ -338,7 +350,7 @@ async def test_concurrent_first_lazy_context_access_converges_on_one_row(
 
     async def resolve_once():
         async with session_factory() as session:
-            return await LlmRegistryService(session).resolve_route(
+            return await LlmTaskRouter(session).resolve_route(
                 LlmTaskKind.AGENT_CHAT,
                 settings=settings,
             )
@@ -686,14 +698,14 @@ async def test_failed_discovery_retains_manual_and_remote_entries(
             "openai-compatible",
             ManualModelCreate(remote_model_id="manual-model"),
         )
-        first = await service.try_models("openai-compatible")
+        first = await service.refresh_models("openai-compatible")
         assert {row.remote_model_id for row in first.models} == {
             "manual-model",
             "remote-model",
         }
 
         with pytest.raises(ServiceUnavailableError):
-            await service.try_models("openai-compatible")
+            await service.refresh_models("openai-compatible")
         retained = await service.list_models("openai-compatible")
 
     assert {row.remote_model_id for row in retained.models} == {
@@ -801,47 +813,52 @@ def test_api_protocol_admission_rejects_noncanonical_values(value: object) -> No
     ],
 )
 def test_base_url_rejects_full_generation_endpoints(url: str) -> None:
-    with pytest.raises(ValueError, match="choose the API protocol on the model"):
+    with pytest.raises(ValueError, match="enter the provider base URL"):
         admit_http_base_url(url)
 
 
+def test_manual_model_write_schemas_do_not_accept_api_protocol() -> None:
+    assert "api_protocol" not in ManualModelCreate.model_fields
+    assert "api_protocol" not in ManualModelUpdate.model_fields
+    with pytest.raises(ValidationError, match="api_protocol"):
+        ManualModelCreate.model_validate(
+            {"remote_model_id": "model", "api_protocol": "responses"}
+        )
+    with pytest.raises(ValidationError, match="api_protocol"):
+        ManualModelUpdate.model_validate({"api_protocol": "responses"})
+
+
 @pytest.mark.asyncio
-async def test_manual_models_on_one_base_url_preserve_distinct_protocols(
+async def test_manual_model_persists_backend_resolved_responses_protocol(
     session_factory,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    async def resolve_responses_protocol(**_kwargs: object) -> str:
+        return "responses"
+
+    monkeypatch.setattr(
+        "app.llm_registry.service.resolve_model_api_protocol",
+        resolve_responses_protocol,
+    )
+    settings = Settings(_env_file=None)
     async with session_factory() as session:
         service = LlmRegistryService(session)
         await service.put_connection(
             "openai-compatible",
             ConnectionUpsert(
                 api_key="secret",
-                base_url_override="https://opencode.ai/zen/v1",
+                base_url_override="https://compatible.example/v1",
             ),
         )
-        chat = await service.create_manual_model(
+        created = await service.create_manual_model(
             "openai-compatible",
-            ManualModelCreate(remote_model_id="chat-model"),
+            ManualModelCreate(remote_model_id="responses-model"),
         )
-        responses = await service.create_manual_model(
-            "openai-compatible",
-            ManualModelCreate(
-                remote_model_id="responses-model",
-                api_protocol="responses",
-            ),
-        )
-        updated = await service.update_manual_model(
-            "openai-compatible",
-            "chat-model",
-            ManualModelUpdate(api_protocol="responses"),
-        )
-        route = await service.resolve_model_ref(
-            ProviderModelRef("openai-compatible", "responses-model"),
-            task_kind=LlmTaskKind.AGENT_CHAT,
-            settings=Settings(_env_file=None),
+        route = await LlmTaskRouter(session).resolve_route(
+            LlmTaskKind.AGENT_CHAT,
+            settings=settings,
+            route_ref=ProviderModelRef("openai-compatible", "responses-model"),
         )
 
-    assert chat.api_protocol == "chat_completions"
-    assert responses.api_protocol == "responses"
-    assert updated.api_protocol == "responses"
+    assert created.api_protocol == "responses"
     assert route.api_protocol == "responses"
-    assert route.base_url == "https://opencode.ai/zen/v1"

@@ -12,6 +12,7 @@ from app.llm_registry.litellm_catalog import (
 )
 from app.llm_registry.provider_catalog import (
     PROVIDER_DESCRIPTORS,
+    prioritized_model_ids_for_endpoint,
     provider_descriptor,
     provider_descriptors,
 )
@@ -41,6 +42,7 @@ def test_provider_registry_preserves_only_curated_key_based_providers() -> None:
         "openai",
         "openai-compatible",
         "openrouter",
+        "opencode",
         "anthropic",
         "deepseek",
         "xai",
@@ -51,6 +53,18 @@ def test_provider_registry_preserves_only_curated_key_based_providers() -> None:
     )
     assert provider_descriptor("openrouter").litellm_provider == "openrouter"
     assert provider_descriptor("openrouter").catalog_strategy == "litellm"
+    opencode = provider_descriptor("opencode")
+    assert opencode.display_name == "OpenCode Zen"
+    assert opencode.default_base_url is None
+    assert opencode.litellm_provider is None
+    assert opencode.catalog_strategy == "external"
+    assert opencode.supports_live_discovery is True
+    assert opencode.supports_manual_models is False
+    assert tuple(field.kind for field in opencode.credential_fields) == (
+        "base_url",
+        "api_key",
+    )
+    assert opencode.credential_fields[0].required is True
     custom = provider_descriptor("openai-compatible")
     assert custom.litellm_provider is None
     assert custom.supports_manual_models is True
@@ -69,6 +83,15 @@ def test_provider_registry_and_descriptors_are_immutable() -> None:
         PROVIDER_DESCRIPTORS["other"] = provider_descriptor("openai")  # type: ignore[index]
     with pytest.raises(FrozenInstanceError):
         provider_descriptor("openai").display_name = "Changed"  # type: ignore[misc]
+
+
+def test_model_priorities_are_scoped_to_a_recognized_provider_endpoint() -> None:
+    assert prioritized_model_ids_for_endpoint(
+        "zai", "https://api.z.ai/api/coding/paas/v4/"
+    ) == ("glm-5-turbo", "glm-5.3", "glm-5.3-flash")
+    assert (
+        prioritized_model_ids_for_endpoint("zai", "https://api.z.ai/api/paas/v4") == ()
+    )
 
 
 def test_live_discovery_descriptor_requires_static_adapter_registration() -> None:
@@ -235,6 +258,7 @@ def test_snapshot_excludes_non_chat_non_text_deprecated_and_malformed_entries() 
             "openrouter/deprecated": _record(deprecation_date="2025-12-31"),
             "openrouter/future-deprecation": _record(deprecation_date="2027-01-01"),
             "openrouter/malformed": _record(max_output_tokens="many"),
+            "openrouter/malformed-mode": _record(mode=[]),
             "openrouter/meta-llama/llama-prompt-guard-2-86m": _record(),
             "openrouter/openai/gpt-oss-safeguard-20b": _record(),
             "openrouter/valid": _record(),
@@ -263,6 +287,55 @@ def test_snapshot_excludes_non_chat_non_text_deprecated_and_malformed_entries() 
     )
 
 
+@pytest.mark.parametrize(
+    "remote_model_id",
+    [
+        "meta-llama/llama-prompt-guard-2-86m",
+        "meta-llama/llama-guard-4-12b",
+        "openai/gpt-oss-safeguard-20b",
+    ],
+)
+def test_marker_filtered_chat_models_are_explicitly_unsupported(
+    remote_model_id: str,
+) -> None:
+    snapshot = build_litellm_catalog_snapshot(
+        {
+            f"openrouter/{remote_model_id}": _record(),
+            "openrouter/normal-chat-model": _record(),
+        },
+        revision="test",
+    )
+
+    assert snapshot.find_model("openrouter", remote_model_id) is None
+    assert snapshot.explicitly_unsupported("openrouter", remote_model_id)
+    assert snapshot.find_model("openrouter", "normal-chat-model") is not None
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_explicitly_unsupported_alias_precedes_positive_alias(reverse: bool) -> None:
+    records = (
+        ("openrouter/alias-model", _record(mode="embedding")),
+        ("alias-model", _record()),
+    )
+    metadata = dict(reversed(records) if reverse else records)
+
+    snapshot = build_litellm_catalog_snapshot(metadata, revision="test")
+
+    assert snapshot.find_model("openrouter", "alias-model") is None
+    assert snapshot.explicitly_unsupported("openrouter", "alias-model")
+
+
+def test_marker_identity_with_malformed_mode_remains_unknown() -> None:
+    remote_model_id = "meta-llama/llama-guard-malformed"
+    snapshot = build_litellm_catalog_snapshot(
+        {f"openrouter/{remote_model_id}": _record(mode=[])},
+        revision="test",
+    )
+
+    assert snapshot.find_model("openrouter", remote_model_id) is None
+    assert not snapshot.explicitly_unsupported("openrouter", remote_model_id)
+
+
 def test_snapshot_is_deeply_immutable_and_loaded_once_per_process() -> None:
     snapshot = build_litellm_catalog_snapshot({}, revision="test")
     with pytest.raises(TypeError):
@@ -271,3 +344,6 @@ def test_snapshot_is_deeply_immutable_and_loaded_once_per_process() -> None:
     loaded = litellm_catalog_snapshot()
     assert loaded is litellm_catalog_snapshot()
     assert loaded.models_for_provider("openai")
+    guard_model_id = "meta-llama/llama-prompt-guard-2-22m"
+    assert loaded.find_model("groq", guard_model_id) is None
+    assert loaded.explicitly_unsupported("groq", guard_model_id)

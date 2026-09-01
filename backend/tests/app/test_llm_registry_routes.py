@@ -6,6 +6,17 @@ from app.llm_registry.models import LlmProviderConnection
 from app.llm_registry.model_context import MAX_CONTEXT_LIMIT_TOKENS
 
 
+@pytest.fixture(autouse=True)
+def deterministic_manual_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def resolve_chat_protocol(**_kwargs: object) -> str:
+        return "chat_completions"
+
+    monkeypatch.setattr(
+        "app.llm_registry.service.resolve_model_api_protocol",
+        resolve_chat_protocol,
+    )
+
+
 @pytest.mark.asyncio
 async def test_connection_routes_use_provider_slug_and_never_return_secrets(
     client,
@@ -20,10 +31,37 @@ async def test_connection_routes_use_provider_slug_and_never_return_secrets(
     path = "/api/v1/llm/providers/openai/connection"
 
     assert (await client.get(path)).json() is None
-    created = await client.put(path, json={"api_key": "super-secret"})
+
+
+@pytest.mark.asyncio
+async def test_opencode_requires_and_accepts_an_explicit_base_url(client) -> None:
+    path = "/api/v1/llm/providers/opencode/connection"
+    missing = await client.put(path, json={"api_key": "secret"})
+    assert missing.status_code == 422
+    assert "requires a base API URL" in missing.text
+    assert (await client.get(path)).json() is None
+
+    for endpoint in (
+        "https://gateway.example/v1/responses",
+        "https://gateway.example/v1/chat/completions",
+    ):
+        rejected = await client.put(
+            path,
+            json={"api_key": "secret", "base_url_override": endpoint},
+        )
+        assert rejected.status_code == 422
+        assert "provider base URL" in rejected.text
+
+    created = await client.put(
+        path,
+        json={
+            "api_key": "super-secret",
+            "base_url_override": "https://gateway.example/api/v1",
+        },
+    )
     assert created.status_code == 200
     assert created.json() == {
-        "base_url_override": None,
+        "base_url_override": "https://gateway.example/api/v1",
         "enabled": True,
         "configured": True,
     }
@@ -51,6 +89,11 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
 ) -> None:
     schemas = openapi_schema["components"]["schemas"]
     assert schemas["ConnectionUpsert"]["properties"]["api_key"]["writeOnly"] is True
+    assert set(schemas["ManualModelCreate"]["properties"]) == {
+        "remote_model_id",
+        "display_name",
+    }
+    assert set(schemas["ManualModelUpdate"]["properties"]) == {"display_name"}
     assert set(schemas["ProviderSummaryRead"]["properties"]) == {
         "slug",
         "display_name",
