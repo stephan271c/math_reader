@@ -942,10 +942,6 @@ export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_defa
  */
 export type ManualModelCreate = {
     /**
-     * Api Protocol
-     */
-    api_protocol?: 'chat_completions' | 'responses';
-    /**
      * Display Name
      */
     display_name?: string | null;
@@ -959,10 +955,6 @@ export type ManualModelCreate = {
  * ManualModelUpdate
  */
 export type ManualModelUpdate = {
-    /**
-     * Api Protocol
-     */
-    api_protocol?: 'chat_completions' | 'responses' | null;
     /**
      * Display Name
      */
@@ -1064,7 +1056,7 @@ export type ModelRead = {
     /**
      * Api Protocol
      */
-    api_protocol: 'chat_completions' | 'responses';
+    api_protocol: 'chat_completions' | 'responses' | null;
     /**
      * Available
      */
@@ -1126,11 +1118,19 @@ export type ModelRead = {
      * Output Modalities
      */
     output_modalities: Array<'text' | 'image' | 'audio' | 'video'> | null;
+    /**
+     * Preferred Protocol
+     */
+    preferred_protocol: 'chat_completions' | 'responses' | null;
     reasoning_control: ReasoningControlRead | null;
     /**
      * Remote Model Id
      */
     remote_model_id: string;
+    /**
+     * Supported Protocols
+     */
+    supported_protocols: Array<'chat_completions' | 'responses'>;
 };
 
 /**
@@ -1320,9 +1320,17 @@ export type ProviderModelRefSchema = {
  */
 export type ProviderSummaryRead = {
     /**
+     * Catalog Error
+     */
+    catalog_error: string | null;
+    /**
      * Catalog Model Count
      */
     catalog_model_count: number;
+    /**
+     * Catalog Refresh Required
+     */
+    catalog_refresh_required: boolean;
     /**
      * Connected
      */
@@ -2065,6 +2073,10 @@ export type RouteOptionRead = {
      */
     model_display_name: string;
     /**
+     * Preferred Protocol
+     */
+    preferred_protocol: 'chat_completions' | 'responses';
+    /**
      * Provider Display Name
      */
     provider_display_name: string;
@@ -2077,6 +2089,10 @@ export type RouteOptionRead = {
      * Remote Model Id
      */
     remote_model_id: string;
+    /**
+     * Supported Protocols
+     */
+    supported_protocols: Array<'chat_completions' | 'responses'>;
 };
 
 /**
@@ -4015,60 +4031,6 @@ export type RefreshLlmModelsResponses = {
 };
 
 export type RefreshLlmModelsResponse = RefreshLlmModelsResponses[keyof RefreshLlmModelsResponses];
-
-export type TryDiscoverLlmModelsData = {
-    body?: never;
-    path: {
-        /**
-         * Provider Slug
-         */
-        provider_slug: string;
-    };
-    query?: never;
-    url: '/api/v1/llm/providers/{provider_slug}/models/try-discovery';
-};
-
-export type TryDiscoverLlmModelsErrors = {
-    /**
-     * Bad Request
-     */
-    400: ErrorResponse;
-    /**
-     * Not Found
-     */
-    404: ErrorResponse;
-    /**
-     * Conflict
-     */
-    409: ErrorResponse;
-    /**
-     * Unsupported Media Type
-     */
-    415: ErrorResponse;
-    /**
-     * Unprocessable Content
-     */
-    422: ErrorResponse;
-    /**
-     * Internal Server Error
-     */
-    500: ErrorResponse;
-    /**
-     * Service Unavailable
-     */
-    503: ErrorResponse;
-};
-
-export type TryDiscoverLlmModelsError = TryDiscoverLlmModelsErrors[keyof TryDiscoverLlmModelsErrors];
-
-export type TryDiscoverLlmModelsResponses = {
-    /**
-     * Successful Response
-     */
-    200: CatalogRead;
-};
-
-export type TryDiscoverLlmModelsResponse = TryDiscoverLlmModelsResponses[keyof TryDiscoverLlmModelsResponses];
 
 export type DeleteManualLlmModelData = {
     body?: never;

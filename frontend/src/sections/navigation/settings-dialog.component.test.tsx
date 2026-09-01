@@ -62,6 +62,8 @@ function providerSummary(
     connection_enabled: false,
     enabled_model_count: 0,
     catalog_model_count: 0,
+    catalog_error: null,
+    catalog_refresh_required: false,
     ...overrides,
   };
 }
@@ -312,7 +314,94 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
   await user.click(view.getByRole("button", { name: "Close" }));
 });
 
-test("statement extraction route saves its selected reasoning effort", async (t) => {
+test("invalid provider catalog leaves other model routes available", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const client = createQueryClient();
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const catalogError = "Stored model discovery observation is invalid.";
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction"))
+      return Response.json(extractionSettings());
+    if (request.url.endsWith("/settings/ocr"))
+      return Response.json(glmStatus());
+    if (request.url.endsWith("/settings/vector-embeddings"))
+      return Response.json(vectorEmbeddingStatus());
+    if (request.url.endsWith("/settings/external-sources"))
+      return Response.json(externalSourceSettings());
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([
+        providerSummary({
+          connected: true,
+          connection_enabled: true,
+          catalog_error: catalogError,
+        }),
+        providerSummary({
+          slug: "groq",
+          display_name: "Groq",
+          default_base_url: "https://api.groq.com/openai/v1",
+          connected: true,
+          connection_enabled: true,
+        }),
+      ]);
+    }
+    if (request.url.endsWith("/llm/task-selections")) return Response.json([]);
+    if (request.url.endsWith("/llm/route-options")) {
+      return Response.json({
+        models: [
+          {
+            provider_slug: "groq",
+            provider_display_name: "Groq",
+            remote_model_id: "valid-model",
+            model_display_name: "Valid model",
+            api_protocol: "chat_completions",
+            supported_protocols: ["chat_completions"],
+            preferred_protocol: "chat_completions",
+            reasoning_control: null,
+          },
+        ],
+      });
+    }
+    throw new Error(`Unexpected settings request: ${request.url}`);
+  };
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+
+  assert.ok(
+    await view.findByText(
+      `OpenAI: ${catalogError} Other providers remain available.`,
+    ),
+  );
+  assert.deepEqual(
+    within(view.getByLabelText("Statement extraction"))
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+    ["Choose a connected model", "Groq / Valid model"],
+  );
+
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+  const providerSelect = view.getByLabelText("Provider") as HTMLSelectElement;
+  await waitFor(() =>
+    assert.equal(
+      providerSelect.selectedOptions[0]?.textContent,
+      "OpenAI · connected · invalid catalog",
+    ),
+  );
+  assert.ok(view.getByRole("alert", { name: "" }));
+  assert.ok(view.getByText(catalogError));
+  assert.equal(
+    view.queryByRole("button", { name: "Try live discovery" }),
+    null,
+  );
+});
+
+test("statement extraction routes include Responses and save symbolic selections", async (t) => {
   const client = createQueryClient();
   const originalFetch = globalThis.fetch;
   const updates: unknown[] = [];
@@ -448,18 +537,16 @@ test("statement extraction route saves its selected reasoning effort", async (t)
       .map((option) => option.textContent),
     [
       "Choose a connected model",
-      "Z.ai / GLM-5.3 (Chat Completions)",
-      "Z.ai / GLM-5-Turbo (Chat Completions)",
+      "Z.ai / GLM-5.3",
+      "Z.ai / GLM Responses",
+      "Z.ai / GLM-5-Turbo",
     ],
   );
   assert.equal(
-    within(extractionRoute).queryByRole("option", { name: /Responses API/ }),
-    null,
-  );
-  assert.ok(
-    view.getByText(
-      "Statement extraction currently supports Chat Completions models only. Responses API models remain available for chat.",
+    view.queryByText(
+      "Models unsupported for statement extraction remain available for chat.",
     ),
+    null,
   );
   assert.equal((extractionReasoning as HTMLSelectElement).value, "max");
   assert.deepEqual(
@@ -474,6 +561,23 @@ test("statement extraction route saves its selected reasoning effort", async (t)
       providerSlug: provider.slug,
       remoteModelId: "glm-5.3",
       reasoningEffort: "high",
+    });
+  });
+  await waitFor(() =>
+    assert.equal(
+      client.isMutating({ mutationKey: mutationKeys.llmTaskSelection() }),
+      0,
+    ),
+  );
+
+  await user.selectOptions(
+    extractionRoute,
+    JSON.stringify([provider.slug, "glm-responses"]),
+  );
+  await waitFor(() => {
+    assert.deepEqual(updates[1], {
+      providerSlug: provider.slug,
+      remoteModelId: "glm-responses",
     });
   });
 });
@@ -547,9 +651,9 @@ test("provider connection reveals a searchable credential-gated model checklist"
         enabled: true,
       });
     }
-    if (request.url.includes("/models/try-discovery")) {
+    if (request.url.includes("/models/refresh")) {
       discoveryAttempts += 1;
-      if (discoveryAttempts === 1) {
+      if (discoveryAttempts === 2) {
         return Response.json(
           catalog([
             catalogModel({
@@ -560,7 +664,14 @@ test("provider connection reveals a searchable credential-gated model checklist"
         );
       }
       return Response.json(
-        { detail: "Discovery unavailable" },
+        {
+          error: {
+            code: "llm_discovery_unavailable",
+            message:
+              "Remote model discovery is unavailable; retry from this connection.",
+            request_id: "request-discovery",
+          },
+        },
         { status: 503 },
       );
     }
@@ -585,6 +696,10 @@ test("provider connection reveals a searchable credential-gated model checklist"
             catalogModel({
               remote_model_id: "unknown-model",
               display_name: "Unknown model",
+              api_protocol: null,
+              preferred_protocol: null,
+              supported_protocols: [],
+              available: true,
             }),
           ],
           {
@@ -622,9 +737,21 @@ test("provider connection reveals a searchable credential-gated model checklist"
   assert.ok(view.getByText(/128,000 max output tokens/));
   assert.ok(view.getByText(/Input modalities: text, image/));
   assert.equal(view.getAllByText(/Output limit unknown/).length, 2);
+  const unknownToggle = view.getByLabelText("Enable Unknown model");
+  assert.equal((unknownToggle as HTMLInputElement).disabled, false);
+  assert.equal(view.queryByText("Unknown model (unavailable)"), null);
   assert.equal(
-    requests.some((request) => request.includes("models/try-discovery")),
-    false,
+    requests.filter((request) => request.includes("models/refresh")).length,
+    1,
+  );
+  await waitFor(() => assert.equal(warning.mock.callCount(), 1));
+  assert.equal(
+    warning.mock.calls[0]?.arguments[0],
+    "The connection was saved, but models could not be loaded.",
+  );
+  assert.equal(
+    warning.mock.calls[0]?.arguments[1]?.description,
+    "Check the API key and base URL. The app will try again later.",
   );
 
   await user.type(view.getByLabelText("Search models"), "gpt");
@@ -676,33 +803,126 @@ test("provider connection reveals a searchable credential-gated model checklist"
     ),
   );
 
-  const beforeDiscovery = requests.length;
-  await user.click(view.getByRole("button", { name: "Try live discovery" }));
-  await waitFor(() =>
-    assert.ok(
-      requests
-        .slice(beforeDiscovery)
-        .some(
-          (request) =>
-            request.startsWith("GET ") &&
-            request.includes("q=gpt") &&
-            request.includes("offset=50"),
-        ),
-    ),
-  );
-  assert.equal(view.queryByText("Unfiltered page zero"), null);
-  assert.ok(view.getByText("GPT-5"));
-
-  await user.click(view.getByRole("button", { name: "Try live discovery" }));
-  await waitFor(() => assert.equal(warning.mock.callCount(), 1));
+  assert.equal(warning.mock.callCount(), 1);
+  assert.equal(discoveryAttempts, 1);
   assert.equal(
-    warning.mock.calls[0]?.arguments[0],
-    "Live discovery could not be completed.",
+    view.queryByRole("button", { name: "Try live discovery" }),
+    null,
   );
   assert.ok(view.getByText("GPT-5"));
 });
 
-test("discovery completion retains its initiating provider after selection changes", async (t) => {
+test("new OpenCode connections require an explicit empty base API URL", async (t) => {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  const connectionPuts: unknown[] = [];
+  let discoveryAttempts = 0;
+  let connected = false;
+  const provider = () =>
+    providerSummary({
+      slug: "opencode",
+      display_name: "OpenCode Zen",
+      default_base_url: null,
+      credential_fields: [
+        {
+          key: "base_url",
+          label: "Base API URL",
+          required: true,
+          secret: false,
+        },
+        { key: "api_key", label: "API key", required: true, secret: true },
+      ],
+      connected,
+      connection_enabled: connected,
+    });
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([provider()]);
+    }
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json([]);
+    }
+    if (request.url.endsWith("/llm/route-options")) {
+      return Response.json({ models: [] });
+    }
+    if (request.url.endsWith("/models/refresh")) {
+      discoveryAttempts += 1;
+      return Response.json(catalog([]));
+    }
+    if (new URL(request.url).pathname.endsWith("/models")) {
+      return Response.json(catalog([]));
+    }
+    if (
+      request.method === "PUT" &&
+      request.url.endsWith("/llm/providers/opencode/connection")
+    ) {
+      connectionPuts.push(await request.clone().json());
+      connected = true;
+      return Response.json({
+        base_url_override: "https://gateway.example/api/v1",
+        configured: true,
+        enabled: true,
+      });
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+
+  const baseUrl = await view.findByLabelText("Base API URL");
+  const apiKey = view.getByLabelText("API key");
+  const connect = view.getByRole("button", { name: "Connect" });
+  assert.equal((baseUrl as HTMLInputElement).value, "");
+  assert.equal((baseUrl as HTMLInputElement).required, true);
+  assert.equal((connect as HTMLButtonElement).disabled, true);
+  assert.equal(view.queryByDisplayValue("https://opencode.ai/zen/v1"), null);
+  assert.equal(
+    document.body.textContent?.includes("https://opencode.ai/zen/v1"),
+    false,
+  );
+
+  await user.type(apiKey, "write-only-secret");
+  assert.equal((connect as HTMLButtonElement).disabled, true);
+  assert.deepEqual(connectionPuts, []);
+
+  await user.type(baseUrl, "https://gateway.example/api/v1");
+  await user.click(connect);
+  await waitFor(() => {
+    assert.deepEqual(connectionPuts, [
+      {
+        api_key: "write-only-secret",
+        base_url_override: "https://gateway.example/api/v1",
+        enabled: true,
+      },
+    ]);
+    assert.equal(discoveryAttempts, 1);
+  });
+});
+
+test("automatic model refresh retains its initiating provider after selection changes", async (t) => {
   const client = createQueryClient();
   client.setQueryDefaults(queryKeys.llmModels("openai"), {
     staleTime: Infinity,
@@ -716,6 +936,7 @@ test("discovery completion retains its initiating provider after selection chang
       connected: true,
       connection_enabled: true,
       catalog_model_count: 1,
+      catalog_refresh_required: true,
     }),
     providerSummary({
       slug: "groq",
@@ -748,7 +969,7 @@ test("discovery completion retains its initiating provider after selection chang
     if (request.url.endsWith("/llm/route-options")) {
       return Response.json({ models: [] });
     }
-    if (url.pathname.endsWith("/models/try-discovery")) {
+    if (url.pathname.endsWith("/models/refresh")) {
       const providerSlug = url.pathname.split("/").at(-3);
       assert.ok(providerSlug);
       discoveryTargets.push(providerSlug);
@@ -793,27 +1014,23 @@ test("discovery completion retains its initiating provider after selection chang
   const view = renderDialog(client);
   await user.click(view.getByRole("button", { name: "Settings" }));
   await user.click(view.getByRole("tab", { name: "Connections" }));
-  await view.findByText("openai model");
-
-  await user.click(view.getByRole("button", { name: "Try live discovery" }));
   await waitFor(() => assert.deepEqual(discoveryTargets, ["openai"]));
 
   const providerSelect = view.getByLabelText("Provider") as HTMLSelectElement;
   assert.equal(providerSelect.disabled, false);
   await user.selectOptions(providerSelect, "groq");
   await view.findByText("groq model");
-  const groqDiscovery = view.getByRole("button", {
-    name: "Try live discovery",
-  });
-  assert.equal(groqDiscovery.hasAttribute("disabled"), true);
   assert.equal(providerSelect.disabled, false);
+  assert.equal(
+    view.queryByRole("button", { name: "Try live discovery" }),
+    null,
+  );
 
   await act(async () => {
     openaiDiscovered = true;
     pendingDiscovery.resolve(Response.json(catalog([])));
   });
   await waitFor(() => {
-    assert.equal(groqDiscovery.hasAttribute("disabled"), false);
     assert.deepEqual(discoveryTargets, ["openai"]);
     assert.equal(providerSelect.value, "groq");
     assert.ok(view.getByText("groq model"));
@@ -957,7 +1174,7 @@ test("model toggle keeps its initiating request provider and eventually converge
   });
 });
 
-test("manual connections use manual models without manual remote refresh", async (t) => {
+test("manual connections keep manual model management during automatic refresh", async (t) => {
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog();
   client.setQueryData(composerCatalogKey, {
@@ -975,6 +1192,15 @@ test("manual connections use manual models without manual remote refresh", async
       display_name: "Compatible server",
       default_base_url: null,
       supports_manual_models: true,
+      credential_fields: [
+        {
+          key: "base_url",
+          label: "Base API URL",
+          required: true,
+          secret: false,
+        },
+        { key: "api_key", label: "API key", required: true, secret: true },
+      ],
       connected: true,
       connection_enabled: true,
       enabled_model_count: 1,
@@ -1067,14 +1293,13 @@ test("manual connections use manual models without manual remote refresh", async
     }
     if (request.url.endsWith("/llm/route-options"))
       return Response.json({ models: [] });
-    if (request.url.includes("/models/try-discovery"))
+    if (request.url.includes("/models/refresh"))
       return Response.json(catalog([manualModel]));
     if (
       request.method === "PATCH" &&
       request.url.endsWith("/models/local%2Fmodel-v1")
     ) {
       const body = JSON.parse(await request.clone().text()) as {
-        api_protocol?: "chat_completions" | "responses";
         display_name?: string;
       };
       return Response.json({
@@ -1160,7 +1385,7 @@ test("manual connections use manual models without manual remote refresh", async
   await user.type(baseApiUrl, "https://opencode.ai/zen/v1/responses");
   assert.ok(
     view.getByText(
-      "Enter the Base API URL without /responses or /chat/completions, then choose the API protocol on the model.",
+      "Enter the Base API URL without /responses or /chat/completions.",
     ),
   );
   assert.equal(
@@ -1191,7 +1416,7 @@ test("manual connections use manual models without manual remote refresh", async
     requests.some(
       ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
     ),
-    false,
+    true,
   );
 
   await user.type(view.getByLabelText("Remote model ID"), "local/new-model");
@@ -1199,19 +1424,9 @@ test("manual connections use manual models without manual remote refresh", async
     view.getByLabelText("Friendly name (optional)"),
     "New local model",
   );
-  const createProtocol = view.getByRole("combobox", {
-    name: "API protocol for new model",
-  });
-  assert.equal((createProtocol as HTMLSelectElement).value, "chat_completions");
-  assert.equal(
-    (
-      view.getByLabelText(
-        "API protocol for local/model-v1",
-      ) as HTMLSelectElement
-    ).value,
-    "chat_completions",
-  );
-  await user.selectOptions(createProtocol, "responses");
+  assert.equal(view.queryByText("API protocol"), null);
+  assert.equal(view.queryByText("Chat Completions"), null);
+  assert.equal(view.queryByText("Responses API"), null);
   await user.click(view.getByRole("button", { name: "Add model" }));
   await waitFor(() => {
     assert.ok(
@@ -1221,7 +1436,6 @@ test("manual connections use manual models without manual remote refresh", async
           url.endsWith("openai-compatible/models") &&
           JSON.stringify(body) ===
             JSON.stringify({
-              api_protocol: "responses",
               remote_model_id: "local/new-model",
               display_name: "New local model",
             }),
@@ -1233,10 +1447,11 @@ test("manual connections use manual models without manual remote refresh", async
     defaultOptionKey: null,
     options: [],
   });
-  await user.selectOptions(
-    view.getByLabelText("API protocol for local/model-v1"),
-    "responses",
+  const existingFriendlyName = view.getByLabelText(
+    "Friendly name for local/model-v1",
   );
+  await user.clear(existingFriendlyName);
+  await user.type(existingFriendlyName, "Renamed local model");
   await user.click(view.getByRole("button", { name: "Save local/model-v1" }));
   await waitFor(() => {
     assert.ok(
@@ -1245,14 +1460,17 @@ test("manual connections use manual models without manual remote refresh", async
           method === "PATCH" &&
           url.endsWith("models/local%2Fmodel-v1") &&
           JSON.stringify(body) ===
-            JSON.stringify({ api_protocol: "responses" }),
+            JSON.stringify({ display_name: "Renamed local model" }),
       ),
     );
     assert.equal(client.getQueryState(composerCatalogKey)?.isInvalidated, true);
   });
 
   await user.selectOptions(view.getByLabelText("Provider"), "openai");
-  assert.ok(view.getByRole("button", { name: "Try live discovery" }));
+  assert.equal(
+    view.queryByRole("button", { name: "Try live discovery" }),
+    null,
+  );
   assert.equal(view.queryByLabelText("Remote model ID"), null);
   await user.click(
     await view.findByRole("button", { name: "Edit OpenAI connection" }),
@@ -1342,11 +1560,10 @@ test("manual connections use manual models without manual remote refresh", async
     assert.equal(view.queryByLabelText("Base API URL"), null);
   });
   assert.equal(
-    requests.some(
-      ({ method, url }) =>
-        method === "POST" && url.endsWith("models/try-discovery"),
-    ),
-    false,
+    requests.filter(
+      ({ method, url }) => method === "POST" && url.endsWith("models/refresh"),
+    ).length,
+    3,
   );
 });
 

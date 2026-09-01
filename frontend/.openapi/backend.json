@@ -1671,15 +1671,6 @@
       "ManualModelCreate": {
         "additionalProperties": false,
         "properties": {
-          "api_protocol": {
-            "default": "chat_completions",
-            "enum": [
-              "chat_completions",
-              "responses"
-            ],
-            "title": "Api Protocol",
-            "type": "string"
-          },
           "display_name": {
             "anyOf": [
               {
@@ -1709,21 +1700,6 @@
       "ManualModelUpdate": {
         "additionalProperties": false,
         "properties": {
-          "api_protocol": {
-            "anyOf": [
-              {
-                "enum": [
-                  "chat_completions",
-                  "responses"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Api Protocol"
-          },
           "display_name": {
             "anyOf": [
               {
@@ -1906,12 +1882,19 @@
         "additionalProperties": false,
         "properties": {
           "api_protocol": {
-            "enum": [
-              "chat_completions",
-              "responses"
+            "anyOf": [
+              {
+                "enum": [
+                  "chat_completions",
+                  "responses"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Api Protocol",
-            "type": "string"
+            "title": "Api Protocol"
           },
           "available": {
             "title": "Available",
@@ -2054,6 +2037,21 @@
             ],
             "title": "Output Modalities"
           },
+          "preferred_protocol": {
+            "anyOf": [
+              {
+                "enum": [
+                  "chat_completions",
+                  "responses"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preferred Protocol"
+          },
           "reasoning_control": {
             "anyOf": [
               {
@@ -2067,12 +2065,25 @@
           "remote_model_id": {
             "title": "Remote Model Id",
             "type": "string"
+          },
+          "supported_protocols": {
+            "items": {
+              "enum": [
+                "chat_completions",
+                "responses"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Protocols",
+            "type": "array"
           }
         },
         "required": [
           "remote_model_id",
           "display_name",
           "api_protocol",
+          "supported_protocols",
+          "preferred_protocol",
           "editable",
           "enabled",
           "available",
@@ -2418,10 +2429,25 @@
       "ProviderSummaryRead": {
         "additionalProperties": false,
         "properties": {
+          "catalog_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Error"
+          },
           "catalog_model_count": {
             "minimum": 0.0,
             "title": "Catalog Model Count",
             "type": "integer"
+          },
+          "catalog_refresh_required": {
+            "title": "Catalog Refresh Required",
+            "type": "boolean"
           },
           "connected": {
             "title": "Connected",
@@ -2476,7 +2502,9 @@
           "connected",
           "connection_enabled",
           "enabled_model_count",
-          "catalog_model_count"
+          "catalog_model_count",
+          "catalog_error",
+          "catalog_refresh_required"
         ],
         "title": "ProviderSummaryRead",
         "type": "object"
@@ -3681,6 +3709,14 @@
             "title": "Model Display Name",
             "type": "string"
           },
+          "preferred_protocol": {
+            "enum": [
+              "chat_completions",
+              "responses"
+            ],
+            "title": "Preferred Protocol",
+            "type": "string"
+          },
           "provider_display_name": {
             "title": "Provider Display Name",
             "type": "string"
@@ -3702,6 +3738,17 @@
           "remote_model_id": {
             "title": "Remote Model Id",
             "type": "string"
+          },
+          "supported_protocols": {
+            "items": {
+              "enum": [
+                "chat_completions",
+                "responses"
+              ],
+              "type": "string"
+            },
+            "title": "Supported Protocols",
+            "type": "array"
           }
         },
         "required": [
@@ -3710,6 +3757,8 @@
           "remote_model_id",
           "model_display_name",
           "api_protocol",
+          "supported_protocols",
+          "preferred_protocol",
           "reasoning_control"
         ],
         "title": "RouteOptionRead",
@@ -7562,108 +7611,6 @@
           }
         },
         "summary": "Refresh Models",
-        "tags": [
-          "llm-registry"
-        ]
-      }
-    },
-    "/api/v1/llm/providers/{provider_slug}/models/try-discovery": {
-      "post": {
-        "operationId": "tryDiscoverLlmModels",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "provider_slug",
-            "required": true,
-            "schema": {
-              "title": "Provider Slug",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CatalogRead"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "415": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unsupported Media Type"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "summary": "Try Models",
         "tags": [
           "llm-registry"
         ]

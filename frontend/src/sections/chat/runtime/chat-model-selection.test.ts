@@ -55,6 +55,8 @@ test("chat options come only from the aggregate enabled route response", async (
               remote_model_id: "catalog-model",
               model_display_name: "Catalog model",
               api_protocol: "chat_completions",
+              supported_protocols: ["chat_completions"],
+              preferred_protocol: "chat_completions",
               reasoning_control: null,
             },
           ],
@@ -90,6 +92,8 @@ test("disabled and disconnected models cannot leak outside route options", async
               remote_model_id: "enabled-model",
               model_display_name: "Enabled model",
               api_protocol: "chat_completions",
+              supported_protocols: ["chat_completions"],
+              preferred_protocol: "chat_completions",
               reasoning_control: null,
             },
           ],
@@ -120,6 +124,8 @@ test("chat keeps both protocols and labels otherwise identical routes", async ()
               remote_model_id: "chat-model",
               model_display_name: "Shared display name",
               api_protocol: "chat_completions",
+              supported_protocols: ["chat_completions"],
+              preferred_protocol: "chat_completions",
               reasoning_control: null,
             },
             {
@@ -128,6 +134,8 @@ test("chat keeps both protocols and labels otherwise identical routes", async ()
               remote_model_id: "responses-model",
               model_display_name: "Shared display name",
               api_protocol: "responses",
+              supported_protocols: ["responses"],
+              preferred_protocol: "responses",
               reasoning_control: null,
             },
           ],
@@ -145,4 +153,41 @@ test("chat keeps both protocols and labels otherwise identical routes", async ()
       "Shared display name (Responses API)",
     ],
   );
+});
+
+test("Muse exposes every enriched reasoning effort", async () => {
+  const catalog = await withMockFetch(
+    async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (request.url.endsWith("/llm/task-selections")) return jsonResponse([]);
+      if (request.url.endsWith("/llm/route-options")) {
+        return jsonResponse({
+          models: [
+            {
+              provider_slug: "opencode",
+              provider_display_name: "OpenCode Zen",
+              remote_model_id: "muse-spark-1.2-contributor-free",
+              model_display_name: "Muse Spark",
+              api_protocol: "responses",
+              supported_protocols: ["responses"],
+              preferred_protocol: "responses",
+              reasoning_control: {
+                kind: "effort",
+                options: ["minimal", "low", "medium", "high", "xhigh"],
+                default: "medium",
+              },
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected request: ${request.method} ${request.url}`);
+    },
+    () => loadChatModelCatalog("http://api.test"),
+  );
+
+  assert.deepEqual(catalog.options[0]?.reasoningControl, {
+    kind: "effort",
+    options: ["minimal", "low", "medium", "high", "xhigh"],
+    default: "medium",
+  });
 });

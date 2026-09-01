@@ -10,7 +10,6 @@ import {
   listLlmRouteOptions as listLlmRouteOptionsRequest,
   putLlmProviderConnection as putLlmProviderConnectionRequest,
   refreshLlmModels as refreshLlmModelsRequest,
-  tryDiscoverLlmModels as tryDiscoverLlmModelsRequest,
   updateLlmProviderConnection as updateLlmProviderConnectionRequest,
   updateLlmModelContext as updateLlmModelContextRequest,
   updateManualLlmModel as updateManualLlmModelRequest,
@@ -43,8 +42,6 @@ export type {
   ProviderSummaryRead,
   RouteOptionsRead,
 } from "@/lib/api-client/types.gen";
-
-export type ApiProtocol = ModelRead["api_protocol"];
 
 export function listLlmProviders(
   apiUrl: string,
@@ -163,16 +160,6 @@ export function refreshLlmModels(
   providerSlug: string,
 ): Promise<CatalogRead> {
   return refreshLlmModelsRequest({
-    client: backendClient(apiUrl),
-    path: { provider_slug: providerSlug },
-  });
-}
-
-export function tryDiscoverLlmModels(
-  apiUrl: string,
-  providerSlug: string,
-): Promise<CatalogRead> {
-  return tryDiscoverLlmModelsRequest({
     client: backendClient(apiUrl),
     path: { provider_slug: providerSlug },
   });

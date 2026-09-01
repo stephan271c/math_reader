@@ -67,7 +67,7 @@ function enabledModelOption(
     concreteRoute: route,
     key: chatModelRouteKey(route),
     modelName: showProtocol
-      ? `${model.model_display_name} (${model.api_protocol === "responses" ? "Responses API" : "Chat Completions"})`
+      ? `${model.model_display_name} (${model.preferred_protocol === "responses" ? "Responses API" : "Chat Completions"})`
       : model.model_display_name,
     providerName: model.provider_display_name,
     providerSlug: model.provider_slug,
@@ -124,7 +124,7 @@ export async function loadChatModelCatalog(
       model.model_display_name,
     ]);
     const protocols = protocolsByVisibleLabel.get(visibleLabel) ?? new Set();
-    protocols.add(model.api_protocol);
+    protocols.add(model.preferred_protocol);
     protocolsByVisibleLabel.set(visibleLabel, protocols);
   }
   const connectedOptions = routeOptions.models.map((model) =>

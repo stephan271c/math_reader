@@ -396,7 +396,6 @@ export const zLlmTaskKind = z.enum([
  * ManualModelCreate
  */
 export const zManualModelCreate = z.strictObject({
-    api_protocol: z.enum(['chat_completions', 'responses']).optional().default('chat_completions'),
     display_name: z.string().min(1).max(512).nullish(),
     remote_model_id: z.string().min(1).max(512)
 });
@@ -405,7 +404,6 @@ export const zManualModelCreate = z.strictObject({
  * ManualModelUpdate
  */
 export const zManualModelUpdate = z.strictObject({
-    api_protocol: z.enum(['chat_completions', 'responses']).nullish(),
     display_name: z.string().min(1).max(512).nullish()
 });
 
@@ -659,7 +657,9 @@ export const zChatStreamRequest = z.discriminatedUnion('command', [
  * ProviderSummaryRead
  */
 export const zProviderSummaryRead = z.strictObject({
+    catalog_error: z.string().nullable(),
     catalog_model_count: z.int().gte(0),
+    catalog_refresh_required: z.boolean(),
     connected: z.boolean(),
     connection_enabled: z.boolean(),
     credential_fields: z.array(zCredentialFieldRead),
@@ -935,7 +935,7 @@ export const zReasoningControlRead = z.strictObject({
  * ModelRead
  */
 export const zModelRead = z.strictObject({
-    api_protocol: z.enum(['chat_completions', 'responses']),
+    api_protocol: z.enum(['chat_completions', 'responses']).nullable(),
     available: z.boolean(),
     cache_creation_input_cost_per_token: z.number().gte(0).nullish(),
     cache_read_input_cost_per_token: z.number().gte(0).nullish(),
@@ -966,8 +966,10 @@ export const zModelRead = z.strictObject({
         'audio',
         'video'
     ])).nullable(),
+    preferred_protocol: z.enum(['chat_completions', 'responses']).nullable(),
     reasoning_control: zReasoningControlRead.nullable(),
-    remote_model_id: z.string()
+    remote_model_id: z.string(),
+    supported_protocols: z.array(z.enum(['chat_completions', 'responses']))
 });
 
 /**
@@ -986,10 +988,12 @@ export const zCatalogRead = z.strictObject({
 export const zRouteOptionRead = z.strictObject({
     api_protocol: z.enum(['chat_completions', 'responses']),
     model_display_name: z.string(),
+    preferred_protocol: z.enum(['chat_completions', 'responses']),
     provider_display_name: z.string(),
     provider_slug: z.string(),
     reasoning_control: zReasoningControlRead.nullable(),
-    remote_model_id: z.string()
+    remote_model_id: z.string(),
+    supported_protocols: z.array(z.enum(['chat_completions', 'responses']))
 });
 
 /**
@@ -1664,15 +1668,6 @@ export const zRefreshLlmModelsPath = z.object({
  * Successful Response
  */
 export const zRefreshLlmModelsResponse = zCatalogRead;
-
-export const zTryDiscoverLlmModelsPath = z.object({
-    provider_slug: z.string()
-});
-
-/**
- * Successful Response
- */
-export const zTryDiscoverLlmModelsResponse = zCatalogRead;
 
 export const zDeleteManualLlmModelPath = z.object({
     provider_slug: z.string(),
