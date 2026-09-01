@@ -10,24 +10,20 @@ from langchain_core.messages import AIMessageChunk, HumanMessage
 from langchain_core.outputs import ChatGenerationChunk
 from langchain_core.tools import tool
 from litellm.exceptions import (
-    AuthenticationError,
     BadRequestError,
-    BadGatewayError,
-    InternalServerError,
-    ServiceUnavailableError,
     Timeout,
 )
-from openai import APIStatusError
 
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 import app.chat.agent.provider_retry as provider_retry_module
 from app.chat.agent.provider_retry import (
-    aretry_provider_call,
     astream_provider_call,
     provider_chunk_has_usable_output,
     langchain_chunk_has_usable_output,
-    retry_provider_call,
     stream_provider_call,
+)
+from doc_processing.llm_io.protocol_correction import (
+    ProviderProtocolMismatchError,
 )
 
 
@@ -35,10 +31,59 @@ def _timeout() -> Timeout:
     return Timeout("transient", model="test-model", llm_provider="test-provider")
 
 
-def _openai_status_error(status_code: int) -> APIStatusError:
-    request = httpx.Request("POST", "https://provider.example/v1/responses")
-    response = httpx.Response(status_code, request=request)
-    return APIStatusError("provider status error", response=response, body=None)
+def _responses_required_error() -> BadRequestError:
+    request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
+    return BadRequestError(
+        "wrong endpoint",
+        model="test-model",
+        llm_provider="test-provider",
+        response=httpx.Response(400, request=request),
+        body={
+            "type": "invalid_request_error",
+            "param": "model",
+            "message": (
+                "This model is only supported in /v1/responses, not "
+                "/v1/chat/completions."
+            ),
+        },
+    )
+
+
+def test_structured_protocol_mismatch_is_a_typed_retry_handoff() -> None:
+    provider_error = _responses_required_error()
+
+    with pytest.raises(ProviderProtocolMismatchError) as raised:
+        list(
+            stream_provider_call(
+                lambda: _CloseSpyIterator([provider_error]),
+                retries_after_initial=2,
+                api_protocol="chat_completions",
+            )
+        )
+
+    assert raised.value.provider_error is provider_error
+    assert raised.value.mismatch.required_protocol == "responses"
+
+
+def test_protocol_mismatch_after_stream_output_is_not_a_retry_handoff() -> None:
+    provider_error = _responses_required_error()
+    stream = _CloseSpyIterator(
+        [
+            {"choices": [{"delta": {"content": "started"}}]},
+            provider_error,
+        ]
+    )
+
+    with pytest.raises(BadRequestError) as raised:
+        list(
+            stream_provider_call(
+                lambda: stream,
+                retries_after_initial=2,
+                api_protocol="chat_completions",
+            )
+        )
+
+    assert raised.value is provider_error
 
 
 class _CloseSpyIterator:
@@ -57,181 +102,6 @@ class _CloseSpyIterator:
 
     def close(self) -> None:
         self.close_calls += 1
-
-
-@pytest.mark.parametrize(
-    "error_type",
-    [BadGatewayError, InternalServerError, ServiceUnavailableError],
-)
-def test_transient_provider_server_errors_are_retried(
-    monkeypatch: pytest.MonkeyPatch,
-    error_type: type[Exception],
-) -> None:
-    monkeypatch.setattr(
-        provider_retry_module,
-        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
-        0,
-    )
-    attempts = 0
-
-    def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise error_type(
-                "transient",
-                model="test-model",
-                llm_provider="test-provider",
-            )
-        return "ok"
-
-    assert retry_provider_call(call) == "ok"
-    assert attempts == 2
-
-
-@pytest.mark.parametrize("status_code", [408, 409])
-def test_openai_transient_status_is_retried(
-    monkeypatch: pytest.MonkeyPatch,
-    status_code: int,
-) -> None:
-    monkeypatch.setattr(
-        provider_retry_module,
-        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
-        0,
-    )
-    attempts = 0
-
-    def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise _openai_status_error(status_code)
-        return "ok"
-
-    assert retry_provider_call(call) == "ok"
-    assert attempts == 2
-
-
-def test_openai_permanent_status_is_not_retried() -> None:
-    attempts = 0
-
-    def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        raise _openai_status_error(400)
-
-    with pytest.raises(APIStatusError):
-        retry_provider_call(call)
-
-    assert attempts == 1
-
-
-@pytest.mark.parametrize("error_type", [AuthenticationError, BadRequestError])
-def test_permanent_provider_errors_are_not_retried(
-    error_type: type[Exception],
-) -> None:
-    attempts = 0
-
-    def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        raise error_type(
-            "permanent",
-            model="test-model",
-            llm_provider="test-provider",
-        )
-
-    with pytest.raises(error_type):
-        retry_provider_call(call)
-
-    assert attempts == 1
-
-
-async def test_async_atomic_provider_call_retries_to_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        provider_retry_module,
-        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
-        0,
-    )
-    attempts = 0
-
-    async def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        if attempts < 3:
-            raise _timeout()
-        return "ok"
-
-    assert await aretry_provider_call(call) == "ok"
-    assert attempts == 3
-
-
-@pytest.mark.parametrize("status_code", [408, 409])
-async def test_async_openai_transient_status_is_retried_before_output(
-    monkeypatch: pytest.MonkeyPatch,
-    status_code: int,
-) -> None:
-    monkeypatch.setattr(
-        provider_retry_module,
-        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
-        0,
-    )
-    attempts = 0
-
-    async def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        if attempts == 1:
-            raise _openai_status_error(status_code)
-        return "ok"
-
-    assert await aretry_provider_call(call) == "ok"
-    assert attempts == 2
-
-
-async def test_async_atomic_provider_call_exhausts_retry_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        provider_retry_module,
-        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
-        0,
-    )
-    error = _timeout()
-    attempts = 0
-
-    async def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        raise error
-
-    with pytest.raises(Timeout) as raised:
-        await aretry_provider_call(call, maximum_attempts=3)
-
-    assert raised.value is error
-    assert attempts == 3
-
-
-async def test_async_atomic_provider_call_does_not_retry_permanent_failure() -> None:
-    error = AuthenticationError(
-        "permanent",
-        model="test-model",
-        llm_provider="test-provider",
-    )
-    attempts = 0
-
-    async def call() -> str:
-        nonlocal attempts
-        attempts += 1
-        raise error
-
-    with pytest.raises(AuthenticationError) as raised:
-        await aretry_provider_call(call)
-
-    assert raised.value is error
-    assert attempts == 1
 
 
 @pytest.mark.parametrize(
@@ -318,7 +188,7 @@ def test_sync_transient_failure_before_usable_output_retries_without_failed_prel
         attempts += 1
         return stream
 
-    chunks = list(stream_provider_call(create_stream, maximum_attempts=3))
+    chunks = list(stream_provider_call(create_stream, retries_after_initial=2))
 
     assert attempts == 2
     assert chunks == [successful_prelude, answer]
@@ -345,7 +215,7 @@ def test_sync_transient_failure_after_usable_output_does_not_retry(
         return stream
 
     with pytest.raises(Timeout) as raised:
-        for chunk in stream_provider_call(create_stream, maximum_attempts=3):
+        for chunk in stream_provider_call(create_stream, retries_after_initial=2):
             emitted.append(chunk)
 
     assert raised.value is provider_error
@@ -373,7 +243,7 @@ def test_sync_provider_stream_exhaustion_raises_original_error_and_closes_attemp
         return stream
 
     with pytest.raises(Timeout) as raised:
-        list(stream_provider_call(create_stream, maximum_attempts=3))
+        list(stream_provider_call(create_stream, retries_after_initial=2))
 
     assert raised.value is provider_error
     assert attempts == 3
@@ -412,7 +282,7 @@ async def test_transient_failure_before_usable_chunk_retries_one_model_call(
         chunk
         async for chunk in astream_provider_call(
             create_stream,
-            maximum_attempts=3,
+            retries_after_initial=2,
         )
     ]
 
@@ -445,7 +315,7 @@ async def test_transient_failure_after_usable_chunk_does_not_retry(
     with pytest.raises(Timeout):
         async for chunk in astream_provider_call(
             create_stream,
-            maximum_attempts=3,
+            retries_after_initial=2,
         ):
             emitted.append(chunk)
 
@@ -510,9 +380,10 @@ async def test_post_tool_model_call_retries_without_repeating_tool(
     model = ProviderRetryChatLiteLLM(
         model="openai/test-model",
         api_key="test-key",
+        custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
-        maximum_attempts=3,
+        retries_after_initial=2,
     )
     model.client = SequencedClient()
     agent = create_agent(model=model, tools=[count_once])
@@ -554,9 +425,10 @@ async def test_chat_litellm_adapter_exhausts_exact_attempt_count_without_hidden_
     model = ProviderRetryChatLiteLLM(
         model="openai/test-model",
         api_key=credential,
+        custom_llm_provider="openai",
         streaming=True,
         max_retries=0,
-        maximum_attempts=3,
+        retries_after_initial=2,
     )
     model.client = FailingClient()
 
@@ -595,7 +467,7 @@ async def test_provider_stream_uses_exact_maximum_attempt_count(
     with pytest.raises(Timeout):
         async for _ in astream_provider_call(
             create_stream,
-            maximum_attempts=3,
+            retries_after_initial=2,
         ):
             pass
 
@@ -614,7 +486,13 @@ async def test_empty_successful_provider_stream_is_not_retried() -> None:
 
         return stream()
 
-    chunks = [chunk async for chunk in astream_provider_call(create_stream)]
+    chunks = [
+        chunk
+        async for chunk in astream_provider_call(
+            create_stream,
+            retries_after_initial=2,
+        )
+    ]
 
     assert attempts == 1
     assert chunks == [{"choices": [], "usage": {"total_tokens": 0}}]
@@ -634,7 +512,7 @@ def test_early_close_closes_provider_stream_without_retry() -> None:
         attempts += 1
         return provider_stream
 
-    stream = stream_provider_call(create_stream)
+    stream = stream_provider_call(create_stream, retries_after_initial=2)
 
     assert next(stream) == {"choices": [{"delta": {"content": "answer"}}]}
     assert provider_stream.close_calls == 0
@@ -676,7 +554,7 @@ async def test_early_aclose_closes_provider_stream_without_retry() -> None:
         attempts += 1
         return provider_stream
 
-    stream = astream_provider_call(create_stream)
+    stream = astream_provider_call(create_stream, retries_after_initial=2)
 
     assert await anext(stream) == {"choices": [{"delta": {"content": "answer"}}]}
     assert provider_stream.aclose_calls == 0
@@ -706,7 +584,10 @@ async def test_cancellation_closes_provider_stream_without_retry() -> None:
         return stream()
 
     async def consume() -> None:
-        async for _ in astream_provider_call(create_stream):
+        async for _ in astream_provider_call(
+            create_stream,
+            retries_after_initial=2,
+        ):
             pass
 
     task = asyncio.create_task(consume())

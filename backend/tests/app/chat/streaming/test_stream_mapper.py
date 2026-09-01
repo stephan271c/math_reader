@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
+from app.chat.agent.tool.artifacts import (
+    retrieval_citation_refs,
+    retrieval_model_result,
+    retrieval_source_artifact,
+)
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.assistant_payloads import AssistantProjectDocumentsResult
 from app.chat.context.assistant_metadata import AssistantUiPart as AssistantUiPartV4
@@ -20,6 +27,9 @@ from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
     ToolOutputResult,
 )
+from app.rag.retrieval_results import RetrievalResult
+from app.statement_index.context import statement_metadata_for_retrieval_results
+from app.statement_index.schemas import StatementRetrievalGraphRecord
 from tests.app.chat_streaming_helpers import _ui_chunks
 
 
@@ -516,6 +526,99 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
         "data-project-documents-result",
     ]
     assert second_events == []
+
+
+async def test_real_retrieval_projection_completes_statement_tool_update() -> None:
+    document_id = uuid4()
+    ocr_text = r"Theorem 7. Let $x^{\prime}$ be fixed."
+    reconciled_text = r"Theorem 7. Let $x^\prime$ be fixed."
+    result = RetrievalResult(
+        document_id=document_id,
+        chunk_id="chunk-statement",
+        score=0.9,
+        text=ocr_text,
+        markdown_start_offset=0,
+        markdown_end_offset=len(ocr_text),
+        markdown_start_line=1,
+        markdown_end_line=1,
+        page_indices=[],
+        pdf_regions=[],
+        line_regions=[],
+        statement_indices=[7],
+        math_spans=[],
+    )
+
+    class FocusedQueries:
+        async def get_retrieval_graph_by_indices(self, **kwargs):
+            assert kwargs == {
+                "document_id": document_id,
+                "statement_indices": [7],
+            }
+            return [
+                StatementRetrievalGraphRecord(
+                    document_id=document_id,
+                    statement_index=7,
+                    name="Theorem 7",
+                    statement_text=reconciled_text,
+                    references=(),
+                    used_by=(),
+                )
+            ]
+
+        async def get_display_names_by_indices(self, **kwargs):
+            assert kwargs == {
+                "document_id": document_id,
+                "statement_indices": [],
+            }
+            return []
+
+    statement_contexts = await statement_metadata_for_retrieval_results(
+        queries=FocusedQueries(),  # type: ignore[arg-type]
+        results=[result],
+    )
+    citation_refs = retrieval_citation_refs([result])
+    model_result = retrieval_model_result(
+        result,
+        document_title="Paper",
+        citation_ref=citation_refs[(document_id, result.chunk_id)],
+        statements=statement_contexts[(document_id, result.chunk_id)],
+        companions=[],
+    )
+    artifact = retrieval_source_artifact(
+        [result],
+        document_titles={document_id: "Paper"},
+        citation_refs=citation_refs,
+    )
+    message = ToolMessage(
+        content=json.dumps([model_result]),
+        name="retrieve_project_context",
+        tool_call_id="call-retrieve",
+        artifact=artifact,
+    )
+    state = _state_with_started_tool_call(
+        tool_call_id="call-retrieve",
+        tool_name="retrieve_project_context",
+        tool_input={"query": "theorem 7"},
+    )
+
+    events = StreamEventMapper(state).events_from_agent_chunk(
+        {"type": "updates", "data": {"tools": {"messages": [message]}}}
+    )
+
+    assert model_result["text"] == ocr_text
+    assert model_result["statements"] == [
+        {"name": "Theorem 7", "references": [], "used_by": []}
+    ]
+    assert reconciled_text not in message.content
+    assert [event.type for event in events] == [
+        "tool-output-available",
+        "data-rag-sources",
+    ]
+    assert state.tool_steps.is_completed("call-retrieve") is True
+    assert [part.type for part in state.completed().persisted_ui_parts] == [
+        "tool-retrieve_project_context",
+        "data-rag-sources",
+    ]
 
 
 def test_stream_event_mapper_settles_parallel_calls_by_id_without_step_events() -> None:

@@ -51,11 +51,20 @@ from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.llm_registry.task_routing import ResolvedLlmRoute
+from app.llm_registry.contracts import ApiKeySecret
+from app.llm_registry.provenance import (
+    model_execution_ref_from_message,
+    model_execution_ref_from_route,
+)
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
 from app.rag.retrieval import RetrievalService
 from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from doc_processing.arxiv.research import ArxivRenderer
+from doc_processing.llm_io.protocol_correction import (
+    ProtocolMismatch,
+    ProviderProtocolMismatchError,
+)
 
 from tests.app.chat_agent_helpers import (
     ScriptedToolChatModel,
@@ -228,6 +237,84 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
     assert response.result[0].content == "handled"
     for value in (model, run_context, runtime, handled_request):
         _assert_credential_not_rendered(value, credential)
+
+
+async def test_protocol_correction_is_retained_for_later_run_model_rounds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.chat.runs.agent_runtime import AgentRuntimeOverride
+
+    route = ResolvedLlmRoute(
+        provider_slug="openai",
+        adapter_family="openai_compatible",
+        remote_model_id="test-model",
+        base_url="https://provider.example/v1",
+        api_key_secret=ApiKeySecret("secret-key"),
+        api_protocol="chat_completions",
+    )
+    initial_model = ScriptedToolChatModel(responses=[])
+    corrected_model = ScriptedToolChatModel(responses=[])
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context["agentRuntimeOverride"] = AgentRuntimeOverride(
+        resolved_route=route,
+        execution_ref=model_execution_ref_from_route(route),
+    )
+    context["runModel"] = initial_model
+    context["runModelExecutionRef"] = model_execution_ref_from_route(route)
+    request = ModelRequest(
+        model=initial_model,
+        messages=[HumanMessage(content="question")],
+        runtime=Runtime(context=context),
+    )
+    selected_protocols: list[str] = []
+
+    def create_corrected_model(*, route: ResolvedLlmRoute, **_kwargs: Any):
+        selected_protocols.append(route.api_protocol)
+        return corrected_model
+
+    calls = 0
+
+    async def handle(selected_request: ModelRequest) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            provider_error = RuntimeError("provider-body-secret")
+            raise ProviderProtocolMismatchError(
+                ProtocolMismatch("chat_completions", "responses"),
+                provider_error=provider_error,
+            )
+        assert selected_request.model is corrected_model
+        return ModelResponse(result=[AIMessage(content="corrected answer")])
+
+    monkeypatch.setattr(
+        "app.chat.agent.pdf_chat.create_chat_model",
+        create_corrected_model,
+    )
+    middleware = SelectPdfChatModelMiddleware(
+        settings=get_settings(),
+    )
+    response = await middleware.awrap_model_call(request, handle)
+    later_response = await middleware.awrap_model_call(request, handle)
+
+    async def reject_later_round(_selected_request: ModelRequest) -> ModelResponse:
+        raise ProviderProtocolMismatchError(
+            ProtocolMismatch("responses", "chat_completions"),
+            provider_error=RuntimeError("later corrected round mismatch"),
+        )
+
+    with pytest.raises(RuntimeError, match="later corrected round mismatch"):
+        await middleware.awrap_model_call(request, reject_later_round)
+
+    assert calls == 3
+    assert selected_protocols == ["responses"]
+    assert context["runModel"] is corrected_model
+    assert context["runModelExecutionRef"].api_protocol == "responses"
+    assert model_execution_ref_from_message(response.result[0]).api_protocol == (
+        "responses"
+    )
+    assert model_execution_ref_from_message(later_response.result[0]).api_protocol == (
+        "responses"
+    )
 
 
 @pytest.mark.parametrize(

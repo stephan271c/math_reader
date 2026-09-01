@@ -14,15 +14,12 @@ from langchain_core.messages import BaseMessage
 from langchain_litellm import ChatLiteLLM
 from langchain_openai import ChatOpenAI
 from litellm.constants import LITELLM_CHAT_PROVIDERS
-from pydantic import Field, SecretStr
+from pydantic import Field
 
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.chat.agent.provider_retry import (
-    PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
-    aretry_provider_call,
     astream_provider_call,
     langchain_chunk_has_usable_output,
-    retry_provider_call,
     stream_provider_call,
 )
 from app.core.config import Settings
@@ -31,6 +28,13 @@ from app.llm_registry.adapter_compatibility import (
     normalize_model_adapter_request,
 )
 from app.llm_registry.task_routing import ResolvedLlmRoute
+from doc_processing.llm_io.api_protocol import ApiProtocol
+from doc_processing.llm_io.responses_adapter import responses_chat_openai_kwargs
+from doc_processing.llm_io.protocol_correction import (
+    ProviderProtocolMismatchError,
+    classify_protocol_mismatch,
+)
+from doc_processing.llm_io.litellm_retry import litellm_retry_options
 
 
 _CUSTOM_CHAT_PROVIDERS = {"zai"}
@@ -38,7 +42,7 @@ _LITELLM_CHAT_PROVIDER_SET = set(LITELLM_CHAT_PROVIDERS)
 
 
 class ProviderRetryChatLiteLLM(ChatLiteLLM):
-    """ChatLiteLLM with one explicit total-attempt policy per model call."""
+    """ChatLiteLLM with library retries and pre-output stream gating."""
 
     client: Any = Field(default=None, repr=False)
     # ChatLiteLLM can populate provider-specific keys from the environment, and
@@ -50,70 +54,87 @@ class ProviderRetryChatLiteLLM(ChatLiteLLM):
     cohere_api_key: str | None = Field(default=None, repr=False)
     openrouter_api_key: str | None = Field(default=None, repr=False)
     api_key: str | None = Field(default=None, repr=False)
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+    retries_after_initial: int = 0
 
     def completion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
         del run_manager
         kwargs["api_key"] = self.api_key
-        kwargs["max_retries"] = 0
-        if kwargs.get("stream") is True:
+        streaming = kwargs.get("stream") is True
+        kwargs.update(
+            litellm_retry_options(
+                custom_llm_provider=str(self.custom_llm_provider),
+                retries_after_initial=self.retries_after_initial,
+                streaming=streaming,
+            )
+        )
+        if streaming:
             return stream_provider_call(
                 lambda: self.client.completion(**kwargs),
-                maximum_attempts=self.maximum_attempts,
+                retries_after_initial=self.retries_after_initial,
+                api_protocol="chat_completions",
             )
-        return retry_provider_call(
-            lambda: self.client.completion(**kwargs),
-            maximum_attempts=self.maximum_attempts,
-        )
+        try:
+            return self.client.completion(**kwargs)
+        except Exception as error:
+            _raise_protocol_mismatch(error, api_protocol="chat_completions")
+            raise
 
     async def acompletion_with_retry(self, run_manager=None, **kwargs: Any) -> Any:
         del run_manager
         kwargs["api_key"] = self.api_key
-        kwargs["max_retries"] = 0
-        if kwargs.get("stream") is True:
+        streaming = kwargs.get("stream") is True
+        kwargs.update(
+            litellm_retry_options(
+                custom_llm_provider=str(self.custom_llm_provider),
+                retries_after_initial=self.retries_after_initial,
+                streaming=streaming,
+            )
+        )
+        if streaming:
 
             async def create_stream() -> AsyncIterator[Any]:
                 return await self.client.acompletion(**kwargs)
 
             return astream_provider_call(
                 create_stream,
-                maximum_attempts=self.maximum_attempts,
+                retries_after_initial=self.retries_after_initial,
+                api_protocol="chat_completions",
             )
-        return await aretry_provider_call(
-            lambda: self.client.acompletion(**kwargs),
-            maximum_attempts=self.maximum_attempts,
-        )
+        try:
+            return await self.client.acompletion(**kwargs)
+        except Exception as error:
+            _raise_protocol_mismatch(error, api_protocol="chat_completions")
+            raise
 
 
 class ProviderRetryChatOpenAI(ChatOpenAI):
-    """ChatOpenAI Responses adapter with Math Reader's total-attempt policy."""
+    """ChatOpenAI Responses adapter with pre-output stream gating."""
 
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+    retries_after_initial: int = 0
 
     def _generate(self, *args: Any, **kwargs: Any) -> Any:
         parent = super()
-        if self.streaming or kwargs.get("stream") is True:
+        try:
             return parent._generate(*args, **kwargs)
-        return retry_provider_call(
-            lambda: parent._generate(*args, **kwargs),
-            maximum_attempts=self.maximum_attempts,
-        )
+        except Exception as error:
+            _raise_protocol_mismatch(error, api_protocol="responses")
+            raise
 
     async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
         parent = super()
-        if self.streaming or kwargs.get("stream") is True:
+        try:
             return await parent._agenerate(*args, **kwargs)
-        return await aretry_provider_call(
-            lambda: parent._agenerate(*args, **kwargs),
-            maximum_attempts=self.maximum_attempts,
-        )
+        except Exception as error:
+            _raise_protocol_mismatch(error, api_protocol="responses")
+            raise
 
     def _stream(self, *args: Any, **kwargs: Any) -> Any:
         parent = super()
         yield from stream_provider_call(
             lambda: parent._stream(*args, **kwargs),
-            maximum_attempts=self.maximum_attempts,
+            retries_after_initial=self.retries_after_initial,
             has_usable_output=langchain_chunk_has_usable_output,
+            api_protocol="responses",
         )
 
     async def _astream(self, *args: Any, **kwargs: Any) -> Any:
@@ -124,8 +145,9 @@ class ProviderRetryChatOpenAI(ChatOpenAI):
 
         async for chunk in astream_provider_call(
             create_stream,
-            maximum_attempts=self.maximum_attempts,
+            retries_after_initial=self.retries_after_initial,
             has_usable_output=langchain_chunk_has_usable_output,
+            api_protocol="responses",
         ):
             yield chunk
 
@@ -153,53 +175,44 @@ def create_chat_model(
     base_url = route.base_url
     route_provider = (
         "custom_openai"
-        if route.provider_slug == "openai-compatible"
+        if route.provider_slug in {"openai-compatible", "opencode"}
         else route.provider_slug
     )
     custom_llm_provider = _normalize_provider(route_provider)
     api_key = route.api_key
     reasoning_effort = route.reasoning_effort
     configured_adapter_family = route.adapter_family
+    retries_after_initial = settings.llm_retries_after_initial
     adapter_family = effective_adapter_family(
         adapter_family=configured_adapter_family,
         provider=custom_llm_provider,
         base_url=base_url,
         model=resolved_model_name,
     )
+    if route.api_protocol == "responses":
+        return ProviderRetryChatOpenAI(
+            **responses_chat_openai_kwargs(
+                adapter_family=configured_adapter_family,
+                model=resolved_model_name,
+                api_key=api_key,
+                base_url=base_url,
+                timeout=settings.llm_timeout_seconds,
+                reasoning_effort=reasoning_effort,
+                reasoning_control_kind=route.reasoning_control_kind,
+                thinking_enabled=settings.llm_thinking_enabled,
+                streaming=True,
+                retries_after_initial=retries_after_initial,
+            ),
+            retries_after_initial=retries_after_initial,
+        )
+    if route.api_protocol != "chat_completions":
+        raise ValueError(f"Unsupported LLM API protocol: {route.api_protocol!r}.")
     normalized_request = normalize_model_adapter_request(
         adapter_family=adapter_family,
         reasoning_effort=reasoning_effort,
         reasoning_control_kind=route.reasoning_control_kind,
         thinking_enabled=settings.llm_thinking_enabled,
     )
-    if route.api_protocol == "responses":
-        normalized_configured_family = (
-            configured_adapter_family.strip().lower().replace("-", "_")
-        )
-        if normalized_configured_family not in {"openai", "openai_compatible"}:
-            raise ValueError(
-                "Responses API requires an OpenAI or OpenAI-compatible adapter."
-            )
-        responses_options: dict[str, Any] = {}
-        if normalized_request.compatibility.reasoning_effort is not None:
-            responses_options["reasoning_effort"] = (
-                normalized_request.compatibility.reasoning_effort
-            )
-        return ProviderRetryChatOpenAI(
-            model=resolved_model_name,
-            api_key=SecretStr(api_key),
-            base_url=base_url,
-            timeout=settings.llm_timeout_seconds,
-            streaming=True,
-            stream_usage=True,
-            use_responses_api=True,
-            output_version="responses/v1",
-            max_retries=0,
-            maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
-            **responses_options,
-        )
-    if route.api_protocol != "chat_completions":
-        raise ValueError(f"Unsupported LLM API protocol: {route.api_protocol!r}.")
     if adapter_family == "zai":
         extra_body = normalized_request.zai_extra_body()
         return ZaiChatModel(
@@ -207,7 +220,7 @@ def create_chat_model(
             api_key=str(api_key),
             base_url=base_url,
             request_timeout=settings.llm_timeout_seconds,
-            maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+            retries_after_initial=retries_after_initial,
             extra_body=extra_body,
         )
 
@@ -221,9 +234,8 @@ def create_chat_model(
         api_key=str(api_key),
         api_base=base_url,
         request_timeout=settings.llm_timeout_seconds,
-        # ProviderRetryChatLiteLLM owns the explicit total-attempt policy.
         max_retries=0,
-        maximum_attempts=PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+        retries_after_initial=retries_after_initial,
         streaming=True,
         stream_options={"include_usage": True},
         custom_llm_provider=custom_llm_provider,
@@ -232,6 +244,22 @@ def create_chat_model(
             "drop_params": True,
         },
     )
+
+
+def _raise_protocol_mismatch(
+    error: Exception,
+    *,
+    api_protocol: ApiProtocol,
+) -> None:
+    mismatch = classify_protocol_mismatch(
+        error,
+        attempted_protocol=api_protocol,
+    )
+    if mismatch is not None:
+        raise ProviderProtocolMismatchError(
+            mismatch,
+            provider_error=error,
+        ) from error
 
 
 def _openrouter_message_dict(message: dict[str, Any]) -> dict[str, Any]:

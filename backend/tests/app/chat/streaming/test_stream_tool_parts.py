@@ -323,6 +323,25 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
         )
 
 
+def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None:
+    output = _retrieval_output(current=True)
+    statements = output["statements"]
+    assert isinstance(statements, list)
+    statement = statements[0]
+    assert isinstance(statement, dict)
+    statement["statement_text"] = "Unexpected duplicated statement text."
+
+    with pytest.raises(ChatStreamArtifactContractError, match="output is malformed"):
+        tool_output_result(
+            ToolMessage(
+                content=json.dumps([output]),
+                name="retrieve_project_context",
+                tool_call_id="call-retrieve",
+                artifact={"sources": []},
+            )
+        )
+
+
 @pytest.mark.parametrize(
     ("tool_name", "raw_output", "typed_output", "artifact", "is_current"),
     [

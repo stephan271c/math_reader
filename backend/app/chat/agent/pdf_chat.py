@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID
@@ -64,6 +64,10 @@ from app.llm_registry.provenance import (
     ModelExecutionRef,
     annotate_model_response_message,
     environment_model_execution_ref,
+    model_execution_ref_from_route,
+)
+from doc_processing.llm_io.protocol_correction import (
+    ProviderProtocolMismatchError,
 )
 from app.chat.agent.model_history_lowering import lower_model_history
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
@@ -374,6 +378,7 @@ class _PdfChatAgentAdapter:
             "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
             "readFileSources": ReadFileSourceRegistry(),
             "runModelExecutionRef": execution_ref,
+            "runProtocolCorrectionAttempted": False,
         }
 
 
@@ -432,7 +437,9 @@ def _compile_pdf_chat_agent(
         model=model_resolver.initial_model,
         tools=registered_tools,
         middleware=[
-            SelectPdfChatModelMiddleware(),
+            SelectPdfChatModelMiddleware(
+                settings=settings,
+            ),
             *safety_middleware,
             *extra_middleware,
             ExternalSourceToolAuthorizationMiddleware(
@@ -460,6 +467,14 @@ class SelectPdfChatModelMiddleware(
 ):
     """Install the run-owned model on every model/tool round."""
 
+    def __init__(
+        self,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
+        super().__init__()
+        self.settings = settings
+
     async def awrap_model_call(
         self,
         request: ModelRequest[PdfChatModelCallContext | None],
@@ -475,9 +490,49 @@ class SelectPdfChatModelMiddleware(
             request.messages,
             target=execution_ref,
         )
-        response = await handler(
-            request.override(model=model, messages=lowered_messages)
-        )
+        try:
+            response = await handler(
+                request.override(model=model, messages=lowered_messages)
+            )
+        except ProviderProtocolMismatchError as mismatch_error:
+            if context.get("runProtocolCorrectionAttempted"):
+                raise mismatch_error.provider_error from mismatch_error
+            if self.settings is None:
+                raise mismatch_error.provider_error from mismatch_error
+            route = context["agentRuntimeOverride"].resolved_route
+            if route is None:
+                raise mismatch_error.provider_error from mismatch_error
+            context["runProtocolCorrectionAttempted"] = True
+            corrected_route = replace(
+                route,
+                api_protocol=mismatch_error.mismatch.required_protocol,
+            )
+            corrected_ref = model_execution_ref_from_route(
+                corrected_route,
+                thinking_enabled=self.settings.llm_thinking_enabled,
+            )
+            try:
+                corrected_model = create_chat_model(
+                    settings=self.settings,
+                    route=corrected_route,
+                )
+            except ValueError:
+                raise mismatch_error.provider_error from mismatch_error
+            try:
+                response = await handler(
+                    request.override(
+                        model=corrected_model,
+                        messages=lower_model_history(
+                            request.messages,
+                            target=corrected_ref,
+                        ),
+                    )
+                )
+            except ProviderProtocolMismatchError as alternate_mismatch:
+                raise alternate_mismatch.provider_error from alternate_mismatch
+            context["runModel"] = corrected_model
+            context["runModelExecutionRef"] = corrected_ref
+            execution_ref = corrected_ref
         return ModelResponse(
             result=[
                 annotate_model_response_message(message, execution_ref)

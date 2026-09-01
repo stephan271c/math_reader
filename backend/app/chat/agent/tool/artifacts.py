@@ -6,8 +6,8 @@ fields and region payloads used to highlight citations in document viewers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from uuid import UUID
 
 from app.chat.agent.tool.types import (
@@ -18,10 +18,10 @@ from app.chat.agent.tool.types import (
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
 )
-from app.rag.retrieval_results import RetrievalResult
 from app.documents.regions import preferred_citation_target
-from app.statement_index.types import StatementRetrievalMetadataResult
+from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import StatementRetrievalCompanion
+from app.statement_index.types import StatementRetrievalMetadataResult
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +70,7 @@ def retrieval_model_result(
     statements: list[StatementRetrievalMetadataResult],
     companions: list[StatementRetrievalCompanion],
 ) -> RetrievalModelResult:
-    """Serialize one retrieval hit for model consumption."""
+    """Serialize one source-text hit, graph keys, and missing-part companions."""
 
     document_id = str(item.document_id)
     return {
@@ -104,7 +104,6 @@ def retrieval_model_statement_context(
 
     return {
         "name": statement["name"],
-        "statement_text": statement["statement_text"],
         "references": statement["references"],
         "used_by": statement["used_by"],
     }

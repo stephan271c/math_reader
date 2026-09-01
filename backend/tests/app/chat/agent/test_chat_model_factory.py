@@ -21,12 +21,13 @@ from app.chat.agent.chat_model import (
     ProviderRetryChatLiteLLM,
     create_chat_model,
 )
-from app.chat.agent.provider_retry import PROVIDER_MODEL_CALL_MAX_ATTEMPTS
 from app.chat.agent.zai_chat_model import ZaiChatModel
 from app.core.config import Settings
 from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
 from doc_processing.llm_io.reasoning import ReasoningControlKind
+
+RETRIES_AFTER_INITIAL = 2
 
 
 def _resolved_route(
@@ -180,6 +181,7 @@ async def test_litellm_dispatch_modes_receive_model_owned_credential(
         api_base=api_base,
         custom_llm_provider=provider,
         request_timeout=31,
+        retries_after_initial=RETRIES_AFTER_INITIAL,
         streaming=False,
         stream_options={"include_usage": True},
         extra_headers={"X-Test-Route": provider},
@@ -203,13 +205,29 @@ async def test_litellm_dispatch_modes_receive_model_owned_credential(
         ("async", False),
         ("async", True),
     ]
-    for _, _, actual_credential, options in calls:
+    for _, streaming, actual_credential, options in calls:
         _assert_raw_credential(actual_credential, credential)
         assert options["model"] == model_name
         assert options["api_base"] == api_base
         assert options["custom_llm_provider"] == provider
         assert options["timeout"] == 31
-        assert options["max_retries"] == 0
+        expected_retries = (
+            {"max_retries": 0, "num_retries": 0}
+            if streaming
+            else (
+                {"max_retries": RETRIES_AFTER_INITIAL}
+                if provider == "openai"
+                else {
+                    "max_retries": 0,
+                    "num_retries": RETRIES_AFTER_INITIAL,
+                }
+            )
+        )
+        assert {
+            key: options[key]
+            for key in ("max_retries", "num_retries")
+            if key in options
+        } == expected_retries
         assert options["drop_params"] is True
         assert options["reasoning_effort"] == "low"
         assert options["extra_headers"] == {"X-Test-Route": provider}
@@ -247,6 +265,7 @@ async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
             "stream": kwargs["stream"],
             "stream_options": kwargs["stream_options"],
             "max_retries": kwargs["max_retries"],
+            "num_retries": kwargs["num_retries"],
             "drop_params": kwargs["drop_params"],
         }
 
@@ -316,6 +335,7 @@ async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
         "stream": True,
         "stream_options": {"include_usage": True},
         "max_retries": 0,
+        "num_retries": 0,
         "drop_params": True,
     }
     assert calls["anthropic/run-b"] | {
@@ -330,6 +350,7 @@ async def test_concurrent_litellm_streams_dispatch_each_run_owned_credential(
         "stream": True,
         "stream_options": {"include_usage": True},
         "max_retries": 0,
+        "num_retries": 0,
         "drop_params": True,
     }
 
@@ -338,12 +359,16 @@ def test_responses_route_constructs_openai_adapter_with_protocol_options() -> No
     model = create_chat_model(
         route=_resolved_route(
             model="muse-spark-1.2-contributor-free",
-            provider="openai-compatible",
+            provider="opencode",
             adapter_family="openai_compatible",
             base_url="https://opencode.ai/zen/v1",
             api_protocol="responses",
         ),
-        settings=Settings(_env_file=None, llm_timeout_seconds=37),
+        settings=Settings(
+            _env_file=None,
+            llm_timeout_seconds=37,
+            llm_retries_after_initial=7,
+        ),
     )
 
     assert isinstance(model, ProviderRetryChatOpenAI)
@@ -352,8 +377,46 @@ def test_responses_route_constructs_openai_adapter_with_protocol_options() -> No
     assert model.use_responses_api is True
     assert model.streaming is True
     assert model.max_retries == 0
+    assert model.retries_after_initial == 7
     assert model.request_timeout == 37
     assert model.model_kwargs == {}
+
+
+@pytest.mark.parametrize("adapter_family", ["zai", "openrouter"])
+def test_explicit_mismatch_can_construct_responses_on_compatible_provider_route(
+    adapter_family: str,
+) -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            provider=adapter_family,
+            adapter_family=adapter_family,
+            base_url="https://provider.example/v1",
+            api_protocol="responses",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ProviderRetryChatOpenAI)
+    assert model.use_responses_api is True
+    assert model.openai_api_base == "https://provider.example/v1"
+
+
+def test_opencode_chat_route_uses_compatible_litellm_adapter() -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            model="zen-chat",
+            provider="opencode",
+            adapter_family="openai_compatible",
+            base_url="https://opencode.ai/zen/v1",
+            api_protocol="chat_completions",
+        ),
+        settings=Settings(_env_file=None),
+    )
+
+    assert isinstance(model, ProviderRetryChatLiteLLM)
+    assert model.model == "zen-chat"
+    assert model.custom_llm_provider == "custom_openai"
+    assert model.api_base == "https://opencode.ai/zen/v1"
 
 
 @pytest.mark.parametrize(
@@ -396,6 +459,7 @@ async def test_key_based_catalog_provider_reaches_lazy_chat_completions_boundary
     assert model.api_base == base_url
     assert model.streaming is True
     assert model.max_retries == 0
+    assert model.retries_after_initial == RETRIES_AFTER_INITIAL
     model.client = ProviderClient()
 
     [chunk async for chunk in model._astream([HumanMessage(content="test")])]
@@ -406,10 +470,11 @@ async def test_key_based_catalog_provider_reaches_lazy_chat_completions_boundary
     assert calls[0]["custom_llm_provider"] == provider
     assert calls[0]["stream"] is True
     assert calls[0]["max_retries"] == 0
+    assert calls[0]["num_retries"] == 0
 
 
 def test_responses_route_rejects_non_openai_adapter_before_request() -> None:
-    with pytest.raises(ValueError, match="OpenAI or OpenAI-compatible"):
+    with pytest.raises(ValueError, match="OpenAI-compatible provider route"):
         create_chat_model(
             route=_resolved_route(
                 provider="anthropic",
@@ -431,7 +496,7 @@ def test_responses_adapter_posts_to_responses_and_returns_langchain_chunks() -> 
         "incomplete_details": None,
         "instructions": None,
         "max_output_tokens": None,
-        "model": "test-model",
+        "model": "muse-spark-1.2-contributor-free",
         "parallel_tool_calls": True,
         "previous_response_id": None,
         "reasoning": None,
@@ -492,9 +557,9 @@ def test_responses_adapter_posts_to_responses_and_returns_langchain_chunks() -> 
 
     credential = "responses-transport-credential-sentinel"
     model = ProviderRetryChatOpenAI(
-        model="test-model",
+        model="muse-spark-1.2-contributor-free",
         api_key=credential,
-        base_url="https://provider.example/v1",
+        base_url="https://opencode.ai/zen/v1",
         use_responses_api=True,
         output_version="responses/v1",
         streaming=True,
@@ -504,7 +569,7 @@ def test_responses_adapter_posts_to_responses_and_returns_langchain_chunks() -> 
 
     chunks = list(model.stream([HumanMessage(content="hi")]))
 
-    assert [request.url.path for request in requests] == ["/v1/responses"]
+    assert [request.url.path for request in requests] == ["/zen/v1/responses"]
     assert all("/chat/completions" not in request.url.path for request in requests)
     assert any(chunk.text == "hello" for chunk in chunks)
     assert chunks[-1].usage_metadata == {
@@ -515,6 +580,107 @@ def test_responses_adapter_posts_to_responses_and_returns_langchain_chunks() -> 
         "output_token_details": {"reasoning": 0},
     }
     _assert_credential_not_rendered(model, credential)
+
+
+def test_opencode_responses_adapter_sends_function_tools() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_tool_test",
+                "object": "response",
+                "created_at": 0,
+                "status": "completed",
+                "error": None,
+                "incomplete_details": None,
+                "instructions": None,
+                "max_output_tokens": None,
+                "model": "muse-spark-1.2-contributor-free",
+                "output": [
+                    {
+                        "id": "msg_tool_test",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": "done",
+                                "annotations": [],
+                                "logprobs": [],
+                            }
+                        ],
+                    }
+                ],
+                "parallel_tool_calls": True,
+                "previous_response_id": None,
+                "reasoning": None,
+                "store": False,
+                "temperature": 1.0,
+                "text": {"format": {"type": "text"}},
+                "tool_choice": "auto",
+                "tools": [],
+                "top_p": 1.0,
+                "truncation": "disabled",
+                "usage": {
+                    "input_tokens": 1,
+                    "output_tokens": 1,
+                    "total_tokens": 2,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                },
+                "user": None,
+                "metadata": {},
+            },
+        )
+
+    model = ProviderRetryChatOpenAI(
+        model="muse-spark-1.2-contributor-free",
+        api_key="tool-test-key",
+        base_url="https://opencode.ai/zen/v1",
+        use_responses_api=True,
+        output_version="responses/v1",
+        streaming=False,
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    bound = model.bind_tools(
+        [
+            {
+                "type": "function",
+                "function": {
+                    "name": "lookup",
+                    "description": "Look up a value.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                },
+            }
+        ]
+    )
+
+    result = bound.invoke([HumanMessage(content="Use lookup.")])
+
+    assert result.text == "done"
+    assert [request.url.path for request in requests] == ["/zen/v1/responses"]
+    payload = json.loads(requests[0].content)
+    assert payload["tools"] == [
+        {
+            "type": "function",
+            "name": "lookup",
+            "description": "Look up a value.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+        }
+    ]
 
 
 def test_zai_provider_boundary_receives_raw_credential() -> None:
@@ -564,7 +730,7 @@ def test_create_chat_model_builds_openai_chat_model() -> None:
     assert model.temperature is None
     assert isinstance(model, ProviderRetryChatLiteLLM)
     assert model.max_retries == 0
-    assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+    assert model.retries_after_initial == RETRIES_AFTER_INITIAL
     assert model.streaming is True
     assert model.extra_headers is None
     assert model.model_kwargs == {"drop_params": True}
@@ -715,12 +881,12 @@ def test_create_chat_model_routes_configured_provider(case: dict[str, object]) -
         assert model.api_key == "key"
         assert model.base_url == case["expected_base_url"]
         assert model.request_timeout == 1200.0
-        assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+        assert model.retries_after_initial == RETRIES_AFTER_INITIAL
         assert model.extra_body == case["expected_extra_body"]
     else:
         assert isinstance(model, ProviderRetryChatLiteLLM)
         assert model.max_retries == 0
-        assert model.maximum_attempts == PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+        assert model.retries_after_initial == RETRIES_AFTER_INITIAL
         assert model.custom_llm_provider == case["expected_provider"]
         assert model.api_base == case["expected_base_url"]
         assert model.model_kwargs == case["expected_model_kwargs"]

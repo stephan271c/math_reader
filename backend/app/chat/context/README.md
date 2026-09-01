@@ -24,7 +24,7 @@ statement resolution also remain in their owning document and index packages.
   blocks for baseline manifests, reading positions, selections, document
   changes, and statement mentions.
 - `turn_context_snapshot.py`: stable ordering of generated per-turn context
-  blocks plus a frozen decoder used only by historical Alembic migrations.
+  blocks and strict decoding for the current runtime contract.
 - `types.py`: the invocation-owned context baseline, trusted
   `PreparedPdfChatContext`, and its narrow LangGraph payload projection.
 - `assistant_metadata.py` and `message_metadata_types.py`: canonical human and
@@ -77,8 +77,8 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
 
 - Core admitted values are frozen; storage conversion owns UUID/string and
   tuple/list transformations and must not leak mutable aliases.
-- Persisted message shapes are compact and unversioned after migration 0082.
-  Canonical codecs decode strictly; assistant metadata rejects unknown fields.
+- Persisted message shapes are compact current-baseline contracts. Canonical codecs
+  decode strictly; assistant metadata rejects unknown fields.
 - PDF page indexes are zero-based, while OCR markdown lines and `read_file`
   offsets are one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed

@@ -28,10 +28,13 @@ from doc_processing.llm_io.usage import (
     response_cost_metadata,
 )
 from app.chat.agent.provider_retry import (
-    PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
     astream_provider_call,
-    retry_provider_call,
 )
+from doc_processing.llm_io.protocol_correction import (
+    ProviderProtocolMismatchError,
+    classify_protocol_mismatch,
+)
+from doc_processing.llm_io.litellm_retry import litellm_retry_options
 
 
 class ZaiChatModel(BaseChatModel):
@@ -45,7 +48,7 @@ class ZaiChatModel(BaseChatModel):
     api_key: str = Field(repr=False)
     base_url: str
     request_timeout: float
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS
+    retries_after_initial: int = 0
     extra_body: dict[str, Any] | None = None
 
     @property
@@ -57,7 +60,7 @@ class ZaiChatModel(BaseChatModel):
         return {
             "model": self.model,
             "base_url": self.base_url,
-            "maximum_attempts": self.maximum_attempts,
+            "retries_after_initial": self.retries_after_initial,
         }
 
     def bind_tools(
@@ -86,12 +89,13 @@ class ZaiChatModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del run_manager
-        response = retry_provider_call(
-            lambda: completion(
+        try:
+            response = completion(
                 **self._request_payload(messages, stop=stop, stream=False, **kwargs)
-            ),
-            maximum_attempts=self.maximum_attempts,
-        )
+            )
+        except Exception as error:
+            _raise_protocol_mismatch(error)
+            raise
         choices = _attr(response, "choices") or []
         choice = choices[0]
         message = _message_from_zai_response(_attr(choice, "message"))
@@ -122,7 +126,8 @@ class ZaiChatModel(BaseChatModel):
 
         async for response_chunk in astream_provider_call(
             create_stream,
-            maximum_attempts=self.maximum_attempts,
+            retries_after_initial=self.retries_after_initial,
+            api_protocol="chat_completions",
         ):
             for generation_chunk in _generation_chunks_from_zai_chunk(response_chunk):
                 if run_manager is not None:
@@ -157,9 +162,11 @@ class ZaiChatModel(BaseChatModel):
             "base_url": self.base_url,
             "api_key": self.api_key,
             "timeout": self.request_timeout,
-            # Disable LiteLLM's retry-count policy; the adapter owns one named
-            # maximum-attempt policy with pre-output stream semantics.
-            "max_retries": 0,
+            **litellm_retry_options(
+                custom_llm_provider="zai",
+                retries_after_initial=self.retries_after_initial,
+                streaming=stream,
+            ),
         }
         extra_body = dict(self.extra_body or {})
         if stream:
@@ -183,6 +190,18 @@ class ZaiChatModel(BaseChatModel):
         if extra_body:
             payload["extra_body"] = extra_body
         return payload
+
+
+def _raise_protocol_mismatch(error: Exception) -> None:
+    mismatch = classify_protocol_mismatch(
+        error,
+        attempted_protocol="chat_completions",
+    )
+    if mismatch is not None:
+        raise ProviderProtocolMismatchError(
+            mismatch,
+            provider_error=error,
+        ) from error
 
 
 def messages_to_zai_payload(messages: Sequence[BaseMessage]) -> list[dict[str, Any]]:

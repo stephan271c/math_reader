@@ -31,8 +31,13 @@ from openai import (
     RateLimitError as OpenAIRateLimitError,
 )
 
+from doc_processing.llm_io.api_protocol import ApiProtocol
+from doc_processing.llm_io.protocol_correction import (
+    ProviderProtocolMismatchError,
+    classify_protocol_mismatch,
+)
 
-PROVIDER_MODEL_CALL_MAX_ATTEMPTS = 3
+
 PROVIDER_RETRY_INITIAL_DELAY_SECONDS = 0.25
 _RETRYABLE_PROVIDER_ERRORS = (
     Timeout,
@@ -54,57 +59,18 @@ class _AsyncClosable(Protocol):
     async def aclose(self) -> object: ...
 
 
-def retry_provider_call(
-    call: Callable[[], T],
-    *,
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
-) -> T:
-    """Retry an atomic provider call with explicit total-attempt semantics."""
-
-    _require_positive_attempt_count(maximum_attempts)
-    for attempt in range(1, maximum_attempts + 1):
-        try:
-            return call()
-        except Exception as error:
-            if not _is_retryable_provider_error(error):
-                raise
-            if attempt == maximum_attempts:
-                raise
-            sleep(_retry_delay_seconds(attempt))
-    raise AssertionError("Provider attempt loop did not return or raise.")
-
-
-async def aretry_provider_call(
-    call: Callable[[], Awaitable[T]],
-    *,
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
-) -> T:
-    """Retry an atomic async provider call with explicit total attempts."""
-
-    _require_positive_attempt_count(maximum_attempts)
-    for attempt in range(1, maximum_attempts + 1):
-        try:
-            return await call()
-        except Exception as error:
-            if not _is_retryable_provider_error(error):
-                raise
-            if attempt == maximum_attempts:
-                raise
-            await asyncio.sleep(_retry_delay_seconds(attempt))
-    raise AssertionError("Provider attempt loop did not return or raise.")
-
-
 def stream_provider_call(
     create_stream: Callable[[], Iterator[T]],
     *,
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    retries_after_initial: int,
     has_usable_output: Callable[[object], bool] | None = None,
+    api_protocol: ApiProtocol | None = None,
 ) -> Iterator[T]:
     """Retry a provider stream only until its first usable output chunk."""
 
-    _require_positive_attempt_count(maximum_attempts)
+    _require_nonnegative_retry_count(retries_after_initial)
     usable_output = has_usable_output or provider_chunk_has_usable_output
-    for attempt in range(1, maximum_attempts + 1):
+    for retry_index in range(retries_after_initial + 1):
         stream: Iterator[T] | None = None
         usable_output_emitted = False
         buffered: list[T] = []
@@ -129,25 +95,31 @@ def stream_provider_call(
             raise
         except Exception as error:
             _close_stream(stream)
+            if not usable_output_emitted:
+                _raise_protocol_mismatch(
+                    error,
+                    api_protocol=api_protocol,
+                )
             if not _is_retryable_provider_error(error):
                 raise
-            if usable_output_emitted or attempt == maximum_attempts:
+            if usable_output_emitted or retry_index == retries_after_initial:
                 raise
-            sleep(_retry_delay_seconds(attempt))
+            sleep(_retry_delay_seconds(retry_index + 1))
     raise AssertionError("Provider stream attempt loop did not return or raise.")
 
 
 async def astream_provider_call(
     create_stream: Callable[[], Awaitable[AsyncIterator[T]]],
     *,
-    maximum_attempts: int = PROVIDER_MODEL_CALL_MAX_ATTEMPTS,
+    retries_after_initial: int,
     has_usable_output: Callable[[object], bool] | None = None,
+    api_protocol: ApiProtocol | None = None,
 ) -> AsyncIterator[T]:
     """Retry an async provider stream only before its first usable output."""
 
-    _require_positive_attempt_count(maximum_attempts)
+    _require_nonnegative_retry_count(retries_after_initial)
     usable_output = has_usable_output or provider_chunk_has_usable_output
-    for attempt in range(1, maximum_attempts + 1):
+    for retry_index in range(retries_after_initial + 1):
         stream: AsyncIterator[T] | None = None
         usable_output_emitted = False
         buffered: list[T] = []
@@ -178,11 +150,16 @@ async def astream_provider_call(
             raise
         except Exception as error:
             await _aclose_stream(stream)
+            if not usable_output_emitted:
+                _raise_protocol_mismatch(
+                    error,
+                    api_protocol=api_protocol,
+                )
             if not _is_retryable_provider_error(error):
                 raise
-            if usable_output_emitted or attempt == maximum_attempts:
+            if usable_output_emitted or retry_index == retries_after_initial:
                 raise
-            await asyncio.sleep(_retry_delay_seconds(attempt))
+            await asyncio.sleep(_retry_delay_seconds(retry_index + 1))
     raise AssertionError("Provider stream attempt loop did not return or raise.")
 
 
@@ -275,15 +252,30 @@ def _is_sequence(value: object) -> TypeGuard[Sequence[object]]:
     )
 
 
-def _require_positive_attempt_count(maximum_attempts: int) -> None:
-    if maximum_attempts < 1:
-        raise ValueError("Provider maximum attempts must be at least one.")
+def _require_nonnegative_retry_count(retries_after_initial: int) -> None:
+    if retries_after_initial < 0:
+        raise ValueError("Provider retry count cannot be negative.")
 
 
 def _is_retryable_provider_error(error: Exception) -> bool:
     if isinstance(error, _RETRYABLE_PROVIDER_ERRORS):
         return True
     return isinstance(error, OpenAIAPIStatusError) and error.status_code in {408, 409}
+
+
+def _raise_protocol_mismatch(
+    error: Exception,
+    *,
+    api_protocol: ApiProtocol | None,
+) -> None:
+    if api_protocol is None:
+        return
+    mismatch = classify_protocol_mismatch(error, attempted_protocol=api_protocol)
+    if mismatch is not None:
+        raise ProviderProtocolMismatchError(
+            mismatch,
+            provider_error=error,
+        ) from error
 
 
 def _retry_delay_seconds(failed_attempt: int) -> float:
@@ -312,11 +304,8 @@ def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
 
 
 __all__ = [
-    "PROVIDER_MODEL_CALL_MAX_ATTEMPTS",
-    "aretry_provider_call",
     "astream_provider_call",
     "langchain_chunk_has_usable_output",
     "provider_chunk_has_usable_output",
-    "retry_provider_call",
     "stream_provider_call",
 ]

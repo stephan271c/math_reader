@@ -15,7 +15,6 @@ from app.statement_index.types import (
     StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
 )
 
-
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 
@@ -82,7 +81,6 @@ class RetrievalModelStatementContextResult(TypedDict):
     """Compact statement context nested under a retrieved chunk."""
 
     name: str
-    statement_text: str
     references: list[str]
     used_by: list[str]
 

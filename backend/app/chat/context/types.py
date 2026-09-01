@@ -51,6 +51,7 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     # is never serialized into SQL or a LangGraph checkpoint.
     runModel: NotRequired[BaseChatModel]
     runModelExecutionRef: NotRequired[ModelExecutionRef]
+    runProtocolCorrectionAttempted: NotRequired[bool]
     externalSourceCitationRefs: NotRequired[ExternalSourceCitationRefAllocator]
     readFileSources: NotRequired[ReadFileSourceRegistry]
     contextAccumulator: NotRequired[ChatContextRunAccumulator]

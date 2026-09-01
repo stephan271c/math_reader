@@ -63,7 +63,7 @@ from app.chat.runs.turn_context import (
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.core.config import Settings
-from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
 
 
@@ -542,8 +542,8 @@ class ChatRunService:
         payload: _ChatCommand,
     ) -> _ChatCommand:
         requested = payload.agent_runtime_override
-        registry = LlmRegistryService(self.session)
-        route = await registry.resolve_route(
+        router = LlmTaskRouter(self.session)
+        route = await router.resolve_route(
             LlmTaskKind.AGENT_CHAT,
             settings=self.settings,
             route_ref=requested.route_ref,

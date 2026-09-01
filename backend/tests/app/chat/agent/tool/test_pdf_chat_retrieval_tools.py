@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from uuid import UUID
 
+import pytest
+from sqlalchemy import event, select
+
 import app.statement_index.context as statement_context_module
 import app.statement_index.name_search as statement_name_search_module
-import pytest
 from app.chat.agent.tool.document_target import resolve_statement_search_document_id
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
@@ -22,7 +24,6 @@ from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement, DocumentStatementEdge
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import AppResolvedStatements
-from sqlalchemy import event, select
 from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
@@ -334,7 +335,6 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert project_results[0]["statements"] == [
         {
             "name": "Theorem 9",
-            "statement_text": "Theorem 9. Retrieval metadata.",
             "references": ["Lemma 8"],
             "used_by": ["Corollary 10"],
         }
@@ -481,7 +481,6 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     statement = results[0]["statements"][0]
     assert statement == {
         "name": "Lemma 4.5",
-        "statement_text": "Lemma 4.5.",
         "references": ["Lemma 4.1", "Proposition 4.3"],
         "used_by": ["Theorem 4.7"],
     }

@@ -25,7 +25,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.chat.enums import ChatMessageRole
-from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME
+from app.chat.search_projection import CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME
 
 if TYPE_CHECKING:
     from app.documents.models import DocumentChatAnchor
@@ -122,10 +122,9 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
         Index("ix_chat_messages_thread_id", "thread_id"),
         Index("ix_chat_messages_turn_id", "turn_id"),
         Index(
-            CHAT_MESSAGE_SEARCH_TEXT_BM25_INDEX_NAME,
-            "search_text",
-            postgresql_using="bm25",
-            postgresql_with={"text_config": "'english'"},
+            CHAT_MESSAGE_SEARCH_TEXT_FTS_GIN_INDEX_NAME,
+            text("to_tsvector('simple'::regconfig, search_text)"),
+            postgresql_using="gin",
         ),
     )
 
