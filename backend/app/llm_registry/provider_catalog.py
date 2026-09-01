@@ -5,12 +5,18 @@ from __future__ import annotations
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal, Mapping
+from urllib.parse import urlsplit
 
-from app.llm_registry.contracts import AdapterFamily
+from app.llm_registry.contracts import (
+    AdapterFamily,
+    ApiProtocol,
+    admit_remote_model_id,
+    normalize_invocation_base_url,
+)
 
 
 CredentialFieldKind = Literal["api_key", "base_url"]
-CatalogStrategy = Literal["litellm", "manual"]
+CatalogStrategy = Literal["litellm", "external", "manual"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +27,24 @@ class ProviderCredentialField:
     label: str
     secret: bool
     required: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class EndpointModelPriority:
+    """Presentation-only model priorities for one recognizable endpoint."""
+
+    path: str
+    model_ids: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        normalized_path = self.path.rstrip("/")
+        if not normalized_path.startswith("/") or normalized_path == "/":
+            raise ValueError("Model-priority endpoint path is invalid.")
+        if len(set(self.model_ids)) != len(self.model_ids):
+            raise ValueError("Model-priority IDs must be unique.")
+        for model_id in self.model_ids:
+            admit_remote_model_id(model_id)
+        object.__setattr__(self, "path", normalized_path)
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +61,8 @@ class ProviderDescriptor:
     supports_manual_models: bool
     adapter_family: AdapterFamily
     featured_order: int
+    api_protocol_policy: ApiProtocol | None = None
+    endpoint_model_priorities: tuple[EndpointModelPriority, ...] = ()
 
     def __post_init__(self) -> None:
         if self.catalog_strategy == "litellm" and (
@@ -45,6 +71,11 @@ class ProviderDescriptor:
             raise ValueError(
                 "LiteLLM catalog providers require a nonblank LiteLLM provider mapping."
             )
+        priority_paths = tuple(
+            priority.path for priority in self.endpoint_model_priorities
+        )
+        if len(set(priority_paths)) != len(priority_paths):
+            raise ValueError("Model-priority endpoint paths must be unique.")
 
 
 API_KEY_FIELD = ProviderCredentialField(
@@ -71,6 +102,12 @@ _PROVIDER_DESCRIPTORS = (
         supports_manual_models=False,
         adapter_family="zai",
         featured_order=0,
+        endpoint_model_priorities=(
+            EndpointModelPriority(
+                path="/api/coding/paas/v4",
+                model_ids=("glm-5-turbo", "glm-5.3", "glm-5.3-flash"),
+            ),
+        ),
     ),
     ProviderDescriptor(
         slug="openai",
@@ -107,6 +144,19 @@ _PROVIDER_DESCRIPTORS = (
         supports_manual_models=False,
         adapter_family="openrouter",
         featured_order=3,
+        api_protocol_policy="chat_completions",
+    ),
+    ProviderDescriptor(
+        slug="opencode",
+        litellm_provider=None,
+        display_name="OpenCode Zen",
+        default_base_url=None,
+        credential_fields=(BASE_URL_FIELD, API_KEY_FIELD),
+        catalog_strategy="external",
+        supports_live_discovery=True,
+        supports_manual_models=False,
+        adapter_family="openai_compatible",
+        featured_order=4,
     ),
     ProviderDescriptor(
         slug="anthropic",
@@ -118,7 +168,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="anthropic",
-        featured_order=4,
+        featured_order=5,
     ),
     ProviderDescriptor(
         slug="deepseek",
@@ -130,7 +180,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=5,
+        featured_order=6,
     ),
     ProviderDescriptor(
         slug="xai",
@@ -142,7 +192,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=6,
+        featured_order=7,
     ),
     ProviderDescriptor(
         slug="groq",
@@ -154,7 +204,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=7,
+        featured_order=8,
     ),
     ProviderDescriptor(
         slug="mistral",
@@ -166,7 +216,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=8,
+        featured_order=9,
     ),
     ProviderDescriptor(
         slug="together_ai",
@@ -178,7 +228,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=9,
+        featured_order=10,
     ),
     ProviderDescriptor(
         slug="cerebras",
@@ -190,7 +240,7 @@ _PROVIDER_DESCRIPTORS = (
         supports_live_discovery=True,
         supports_manual_models=False,
         adapter_family="openai_compatible",
-        featured_order=10,
+        featured_order=11,
     ),
 )
 
@@ -221,14 +271,48 @@ def provider_descriptor(provider_slug: str) -> ProviderDescriptor:
         raise ValueError(f"Unknown LLM provider: {provider_slug}") from None
 
 
+def durable_effective_base_url(
+    provider_slug: str,
+    stored_override: str | None,
+) -> str | None:
+    """Return the normalized endpoint reproducible from durable connection state."""
+
+    candidate = (
+        stored_override
+        if stored_override is not None
+        else provider_descriptor(provider_slug).default_base_url
+    )
+    return normalize_invocation_base_url(candidate)
+
+
+def prioritized_model_ids_for_endpoint(
+    provider_slug: str,
+    base_url: str | None,
+) -> tuple[str, ...]:
+    """Return a presentation prefix without restricting endpoint membership."""
+
+    normalized_url = normalize_invocation_base_url(base_url)
+    if normalized_url is None:
+        return ()
+    endpoint_path = urlsplit(normalized_url).path.rstrip("/")
+    descriptor = provider_descriptor(provider_slug)
+    for priority in descriptor.endpoint_model_priorities:
+        if priority.path == endpoint_path:
+            return priority.model_ids
+    return ()
+
+
 __all__ = [
     "API_KEY_FIELD",
     "BASE_URL_FIELD",
     "PROVIDER_DESCRIPTORS",
     "CatalogStrategy",
     "CredentialFieldKind",
+    "EndpointModelPriority",
     "ProviderCredentialField",
     "ProviderDescriptor",
+    "durable_effective_base_url",
     "provider_descriptor",
     "provider_descriptors",
+    "prioritized_model_ids_for_endpoint",
 ]

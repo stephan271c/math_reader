@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, Protocol, TypedDict
 from urllib.parse import urlsplit
 import httpx
+
+if TYPE_CHECKING:
+    from app.llm_registry.model_capabilities import ModelCapabilities
+
+from doc_processing.llm_io.api_protocol import (
+    ApiProtocol as ApiProtocol,
+    admit_api_protocol as admit_api_protocol,
+)
 
 
 AdapterFamily = Literal["zai", "openai", "openai_compatible", "openrouter", "anthropic"]
 DiscoveryCapability = Literal["remote", "manual"]
-ApiProtocol = Literal["chat_completions", "responses"]
 _MAX_REMOTE_MODEL_ID_LENGTH = 512
 _MAX_PROVIDER_SLUG_LENGTH = 64
 _MAX_BASE_URL_LENGTH = 2048
@@ -65,17 +72,16 @@ def admit_http_base_url(value: object) -> str | None:
     ):
         raise ValueError(
             "base URL must not include /responses or /chat/completions; "
-            "enter the provider base URL and choose the API protocol on the model"
+            "enter the provider base URL"
         )
     return admitted
 
 
-def admit_api_protocol(value: object) -> ApiProtocol:
-    """Admit one explicit model-level inference protocol."""
+def normalize_invocation_base_url(value: object) -> str | None:
+    """Return the sole canonical base-URL form used for provider invocation."""
 
-    if value == "chat_completions" or value == "responses":
-        return cast(ApiProtocol, value)
-    raise ValueError("API protocol must be 'chat_completions' or 'responses'")
+    admitted = admit_http_base_url(value)
+    return None if admitted is None else admitted.rstrip("/")
 
 
 def admit_remote_model_id(value: object) -> str:
@@ -150,6 +156,18 @@ class DiscoveredModel:
     provider_reasoning_hints: ProviderReasoningHints = field(
         default_factory=_empty_provider_reasoning_hints
     )
+    published_api_protocol: ApiProtocol | None = None
+    published_capabilities: ModelCapabilities | None = None
+    published_capabilities_unsupported: bool = False
+
+    def __post_init__(self) -> None:
+        if self.published_capabilities_unsupported and (
+            self.published_capabilities is not None
+            or self.published_api_protocol is not None
+        ):
+            raise ValueError(
+                "A discovered model cannot be both supported and explicitly unsupported."
+            )
 
 
 class ModelDiscoveryAdapter(Protocol):

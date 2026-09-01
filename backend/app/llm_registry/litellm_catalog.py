@@ -24,6 +24,23 @@ CatalogSource = Literal["litellm"]
 CatalogModality = Literal["text", "image", "audio", "video"]
 _KNOWN_MODALITIES: Final = frozenset({"text", "image", "audio", "video"})
 _CHAT_MODES: Final = frozenset({"chat", "responses"})
+_EXPLICITLY_UNSUPPORTED_MODES: Final = frozenset(
+    {
+        "audio_speech",
+        "audio_transcription",
+        "completion",
+        "embedding",
+        "image_edit",
+        "image_generation",
+        "moderation",
+        "ocr",
+        "realtime",
+        "rerank",
+        "search",
+        "vector_store",
+        "video_generation",
+    }
+)
 _NON_CHAT_MODEL_MARKERS: Final = (
     "moderation",
     "prompt-guard",
@@ -69,6 +86,7 @@ class LiteLlmCatalogSnapshot:
     revision: str
     models_by_provider: Mapping[str, tuple[CatalogModel, ...]]
     deprecated_models_by_provider: Mapping[str, tuple[CatalogModel, ...]]
+    unsupported_model_ids_by_provider: Mapping[str, frozenset[str]]
 
     def models_for_provider(
         self,
@@ -104,12 +122,26 @@ class LiteLlmCatalogSnapshot:
             None,
         )
 
+    def explicitly_unsupported(self, provider_slug: str, remote_model_id: str) -> bool:
+        return admit_remote_model_id(remote_model_id) in (
+            self.unsupported_model_ids_by_provider.get(provider_slug, frozenset())
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class _ProjectedCandidate:
     raw_model_key: str
     had_matching_outer_prefix: bool
     model: CatalogModel
+
+
+@dataclass(frozen=True, slots=True)
+class _ProjectedIdentity:
+    raw_model_key: str
+    record: Mapping[object, object]
+    descriptor: ProviderDescriptor
+    remote_model_id: str
+    had_matching_outer_prefix: bool
 
 
 def build_litellm_catalog_snapshot(
@@ -131,12 +163,23 @@ def build_litellm_catalog_snapshot(
     candidates_by_provider: dict[str, dict[str, list[_ProjectedCandidate]]] = {
         slug: {} for slug in descriptors
     }
+    unsupported_by_provider: dict[str, set[str]] = {slug: set() for slug in descriptors}
 
     for raw_key, raw_record in raw_metadata.items():
-        candidate = _project_candidate(
+        identity = _project_identity(
             raw_key,
             raw_record,
             descriptor_by_litellm_provider=descriptor_by_litellm_provider,
+        )
+        if identity is None:
+            continue
+        if _is_explicitly_unsupported(identity):
+            unsupported_by_provider[identity.descriptor.slug].add(
+                identity.remote_model_id
+            )
+            continue
+        candidate = _project_candidate(
+            identity,
             as_of=snapshot_date,
         )
         if candidate is None:
@@ -152,6 +195,8 @@ def build_litellm_catalog_snapshot(
         current: list[CatalogModel] = []
         deprecated: list[CatalogModel] = []
         for remote_model_id in sorted(candidates_by_provider[provider_slug]):
+            if remote_model_id in unsupported_by_provider[provider_slug]:
+                continue
             aliases = candidates_by_provider[provider_slug][remote_model_id]
             selected = min(
                 aliases,
@@ -170,7 +215,74 @@ def build_litellm_catalog_snapshot(
         revision=revision,
         models_by_provider=MappingProxyType(current_by_provider),
         deprecated_models_by_provider=MappingProxyType(deprecated_by_provider),
+        unsupported_model_ids_by_provider=MappingProxyType(
+            {
+                provider_slug: frozenset(model_ids)
+                for provider_slug, model_ids in unsupported_by_provider.items()
+            }
+        ),
     )
+
+
+def _project_identity(
+    raw_key: object,
+    raw_record: object,
+    *,
+    descriptor_by_litellm_provider: Mapping[str, ProviderDescriptor],
+) -> _ProjectedIdentity | None:
+    try:
+        if not isinstance(raw_key, str) or not isinstance(raw_record, Mapping):
+            return None
+        raw_provider = raw_record.get("litellm_provider")
+        if not isinstance(raw_provider, str):
+            return None
+        descriptor = descriptor_by_litellm_provider.get(
+            _normalize_provider_identifier(raw_provider)
+        )
+        if descriptor is None:
+            return None
+        remote_model_id, had_matching_outer_prefix = _normalize_remote_model_id(
+            raw_key,
+            descriptor.litellm_provider,
+        )
+        return _ProjectedIdentity(
+            raw_model_key=raw_key,
+            record=raw_record,
+            descriptor=descriptor,
+            remote_model_id=remote_model_id,
+            had_matching_outer_prefix=had_matching_outer_prefix,
+        )
+    except ValueError:
+        return None
+
+
+def _is_explicitly_unsupported(identity: _ProjectedIdentity) -> bool:
+    mode = identity.record.get("mode")
+    if not isinstance(mode, str):
+        return False
+    if mode in _EXPLICITLY_UNSUPPORTED_MODES:
+        return True
+    if mode not in _CHAT_MODES:
+        return False
+    if _has_non_chat_model_marker(identity.remote_model_id):
+        return True
+    try:
+        input_modalities = _admit_modalities(
+            identity.record.get("supported_modalities")
+        )
+        output_modalities = _admit_modalities(
+            identity.record.get("supported_output_modalities")
+        )
+    except ValueError:
+        return False
+    return (input_modalities is not None and "text" not in input_modalities) or (
+        output_modalities is not None and "text" not in output_modalities
+    )
+
+
+def _has_non_chat_model_marker(remote_model_id: str) -> bool:
+    normalized_model_id = remote_model_id.casefold()
+    return any(marker in normalized_model_id for marker in _NON_CHAT_MODEL_MARKERS)
 
 
 @cache
@@ -189,63 +301,45 @@ def litellm_catalog_snapshot() -> LiteLlmCatalogSnapshot:
 
 
 def _project_candidate(
-    raw_key: object,
-    raw_record: object,
+    identity: _ProjectedIdentity,
     *,
-    descriptor_by_litellm_provider: Mapping[str, ProviderDescriptor],
     as_of: date,
 ) -> _ProjectedCandidate | None:
     try:
-        if not isinstance(raw_key, str) or not isinstance(raw_record, Mapping):
-            return None
-        raw_provider = raw_record.get("litellm_provider")
-        if not isinstance(raw_provider, str):
-            return None
-        descriptor = descriptor_by_litellm_provider.get(
-            _normalize_provider_identifier(raw_provider)
-        )
-        if descriptor is None:
-            return None
-
-        mode = raw_record.get("mode")
+        mode = identity.record.get("mode")
         if mode not in _CHAT_MODES:
             return None
-        remote_model_id, had_matching_outer_prefix = _normalize_remote_model_id(
-            raw_key,
-            descriptor.litellm_provider,
+        input_modalities = _admit_modalities(
+            identity.record.get("supported_modalities")
         )
-        normalized_model_id = remote_model_id.casefold()
-        if any(marker in normalized_model_id for marker in _NON_CHAT_MODEL_MARKERS):
-            return None
-        input_modalities = _admit_modalities(raw_record.get("supported_modalities"))
         output_modalities = _admit_modalities(
-            raw_record.get("supported_output_modalities")
+            identity.record.get("supported_output_modalities")
         )
         if (input_modalities is not None and "text" not in input_modalities) or (
             output_modalities is not None and "text" not in output_modalities
         ):
             return None
 
-        deprecated = _is_deprecated(raw_record, as_of=as_of)
+        deprecated = _is_deprecated(identity.record, as_of=as_of)
         model = CatalogModel(
-            provider_slug=descriptor.slug,
-            remote_model_id=remote_model_id,
-            display_name=remote_model_id,
+            provider_slug=identity.descriptor.slug,
+            remote_model_id=identity.remote_model_id,
+            display_name=identity.remote_model_id,
             api_protocol=("responses" if mode == "responses" else "chat_completions"),
-            maximum_output_tokens=_maximum_output_tokens(raw_record),
+            maximum_output_tokens=_maximum_output_tokens(identity.record),
             costs=CatalogCostEstimates(
                 unit="usd_per_token",
                 input=_optional_nonnegative_number(
-                    raw_record.get("input_cost_per_token")
+                    identity.record.get("input_cost_per_token")
                 ),
                 output=_optional_nonnegative_number(
-                    raw_record.get("output_cost_per_token")
+                    identity.record.get("output_cost_per_token")
                 ),
                 cache_read_input=_optional_nonnegative_number(
-                    raw_record.get("cache_read_input_token_cost")
+                    identity.record.get("cache_read_input_token_cost")
                 ),
                 cache_creation_input=_optional_nonnegative_number(
-                    raw_record.get("cache_creation_input_token_cost")
+                    identity.record.get("cache_creation_input_token_cost")
                 ),
             ),
             input_modalities=input_modalities,
@@ -253,8 +347,8 @@ def _project_candidate(
             deprecated=deprecated,
         )
         return _ProjectedCandidate(
-            raw_model_key=raw_key,
-            had_matching_outer_prefix=had_matching_outer_prefix,
+            raw_model_key=identity.raw_model_key,
+            had_matching_outer_prefix=identity.had_matching_outer_prefix,
             model=model,
         )
     except (TypeError, ValueError):

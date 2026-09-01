@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, cast
 
 import httpx
@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import undefer
 
-from app.core.config import Settings, get_settings
+from app.core.config import get_settings
 from app.core.exceptions import (
     ConflictError,
     NotFoundError,
@@ -26,12 +26,17 @@ from app.llm_registry.contracts import (
     ApiKeySecret,
     DiscoveredModel,
     DiscoveryCredential,
-    ProviderModelRef,
-    admit_api_protocol,
-    admit_http_base_url,
     admit_remote_model_id,
 )
 from app.llm_registry.discovery import UnsupportedDiscoveryError, discovery_adapter
+from app.llm_registry.discovery_overlay import (
+    DiscoveredModelAdmission as _DiscoveredModelAdmission,
+    DiscoveryObservation as _DiscoveryObservation,
+    authoritative_live_model_ids as _authoritative_live_model_ids,
+    current_discovery_observation as _current_discovery_observation,
+    decode_discovery_overlay as _decode_discovery_overlay,
+    encode_discovery_overlay as _encode_discovery_overlay,
+)
 from app.llm_registry.models import (
     LlmModelContextPreference,
     LlmProvider,
@@ -43,9 +48,26 @@ from app.llm_registry.model_context import (
     litellm_context_limit_tokens,
     resolve_model_context,
 )
+from app.llm_registry.model_capabilities import (
+    CapabilitySourceKind,
+    CapabilitySourceRef,
+    ModelCapabilities,
+    build_model_capabilities,
+    bundled_capability_fact,
+    cached_model_capabilities,
+    connection_capability_identity,
+    encode_model_capabilities,
+    manual_capability_source_revision,
+    protocol_capability_fact,
+    provider_policy_capability_fact,
+    provisional_chat_capability_fact,
+    resolve_current_model_capabilities,
+    stable_capability_source_revision,
+    validated_manual_capabilities,
+)
 from app.llm_registry.reasoning_capabilities import (
-    freeze_model_execution_facts,
-    reasoning_control_from_execution_facts,
+    ModelReasoningControl,
+    reasoning_control_for_model,
 )
 from app.llm_registry.schemas import (
     CatalogRead,
@@ -64,8 +86,6 @@ from app.llm_registry.schemas import (
     ReasoningControlRead,
     RouteOptionRead,
     RouteOptionsRead,
-    TaskSelectionRead,
-    TaskSelectionUpdate,
 )
 from app.llm_registry.secret_store import (
     EncryptedApiKey,
@@ -73,29 +93,43 @@ from app.llm_registry.secret_store import (
     LlmSecretStoreError,
 )
 from app.llm_registry.litellm_catalog import CatalogModel, litellm_catalog_snapshot
-from app.llm_registry.provider_catalog import provider_descriptor, provider_descriptors
-from app.llm_registry.task_routing import LlmTaskKind, ResolvedLlmRoute
-from doc_processing.llm_io.reasoning import ReasoningEffort, validate_reasoning_effort
-
-
-_STATEMENT_EXTRACTION_PROTOCOL_ERROR = (
-    "Statement extraction supports only Chat Completions models; "
-    "API protocol 'responses' is unsupported."
+from app.llm_registry.provider_catalog import (
+    durable_effective_base_url,
+    prioritized_model_ids_for_endpoint,
+    provider_descriptor,
+    provider_descriptors,
+)
+from app.llm_registry.protocol_resolution import (
+    ProtocolResolutionError,
+    resolve_model_api_protocol,
 )
 
 
-@dataclass(frozen=True, slots=True)
-class _EnvironmentRoute:
-    model_ref: ProviderModelRef
-    reasoning_effort: ReasoningEffort | None
-    api_protocol: ApiProtocol
+_MAX_MANUAL_PROTOCOL_VALIDATIONS = 20
 
 
 @dataclass(frozen=True, slots=True)
-class _EnvironmentProviderState:
-    provider_slug: str
-    base_url: str | None
-    api_key: ApiKeySecret | None
+class _CatalogEntry:
+    catalog_model: CatalogModel | None
+    persisted_model: LlmProviderModel | None
+    observed_model: DiscoveredModel | None
+    discovered: _DiscoveredModelAdmission | None
+
+    @property
+    def remote_model_id(self) -> str:
+        if self.persisted_model is not None:
+            return self.persisted_model.remote_model_id
+        if self.catalog_model is not None:
+            return self.catalog_model.remote_model_id
+        return cast(DiscoveredModel, self.observed_model).remote_model_id
+
+    @property
+    def display_name(self) -> str:
+        if self.persisted_model is not None:
+            return self.persisted_model.display_name
+        if self.catalog_model is not None:
+            return self.catalog_model.display_name
+        return cast(DiscoveredModel, self.observed_model).display_name
 
 
 class LlmRegistryService:
@@ -155,27 +189,75 @@ class LlmRegistryService:
                     )
                 ).all()
             )
-            baseline_models = snapshot.models_for_provider(descriptor.slug)
-            deprecated_ids = {
-                item.remote_model_id
-                for item in snapshot.models_for_provider(
-                    descriptor.slug, include_deprecated=True
-                )
-                if item.deprecated
-            }
-            catalog_ids = {item.remote_model_id for item in baseline_models}
-            catalog_ids.update(model.remote_model_id for model in persisted_models)
             catalog_visible = connected and connection_enabled
-            overlay = (
-                ()
-                if connection is None or not catalog_visible
-                else _decode_discovery_overlay(connection.discovery_overlay_json)
-            )
-            catalog_ids.update(item.remote_model_id for item, _facts in overlay)
-            enabled_count = sum(
-                model.enabled and model.remote_model_id not in deprecated_ids
-                for model in persisted_models
-            )
+            catalog_error: str | None = None
+            catalog_refresh_required = False
+            catalog_count = 0
+            enabled_count = 0
+            if catalog_visible:
+                assert connection is not None
+                try:
+                    baseline_models = snapshot.models_for_provider(descriptor.slug)
+                    deprecated_ids = {
+                        item.remote_model_id
+                        for item in snapshot.models_for_provider(
+                            descriptor.slug, include_deprecated=True
+                        )
+                        if item.deprecated
+                    }
+                    live_model_ids = _authoritative_live_model_ids(
+                        descriptor, connection.discovery_overlay_json
+                    )
+                    fallback_ids = frozenset(
+                        item.remote_model_id for item in baseline_models
+                    )
+                    membership = (
+                        live_model_ids
+                        if live_model_ids is not None
+                        else (
+                            None
+                            if descriptor.catalog_strategy == "manual"
+                            else fallback_ids
+                        )
+                    )
+                    observed_ids = {
+                        admission.model.remote_model_id
+                        for admission in _decode_discovery_overlay(
+                            connection.discovery_overlay_json
+                        )
+                    }
+                    observation = _current_discovery_observation(
+                        connection.discovery_overlay_json
+                    )
+                    catalog_refresh_required = descriptor.supports_live_discovery and (
+                        observation is None
+                        or observation.refreshed_at is None
+                        or observation.refreshed_at
+                        <= datetime.now(timezone.utc) - timedelta(hours=24)
+                    )
+                    if observation is not None:
+                        observed_ids.update(
+                            model.remote_model_id for model in observation.membership
+                        )
+                    catalog_ids = (
+                        {
+                            *fallback_ids,
+                            *(model.remote_model_id for model in persisted_models),
+                            *observed_ids,
+                        }
+                        if membership is None
+                        else set(membership)
+                    )
+                    catalog_count = len(catalog_ids)
+                    enabled_count = sum(
+                        model.enabled
+                        and model.remote_model_id not in deprecated_ids
+                        and (membership is None or model.remote_model_id in membership)
+                        for model in persisted_models
+                    )
+                except ConflictError as exc:
+                    catalog_error = str(exc)
+                    catalog_refresh_required = descriptor.supports_live_discovery
             summaries.append(
                 ProviderSummaryRead(
                     slug=descriptor.slug,
@@ -193,8 +275,10 @@ class LlmRegistryService:
                     ],
                     connected=connected,
                     connection_enabled=connection_enabled,
-                    enabled_model_count=enabled_count if catalog_visible else 0,
-                    catalog_model_count=len(catalog_ids) if catalog_visible else 0,
+                    enabled_model_count=enabled_count,
+                    catalog_model_count=catalog_count,
+                    catalog_error=catalog_error,
+                    catalog_refresh_required=catalog_refresh_required,
                 )
             )
         return summaries
@@ -225,18 +309,35 @@ class LlmRegistryService:
         self, provider_slug: str, payload: ConnectionUpsert
     ) -> ConnectionStatusRead:
         provider = await self._provider(provider_slug)
-        connection = await self._connection_or_none(provider_slug, with_secret=True)
+        candidate_base_url = self._candidate_connection_base_url(
+            provider_slug, payload.base_url_override
+        )
+        connection = await self._connection_or_none(provider_slug, with_secret=False)
+        candidate_api_key = ApiKeySecret(payload.api_key.get_secret_value())
+        identity_changed = True
+        candidate_ciphertext = self._secrets().seal(candidate_api_key).storage_value()
+        capability_updates: tuple[tuple[LlmProviderModel, ModelCapabilities], ...] = ()
+        if (
+            identity_changed
+            and provider_descriptor(provider_slug).supports_manual_models
+        ):
+            capability_updates = await self._revalidate_enabled_manual_models(
+                provider_slug=provider_slug,
+                base_url=candidate_base_url,
+                api_key=candidate_api_key,
+                connection_ciphertext=candidate_ciphertext,
+            )
         if connection is None:
             connection = LlmProviderConnection(provider_slug=provider_slug)
             self.session.add(connection)
         connection.base_url_override = payload.base_url_override
-        connection.api_key_ciphertext = (
-            self._secrets()
-            .seal(ApiKeySecret(payload.api_key.get_secret_value()))
-            .storage_value()
-        )
+        connection.api_key_ciphertext = candidate_ciphertext
         connection.enabled = payload.enabled
-        connection.discovery_overlay_json = None
+        if identity_changed:
+            connection.discovery_overlay_json = None
+            await self._invalidate_nonmanual_model_capabilities(provider_slug)
+        for model, capabilities in capability_updates:
+            self._synchronize_model_capabilities(model, capabilities)
         await self.session.commit()
         return self._connection_status(provider, connection)
 
@@ -245,12 +346,38 @@ class LlmRegistryService:
     ) -> ConnectionStatusRead:
         provider = await self._provider(provider_slug)
         connection = await self.get_connection(provider_slug, with_secret=True)
+        capability_updates: tuple[tuple[LlmProviderModel, ModelCapabilities], ...] = ()
+        identity_changed = False
         if "base_url_override" in payload.model_fields_set:
+            candidate_base_url = self._candidate_connection_base_url(
+                provider_slug, payload.base_url_override
+            )
+            identity_changed = candidate_base_url != durable_effective_base_url(
+                provider.slug,
+                connection.base_url_override,
+            )
+            if (
+                identity_changed
+                and provider_descriptor(provider_slug).supports_manual_models
+            ):
+                if candidate_base_url is None:
+                    raise UnprocessableEntityError(
+                        "Enabled manual models require a stored base API URL."
+                    )
+                capability_updates = await self._revalidate_enabled_manual_models(
+                    provider_slug=provider_slug,
+                    base_url=candidate_base_url,
+                    api_key=self._open_connection_secret(connection),
+                    connection_ciphertext=connection.api_key_ciphertext,
+                )
             connection.base_url_override = payload.base_url_override
         if payload.enabled is not None:
             connection.enabled = payload.enabled
-        if "base_url_override" in payload.model_fields_set or payload.enabled is False:
+        if identity_changed:
             connection.discovery_overlay_json = None
+            await self._invalidate_nonmanual_model_capabilities(provider_slug)
+        for model, capabilities in capability_updates:
+            self._synchronize_model_capabilities(model, capabilities)
         await self.session.commit()
         return self._connection_status(provider, connection)
 
@@ -275,6 +402,23 @@ class LlmRegistryService:
         if not self._connection_status(provider, connection).configured:
             return CatalogRead(models=[], total=0, offset=offset, limit=limit)
 
+        observation = _current_discovery_observation(connection.discovery_overlay_json)
+        overlay = _decode_discovery_overlay(connection.discovery_overlay_json)
+        overlay_by_id = {
+            admission.model.remote_model_id: admission for admission in overlay
+        }
+        observed_models_by_id = {
+            model.remote_model_id: model
+            for model in (() if observation is None else observation.membership)
+        }
+        observed_models_by_id.update(
+            {admission.model.remote_model_id: admission.model for admission in overlay}
+        )
+        descriptor = provider_descriptor(provider_slug)
+        live_model_ids = _authoritative_live_model_ids(
+            descriptor, connection.discovery_overlay_json
+        )
+
         rows = list(
             await self.session.scalars(
                 select(LlmProviderModel)
@@ -285,6 +429,20 @@ class LlmRegistryService:
                 )
             )
         )
+        snapshot = litellm_catalog_snapshot()
+        if live_model_ids is not None:
+            rows = [row for row in rows if row.remote_model_id in live_model_ids]
+        elif descriptor.catalog_strategy != "manual":
+            rows = [
+                row
+                for row in rows
+                if snapshot.find_model(
+                    provider_slug,
+                    row.remote_model_id,
+                    include_deprecated=True,
+                )
+                is not None
+            ]
         persisted_by_id = {row.remote_model_id: row for row in rows}
         selected_ids = set(
             (
@@ -295,88 +453,81 @@ class LlmRegistryService:
                 )
             ).all()
         )
-        snapshot = litellm_catalog_snapshot()
-        baseline = list(snapshot.models_for_provider(provider_slug))
-        for deprecated in snapshot.models_for_provider(
-            provider_slug, include_deprecated=True
-        ):
-            if deprecated.deprecated and (
-                deprecated.remote_model_id in persisted_by_id
-                or deprecated.remote_model_id in selected_ids
+        if live_model_ids is None:
+            baseline = list(snapshot.models_for_provider(provider_slug))
+            for deprecated in snapshot.models_for_provider(
+                provider_slug, include_deprecated=True
             ):
-                baseline.append(deprecated)
+                if deprecated.deprecated and (
+                    deprecated.remote_model_id in persisted_by_id
+                    or deprecated.remote_model_id in selected_ids
+                ):
+                    baseline.append(deprecated)
+        else:
+            baseline = [
+                item
+                for item in snapshot.models_for_provider(
+                    provider_slug, include_deprecated=True
+                )
+                if item.remote_model_id in live_model_ids
+            ]
         baseline_by_id = {item.remote_model_id: item for item in baseline}
-        entries: list[tuple[CatalogModel | None, LlmProviderModel | None]] = [
-            (item, persisted_by_id.get(item.remote_model_id))
+        entries = [
+            _CatalogEntry(
+                item,
+                persisted_by_id.get(item.remote_model_id),
+                observed_models_by_id.get(item.remote_model_id),
+                overlay_by_id.get(item.remote_model_id),
+            )
             for item in baseline_by_id.values()
         ]
         entries.extend(
-            (None, row) for row in rows if row.remote_model_id not in baseline_by_id
-        )
-        existing_ids = {
-            row.remote_model_id
-            if row is not None
-            else cast(CatalogModel, item).remote_model_id
-            for item, row in entries
-        }
-        entries.extend(
-            (
+            _CatalogEntry(
                 None,
-                LlmProviderModel(
-                    provider_slug=provider_slug,
-                    remote_model_id=item.remote_model_id,
-                    display_name=item.display_name,
-                    api_protocol="chat_completions",
-                    capability_hints=execution_facts,
-                    discovery_source="remote",
-                    enabled=False,
-                ),
+                row,
+                observed_models_by_id.get(row.remote_model_id),
+                overlay_by_id.get(row.remote_model_id),
             )
-            for item, execution_facts in _decode_discovery_overlay(
-                connection.discovery_overlay_json
-            )
-            if item.remote_model_id not in existing_ids
+            for row in rows
+            if row.remote_model_id not in baseline_by_id
+        )
+        existing_ids = {entry.remote_model_id for entry in entries}
+        entries.extend(
+            _CatalogEntry(None, None, observed_model, overlay_by_id.get(model_id))
+            for model_id, observed_model in observed_models_by_id.items()
+            if model_id not in existing_ids
         )
         normalized_query = (query or "").strip().casefold()
         if normalized_query:
             entries = [
                 entry
                 for entry in entries
-                if normalized_query
-                in (
-                    entry[1].display_name
-                    if entry[1] is not None
-                    else cast(CatalogModel, entry[0]).display_name
-                ).casefold()
-                or normalized_query
-                in (
-                    entry[1].remote_model_id
-                    if entry[1] is not None
-                    else cast(CatalogModel, entry[0]).remote_model_id
-                ).casefold()
+                if normalized_query in entry.display_name.casefold()
+                or normalized_query in entry.remote_model_id.casefold()
             ]
+        prioritized_model_ids = prioritized_model_ids_for_endpoint(
+            provider_slug,
+            durable_effective_base_url(
+                provider_slug,
+                connection.base_url_override,
+            ),
+        )
+        priority_by_id = {
+            model_id.casefold(): index
+            for index, model_id in enumerate(prioritized_model_ids)
+        }
         entries.sort(
             key=lambda entry: (
-                (
-                    entry[1].display_name
-                    if entry[1] is not None
-                    else cast(CatalogModel, entry[0]).display_name
-                ).casefold(),
-                (
-                    entry[1].remote_model_id
-                    if entry[1] is not None
-                    else cast(CatalogModel, entry[0]).remote_model_id
+                priority_by_id.get(
+                    entry.remote_model_id.casefold(), len(priority_by_id)
                 ),
+                entry.display_name.casefold(),
+                entry.remote_model_id,
             )
         )
         total = len(entries)
         page = entries[offset : offset + limit]
-        model_ids = tuple(
-            row.remote_model_id
-            if row is not None
-            else cast(CatalogModel, item).remote_model_id
-            for item, row in page
-        )
+        model_ids = tuple(entry.remote_model_id for entry in page)
         preferences = await self._model_context_preferences(
             provider_slug=provider_slug,
             remote_model_ids=model_ids,
@@ -384,8 +535,9 @@ class LlmRegistryService:
         return CatalogRead(
             models=[
                 self._catalog_model_read(
-                    catalog_model,
-                    persisted_model,
+                    entry.catalog_model,
+                    entry.persisted_model,
+                    observed_model=entry.observed_model,
                     context=self._model_context_read(
                         preferences.get(model_id)
                         or self._new_model_context_preference(
@@ -394,10 +546,17 @@ class LlmRegistryService:
                         )
                     ),
                     catalog_revision=snapshot.revision,
+                    capabilities=self._current_model_capabilities_or_none(
+                        provider_slug=provider_slug,
+                        remote_model_id=model_id,
+                        catalog_model=entry.catalog_model,
+                        catalog_revision=snapshot.revision,
+                        persisted_model=entry.persisted_model,
+                        discovered=entry.discovered,
+                        connection=connection,
+                    ),
                 )
-                for (catalog_model, persisted_model), model_id in zip(
-                    page, model_ids, strict=True
-                )
+                for entry, model_id in zip(page, model_ids, strict=True)
             ],
             total=total,
             offset=offset,
@@ -410,27 +569,49 @@ class LlmRegistryService:
         payload: ManualModelCreate,
     ) -> ModelRead:
         provider = await self._provider(provider_slug)
-        connection = await self.get_connection(provider_slug)
+        connection = await self.get_connection(provider_slug, with_secret=True)
         self._require_manual_catalog(provider, connection)
-        if _effective_stored_base_url(provider, connection) is None:
+        base_url = durable_effective_base_url(
+            provider.slug,
+            connection.base_url_override,
+        )
+        if base_url is None:
             raise ConflictError("The provider connection does not have a base URL.")
         key = (provider_slug, payload.remote_model_id)
         model = await self.session.get(LlmProviderModel, key)
         if model is not None and model.discovery_source == "manual":
             raise ConflictError("This model already exists for the provider.")
+        api_protocol = await self._resolve_admission_protocol(
+            provider_slug=provider_slug,
+            remote_model_id=payload.remote_model_id,
+            base_url=base_url,
+            api_key=self._open_connection_secret(connection),
+        )
+        capabilities = _protocol_capabilities(
+            provider_slug=provider_slug,
+            remote_model_id=payload.remote_model_id,
+            protocol=api_protocol,
+            source_kind="manual_validation",
+            source_revision=manual_capability_source_revision(
+                provider_slug=provider_slug,
+                remote_model_id=payload.remote_model_id,
+                protocol=api_protocol,
+                connection_identity=connection_capability_identity(
+                    provider_slug=provider_slug,
+                    effective_base_url=base_url,
+                    credential_ciphertext=connection.api_key_ciphertext,
+                ),
+            ),
+        )
         if model is None:
             model = LlmProviderModel(
                 provider_slug=provider_slug,
                 remote_model_id=payload.remote_model_id,
-                capability_hints=freeze_model_execution_facts(
-                    provider_slug=provider_slug,
-                    remote_model_id=payload.remote_model_id,
-                    provider_hints={},
-                ),
+                capability_hints=encode_model_capabilities(capabilities),
             )
             self.session.add(model)
         model.display_name = payload.display_name or payload.remote_model_id
-        model.api_protocol = payload.api_protocol
+        self._synchronize_model_capabilities(model, capabilities)
         model.discovery_source = "manual"
         model.enabled = True
         await self._insert_missing_model_context_preferences(
@@ -445,7 +626,11 @@ class LlmRegistryService:
         except IntegrityError as exc:
             await self.session.rollback()
             raise ConflictError("This model was added concurrently.") from exc
-        return self._model_read(model, context=self._model_context_read(preference))
+        return self._model_read(
+            model,
+            connection=connection,
+            context=self._model_context_read(preference),
+        )
 
     async def enable_model(self, provider_slug: str, remote_model_id: str) -> ModelRead:
         """Idempotently admit one connected, non-deprecated catalog model."""
@@ -472,48 +657,101 @@ class LlmRegistryService:
                 for observed in _decode_discovery_overlay(
                     connection.discovery_overlay_json
                 )
-                if observed[0].remote_model_id == admitted_id
+                if observed.model.remote_model_id == admitted_id
             ),
             None,
         )
+        observation = _current_discovery_observation(connection.discovery_overlay_json)
+        observed_model = next(
+            (
+                observed
+                for observed in (() if observation is None else observation.membership)
+                if observed.remote_model_id == admitted_id
+            ),
+            None,
+        )
+        descriptor = provider_descriptor(provider_slug)
+        live_model_ids = _authoritative_live_model_ids(
+            descriptor, connection.discovery_overlay_json
+        )
+        if (live_model_ids is not None and admitted_id not in live_model_ids) or (
+            descriptor.catalog_strategy != "manual"
+            and live_model_ids is None
+            and catalog_model is None
+        ):
+            raise NotFoundError("LLM model was not found in the live provider catalog.")
         if catalog_model is not None and catalog_model.deprecated:
             if model is None or not model.enabled:
                 raise ConflictError("Deprecated models cannot be newly enabled.")
-        if catalog_model is None and model is None and discovered is None:
+        if (
+            catalog_model is None
+            and model is None
+            and discovered is None
+            and observed_model is None
+        ):
             raise NotFoundError("LLM model was not found in the provider catalog.")
+        if (
+            model is not None
+            and model.discovery_source == "manual"
+            and not model.enabled
+        ):
+            base_url = durable_effective_base_url(
+                provider.slug,
+                connection.base_url_override,
+            )
+            if base_url is None:
+                raise ConflictError("The provider connection does not have a base URL.")
+            protocol = await self._resolve_admission_protocol(
+                provider_slug=provider_slug,
+                remote_model_id=admitted_id,
+                base_url=base_url,
+                api_key=self._open_connection_secret(connection),
+            )
+            capabilities = _protocol_capabilities(
+                provider_slug=provider_slug,
+                remote_model_id=admitted_id,
+                protocol=protocol,
+                source_kind="manual_validation",
+                source_revision=manual_capability_source_revision(
+                    provider_slug=provider_slug,
+                    remote_model_id=admitted_id,
+                    protocol=protocol,
+                    connection_identity=connection_capability_identity(
+                        provider_slug=provider_slug,
+                        effective_base_url=base_url,
+                        credential_ciphertext=connection.api_key_ciphertext,
+                    ),
+                ),
+            )
+        else:
+            capabilities = self._current_model_capabilities(
+                provider_slug=provider_slug,
+                remote_model_id=admitted_id,
+                catalog_model=catalog_model,
+                catalog_revision=snapshot.revision,
+                persisted_model=model,
+                discovered=discovered,
+                connection=connection,
+            )
         if model is None:
             display_name = (
                 catalog_model.display_name
                 if catalog_model is not None
-                else cast(tuple[DiscoveredModel, object], discovered)[0].display_name
-            )
-            protocol = (
-                catalog_model.api_protocol
-                if catalog_model is not None
-                else "chat_completions"
-            )
-            execution_facts = (
-                freeze_model_execution_facts(
-                    provider_slug=provider_slug,
-                    remote_model_id=admitted_id,
-                    provider_hints={},
-                )
-                if discovered is None
-                else discovered[1]
+                else cast(DiscoveredModel, observed_model).display_name
             )
             model = LlmProviderModel(
                 provider_slug=provider_slug,
                 remote_model_id=admitted_id,
                 display_name=display_name,
-                api_protocol=protocol,
-                capability_hints=execution_facts,
+                api_protocol=capabilities.preferred_protocol,
+                capability_hints=encode_model_capabilities(capabilities),
                 discovery_source=("litellm" if catalog_model is not None else "remote"),
                 enabled=True,
             )
             self.session.add(model)
         else:
-            if catalog_model is not None and model.discovery_source != "manual":
-                model.api_protocol = catalog_model.api_protocol
+            if model.discovery_source != "manual" or not model.enabled:
+                self._synchronize_model_capabilities(model, capabilities)
             model.enabled = True
         try:
             await self.session.commit()
@@ -526,8 +764,8 @@ class LlmRegistryService:
             )
             if model is None:
                 raise
-            if catalog_model is not None and model.discovery_source != "manual":
-                model.api_protocol = catalog_model.api_protocol
+            if model.discovery_source != "manual":
+                self._synchronize_model_capabilities(model, capabilities)
             model.enabled = True
             await self.session.commit()
         preference = await self.session.get(
@@ -543,6 +781,7 @@ class LlmRegistryService:
                 )
             ),
             catalog_revision=snapshot.revision,
+            capabilities=capabilities,
         )
 
     async def disable_model(self, provider_slug: str, remote_model_id: str) -> None:
@@ -594,10 +833,46 @@ class LlmRegistryService:
             if (provider := providers_by_slug.get(provider_slug)) is not None
             and self._connection_status(provider, connection).configured
         }
+        discovered_by_provider: dict[str, dict[str, _DiscoveredModelAdmission]] = {}
+        membership_by_provider: dict[str, frozenset[str] | None] = {}
+        for provider_slug in routable_provider_slugs:
+            connection = connections_by_slug[provider_slug]
+            descriptor = provider_descriptor(provider_slug)
+            try:
+                discovered_by_provider[provider_slug] = {
+                    admission.model.remote_model_id: admission
+                    for admission in _decode_discovery_overlay(
+                        connection.discovery_overlay_json
+                    )
+                }
+                live_model_ids = _authoritative_live_model_ids(
+                    descriptor,
+                    connection.discovery_overlay_json,
+                )
+            except ConflictError:
+                continue
+            membership_by_provider[provider_slug] = (
+                live_model_ids
+                if live_model_ids is not None
+                else (
+                    None
+                    if descriptor.catalog_strategy == "manual"
+                    else frozenset(
+                        item.remote_model_id
+                        for item in snapshot.models_for_provider(
+                            provider_slug,
+                            include_deprecated=True,
+                        )
+                    )
+                )
+            )
 
         options: list[RouteOptionRead] = []
         for model in rows:
-            if model.provider_slug not in routable_provider_slugs:
+            if model.provider_slug not in membership_by_provider:
+                continue
+            membership = membership_by_provider[model.provider_slug]
+            if membership is not None and model.remote_model_id not in membership:
                 continue
             catalog_model = snapshot.find_model(
                 model.provider_slug,
@@ -606,9 +881,21 @@ class LlmRegistryService:
             )
             if catalog_model is not None and catalog_model.deprecated:
                 continue
-            reasoning_control = reasoning_control_from_execution_facts(
-                model.capability_hints
-            )
+            try:
+                capabilities = self._current_model_capabilities(
+                    provider_slug=model.provider_slug,
+                    remote_model_id=model.remote_model_id,
+                    catalog_model=catalog_model,
+                    catalog_revision=snapshot.revision,
+                    persisted_model=model,
+                    discovered=discovered_by_provider.get(model.provider_slug, {}).get(
+                        model.remote_model_id
+                    ),
+                    connection=connections_by_slug[model.provider_slug],
+                )
+            except ConflictError:
+                continue
+            reasoning_control = capabilities.reasoning_control
             options.append(
                 RouteOptionRead(
                     provider_slug=model.provider_slug,
@@ -617,7 +904,9 @@ class LlmRegistryService:
                     ).display_name,
                     remote_model_id=model.remote_model_id,
                     model_display_name=model.display_name,
-                    api_protocol=self._effective_model_protocol(model, catalog_model),
+                    api_protocol=capabilities.preferred_protocol,
+                    supported_protocols=list(capabilities.supported_protocols),
+                    preferred_protocol=capabilities.preferred_protocol,
                     reasoning_control=(
                         None
                         if reasoning_control is None
@@ -645,7 +934,7 @@ class LlmRegistryService:
         payload: ManualModelUpdate,
     ) -> ModelRead:
         provider = await self._provider(provider_slug)
-        connection = await self.get_connection(provider_slug)
+        connection = await self.get_connection(provider_slug, with_secret=True)
         self._require_manual_catalog(provider, connection)
         model = await self.session.get(
             LlmProviderModel,
@@ -655,8 +944,6 @@ class LlmRegistryService:
             raise NotFoundError("Manual LLM model was not found for this provider.")
         if payload.display_name is not None:
             model.display_name = payload.display_name
-        if payload.api_protocol is not None:
-            model.api_protocol = payload.api_protocol
         await self._insert_missing_model_context_preferences(
             provider_slug=provider_slug,
             remote_model_ids=(model.remote_model_id,),
@@ -666,7 +953,11 @@ class LlmRegistryService:
             model.remote_model_id,
         )
         await self.session.commit()
-        return self._model_read(model, context=self._model_context_read(preference))
+        return self._model_read(
+            model,
+            connection=connection,
+            context=self._model_context_read(preference),
+        )
 
     async def delete_manual_model(
         self, provider_slug: str, remote_model_id: str
@@ -735,9 +1026,6 @@ class LlmRegistryService:
     async def refresh_models(self, provider_slug: str) -> CatalogRead:
         return await self._discover_models(provider_slug)
 
-    async def try_models(self, provider_slug: str) -> CatalogRead:
-        return await self._discover_models(provider_slug)
-
     async def _discover_models(self, provider_slug: str) -> CatalogRead:
         provider = await self._provider(provider_slug)
         descriptor = provider_descriptor(provider.slug)
@@ -748,14 +1036,17 @@ class LlmRegistryService:
             raise UnprocessableEntityError(
                 "This provider does not support model discovery."
             )
-        base_url = _effective_stored_base_url(provider, connection)
+        base_url = durable_effective_base_url(
+            provider.slug,
+            connection.base_url_override,
+        )
         if base_url is None:
             raise UnprocessableEntityError(
                 "Connection requires a base URL for discovery."
             )
         connection_identity = (
             connection.api_key_ciphertext,
-            connection.base_url_override,
+            base_url,
             connection.enabled,
         )
 
@@ -771,7 +1062,7 @@ class LlmRegistryService:
                 ),
                 client=client,
             )
-            prepared = self._prepare_discovered_models(provider_slug, discovered)
+            observation = self._prepare_discovered_models(provider_slug, discovered)
         except UnsupportedDiscoveryError as exc:
             raise ServiceUnavailableError(
                 "Remote model discovery is unavailable; the cached catalog was retained."
@@ -787,7 +1078,7 @@ class LlmRegistryService:
         try:
             await self._replace_catalog(
                 provider_slug,
-                prepared,
+                observation,
                 expected_connection_identity=connection_identity,
             )
         except Exception:
@@ -795,371 +1086,82 @@ class LlmRegistryService:
             raise
         return await self.list_models(provider_slug)
 
-    async def list_task_selections(
-        self, *, settings: Settings
-    ) -> list[TaskSelectionRead]:
-        return [
-            await self.get_task_selection(task_kind, settings=settings)
-            for task_kind in LlmTaskKind
-        ]
-
-    async def get_task_selection(
-        self, task_kind: LlmTaskKind, *, settings: Settings
-    ) -> TaskSelectionRead:
-        selection = await self.session.get(LlmTaskSelection, task_kind.value)
-        if selection is None:
-            environment = self._environment_route_or_none(task_kind, settings=settings)
-            if environment is None:
-                return self._selection_read(task_kind)
-            provider = await self.session.get(
-                LlmProvider, environment.model_ref.provider_slug
-            )
-            model = await self.session.get(
-                LlmProviderModel,
-                (
-                    environment.model_ref.provider_slug,
-                    environment.model_ref.remote_model_id,
-                ),
-            )
-            available = False
-            protocol_available = not (
-                task_kind == LlmTaskKind.STATEMENT_EXTRACTION
-                and model is not None
-                and self._effective_model_protocol(
-                    model,
-                    litellm_catalog_snapshot().find_model(
-                        model.provider_slug,
-                        model.remote_model_id,
-                        include_deprecated=True,
-                    ),
-                )
-                != "chat_completions"
-            )
-            if provider is not None and protocol_available:
-                try:
-                    await self._resolve_provider_state(
-                        provider,
-                        task_kind=task_kind,
-                        settings=settings,
-                    )
-                except ConflictError:
-                    pass
-                else:
-                    available = True
-            return self._selection_read(
-                task_kind,
-                configured=True,
-                available=available,
-                model_ref=environment.model_ref,
-                provider_display_name=(
-                    environment.model_ref.provider_slug
-                    if provider is None
-                    else provider_descriptor(provider.slug).display_name
-                ),
-                model_display_name=environment.model_ref.remote_model_id,
-                reasoning_effort=environment.reasoning_effort,
-            )
-
-        model_ref = ProviderModelRef(
-            provider_slug=selection.provider_slug,
-            remote_model_id=selection.remote_model_id,
-        )
-        provider = await self.session.get(LlmProvider, selection.provider_slug)
-        model = await self.session.get(
-            LlmProviderModel,
-            (selection.provider_slug, selection.remote_model_id),
-        )
-        available = False
-        if provider is not None and model is not None:
-            catalog_fact = litellm_catalog_snapshot().find_model(
-                selection.provider_slug,
-                selection.remote_model_id,
-                include_deprecated=True,
-            )
-            available = model.enabled and not (
-                catalog_fact is not None and catalog_fact.deprecated
-            )
-            if (
-                task_kind == LlmTaskKind.STATEMENT_EXTRACTION
-                and self._effective_model_protocol(model, catalog_fact)
-                != "chat_completions"
-            ):
-                available = False
-            try:
-                await self._resolve_provider_state(
-                    provider,
-                    task_kind=task_kind,
-                    settings=settings,
-                )
-            except ConflictError:
-                available = False
-        return self._selection_read(
-            task_kind,
-            configured=True,
-            available=available,
-            model_ref=model_ref,
-            provider_display_name=(
-                selection.provider_slug
-                if provider is None
-                else provider_descriptor(provider.slug).display_name
-            ),
-            model_display_name=(
-                selection.remote_model_id if model is None else model.display_name
-            ),
-            reasoning_effort=validate_reasoning_effort(selection.reasoning_effort),
-        )
-
-    async def update_task_selection(
-        self,
-        task_kind: LlmTaskKind,
-        payload: TaskSelectionUpdate,
-        *,
-        settings: Settings,
-    ) -> TaskSelectionRead:
-        model_ref = ProviderModelRef(
-            provider_slug=payload.provider_slug,
-            remote_model_id=payload.remote_model_id,
-        )
-        model = await self._require_available_catalog_model(model_ref)
-        self._require_task_protocol(task_kind, model.api_protocol)
-        provider = await self._provider(model_ref.provider_slug)
-        await self._resolve_provider_state(
-            provider,
-            task_kind=task_kind,
-            settings=settings,
-        )
-        self._validate_reasoning_effort(model, payload.reasoning_effort)
-        selection = await self.session.get(LlmTaskSelection, task_kind.value)
-        if selection is None:
-            selection = LlmTaskSelection(task_kind=task_kind.value)
-            self.session.add(selection)
-        selection.provider_slug = model_ref.provider_slug
-        selection.remote_model_id = model_ref.remote_model_id
-        selection.reasoning_effort = payload.reasoning_effort
-        await self.session.commit()
-        return await self.get_task_selection(task_kind, settings=settings)
-
-    async def resolve_route(
-        self,
-        task_kind: LlmTaskKind,
-        *,
-        settings: Settings,
-        route_ref: ProviderModelRef | None = None,
-        reasoning_effort: ReasoningEffort | None = None,
-    ) -> ResolvedLlmRoute:
-        explicit_route_ref = route_ref is not None
-        if route_ref is None:
-            selection = await self.session.get(LlmTaskSelection, task_kind.value)
-            if selection is not None:
-                route_ref = ProviderModelRef(
-                    provider_slug=selection.provider_slug,
-                    remote_model_id=selection.remote_model_id,
-                )
-                await self._require_available_catalog_model(route_ref)
-                if reasoning_effort is None:
-                    reasoning_effort = validate_reasoning_effort(
-                        selection.reasoning_effort
-                    )
-            else:
-                environment = self._environment_route_or_none(
-                    task_kind, settings=settings
-                )
-                if environment is None:
-                    raise ConflictError(
-                        f"No LLM route is configured for {task_kind.value}."
-                    )
-                route_ref = environment.model_ref
-                if reasoning_effort is None:
-                    reasoning_effort = environment.reasoning_effort
-        if explicit_route_ref:
-            await self._require_available_catalog_model(route_ref)
-        return await self.resolve_model_ref(
-            route_ref,
-            task_kind=task_kind,
-            settings=settings,
-            reasoning_effort=reasoning_effort,
-        )
-
-    async def resolve_model_ref(
-        self,
-        model_ref: ProviderModelRef,
-        *,
-        task_kind: LlmTaskKind,
-        settings: Settings,
-        reasoning_effort: ReasoningEffort | None = None,
-        persist_missing_context: bool = True,
-        captured_api_protocol: ApiProtocol | None = None,
-    ) -> ResolvedLlmRoute:
-        """Resolve symbolic identity while preserving any captured protocol."""
-
-        if captured_api_protocol is not None:
-            captured_api_protocol = admit_api_protocol(captured_api_protocol)
-            self._require_task_protocol(task_kind, captured_api_protocol)
-        model = await self.session.get(
-            LlmProviderModel,
-            (model_ref.provider_slug, model_ref.remote_model_id),
-        )
-        current_api_protocol = (
-            None
-            if model is None
-            else self._effective_model_protocol(
-                model,
-                litellm_catalog_snapshot().find_model(
-                    model.provider_slug,
-                    model.remote_model_id,
-                    include_deprecated=True,
-                ),
-            )
-        )
-        if captured_api_protocol is not None:
-            if (
-                current_api_protocol is not None
-                and current_api_protocol != captured_api_protocol
-            ):
-                raise ConflictError(
-                    f"{_task_display_name(task_kind)} queued API protocol "
-                    f"'{captured_api_protocol}' conflicts with current model "
-                    f"protocol '{current_api_protocol}'."
-                )
-            api_protocol = captured_api_protocol
-        elif current_api_protocol is not None:
-            api_protocol = current_api_protocol
-        else:
-            environment = self._environment_route_or_none(
-                task_kind,
-                settings=settings,
-            )
-            if environment is not None and environment.model_ref == model_ref:
-                api_protocol = environment.api_protocol
-            elif task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
-                raise ConflictError(
-                    "Statement extraction API protocol is unknown for this legacy "
-                    "execution reference."
-                )
-            else:
-                # Non-extraction symbolic callers retain the pre-protocol route
-                # contract.
-                api_protocol = "chat_completions"
-        self._require_task_protocol(task_kind, api_protocol)
-        provider = await self._provider(model_ref.provider_slug)
-        base_url, api_key = await self._resolve_provider_state(
-            provider,
-            task_kind=task_kind,
-            settings=settings,
-        )
-        execution_facts = (
-            model.capability_hints
-            if model is not None
-            else freeze_model_execution_facts(
-                provider_slug=model_ref.provider_slug,
-                remote_model_id=model_ref.remote_model_id,
-                provider_hints={},
-            )
-        )
-        reasoning_control = reasoning_control_from_execution_facts(execution_facts)
-        context_preference, context_created = await self._model_context_preference(
-            provider_slug=model_ref.provider_slug,
-            remote_model_id=model_ref.remote_model_id,
-            persist=persist_missing_context,
-        )
-        if context_created and persist_missing_context:
-            await self.session.commit()
-        model_context = resolve_model_context(
-            context_limit_tokens=context_preference.context_limit_tokens,
-            compaction_threshold_tokens_override=(
-                context_preference.compaction_threshold_tokens_override
-            ),
-        )
-        if reasoning_effort in {None, "default"} and reasoning_control is not None:
-            reasoning_effort = reasoning_control.default
-        if (
-            reasoning_effort is not None
-            and reasoning_control is not None
-            and reasoning_effort not in reasoning_control.options
-        ):
-            raise UnprocessableEntityError(
-                "Selected reasoning effort is not supported by this model."
-            )
-        return ResolvedLlmRoute(
-            provider_slug=provider.slug,
-            adapter_family=provider_descriptor(provider.slug).adapter_family,
-            remote_model_id=model_ref.remote_model_id,
-            api_protocol=api_protocol,
-            base_url=base_url,
-            api_key_secret=api_key,
-            reasoning_effort=reasoning_effort,
-            reasoning_control_kind=(
-                None if reasoning_control is None else reasoning_control.kind
-            ),
-            model_context=model_context,
-        )
-
-    async def resolve_context_model_ref(
-        self,
-        model_ref: ProviderModelRef,
-        *,
-        task_kind: LlmTaskKind,
-        settings: Settings,
-    ) -> ResolvedLlmRoute:
-        """Resolve an admitted context identity without mutating registry state."""
-
-        catalog_model = await self.session.get(
-            LlmProviderModel,
-            (model_ref.provider_slug, model_ref.remote_model_id),
-        )
-        environment = self._environment_route_or_none(task_kind, settings=settings)
-        if catalog_model is None and (
-            environment is None or environment.model_ref != model_ref
-        ):
-            raise NotFoundError("LLM model was not found in the admitted catalog.")
-        return await self.resolve_model_ref(
-            model_ref,
-            task_kind=task_kind,
-            settings=settings,
-            persist_missing_context=False,
-        )
-
     async def _replace_catalog(
         self,
         provider_slug: str,
-        prepared: tuple[tuple[DiscoveredModel, object], ...],
+        observation: _DiscoveryObservation,
         *,
-        expected_connection_identity: tuple[str, str | None, bool],
+        expected_connection_identity: tuple[str, str, bool],
     ) -> None:
-        ciphertext, base_url_override, enabled = expected_connection_identity
-        result = cast(
-            CursorResult[Any],
-            await self.session.execute(
-                update(LlmProviderConnection)
-                .where(
-                    LlmProviderConnection.provider_slug == provider_slug,
-                    LlmProviderConnection.api_key_ciphertext == ciphertext,
-                    LlmProviderConnection.base_url_override.is_not_distinct_from(
-                        base_url_override
-                    ),
-                    LlmProviderConnection.enabled == enabled,
-                )
-                .values(discovery_overlay_json=_encode_discovery_overlay(prepared))
-            ),
+        ciphertext, expected_base_url, enabled = expected_connection_identity
+        prepared = observation.capabilities
+        connection = await self.session.scalar(
+            select(LlmProviderConnection)
+            .where(LlmProviderConnection.provider_slug == provider_slug)
+            .options(undefer(LlmProviderConnection.api_key_ciphertext))
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        if result.rowcount != 1:
+        if (
+            connection is None
+            or connection.api_key_ciphertext != ciphertext
+            or connection.enabled != enabled
+            or durable_effective_base_url(
+                provider_slug,
+                connection.base_url_override,
+            )
+            != expected_base_url
+        ):
             await self.session.rollback()
             raise ConflictError(
                 "The provider connection changed during model discovery."
             )
+        connection.discovery_overlay_json = _encode_discovery_overlay(observation)
+        capabilities_by_model_id = {
+            admission.model.remote_model_id: admission.capabilities
+            for admission in prepared
+        }
+        refreshed_model_ids = {
+            *capabilities_by_model_id,
+            *observation.unsupported_model_ids,
+        }
+        if refreshed_model_ids:
+            models = list(
+                (
+                    await self.session.scalars(
+                        select(LlmProviderModel).where(
+                            LlmProviderModel.provider_slug == provider_slug,
+                            LlmProviderModel.discovery_source != "manual",
+                            LlmProviderModel.remote_model_id.in_(refreshed_model_ids),
+                        )
+                    )
+                ).all()
+            )
+            for model in models:
+                if model.remote_model_id in observation.unsupported_model_ids:
+                    model.capability_hints = {
+                        "schema_version": 1,
+                        "reasoning_control": None,
+                    }
+                    continue
+                capabilities = capabilities_by_model_id[model.remote_model_id]
+                self._synchronize_model_capabilities(model, capabilities)
         await self.session.commit()
 
-    @staticmethod
     def _prepare_discovered_models(
+        self,
         provider_slug: str,
         discovered: tuple[DiscoveredModel, ...],
-    ) -> tuple[tuple[DiscoveredModel, object], ...]:
+    ) -> _DiscoveryObservation:
         if not isinstance(discovered, tuple):
             raise ValueError("model discovery must return a complete tuple")
         if len(discovered) > 1_000:
             raise ValueError("model discovery returned too many model identities")
         seen: set[str] = set()
-        prepared: list[tuple[DiscoveredModel, object]] = []
+        membership: list[DiscoveredModel] = []
+        prepared: list[_DiscoveredModelAdmission] = []
+        unsupported_model_ids: set[str] = set()
+        snapshot = litellm_catalog_snapshot()
         for item in discovered:
             remote_model_id = admit_remote_model_id(item.remote_model_id)
             if remote_model_id in seen:
@@ -1169,13 +1171,245 @@ class LlmRegistryService:
                 raise ValueError("model discovery returned an invalid display name")
             if len(item.display_name) > 512:
                 raise ValueError("model discovery returned an invalid display name")
-            execution_facts = freeze_model_execution_facts(
+            member = DiscoveredModel(
+                remote_model_id=remote_model_id,
+                display_name=item.display_name.strip(),
+            )
+            membership.append(member)
+            if item.published_capabilities_unsupported:
+                unsupported_model_ids.add(remote_model_id)
+                continue
+            if snapshot.explicitly_unsupported(provider_slug, remote_model_id):
+                unsupported_model_ids.add(remote_model_id)
+                continue
+            catalog_model = snapshot.find_model(
+                provider_slug,
+                remote_model_id,
+                include_deprecated=True,
+            )
+            try:
+                capabilities = self._capabilities_for_discovered_model(
+                    provider_slug=provider_slug,
+                    item=item,
+                    catalog_model=catalog_model,
+                    catalog_revision=snapshot.revision,
+                )
+            except (ProtocolResolutionError, ValueError):
+                continue
+            prepared.append(
+                _DiscoveredModelAdmission(
+                    model=member,
+                    capabilities=capabilities,
+                )
+            )
+        return _DiscoveryObservation(
+            tuple(membership),
+            tuple(prepared),
+            frozenset(unsupported_model_ids),
+            datetime.now(timezone.utc),
+        )
+
+    def _capabilities_for_discovered_model(
+        self,
+        *,
+        provider_slug: str,
+        item: DiscoveredModel,
+        catalog_model: CatalogModel | None,
+        catalog_revision: str,
+    ) -> ModelCapabilities:
+        reasoning_control = reasoning_control_for_model(
+            provider_slug=provider_slug,
+            remote_model_id=item.remote_model_id,
+            capability_hints=item.provider_reasoning_hints,
+        )
+        discovered = _published_capability_fact(
+            provider_slug=provider_slug,
+            item=item,
+            reasoning_control=reasoning_control,
+        )
+        provider_policy = provider_policy_capability_fact(
+            provider_slug=provider_slug,
+            reasoning_control=(None if discovered is not None else reasoning_control),
+        )
+        bundled = bundled_capability_fact(
+            protocol=None if catalog_model is None else catalog_model.api_protocol,
+            catalog_revision=catalog_revision,
+            reasoning_control=(
+                reasoning_control
+                if discovered is None and provider_policy is None
+                else None
+            ),
+        )
+        resolved = resolve_current_model_capabilities(
+            discovered=discovered,
+            provider_policy=provider_policy,
+            bundled=bundled,
+        )
+        if resolved is not None:
+            return resolved
+        provisional = provisional_chat_capability_fact(
+            provider_slug=provider_slug,
+            reasoning_control=reasoning_control,
+        )
+        resolved = resolve_current_model_capabilities(provisional=provisional)
+        if resolved is None:
+            raise ProtocolResolutionError(
+                "The provider catalog does not identify a supported API protocol for "
+                "this model. Refresh the provider catalog or choose another model."
+            )
+        return resolved
+
+    async def _resolve_admission_protocol(
+        self,
+        *,
+        provider_slug: str,
+        remote_model_id: str,
+        base_url: str,
+        api_key: ApiKeySecret,
+        catalog_protocol: ApiProtocol | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> ApiProtocol:
+        owned_client = client is None and self.client is None
+        protocol_client = client or self.client or httpx.AsyncClient(timeout=10)
+        try:
+            return await resolve_model_api_protocol(
                 provider_slug=provider_slug,
                 remote_model_id=remote_model_id,
-                provider_hints=item.provider_reasoning_hints,
+                base_url=base_url,
+                api_key=api_key,
+                client=protocol_client,
+                catalog_protocol=catalog_protocol,
             )
-            prepared.append((item, execution_facts))
-        return tuple(prepared)
+        except ProtocolResolutionError as exc:
+            raise UnprocessableEntityError(str(exc)) from exc
+        except httpx.HTTPError as exc:
+            raise UnprocessableEntityError(
+                "The model's API protocol could not be verified. Check the provider "
+                "connection and try again."
+            ) from exc
+        finally:
+            if owned_client:
+                await protocol_client.aclose()
+
+    @staticmethod
+    def _synchronize_model_capabilities(
+        model: LlmProviderModel, capabilities: ModelCapabilities
+    ) -> None:
+        """Replace both denormalized cache fields as one unit of work."""
+
+        model.api_protocol = capabilities.preferred_protocol
+        model.capability_hints = encode_model_capabilities(capabilities)
+
+    @staticmethod
+    def _current_model_capabilities(
+        *,
+        provider_slug: str,
+        remote_model_id: str,
+        catalog_model: CatalogModel | None,
+        catalog_revision: str,
+        persisted_model: LlmProviderModel | None,
+        discovered: _DiscoveredModelAdmission | None,
+        connection: LlmProviderConnection | None,
+    ) -> ModelCapabilities:
+        observation = (
+            None
+            if connection is None
+            else _current_discovery_observation(connection.discovery_overlay_json)
+        )
+        if (
+            observation is not None
+            and remote_model_id in observation.unsupported_model_ids
+        ):
+            raise ConflictError(
+                "Current model capability metadata is unavailable; refresh the catalog."
+            )
+        if persisted_model is not None and persisted_model.discovery_source == "manual":
+            cached = cached_model_capabilities(
+                persisted_model.capability_hints,
+                mirrored_protocol=persisted_model.api_protocol,
+            )
+            effective_base_url = (
+                None
+                if connection is None
+                else durable_effective_base_url(
+                    provider_slug,
+                    connection.base_url_override,
+                )
+            )
+            manual = (
+                None
+                if connection is None or effective_base_url is None
+                else validated_manual_capabilities(
+                    cached,
+                    provider_slug=provider_slug,
+                    remote_model_id=remote_model_id,
+                    connection_identity=connection_capability_identity(
+                        provider_slug=provider_slug,
+                        effective_base_url=effective_base_url,
+                        credential_ciphertext=connection.api_key_ciphertext,
+                    ),
+                )
+            )
+            resolved = resolve_current_model_capabilities(manual=manual)
+            if resolved is not None:
+                return resolved
+            raise ConflictError(
+                "Current model capability metadata is unavailable; refresh the catalog."
+            )
+        if litellm_catalog_snapshot().explicitly_unsupported(
+            provider_slug,
+            remote_model_id,
+        ):
+            raise ConflictError(
+                "Current model capability metadata is unavailable; refresh the catalog."
+            )
+        bundled = None
+        if catalog_model is not None:
+            bundled = bundled_capability_fact(
+                protocol=catalog_model.api_protocol,
+                catalog_revision=catalog_revision,
+                reasoning_control=reasoning_control_for_model(
+                    provider_slug=provider_slug,
+                    remote_model_id=remote_model_id,
+                    capability_hints={},
+                ),
+            )
+        resolved = resolve_current_model_capabilities(
+            discovered=(None if discovered is None else discovered.capabilities),
+            provider_policy=provider_policy_capability_fact(
+                provider_slug=provider_slug
+            ),
+            bundled=bundled,
+        )
+        if resolved is not None:
+            return resolved
+        raise ConflictError(
+            "Current model capability metadata is unavailable; refresh the catalog."
+        )
+
+    @staticmethod
+    def _current_model_capabilities_or_none(
+        *,
+        provider_slug: str,
+        remote_model_id: str,
+        catalog_model: CatalogModel | None,
+        catalog_revision: str,
+        persisted_model: LlmProviderModel | None,
+        discovered: _DiscoveredModelAdmission | None,
+        connection: LlmProviderConnection | None,
+    ) -> ModelCapabilities | None:
+        try:
+            return LlmRegistryService._current_model_capabilities(
+                provider_slug=provider_slug,
+                remote_model_id=remote_model_id,
+                catalog_model=catalog_model,
+                catalog_revision=catalog_revision,
+                persisted_model=persisted_model,
+                discovered=discovered,
+                connection=connection,
+            )
+        except ConflictError:
+            return None
 
     async def _provider(self, provider_slug: str) -> LlmProvider:
         try:
@@ -1197,150 +1431,106 @@ class LlmRegistryService:
             query = query.options(undefer(LlmProviderConnection.api_key_ciphertext))
         return await self.session.scalar(query)
 
-    async def _resolve_provider_state(
-        self,
-        provider: LlmProvider,
-        *,
-        task_kind: LlmTaskKind,
-        settings: Settings,
-    ) -> tuple[str, ApiKeySecret]:
-        environment = self._environment_provider_state_or_none(
-            task_kind, settings=settings
-        )
-        matching_environment = (
-            environment
-            if environment is not None and environment.provider_slug == provider.slug
-            else None
-        )
-        connection = await self._connection_or_none(provider.slug, with_secret=True)
-        if connection is not None:
-            if not connection.enabled:
-                raise ConflictError("Referenced LLM provider connection is disabled.")
-            base_url = _valid_base_url_or_none(connection.base_url_override)
-            if base_url is None and matching_environment is not None:
-                base_url = matching_environment.base_url
-            if base_url is None:
-                base_url = _valid_base_url_or_none(
-                    provider_descriptor(provider.slug).default_base_url
-                )
-            if base_url is None:
-                raise ConflictError("Referenced LLM provider has no usable base URL.")
-            return base_url, self._open_connection_secret(connection)
-        if matching_environment is None:
-            raise ConflictError("Referenced LLM provider connection is unavailable.")
-        if matching_environment.api_key is None:
-            raise ConflictError("Referenced LLM provider connection is unavailable.")
-        base_url = matching_environment.base_url or _valid_base_url_or_none(
-            provider_descriptor(provider.slug).default_base_url
-        )
-        if base_url is None:
-            raise ConflictError("Referenced LLM provider has no usable base URL.")
-        return base_url, matching_environment.api_key
-
-    def _environment_provider_state_or_none(
-        self, task_kind: LlmTaskKind, *, settings: Settings
-    ) -> _EnvironmentProviderState | None:
-        if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
-            api_key = settings.app_extraction_llm_api_key
-            provider = settings.app_extraction_llm_provider or "openai"
-            base_url = settings.app_extraction_llm_base_url
-        else:
-            api_key = settings.llm_api_key
-            provider = settings.llm_provider
-            base_url = settings.llm_base_url
-        if not provider:
-            return None
-        return _EnvironmentProviderState(
-            provider_slug=str(provider),
-            base_url=_valid_base_url_or_none(base_url),
-            api_key=None if not api_key else ApiKeySecret(str(api_key)),
-        )
-
-    async def _require_available_catalog_model(
-        self, model_ref: ProviderModelRef
-    ) -> LlmProviderModel:
-        model = await self.session.get(
-            LlmProviderModel,
-            (model_ref.provider_slug, model_ref.remote_model_id),
-        )
-        if model is None:
-            raise ConflictError(
-                "Selected LLM model is unavailable in the current catalog."
-            )
-        catalog_model = litellm_catalog_snapshot().find_model(
-            model_ref.provider_slug,
-            model_ref.remote_model_id,
-            include_deprecated=True,
-        )
-        if not model.enabled or (
-            catalog_model is not None and catalog_model.deprecated
-        ):
-            raise ConflictError(
-                "Selected LLM model is unavailable in the current catalog."
-            )
-        return model
-
-    def _environment_route_or_none(
-        self, task_kind: LlmTaskKind, *, settings: Settings
-    ) -> _EnvironmentRoute | None:
-        if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
-            model = settings.app_extraction_llm_model
-            reasoning = settings.app_extraction_llm_reasoning_effort
-        else:
-            model = settings.llm_model
-            reasoning = settings.llm_reasoning_effort
-        provider_state = self._environment_provider_state_or_none(
-            task_kind, settings=settings
-        )
-        if provider_state is None or provider_state.api_key is None or not model:
-            return None
-        return _EnvironmentRoute(
-            model_ref=ProviderModelRef(
-                provider_slug=provider_state.provider_slug,
-                remote_model_id=str(model),
-            ),
-            reasoning_effort=validate_reasoning_effort(reasoning),
-            api_protocol="chat_completions",
-        )
-
     @staticmethod
-    def _selection_read(
-        task_kind: LlmTaskKind,
-        *,
-        configured: bool = False,
-        available: bool = False,
-        model_ref: ProviderModelRef | None = None,
-        provider_display_name: str | None = None,
-        model_display_name: str | None = None,
-        reasoning_effort: ReasoningEffort | None = None,
-    ) -> TaskSelectionRead:
-        return TaskSelectionRead(
-            taskKind=task_kind.value,
-            configured=configured,
-            available=available,
-            providerSlug=None if model_ref is None else model_ref.provider_slug,
-            remoteModelId=None if model_ref is None else model_ref.remote_model_id,
-            providerDisplayName=provider_display_name,
-            modelDisplayName=model_display_name,
-            reasoningEffort=reasoning_effort,
-        )
-
-    @staticmethod
-    def _validate_reasoning_effort(
-        model: LlmProviderModel,
-        reasoning_effort: ReasoningEffort | None,
-    ) -> None:
-        reasoning_control = reasoning_control_from_execution_facts(
-            model.capability_hints
-        )
-        if (
-            reasoning_effort not in {None, "default"}
-            and reasoning_control is not None
-            and reasoning_effort not in reasoning_control.options
-        ):
+    def _candidate_connection_base_url(
+        provider_slug: str, base_url_override: str | None
+    ) -> str | None:
+        descriptor = provider_descriptor(provider_slug)
+        candidate = durable_effective_base_url(provider_slug, base_url_override)
+        if candidate is None and provider_slug == "opencode":
             raise UnprocessableEntityError(
-                "Selected reasoning effort is not supported by this model."
+                f"{descriptor.display_name} requires a base API URL."
             )
+        return candidate
+
+    async def _revalidate_enabled_manual_models(
+        self,
+        *,
+        provider_slug: str,
+        base_url: str | None,
+        api_key: ApiKeySecret,
+        connection_ciphertext: str,
+    ) -> tuple[tuple[LlmProviderModel, ModelCapabilities], ...]:
+        models = tuple(
+            (
+                await self.session.scalars(
+                    select(LlmProviderModel)
+                    .where(
+                        LlmProviderModel.provider_slug == provider_slug,
+                        LlmProviderModel.discovery_source == "manual",
+                        LlmProviderModel.enabled.is_(True),
+                    )
+                    .order_by(LlmProviderModel.remote_model_id)
+                    .limit(_MAX_MANUAL_PROTOCOL_VALIDATIONS + 1)
+                )
+            ).all()
+        )
+        if len(models) > _MAX_MANUAL_PROTOCOL_VALIDATIONS:
+            raise UnprocessableEntityError(
+                "Too many enabled manual models to validate in one connection update."
+            )
+        if not models:
+            return ()
+        if base_url is None:
+            raise UnprocessableEntityError(
+                "Enabled manual models require a stored base API URL."
+            )
+        owned_client = self.client is None
+        client = self.client or httpx.AsyncClient(timeout=10)
+        try:
+            validated: list[tuple[LlmProviderModel, ModelCapabilities]] = []
+            for model in models:
+                protocol = await self._resolve_admission_protocol(
+                    provider_slug=provider_slug,
+                    remote_model_id=model.remote_model_id,
+                    base_url=base_url,
+                    api_key=api_key,
+                    client=client,
+                )
+                validated.append(
+                    (
+                        model,
+                        _protocol_capabilities(
+                            provider_slug=provider_slug,
+                            remote_model_id=model.remote_model_id,
+                            protocol=protocol,
+                            source_kind="manual_validation",
+                            source_revision=manual_capability_source_revision(
+                                provider_slug=provider_slug,
+                                remote_model_id=model.remote_model_id,
+                                protocol=protocol,
+                                connection_identity=connection_capability_identity(
+                                    provider_slug=provider_slug,
+                                    effective_base_url=base_url,
+                                    credential_ciphertext=connection_ciphertext,
+                                ),
+                            ),
+                        ),
+                    )
+                )
+            return tuple(validated)
+        finally:
+            if owned_client:
+                await client.aclose()
+
+    async def _invalidate_nonmanual_model_capabilities(
+        self, provider_slug: str
+    ) -> None:
+        """Discard connection-derived facts while retaining durable user state."""
+
+        await self.session.execute(
+            update(LlmProviderModel)
+            .where(
+                LlmProviderModel.provider_slug == provider_slug,
+                LlmProviderModel.discovery_source != "manual",
+            )
+            .values(
+                capability_hints={
+                    "schema_version": 1,
+                    "reasoning_control": None,
+                }
+            )
+        )
 
     def _connection_status(
         self,
@@ -1348,11 +1538,15 @@ class LlmRegistryService:
         connection: LlmProviderConnection,
     ) -> ConnectionStatusRead:
         return ConnectionStatusRead(
-            base_url_override=_valid_base_url_or_none(connection.base_url_override),
+            base_url_override=connection.base_url_override,
             enabled=connection.enabled,
             configured=(
                 self._has_valid_secret(connection)
-                and _effective_stored_base_url(provider, connection) is not None
+                and durable_effective_base_url(
+                    provider.slug,
+                    connection.base_url_override,
+                )
+                is not None
             ),
         )
 
@@ -1532,12 +1726,27 @@ class LlmRegistryService:
         )
 
     @staticmethod
-    def _model_read(model: LlmProviderModel, *, context: ModelContextRead) -> ModelRead:
+    def _model_read(
+        model: LlmProviderModel,
+        *,
+        connection: LlmProviderConnection,
+        context: ModelContextRead,
+    ) -> ModelRead:
+        capabilities = LlmRegistryService._current_model_capabilities(
+            provider_slug=model.provider_slug,
+            remote_model_id=model.remote_model_id,
+            catalog_model=None,
+            catalog_revision=litellm_catalog_snapshot().revision,
+            persisted_model=model,
+            discovered=None,
+            connection=connection,
+        )
         return LlmRegistryService._catalog_model_read(
             None,
             model,
             context=context,
             catalog_revision=litellm_catalog_snapshot().revision,
+            capabilities=capabilities,
         )
 
     @staticmethod
@@ -1547,40 +1756,44 @@ class LlmRegistryService:
         *,
         context: ModelContextRead,
         catalog_revision: str,
+        capabilities: ModelCapabilities | None,
+        observed_model: DiscoveredModel | None = None,
     ) -> ModelRead:
-        if catalog_model is None and model is None:
+        if catalog_model is None and model is None and observed_model is None:
             raise RuntimeError("catalog projection requires one model identity")
-        catalog_fact = cast(CatalogModel, catalog_model)
-        persisted = cast(LlmProviderModel, model)
         remote_model_id = (
             model.remote_model_id
             if model is not None
-            else cast(CatalogModel, catalog_model).remote_model_id
+            else (
+                catalog_model.remote_model_id
+                if catalog_model is not None
+                else cast(DiscoveredModel, observed_model).remote_model_id
+            )
         )
         display_name = (
             model.display_name
             if model is not None
-            else cast(CatalogModel, catalog_model).display_name
-        )
-        protocol = (
-            cast(CatalogModel, catalog_model).api_protocol
-            if model is None
-            else LlmRegistryService._effective_model_protocol(model, catalog_model)
-        )
-        execution_facts = (
-            model.capability_hints
-            if model is not None
-            else freeze_model_execution_facts(
-                provider_slug=catalog_fact.provider_slug,
-                remote_model_id=remote_model_id,
-                provider_hints={},
+            else (
+                catalog_model.display_name
+                if catalog_model is not None
+                else cast(DiscoveredModel, observed_model).display_name
             )
         )
-        reasoning_control = reasoning_control_from_execution_facts(execution_facts)
+        reasoning_control = (
+            None if capabilities is None else capabilities.reasoning_control
+        )
         return ModelRead(
             remote_model_id=remote_model_id,
             display_name=display_name,
-            api_protocol=protocol,
+            api_protocol=(
+                None if capabilities is None else capabilities.preferred_protocol
+            ),
+            supported_protocols=(
+                [] if capabilities is None else list(capabilities.supported_protocols)
+            ),
+            preferred_protocol=(
+                None if capabilities is None else capabilities.preferred_protocol
+            ),
             editable=model is not None and model.discovery_source == "manual",
             enabled=model is not None and model.enabled,
             available=catalog_model is None or not catalog_model.deprecated,
@@ -1617,7 +1830,9 @@ class LlmRegistryService:
                 "litellm"
                 if catalog_model is not None
                 else (
-                    "manual" if persisted.discovery_source == "manual" else "discovery"
+                    "manual"
+                    if model is not None and model.discovery_source == "manual"
+                    else "discovery"
                 )
             ),
             catalog_revision=(
@@ -1635,120 +1850,89 @@ class LlmRegistryService:
             context=context,
         )
 
-    @staticmethod
-    def _effective_model_protocol(
-        model: LlmProviderModel,
-        catalog_model: CatalogModel | None,
-    ) -> ApiProtocol:
-        """Use the durable protocol snapshot; enabling refreshes bundled rows."""
 
-        del catalog_model
-        return model.api_protocol
+def _protocol_capabilities(
+    *,
+    provider_slug: str,
+    remote_model_id: str,
+    protocol: ApiProtocol,
+    source_kind: CapabilitySourceKind,
+    source_revision: str,
+    provider_hints: dict[str, object] | None = None,
+) -> ModelCapabilities:
+    return protocol_capability_fact(
+        protocol=protocol,
+        reasoning_control=reasoning_control_for_model(
+            provider_slug=provider_slug,
+            remote_model_id=remote_model_id,
+            capability_hints=provider_hints or {},
+        ),
+        source=CapabilitySourceRef(source_kind, source_revision),
+    )
 
-    @staticmethod
-    def _require_task_protocol(
-        task_kind: LlmTaskKind,
-        api_protocol: ApiProtocol,
-    ) -> None:
-        if (
-            task_kind == LlmTaskKind.STATEMENT_EXTRACTION
-            and api_protocol != "chat_completions"
-        ):
-            raise UnprocessableEntityError(_STATEMENT_EXTRACTION_PROTOCOL_ERROR)
 
-
-def _valid_base_url_or_none(value: object) -> str | None:
-    try:
-        return admit_http_base_url(value)
-    except ValueError:
+def _published_capability_fact(
+    *,
+    provider_slug: str,
+    item: DiscoveredModel,
+    reasoning_control: ModelReasoningControl | None,
+) -> ModelCapabilities | None:
+    published = item.published_capabilities
+    remote_protocol = item.published_api_protocol
+    if published is None and remote_protocol is None:
         return None
-
-
-def _task_display_name(task_kind: LlmTaskKind) -> str:
-    if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
-        return "Statement extraction"
-    return task_kind.value
-
-
-def _encode_discovery_overlay(
-    prepared: tuple[tuple[DiscoveredModel, object], ...],
-) -> dict[str, object]:
-    """Encode one closed, bounded provider-connection observation."""
-
-    return {
-        "schema_version": 1,
-        "models": [
-            {
-                "remote_model_id": item.remote_model_id,
-                "display_name": item.display_name,
-                "execution_facts": execution_facts,
-            }
-            for item, execution_facts in prepared
-        ],
-    }
-
-
-def _decode_discovery_overlay(
-    value: object,
-) -> tuple[tuple[DiscoveredModel, object], ...]:
-    """Strictly decode the provider-scoped V1 observation document."""
-
-    if value is None:
-        return ()
-    if not isinstance(value, Mapping) or set(value) != {"schema_version", "models"}:
-        raise ConflictError("Stored model discovery observation is invalid.")
-    if value["schema_version"] != 1 or isinstance(value["schema_version"], bool):
-        raise ConflictError("Stored model discovery observation is invalid.")
-    raw_models = value["models"]
-    if not isinstance(raw_models, list) or len(raw_models) > 1_000:
-        raise ConflictError("Stored model discovery observation is invalid.")
-    decoded: list[tuple[DiscoveredModel, object]] = []
-    seen: set[str] = set()
-    for raw_model in raw_models:
-        if not isinstance(raw_model, Mapping) or set(raw_model) != {
-            "remote_model_id",
-            "display_name",
-            "execution_facts",
-        }:
-            raise ConflictError("Stored model discovery observation is invalid.")
-        try:
-            remote_model_id = admit_remote_model_id(raw_model["remote_model_id"])
-        except ValueError:
-            raise ConflictError(
-                "Stored model discovery observation is invalid."
-            ) from None
-        display_name = raw_model["display_name"]
-        if (
-            remote_model_id in seen
-            or not isinstance(display_name, str)
-            or not display_name.strip()
-            or len(display_name) > 512
-        ):
-            raise ConflictError("Stored model discovery observation is invalid.")
-        execution_facts = raw_model["execution_facts"]
-        try:
-            reasoning_control_from_execution_facts(execution_facts)
-        except ValueError:
-            raise ConflictError(
-                "Stored model discovery observation is invalid."
-            ) from None
-        seen.add(remote_model_id)
-        decoded.append(
-            (
-                DiscoveredModel(remote_model_id, display_name.strip()),
-                execution_facts,
+    sources = [] if published is None else list(published.sources)
+    protocols: list[ApiProtocol] = (
+        [] if published is None else list(published.supported_protocols)
+    )
+    preferred = (
+        remote_protocol
+        if remote_protocol is not None
+        else cast(ModelCapabilities, published).preferred_protocol
+    )
+    if remote_protocol is not None:
+        protocols.append(remote_protocol)
+        sources.append(
+            CapabilitySourceRef(
+                "remote",
+                stable_capability_source_revision(
+                    "remote-model-v1",
+                    {
+                        "provider_slug": provider_slug,
+                        "remote_model_id": item.remote_model_id,
+                        "protocol": remote_protocol,
+                    },
+                ),
             )
         )
-    return tuple(decoded)
-
-
-def _effective_stored_base_url(
-    provider: LlmProvider,
-    connection: LlmProviderConnection,
-) -> str | None:
-    candidate = (
-        connection.base_url_override
-        if connection.base_url_override is not None
-        else provider_descriptor(provider.slug).default_base_url
+    effective_reasoning = (
+        published.reasoning_control
+        if published is not None and published.reasoning_control is not None
+        else reasoning_control
     )
-    return _valid_base_url_or_none(candidate)
+    if effective_reasoning is not None and (
+        published is None or published.reasoning_control is None
+    ):
+        sources.append(
+            CapabilitySourceRef(
+                "remote",
+                stable_capability_source_revision(
+                    "remote-reasoning-v1",
+                    {
+                        "provider_slug": provider_slug,
+                        "remote_model_id": item.remote_model_id,
+                        "reasoning_control": {
+                            "kind": effective_reasoning.kind,
+                            "options": list(effective_reasoning.options),
+                            "default": effective_reasoning.default,
+                        },
+                    },
+                ),
+            )
+        )
+    return build_model_capabilities(
+        supported_protocols=protocols,
+        preferred_protocol=preferred,
+        reasoning_control=effective_reasoning,
+        sources=sources,
+    )

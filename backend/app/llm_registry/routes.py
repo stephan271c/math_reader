@@ -24,6 +24,7 @@ from app.llm_registry.schemas import (
     TaskSelectionUpdate,
 )
 from app.llm_registry.service import LlmRegistryService
+from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
 
 
@@ -214,15 +215,6 @@ async def refresh_models(provider_slug: str, session: Session) -> CatalogRead:
     return await LlmRegistryService(session).refresh_models(provider_slug)
 
 
-@router.post(
-    "/providers/{provider_slug}/models/try-discovery",
-    response_model=CatalogRead,
-    operation_id="tryDiscoverLlmModels",
-)
-async def try_models(provider_slug: str, session: Session) -> CatalogRead:
-    return await LlmRegistryService(session).try_models(provider_slug)
-
-
 @router.get(
     "/task-selections",
     response_model=list[TaskSelectionRead],
@@ -231,7 +223,7 @@ async def try_models(provider_slug: str, session: Session) -> CatalogRead:
 async def list_task_selections(
     request: Request, session: Session
 ) -> list[TaskSelectionRead]:
-    return await LlmRegistryService(session).list_task_selections(
+    return await LlmTaskRouter(session).list_task_selections(
         settings=request.app.state.settings
     )
 
@@ -247,6 +239,6 @@ async def update_task_selection(
     request: Request,
     session: Session,
 ) -> TaskSelectionRead:
-    return await LlmRegistryService(session).update_task_selection(
+    return await LlmTaskRouter(session).update_task_selection(
         task_kind, payload, settings=request.app.state.settings
     )

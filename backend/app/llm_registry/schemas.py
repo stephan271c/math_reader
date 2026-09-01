@@ -15,7 +15,6 @@ from pydantic import (
 
 from app.llm_registry.contracts import (
     ApiProtocol,
-    admit_api_protocol,
     admit_http_base_url,
     admit_provider_slug,
     admit_remote_model_id,
@@ -58,6 +57,8 @@ class ProviderSummaryRead(ProviderRead):
     connection_enabled: bool
     enabled_model_count: int = Field(ge=0)
     catalog_model_count: int = Field(ge=0)
+    catalog_error: str | None
+    catalog_refresh_required: bool
 
 
 class ConnectionUpsert(BaseModel):
@@ -113,7 +114,6 @@ class ManualModelCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     remote_model_id: str = Field(min_length=1, max_length=512)
     display_name: str | None = Field(default=None, min_length=1, max_length=512)
-    api_protocol: ApiProtocol = "chat_completions"
 
     @field_validator("remote_model_id", mode="before")
     @classmethod
@@ -125,26 +125,15 @@ class ManualModelCreate(BaseModel):
     def strip_display_name(cls, value: str | None) -> str | None:
         return None if value is None else _trimmed_non_blank(value)
 
-    @field_validator("api_protocol", mode="before")
-    @classmethod
-    def validate_api_protocol(cls, value: object) -> ApiProtocol:
-        return admit_api_protocol(value)
-
 
 class ManualModelUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     display_name: str | None = Field(default=None, min_length=1, max_length=512)
-    api_protocol: ApiProtocol | None = None
 
     @field_validator("display_name")
     @classmethod
     def strip_display_name(cls, value: str | None) -> str | None:
         return None if value is None else _trimmed_non_blank(value)
-
-    @field_validator("api_protocol", mode="before")
-    @classmethod
-    def validate_api_protocol(cls, value: object) -> ApiProtocol | None:
-        return None if value is None else admit_api_protocol(value)
 
     @model_validator(mode="after")
     def require_update(self) -> "ManualModelUpdate":
@@ -152,8 +141,6 @@ class ManualModelUpdate(BaseModel):
             raise ValueError("manual model update must contain a field")
         if "display_name" in self.model_fields_set and self.display_name is None:
             raise ValueError("display name must be a string")
-        if "api_protocol" in self.model_fields_set and self.api_protocol is None:
-            raise ValueError("API protocol must be a string")
         return self
 
 
@@ -240,7 +227,9 @@ class ModelRead(BaseModel):
 
     remote_model_id: str
     display_name: str
-    api_protocol: ApiProtocol
+    api_protocol: ApiProtocol | None
+    supported_protocols: list[ApiProtocol]
+    preferred_protocol: ApiProtocol | None
     editable: bool
     enabled: bool
     available: bool
@@ -276,6 +265,8 @@ class RouteOptionRead(BaseModel):
     remote_model_id: str
     model_display_name: str
     api_protocol: ApiProtocol
+    supported_protocols: list[ApiProtocol]
+    preferred_protocol: ApiProtocol
     reasoning_control: ReasoningControlRead | None
 
 
