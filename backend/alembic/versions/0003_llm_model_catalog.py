@@ -133,12 +133,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Task selections intentionally keep symbolic identities without a provider
-    # foreign key, so remove routes that the downgraded descriptor set cannot own.
-    op.execute(
-        "DELETE FROM llm_task_selections WHERE provider_slug IN "
-        "('deepseek', 'xai', 'groq', 'mistral', 'together_ai', 'cerebras')"
-    )
     op.execute(
         "DELETE FROM llm_providers WHERE slug IN "
         "('deepseek', 'xai', 'groq', 'mistral', 'together_ai', 'cerebras')"

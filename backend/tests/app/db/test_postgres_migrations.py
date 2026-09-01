@@ -703,6 +703,42 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                     "VALUES ('agent_chat', 'deepseek', 'deepseek-chat', NULL)"
                 )
             )
+            connection.execute(
+                text(
+                    "INSERT INTO llm_task_selections "
+                    "(task_kind, provider_slug, remote_model_id, reasoning_effort) "
+                    "VALUES ('subagent_default', 'openai', 'legacy-enabled', 'high')"
+                )
+            )
+            selections_before = [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT task_kind, provider_slug, remote_model_id, "
+                        "reasoning_effort FROM llm_task_selections "
+                        "ORDER BY task_kind"
+                    )
+                )
+            ]
+            provider_before = tuple(
+                connection.execute(
+                    text(
+                        "SELECT slug, display_name, adapter_family, "
+                        "default_base_url, discovery_capability "
+                        "FROM llm_providers WHERE slug = 'openai'"
+                    )
+                ).one()
+            )
+            model_before = tuple(
+                connection.execute(
+                    text(
+                        "SELECT provider_slug, remote_model_id, display_name, "
+                        "capability_hints, discovery_source "
+                        "FROM llm_provider_models WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'legacy-enabled'"
+                    )
+                ).one()
+            )
 
         command.upgrade(config, "0003_llm_model_catalog")
         with engine.connect() as connection:
@@ -750,18 +786,64 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                 )
             ).one()
             assert tuple(retained) == ("retained", True)
-
-        command.downgrade(config, "0002_chat_message_parts_v2")
-        with engine.connect() as connection:
             assert (
                 connection.scalar(
                     text(
-                        "SELECT count(*) FROM llm_task_selections "
-                        "WHERE provider_slug = 'deepseek'"
+                        "SELECT count(*) FROM llm_provider_models "
+                        "WHERE provider_slug = 'deepseek' "
+                        "AND remote_model_id = 'deepseek-chat'"
                     )
                 )
-                == 0
+                == 1
             )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT slug, display_name, adapter_family, "
+                            "default_base_url, discovery_capability "
+                            "FROM llm_providers WHERE slug = 'openai'"
+                        )
+                    ).one()
+                )
+                == provider_before
+            )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT provider_slug, remote_model_id, display_name, "
+                            "capability_hints, discovery_source "
+                            "FROM llm_provider_models WHERE provider_slug = 'openai' "
+                            "AND remote_model_id = 'legacy-enabled'"
+                        )
+                    ).one()
+                )
+                == model_before
+            )
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT task_kind, provider_slug, remote_model_id, "
+                        "reasoning_effort FROM llm_task_selections "
+                        "ORDER BY task_kind"
+                    )
+                )
+            ] == selections_before
+
+        command.downgrade(config, "0002_chat_message_parts_v2")
+        with engine.connect() as connection:
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT task_kind, provider_slug, remote_model_id, "
+                        "reasoning_effort FROM llm_task_selections "
+                        "ORDER BY task_kind"
+                    )
+                )
+            ] == selections_before
             assert (
                 connection.scalar(
                     text("SELECT count(*) FROM llm_providers WHERE slug = 'deepseek'")
@@ -780,6 +862,119 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                 column["name"]
                 for column in inspect(engine).get_columns("llm_provider_models")
             }
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT count(*) FROM llm_provider_models "
+                        "WHERE provider_slug = 'deepseek'"
+                    )
+                )
+                == 0
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT count(*) FROM llm_provider_models "
+                        "WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'legacy-enabled'"
+                    )
+                )
+                == 1
+            )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT slug, display_name, adapter_family, "
+                            "default_base_url, discovery_capability "
+                            "FROM llm_providers WHERE slug = 'openai'"
+                        )
+                    ).one()
+                )
+                == provider_before
+            )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT provider_slug, remote_model_id, display_name, "
+                            "capability_hints, discovery_source "
+                            "FROM llm_provider_models WHERE provider_slug = 'openai' "
+                            "AND remote_model_id = 'legacy-enabled'"
+                        )
+                    ).one()
+                )
+                == model_before
+            )
+
+        command.upgrade(config, "0003_llm_model_catalog")
+        with engine.connect() as connection:
+            assert [
+                tuple(row)
+                for row in connection.execute(
+                    text(
+                        "SELECT task_kind, provider_slug, remote_model_id, "
+                        "reasoning_effort FROM llm_task_selections "
+                        "ORDER BY task_kind"
+                    )
+                )
+            ] == selections_before
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT count(*) FROM llm_provider_models "
+                        "WHERE provider_slug = 'deepseek' "
+                        "AND remote_model_id = 'deepseek-chat' "
+                        "AND discovery_source = 'retained' AND enabled"
+                    )
+                )
+                == 1
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT api_protocol FROM llm_provider_models "
+                        "WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'gpt-5-pro'"
+                    )
+                )
+                == "responses"
+            )
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT enabled FROM llm_provider_models "
+                        "WHERE provider_slug = 'openai' "
+                        "AND remote_model_id = 'legacy-enabled'"
+                    )
+                )
+                is True
+            )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT slug, display_name, adapter_family, "
+                            "default_base_url, discovery_capability "
+                            "FROM llm_providers WHERE slug = 'openai'"
+                        )
+                    ).one()
+                )
+                == provider_before
+            )
+            assert (
+                tuple(
+                    connection.execute(
+                        text(
+                            "SELECT provider_slug, remote_model_id, display_name, "
+                            "capability_hints, discovery_source "
+                            "FROM llm_provider_models WHERE provider_slug = 'openai' "
+                            "AND remote_model_id = 'legacy-enabled'"
+                        )
+                    ).one()
+                )
+                == model_before
+            )
 
 
 def test_llm_model_catalog_migration_preserves_model_and_task_selection(
