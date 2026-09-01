@@ -148,10 +148,6 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "post",
             "/api/v1/llm/providers/{provider_slug}/models/refresh",
         ): "refreshLlmModels",
-        (
-            "post",
-            "/api/v1/llm/providers/{provider_slug}/models/try-discovery",
-        ): "tryDiscoverLlmModels",
         ("get", "/api/v1/llm/task-selections"): "listLlmTaskSelections",
         (
             "put",

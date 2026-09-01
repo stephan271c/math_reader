@@ -72,7 +72,7 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
     ),
     "chat_messages": TableAuthority(
         "Visible canonical conversation messages plus rebuildable normalized search text",
-        "chat history, replay, and per-message BM25 thread search",
+        "chat history, replay, and per-message built-in PostgreSQL FTS",
         "chat repository on create, completion, edit, replacement, and fork via app.chat.search_projection",
         "thread lifetime; the projection deletes with its message row",
     ),
@@ -320,14 +320,14 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
         "closed queue payload; cleared when pending statement work settles",
     ),
     "llm_provider_models.capability_hints": JsonContract(
-        "app.llm_registry.reasoning_capabilities.ModelExecutionFactsV1",
-        "current {schema_version: 1, reasoning_control: null | {kind, options, default}} catalog hints",
-        "validated before atomic cache replacement and strictly decoded at runtime",
+        "app.llm_registry.model_capabilities.StoredModelCapabilitiesV3",
+        "revisioned supported protocols, preferred protocol, reasoning control, and bounded source revisions",
+        "strict V3 cache decoded with its mirrored api_protocol; replaced atomically on current publication",
     ),
     "llm_provider_connections.discovery_overlay_json": JsonContract(
-        "app.llm_registry.service discovery overlay V1",
-        "bounded secret-free account model identity/display/execution-facts observation",
-        "strict versioned document; cleared on credential identity changes",
+        "app.llm_registry.discovery_overlay V4",
+        "bounded secret-free account model identity/display plus revisioned capability observation",
+        "strict V4 document; stale versions decode empty and connection identity changes clear it",
     ),
 }
 
@@ -817,6 +817,8 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "",
         "This report is generated from the exact PostgreSQL catalog manifest and its exact-cover ownership annotations. Edit the manifest/annotations, then regenerate; do not hand-edit this file.",
         "",
+        "Before the first declared deployment boundary, `0001_current_schema` is the rewriteable clean-install baseline. Databases created from older development revisions are unsupported and must be recreated rather than restamped or repaired in place.",
+        "",
         "Shared ownership is limited to the Alembic table (`alembic_version`) and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
         "",
         "Installed extensions: "
@@ -901,7 +903,7 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "- External-source BM25 top-k planning is enforced by `test_production_shaped_external_source_plan_uses_bm25_index`; the source-scoped plan must use `ix_external_source_chunks_search_text_english_bm25` without a chunk sequential scan."
     )
     lines.append(
-        "- Chat message text is indexed individually by `ix_chat_messages_search_text_english_bm25`; `app.chat.search_projection` derives math_english_v1 text in the same transaction as canonical create, completion, edit, replacement, and fork mutations."
+        "- Chat message text is filtered through the expression GIN index `ix_chat_messages_search_text_simple_fts_gin` and ranked with built-in `ts_rank_cd` normalization option 0; PostgreSQL's built-in `simple` configuration preserves the math_english_v1 normalized lexemes without English stemming or stop-word removal, and `app.chat.search_projection` updates that projection in the same transaction as canonical create, completion, edit, replacement, and fork mutations."
     )
     lines.append(
         "- External-source child replacement planning is enforced by `test_parent_child_replacement_plans_use_leading_unique_indexes`; select/delete predicates on `document_id` must use `uq_external_source_chunk_key` and `uq_external_source_nlab_alias` after the redundant child indexes are dropped."

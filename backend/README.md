@@ -17,8 +17,8 @@ adapters and failure boundaries, not the services themselves.
   Markdown, TeX, extraction, reconciliation, layout, selection, reference, and RAG
   contracts. Its `research_pipeline/` is an offline, file-backed workflow rather
   than part of the serving path.
-- `alembic/` owns the append-only database revision history and
-  migration environment. `alembic.ini` is its CLI configuration.
+- `alembic/` owns the current database baseline and migration environment.
+  `alembic.ini` is its CLI configuration.
 - [`tests/`](tests/README.md) mirrors the domain and application boundaries and owns
   hermetic fixtures, execution tiers, and PostgreSQL safety policy.
 - [`scripts/`](scripts/README.md) provides the bounded test runner and offline RAG
@@ -68,32 +68,12 @@ uv run uvicorn app.main:app --port 8000
 uv run celery -A app.celery_app worker --queues=math_reader.ocr --concurrency=1
 ```
 
-The unshipped external-source preview schema was removed while display Markdown was
-folded into `0001_current_schema`. Any local development database created before that
-schema-collapse series—including an older `0001_current_schema` database or one at
-the deleted `0002_external_source_identities` revision—must be recreated, or repaired
-manually before the next launch:
-
-```sql
-BEGIN;
-ALTER TABLE external_source_search_chunks
-  ADD COLUMN IF NOT EXISTS display_markdown text;
-UPDATE external_source_search_chunks
-SET display_markdown = model_text
-WHERE display_markdown IS NULL;
-ALTER TABLE external_source_search_chunks
-  ALTER COLUMN display_markdown SET NOT NULL;
-DROP TABLE IF EXISTS external_source_chunk_focus_identities;
-DROP TABLE IF EXISTS external_source_document_render_identities;
-UPDATE alembic_version
-SET version_num = '0001_current_schema'
-WHERE version_num = '0002_external_source_identities';
-COMMIT;
-```
-
-The `model_text` backfill is only a schema-safe bridge. After the repair, run
-`uv run python -m scripts.sync_external_source_corpora --rebuild` to regenerate
-the display projection from the authoritative raw mirrors.
+The application has no declared deployment boundary yet. Until one is declared,
+`0001_current_schema` is a rewriteable clean-install baseline rather than a promise
+to preserve transient development revisions. If an existing local database was
+created from an older baseline or is stamped at a deleted revision, drop and recreate
+it before the next launch. Do not restamp it or apply partial repair SQL; those states
+and their data-conversion paths are unsupported.
 
 In production, document orchestration and the `math_reader.ocr` Celery queue belong
 to one concurrency-one `document-worker` Compose service for both OCR providers.

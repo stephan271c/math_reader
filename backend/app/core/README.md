@@ -59,12 +59,15 @@ constructing or testing a configured component, and `get_settings()` when the
 process-wide cached snapshot is appropriate. Services should receive the resolved
 settings object rather than repeatedly reinterpret environment variables.
 
-`LlmRegistryService.resolve_route()` is the durable-registry LLM routing boundary.
-Emergency environment configuration is a separate, explicit mode resolved through
-`resolve_environment_route()`; a broken registry selection never silently falls
-back. Agent chat reads `LLM_MODEL`, `LLM_API_KEY`, `LLM_PROVIDER`, `LLM_BASE_URL`,
-and optional `LLM_REASONING_EFFORT`; statement extraction reads their
-`APP_EXTRACTION_LLM_*` counterparts. Registry connection API keys are encrypted at
+`LlmTaskRouter.resolve_route()` is the task-selection and LLM routing boundary.
+Persisted selections and current model rows remain authoritative; safe environment
+metadata is considered only for a genuinely rowless legacy route, so a broken
+registry selection never silently falls back. Agent chat reads `LLM_MODEL`,
+`LLM_API_KEY`, `LLM_PROVIDER`, `LLM_BASE_URL`, and optional
+`LLM_REASONING_EFFORT`; statement extraction reads their `APP_EXTRACTION_LLM_*`
+counterparts. Both paths read `LLM_RETRIES_AFTER_INITIAL` (default `2`, allowed
+range `0` through `10`) for ordinary library retries and the chat stream's bounded
+pre-output retry gate. Registry connection API keys are encrypted at
 rest using the required Fernet key in `LLM_SECRET_ENCRYPTION_KEY`. Provision the
 same key for API, workers, and Alembic migrations, and rotate provider API keys via
 the connection endpoint rather than changing that storage-encryption key.

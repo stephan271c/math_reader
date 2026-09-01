@@ -65,7 +65,7 @@ async def test_postgres_contract_proves_dialect_extension_and_declared_indexes(
     }
     assert "ix_document_chunks_embedding_hnsw_ip" in indexes
     assert "ix_document_chunks_search_text_english_bm25" in indexes
-    assert "ix_chat_messages_search_text_english_bm25" in indexes
+    assert "ix_chat_messages_search_text_simple_fts_gin" in indexes
 
 
 @pytest.mark.postgres

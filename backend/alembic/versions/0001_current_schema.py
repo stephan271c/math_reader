@@ -31,7 +31,44 @@ _LLM_PROVIDERS = (
         "https://openrouter.ai/api/v1",
         "remote",
     ),
+    ("opencode", "OpenCode Zen", "openai_compatible", None, "remote"),
     ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "remote"),
+    (
+        "deepseek",
+        "DeepSeek",
+        "openai_compatible",
+        "https://api.deepseek.com",
+        "remote",
+    ),
+    ("xai", "xAI", "openai_compatible", "https://api.x.ai/v1", "remote"),
+    (
+        "groq",
+        "Groq",
+        "openai_compatible",
+        "https://api.groq.com/openai/v1",
+        "remote",
+    ),
+    (
+        "mistral",
+        "Mistral AI",
+        "openai_compatible",
+        "https://api.mistral.ai/v1",
+        "remote",
+    ),
+    (
+        "together_ai",
+        "Together AI",
+        "openai_compatible",
+        "https://api.together.xyz/v1",
+        "remote",
+    ),
+    (
+        "cerebras",
+        "Cerebras",
+        "openai_compatible",
+        "https://api.cerebras.ai/v1",
+        "remote",
+    ),
 )
 _EXTERNAL_SOURCE_SETTINGS = (
     ("nlab", True),
@@ -124,9 +161,19 @@ def upgrade() -> None:
         sa.Column("rag_indexing_run_token", sa.Uuid(), nullable=True),
         sa.Column("rag_embedding_plan_key", sa.String(length=64), nullable=True),
         sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column(
+            "statement_extraction_protocol",
+            sa.String(length=32),
+            nullable=True,
+        ),
         sa.CheckConstraint(
             "(statement_extraction_task_id IS NULL) = (statement_extraction_lease_expires_at IS NULL)",
             name="ck_documents_statement_extraction_lease_pair",
+        ),
+        sa.CheckConstraint(
+            "statement_extraction_protocol IN "
+            "('chat_completions', 'responses', 'mixed')",
+            name="ck_documents_statement_extraction_protocol",
         ),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -651,6 +698,7 @@ def upgrade() -> None:
         sa.Column("base_url_override", sa.String(length=2048), nullable=True),
         sa.Column("api_key_ciphertext", sa.Text(), nullable=False),
         sa.Column("enabled", sa.Boolean(), server_default="true", nullable=False),
+        sa.Column("discovery_overlay_json", json_type, nullable=True),
         sa.ForeignKeyConstraint(
             ["provider_slug"], ["llm_providers.slug"], ondelete="CASCADE"
         ),
@@ -663,6 +711,22 @@ def upgrade() -> None:
         sa.Column("display_name", sa.String(length=512), nullable=False),
         sa.Column("capability_hints", json_type, nullable=False),
         sa.Column("discovery_source", sa.String(length=32), nullable=False),
+        sa.Column(
+            "api_protocol",
+            sa.String(length=32),
+            server_default=sa.text("'chat_completions'"),
+            nullable=False,
+        ),
+        sa.Column(
+            "enabled",
+            sa.Boolean(),
+            server_default=sa.text("false"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "api_protocol IN ('chat_completions', 'responses')",
+            name="ck_llm_provider_models_api_protocol",
+        ),
         sa.ForeignKeyConstraint(
             ["provider_slug"], ["llm_providers.slug"], ondelete="CASCADE"
         ),
@@ -692,11 +756,12 @@ def upgrade() -> None:
             ),
             nullable=False,
         ),
-        sa.Column("content", sa.Text(), nullable=False),
         sa.Column("canonical_index", sa.Integer(), server_default="0", nullable=False),
         sa.Column("metadata_json", json_type, nullable=True),
         sa.Column("turn_id", sa.Uuid(), nullable=True),
         sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("parts_json", json_type, nullable=False),
+        sa.Column("search_text", sa.Text(), nullable=False),
         sa.ForeignKeyConstraint(["thread_id"], ["chat_threads.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("id"),
     )
@@ -705,6 +770,13 @@ def upgrade() -> None:
     )
     op.create_index(
         "ix_chat_messages_turn_id", "chat_messages", ["turn_id"], unique=False
+    )
+    op.create_index(
+        "ix_chat_messages_search_text_simple_fts_gin",
+        "chat_messages",
+        [sa.text("to_tsvector('simple'::regconfig, search_text)")],
+        unique=False,
+        postgresql_using="gin",
     )
     op.create_table(
         "chat_thread_creation_requests",

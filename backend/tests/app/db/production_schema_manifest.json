@@ -991,6 +991,16 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "statement_extraction_protocol",
+      "nullable": true,
+      "table": "documents",
+      "type": "character varying(32)"
+    },
+    {
       "collation": null,
       "default": null,
       "generated": "",
@@ -2469,6 +2479,15 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "CHECK (statement_extraction_protocol::text = ANY (ARRAY['chat_completions'::character varying, 'responses'::character varying, 'mixed'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_documents_statement_extraction_protocol",
+      "table": "documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "PRIMARY KEY (id)",
       "kind": "p",
       "name": "documents_pkey",
@@ -2979,23 +2998,21 @@
     {
       "elements": [
         {
-          "collation": "pg_catalog.default",
+          "collation": null,
           "direction": "asc",
-          "expression": "search_text",
+          "expression": "to_tsvector('simple'::regconfig, search_text)",
           "included": false,
           "nulls": "last",
-          "opclass": "public.text_bm25_ops"
+          "opclass": "pg_catalog.tsvector_ops"
         }
       ],
-      "method": "bm25",
-      "name": "ix_chat_messages_search_text_english_bm25",
+      "method": "gin",
+      "name": "ix_chat_messages_search_text_simple_fts_gin",
       "nulls_not_distinct": false,
       "predicate": null,
       "primary": false,
       "ready": true,
-      "reloptions": [
-        "text_config=english"
-      ],
+      "reloptions": [],
       "table": "chat_messages",
       "unique": false,
       "valid": true

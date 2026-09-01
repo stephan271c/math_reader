@@ -10,31 +10,19 @@ Domain models, repositories, and transaction decisions remain in packages such a
 come from `app.core.config`; Alembic revisions under `backend/alembic/versions` own
 schema evolution rather than this package creating or upgrading production tables.
 
-## Pre-release schema policy
+## Schema migration policy
 
-The repository currently supports one bootstrap revision,
-`0001_current_schema`. Until a data-bearing release explicitly establishes a durable
-upgrade boundary, schema changes update that baseline in place instead of adding a
-new revision. Historical local databases are not a supported compatibility surface;
-preserve needed data with an explicit export and recreate or validate-and-restamp the
-database against the current exact schema.
+No deployment boundary has been declared. Until one exists, Alembic owns one
+rewriteable `0001_current_schema` clean-install baseline and the revision history is
+not a compatibility promise for transient local databases. Schema changes are folded
+directly into that baseline, while exact PostgreSQL catalog tests keep it aligned with
+the ORM and production manifest.
 
-The external-source display-Markdown projection is part of that current baseline.
-Development databases created before its `external_source_search_chunks.display_markdown`
-column must be recreated. A manual alternative must add and backfill the column by
-running the normal external-source corpus reindex before enforcing `NOT NULL`; copied
-canonical or model text is not a valid permanent backfill for nLab or Stacks.
-
-Assistant chat messages written before external-source `previewMarkdown` became a
-required message-owned field are likewise unsupported development data. Clear the
-affected chat history or recreate the local database; do not migrate the removed
-render/focus identities or substitute canonical/model text for the missing preview.
-
-Add a new Alembic revision only after identifying a supported deployed revision and
-stating which durable data must survive the upgrade. Unshipped JSON shapes and
-migration-only adapters should be removed rather than retained speculatively. This
-does not apply to versions that invalidate checkpoints, caches, exported artifacts,
-or other data that legitimately outlives one process run.
+An incompatible local database created from an older baseline or stamped at a deleted
+development revision must be dropped and recreated. Do not restamp it, partially
+repair it, or retain migration-only adapters and frozen schemas for unsupported data.
+Once a deployment boundary is explicitly declared, subsequent revisions become
+durable and must identify the data and schema state preserved across each boundary.
 
 ## Pre-release internal format policy
 
@@ -49,6 +37,10 @@ for provenance, and an input fingerprint for cache identity. A behavior-only cha
 not require a schema bump. Increment a version only when identified existing data must
 remain distinguishable or readable. Third-party protocol versions and research formats
 with retained historical records are outside this policy.
+
+Development databases containing obsolete runtime-protocol correction sources may be
+recreated. Runtime endpoint recovery is current-run execution state and is not stored
+as capability-cache data or application history.
 
 ## Structure
 

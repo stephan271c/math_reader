@@ -20,6 +20,13 @@ _BUILTIN_LLM_PROVIDERS = (
         "https://openrouter.ai/api/v1",
         "remote",
     ),
+    (
+        "opencode",
+        "OpenCode Zen",
+        "openai_compatible",
+        "https://opencode.ai/zen/v1",
+        "remote",
+    ),
     ("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1", "remote"),
     ("deepseek", "DeepSeek", "openai_compatible", "https://api.deepseek.com", "remote"),
     ("xai", "xAI", "openai_compatible", "https://api.x.ai/v1", "remote"),

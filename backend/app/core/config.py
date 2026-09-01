@@ -64,6 +64,7 @@ class Settings(BaseSettings):
     llm_provider: str | None = None
     llm_base_url: str | None = None
     llm_timeout_seconds: float = 1200.0
+    llm_retries_after_initial: int = Field(default=2, ge=0, le=10)
     llm_reasoning_effort: str | None = None
     llm_thinking_enabled: bool = False
     app_extraction_chunk_max_chars: int = Field(default=30_000, ge=1)

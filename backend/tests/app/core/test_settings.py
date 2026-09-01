@@ -148,6 +148,7 @@ def test_wikipedia_zim_path_can_be_configured_from_environment(
 
 def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     for env_name in (
+        "LLM_RETRIES_AFTER_INITIAL",
         "APP_EXTRACTION_CHUNK_MAX_CHARS",
         "APP_EXTRACTION_CONCURRENCY",
         "APP_EXTRACTION_DELAY_SECONDS",
@@ -167,6 +168,7 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
 
     settings = Settings(_env_file=None)
 
+    assert settings.llm_retries_after_initial == 2
     assert settings.app_extraction_chunk_max_chars == 30_000
     assert settings.app_extraction_concurrency == 1
     assert settings.app_extraction_delay_seconds == 0.0
@@ -181,6 +183,24 @@ def test_app_pipeline_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_rag_min_chunk_chars == 1_000
     assert settings.tex_aux_compilation_enabled is True
     assert settings.tex_aux_timeout_seconds == 45.0
+
+
+@pytest.mark.parametrize("retry_count", (0, 7))
+def test_llm_retry_count_accepts_bounded_environment_values(
+    monkeypatch: pytest.MonkeyPatch,
+    retry_count: int,
+) -> None:
+    monkeypatch.setenv("LLM_RETRIES_AFTER_INITIAL", str(retry_count))
+
+    assert Settings(_env_file=None).llm_retries_after_initial == retry_count
+
+
+@pytest.mark.parametrize("retry_count", (-1, 11))
+def test_llm_retry_count_rejects_values_outside_interactive_bound(
+    retry_count: int,
+) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, llm_retries_after_initial=retry_count)
 
 
 def test_diagnostic_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
