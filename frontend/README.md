@@ -174,10 +174,11 @@ cd /path/to/math_reader
 This launcher supports Linux, macOS, and WSL2. Run it inside WSL2 on Windows;
 native Windows and Cygwin are unsupported.
 
-After starting the dedicated corpus worker, the launcher also dispatches one
-immediate due-source check; completed corpora remain on their weekly schedule,
-while a new or due corpus begins synchronizing without waiting for the first
-30-minute Celery Beat interval.
+When the dedicated corpus worker becomes ready, it queues one immediate
+background due-source check. New or due corpora can begin synchronizing without
+blocking backend or frontend readiness. Completed snapshots persist, and a
+continuously running worker performs no recurring refresh; sources that become
+due later wait until the next worker start.
 
 Each launch prints and creates one log directory under
 `.runtime/logs/<run_id>/`. Launcher, backend, frontend, Celery, and

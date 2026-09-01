@@ -93,6 +93,7 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
     )
     assert plan.worker.env["EMBEDDING_DEVICE"] == "cpu"
     assert plan.worker.env["APP_EXTRACTION_CONCURRENCY"] == "2"
+    assert plan.worker.env["CELERY_WORKER_ROLE"] == "document"
     assert plan.worker.argv[-1] == "--concurrency=1"
     assert plan.external_source_worker.argv == (
         "uv",
@@ -101,11 +102,12 @@ def test_glm_plan_uses_profile_host_addresses_and_one_boot_snapshot(
         "-A",
         "app.celery_app",
         "worker",
-        "--beat",
         "--loglevel=info",
         "--queues=math_reader.external_sources",
         "--concurrency=1",
     )
+    assert plan.external_source_worker.env is not None
+    assert plan.external_source_worker.env["CELERY_WORKER_ROLE"] == "external_source"
 
 
 def test_mineru_plan_stops_glm_and_starts_only_shared_infrastructure() -> None:

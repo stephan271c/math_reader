@@ -365,7 +365,6 @@ def test_mineru_start_has_public_command_readiness_and_child_order() -> None:
         ("execute", scenario.plan.redis_ready),
         ("execute", scenario.plan.migrate),
         ("start", "external-source worker"),
-        ("execute", scenario.plan.external_source_dispatch),
         ("start", "Celery worker"),
         ("start", "backend"),
         ("start", "frontend"),

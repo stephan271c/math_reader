@@ -288,7 +288,6 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
         "-A",
         "app.celery_app",
         "worker",
-        "--beat",
         "--loglevel=info",
         "--queues=math_reader.external_sources",
         "--concurrency=1",
@@ -327,6 +326,8 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert document_worker["environment"]["CELERY_BROKER_URL"] == (
         "redis://redis:6379/0"
     )
+    assert document_worker["environment"]["CELERY_WORKER_ROLE"] == "document"
+    assert source_worker_environment["CELERY_WORKER_ROLE"] == "external_source"
     assert document_worker["environment"]["OCR_API_HOST"] == "ocr"
     assert document_worker["environment"]["OCR_API_PORT"] == "8080"
     assert document_worker["environment"]["MATH_READER_HOST_TOOL_EXECUTION_MODE"] == (
@@ -445,6 +446,13 @@ def test_external_source_worker_owns_corpora_volume_and_keeps_git() -> None:
     assert "FROM runtime-base AS external-source-worker" in dockerfile
     assert "FROM runtime-base AS runtime" in dockerfile
     assert "command -v git >/dev/null" in dockerfile
+    external_worker_command = dockerfile.split(
+        "FROM runtime-base AS external-source-worker", maxsplit=1
+    )[1].split("FROM runtime-base AS runtime", maxsplit=1)[0]
+    assert "ENV CELERY_WORKER_ROLE=external_source" in external_worker_command
+    assert '"--beat"' not in external_worker_command
+    assert '"--queues=math_reader.external_sources"' in external_worker_command
+    assert '"--concurrency=1"' in external_worker_command
 
 
 def test_ocr_healthcheck_uses_an_executable_available_in_the_runtime_image() -> None:

@@ -25,7 +25,6 @@ from urllib.request import urlopen
 
 from dotenv import dotenv_values
 
-from app.external_sources.task_names import EXTERNAL_SOURCE_DISPATCH_TASK_NAME
 from app.local_dev_logs import (
     ChildOutputCapture,
     LocalDevLogError,
@@ -159,7 +158,6 @@ class LaunchPlan:
     postgres_ready: Command
     redis_ready: Command
     migrate: Command
-    external_source_dispatch: Command
     frontend_build: Command | None
     worker: Command
     external_source_worker: Command
@@ -703,9 +701,11 @@ def build_launch_plan(
     external_source_worker_environment = worker_environment.copy()
     external_source_worker_environment.update(
         {
+            "CELERY_WORKER_ROLE": "external_source",
             "EXTERNAL_SOURCE_CORPORA_DIR": str(external_source_corpora_dir),
         }
     )
+    worker_environment["CELERY_WORKER_ROLE"] = "document"
     if run_id is not None:
         _add_process_log_context(host_environment, run_id, "backend")
         _add_process_log_context(worker_environment, run_id, "celery-worker")
@@ -775,19 +775,6 @@ def build_launch_plan(
             root,
         ),
         migrate=Command((*compose_base, "run", "--rm", "migrate"), root),
-        external_source_dispatch=Command(
-            (
-                "uv",
-                "run",
-                "celery",
-                "-A",
-                "app.celery_app",
-                "call",
-                EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-            ),
-            backend_dir,
-            external_source_worker_environment,
-        ),
         frontend_build=(
             None
             if reload_enabled
@@ -820,7 +807,6 @@ def build_launch_plan(
                 "-A",
                 "app.celery_app",
                 "worker",
-                "--beat",
                 "--loglevel=info",
                 "--queues=math_reader.external_sources",
                 "--concurrency=1",
@@ -950,8 +936,6 @@ class LocalDevLauncher:
         self._start_and_register_child(
             "external-source worker", self.plan.external_source_worker
         )
-        self._log("Checking for due external-source synchronization...")
-        self._execute(self.plan.external_source_dispatch)
 
         if self.plan.provider == "mineru":
             self._start_and_register_child("Celery worker", self.plan.worker)

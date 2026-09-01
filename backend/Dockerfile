@@ -88,6 +88,8 @@ FROM runtime-base AS external-source-worker
 
 USER root
 
+ENV CELERY_WORKER_ROLE=external_source
+
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends \
         git \
@@ -98,7 +100,7 @@ USER mathreader
 
 COPY --from=external-source-worker-builder --chown=mathreader:mathreader /app/.venv /app/.venv
 
-CMD ["celery", "-A", "app.celery_app", "worker", "--beat", "--loglevel=info", "--queues=math_reader.external_sources", "--concurrency=1"]
+CMD ["celery", "-A", "app.celery_app", "worker", "--loglevel=info", "--queues=math_reader.external_sources", "--concurrency=1"]
 
 # The final/default target is the API image.
 FROM runtime-base AS runtime

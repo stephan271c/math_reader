@@ -175,6 +175,7 @@ services:
       APP_EXTRACTION_CONCURRENCY: "2"
       APP_EXTRACTION_DELAY_SECONDS: "15"
       APP_EXTRACTION_DELAY_AFTER_REQUEST: "5"
+      CELERY_WORKER_ROLE: document
       MATH_READER_HOST_TOOL_BASE_URL: ${MATH_READER_HOST_TOOL_BASE_URL:-}
       MATH_READER_HOST_TOOL_TOKEN: ${MATH_READER_HOST_TOOL_TOKEN:-}
       MATH_READER_HOST_TOOL_SPOOL_ROOT: /var/lib/math-reader-host-tools
@@ -216,8 +217,8 @@ services:
       - --queues=math_reader.ocr
       - --concurrency=1
 
-  # Corpus synchronization and its singleton periodic dispatcher are isolated
-  # from latency-sensitive document processing.
+  # Corpus synchronization and its startup dispatcher are isolated from
+  # latency-sensitive document processing.
   external-source-worker:
     image: math-reader-external-source-worker:local
     build:
@@ -229,6 +230,7 @@ services:
     restart: unless-stopped
     environment:
       <<: *app-env
+      CELERY_WORKER_ROLE: external_source
       EXTERNAL_SOURCE_CORPORA_DIR: /app/.runtime/external_sources
       EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH: /app/.runtime/external_sources/wikipedia-mathematics.zim
     volumes:
@@ -245,7 +247,6 @@ services:
       - -A
       - app.celery_app
       - worker
-      - --beat
       - --loglevel=info
       - --queues=math_reader.external_sources
       - --concurrency=1

@@ -15,6 +15,7 @@ from celery import Celery, bootsteps, signals
 # touch persistence services in worker processes.
 import app.db.models  # noqa: F401
 from app.core.config import (
+    CeleryWorkerRole,
     DOCUMENT_PIPELINE_QUEUE_NAME,
     EXTERNAL_SOURCE_QUEUE_NAME,
     get_settings,
@@ -77,12 +78,6 @@ celery_app.conf.update(
         EXTERNAL_SOURCE_DISPATCH_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
         EXTERNAL_SOURCE_SYNC_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
     },
-    beat_schedule={
-        "dispatch-due-external-sources": {
-            "task": EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-            "schedule": 30 * 60,
-        }
-    },
     task_serializer="json",
     accept_content=["json"],
     broker_connection_retry_on_startup=True,
@@ -92,6 +87,18 @@ celery_app.conf.update(
         "visibility_timeout": _late_ack_visibility_timeout_seconds,
     },
 )
+
+
+@signals.worker_ready.connect
+def _publish_external_source_startup_dispatch(**_: object) -> None:
+    """Queue one due-source check when the dedicated corpus worker is ready."""
+
+    if settings.celery_worker_role is not CeleryWorkerRole.EXTERNAL_SOURCE:
+        return
+    celery_app.send_task(
+        EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
+        queue=EXTERNAL_SOURCE_QUEUE_NAME,
+    )
 
 
 @signals.setup_logging.connect

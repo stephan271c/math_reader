@@ -19,11 +19,13 @@ const SOURCE_COPY: Record<
 > = {
   nlab: {
     label: "nLab",
-    description: "Allow agent search and weekly background synchronization.",
+    description:
+      "Allow agent search and background synchronization when Math Reader starts.",
   },
   stacks: {
     label: "Stacks Project",
-    description: "Allow agent search and weekly background synchronization.",
+    description:
+      "Allow agent search and background synchronization when Math Reader starts.",
   },
   arxiv: {
     label: "arXiv",
@@ -32,7 +34,8 @@ const SOURCE_COPY: Record<
   },
   wikipedia: {
     label: "Wikipedia",
-    description: "Allow agent search and weekly background synchronization.",
+    description:
+      "Allow agent search and background synchronization when Math Reader starts.",
   },
 };
 

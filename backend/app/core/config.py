@@ -25,6 +25,13 @@ class PipelineDiagnosticDetail(StrEnum):
     VERBOSE = "verbose"
 
 
+class CeleryWorkerRole(StrEnum):
+    """Explicit lifecycle role for a Celery worker process."""
+
+    DOCUMENT = "document"
+    EXTERNAL_SOURCE = "external_source"
+
+
 class Settings(BaseSettings):
     """Process configuration loaded from environment and workspace defaults.
 
@@ -130,6 +137,7 @@ class Settings(BaseSettings):
     )
     redis_url: str = "redis://localhost:6380/0"
     celery_broker_url: str | None = None
+    celery_worker_role: CeleryWorkerRole | None = None
     ocr_task_soft_time_limit_seconds: int = Field(default=1800, gt=0)
     ocr_task_time_limit_seconds: int = Field(default=2100, gt=0)
     statement_task_soft_time_limit_seconds: int = 18000

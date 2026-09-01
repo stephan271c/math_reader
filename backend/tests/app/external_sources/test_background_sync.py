@@ -9,12 +9,12 @@ from uuid import UUID
 import weakref
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
-from app.core.config import Settings
-from app.core.config import EXTERNAL_SOURCE_QUEUE_NAME
+from app.core.config import CeleryWorkerRole, EXTERNAL_SOURCE_QUEUE_NAME, Settings
 from app.external_sources.background_sync import (
     DEFAULT_LEASE_DURATION,
     ExternalSourceLeaseLostError,
@@ -231,7 +231,7 @@ def test_sync_state_persists_only_scheduler_and_lease_facts() -> None:
     }
 
 
-def test_celery_routes_and_periodic_dispatch_use_the_dedicated_queue() -> None:
+def test_celery_routes_have_no_periodic_external_source_dispatch() -> None:
     from app.celery_app import celery_app
 
     assert celery_app.conf.task_routes[EXTERNAL_SOURCE_DISPATCH_TASK_NAME] == {
@@ -240,9 +240,53 @@ def test_celery_routes_and_periodic_dispatch_use_the_dedicated_queue() -> None:
     assert celery_app.conf.task_routes[EXTERNAL_SOURCE_SYNC_TASK_NAME] == {
         "queue": EXTERNAL_SOURCE_QUEUE_NAME
     }
-    schedule = celery_app.conf.beat_schedule["dispatch-due-external-sources"]
-    assert schedule["task"] == EXTERNAL_SOURCE_DISPATCH_TASK_NAME
-    assert 15 * 60 <= schedule["schedule"] <= 60 * 60
+    assert "dispatch-due-external-sources" not in celery_app.conf.beat_schedule
+
+
+@pytest.mark.parametrize(
+    ("worker_role", "expected_calls"),
+    [
+        (None, []),
+        (CeleryWorkerRole.DOCUMENT, []),
+        (
+            CeleryWorkerRole.EXTERNAL_SOURCE,
+            [
+                (
+                    EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
+                    {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
+                )
+            ],
+        ),
+    ],
+)
+def test_worker_ready_dispatch_is_explicitly_role_scoped_and_queue_preserving(
+    monkeypatch: pytest.MonkeyPatch,
+    worker_role: CeleryWorkerRole | None,
+    expected_calls: list[tuple[str, dict[str, str]]],
+) -> None:
+    import app.celery_app as celery_module
+    from celery import signals
+
+    calls: list[tuple[str, dict[str, str]]] = []
+    monkeypatch.setattr(
+        celery_module,
+        "settings",
+        Settings(_env_file=None, celery_worker_role=worker_role),
+    )
+    monkeypatch.setattr(
+        celery_module.celery_app,
+        "send_task",
+        lambda name, **options: calls.append((name, options)),
+    )
+
+    signals.worker_ready.send(sender=object())
+
+    assert calls == expected_calls
+
+
+def test_invalid_celery_worker_role_fails_configuration_validation() -> None:
+    with pytest.raises(ValidationError, match="celery_worker_role"):
+        Settings(_env_file=None, celery_worker_role="not-a-worker-role")
 
 
 def test_projection_hash_covers_title_and_parser_metadata() -> None:
@@ -740,6 +784,50 @@ async def test_dispatch_skips_disabled_sources_and_old_version_cannot_resume(
     assert len(new_admissions) == 1
     assert new_admissions[0].preference_version > old_version
     assert new_admissions[0].lease_token != old_token
+
+
+async def test_fresh_default_local_sources_are_due_when_dispatcher_executes(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _initialize_preferences(session_factory)
+    publisher = _Publisher()
+
+    admissions = await dispatch_due_external_sources(session_factory, publisher)
+
+    assert [admission.source for admission in admissions] == ["nlab", "stacks"]
+    assert [source for source, _token, _version in publisher.calls] == [
+        "nlab",
+        "stacks",
+    ]
+
+
+async def test_dispatch_honors_active_lease_and_future_due_time(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    await _initialize_preferences(session_factory)
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        active_token = await ExternalSourceSyncStateService(session).acquire_lease(
+            "nlab", now=now
+        )
+        assert active_token is not None
+        session.add(
+            ExternalSourceSyncState(
+                source="stacks",
+                next_run_at=now + timedelta(hours=1),
+            )
+        )
+        await session.commit()
+    publisher = _Publisher()
+
+    admissions = await dispatch_due_external_sources(
+        session_factory,
+        publisher,
+        now=now,
+    )
+
+    assert admissions == ()
+    assert publisher.calls == []
 
 
 async def test_document_publications_survive_failure_and_retry_skips_fresh_work(

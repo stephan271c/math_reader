@@ -76,6 +76,13 @@ test("renders canonical defaults with accessible selected and muted cards", asyn
   assert.match(wikipedia.className, /bg-muted\/25/);
   assert.ok(view.getByText(/live arXiv research tools/));
   assert.ok(view.getByText(/does not disable Add document from arXiv/));
+  assert.equal(
+    view.getAllByText(
+      /background synchronization when Math Reader starts/,
+    ).length,
+    3,
+  );
+  assert.equal(view.queryByText(/weekly background synchronization/), null);
 });
 
 test("keyboard toggles use the committed server response", async (t) => {
