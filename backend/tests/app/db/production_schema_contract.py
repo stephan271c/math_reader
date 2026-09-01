@@ -22,7 +22,6 @@ MANIFEST_PATH = Path(__file__).with_name("production_schema_manifest.json")
 REPORT_PATH = Path(__file__).parents[4] / "docs" / "production-schema.md"
 TEST_EXPECTED_SHARED_TABLES = frozenset(
     {
-        "_alembic_0006_chat_message_parts_v1",
         "alembic_version",
         "checkpoint_blobs",
         "checkpoint_migrations",
@@ -263,7 +262,7 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
     "chat_messages.parts_json": JsonContract(
         "app.chat.message_parts",
         "ordered original Markdown/LaTeX product transcript",
-        "strict schema_version 1 codec; search_text is its derived math_english_v1 projection",
+        "strict schema_version 2 codec; search_text is its derived math_english_v1 projection",
     ),
     "chat_messages.metadata_json": JsonContract(
         "app.chat.context.message_metadata_types and app.chat.context.assistant_metadata",
@@ -818,7 +817,7 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "",
         "This report is generated from the exact PostgreSQL catalog manifest and its exact-cover ownership annotations. Edit the manifest/annotations, then regenerate; do not hand-edit this file.",
         "",
-        "Shared ownership is limited to Alembic tables (`alembic_version`, `_alembic_0006_chat_message_parts_v1`) and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
+        "Shared ownership is limited to the Alembic table (`alembic_version`) and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
         "",
         "Installed extensions: "
         + ", ".join(f"`{row['name']}`" for row in manifest["extensions"])

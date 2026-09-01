@@ -1,8 +1,12 @@
-"""add sparse LLM model enablement
+"""establish the sparse LLM model catalog
 
-Revision ID: 0005_llm_model_enablement
-Revises: 0004_llm_model_api_protocol
-Create Date: 2026-08-30
+Revision ID: 0003_llm_model_catalog
+Revises: 0002_chat_message_parts_v2
+Create Date: 2026-09-01
+
+The former protocol and enablement revisions were never deployed. They are
+combined here as replaceable pre-release history, with 0001 remaining the sole
+old supported upgrade boundary.
 """
 
 from __future__ import annotations
@@ -11,13 +15,27 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0005_llm_model_enablement"
-down_revision = "0004_llm_model_api_protocol"
+revision = "0003_llm_model_catalog"
+down_revision = "0002_chat_message_parts_v2"
 branch_labels = None
 depends_on = None
 
 
 def upgrade() -> None:
+    op.add_column(
+        "llm_provider_models",
+        sa.Column(
+            "api_protocol",
+            sa.String(length=32),
+            server_default=sa.text("'chat_completions'"),
+            nullable=False,
+        ),
+    )
+    op.create_check_constraint(
+        "ck_llm_provider_models_api_protocol",
+        "llm_provider_models",
+        "api_protocol IN ('chat_completions', 'responses')",
+    )
     op.add_column(
         "llm_provider_models",
         sa.Column(
@@ -127,3 +145,9 @@ def downgrade() -> None:
     )
     op.drop_column("llm_provider_connections", "discovery_overlay_json")
     op.drop_column("llm_provider_models", "enabled")
+    op.drop_constraint(
+        "ck_llm_provider_models_api_protocol",
+        "llm_provider_models",
+        type_="check",
+    )
+    op.drop_column("llm_provider_models", "api_protocol")

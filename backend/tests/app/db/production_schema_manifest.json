@@ -2775,15 +2775,6 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "CHECK (((api_protocol)::text = ANY ((ARRAY['chat_completions'::character varying, 'responses'::character varying])::text[])))",
-      "kind": "c",
-      "name": "ck_llm_provider_models_api_protocol",
-      "table": "llm_provider_models",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
       "definition": "PRIMARY KEY (provider_slug, remote_model_id)",
       "kind": "p",
       "name": "llm_model_context_preferences_pkey",
@@ -2815,6 +2806,15 @@
       "kind": "f",
       "name": "llm_provider_connections_provider_slug_fkey",
       "table": "llm_provider_connections",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (api_protocol::text = ANY (ARRAY['chat_completions'::character varying, 'responses'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_llm_provider_models_api_protocol",
+      "table": "llm_provider_models",
       "validated": true
     },
     {

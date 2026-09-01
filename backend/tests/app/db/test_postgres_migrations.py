@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from copy import deepcopy
 import json
 from uuid import UUID, uuid4
 
@@ -25,6 +24,7 @@ from app.chat.public_metadata import project_public_message_parts
 from app.chat.search_projection import project_stored_chat_message_search
 from app.db import models as _db_models  # noqa: F401
 from app.db.base import Base
+from tests.app.db.production_schema_contract import capture_postgres_catalog
 from tests.postgres_support import isolated_postgres_migration_url
 
 
@@ -64,12 +64,12 @@ def test_postgres_empty_database_to_current_head_matches_application_schema(
 
         inspector = inspect(engine)
         assert set(Base.metadata.tables).issubset(inspector.get_table_names())
-        assert "_alembic_0006_chat_message_parts_v1" in inspector.get_table_names()
+        assert "_alembic_0006_chat_message_parts_v1" not in inspector.get_table_names()
         with engine.connect() as connection:
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
             ) == (ScriptDirectory.from_config(config).get_current_head())
-            # The baseline owns five providers and 0005 adds six sparse-catalog
+            # The baseline owns five providers and 0003 adds six sparse-catalog
             # providers at the current head.
             assert connection.scalar(text("SELECT count(*) FROM llm_providers")) == 11
             assert (
@@ -105,17 +105,37 @@ def test_schema_baseline_rejects_non_postgresql_connections(
         revision.module.upgrade()
 
 
+def test_fresh_head_and_explicit_0001_to_head_catalogs_are_identical(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            fresh_head = capture_postgres_catalog(connection)
+
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            upgraded_0001 = capture_postgres_catalog(connection)
+
+    assert upgraded_0001 == fresh_head
+
+
 def _seed_legacy_chat_rows(
     engine: Engine,
     *,
     malformed: bool = False,
     malformed_data: bool = False,
     legacy_corruption: str | None = None,
+    legacy_terminal_compaction: bool = False,
 ) -> tuple[str, str]:
     project_id = str(uuid4())
     thread_id = str(uuid4())
-    human_id = str(uuid4())
-    assistant_id = str(uuid4())
+    # Keep the valid human row ahead of the corruptible assistant row so abort
+    # tests exercise rollback after at least one row update was attempted.
+    human_id = "00000000-0000-4000-8000-000000000001"
+    assistant_id = "ffffffff-ffff-4fff-bfff-ffffffffffff"
     assistant_parts = [
         {"type": "text", "text": "First $x^2$", "state": "done"},
         {
@@ -143,6 +163,7 @@ def _seed_legacy_chat_rows(
             "id": "legacy-provider-shaped-statement-source",
             "type": "data-statement-search-source",
             "data": {
+                "toolCallId": "source-call-statement",
                 "citationId": "citation-statement",
                 "documentId": "document-1",
                 "title": "Topology",
@@ -177,6 +198,7 @@ def _seed_legacy_chat_rows(
             "id": "legacy-read-source",
             "type": "data-read-file-result",
             "data": {
+                "toolCallId": "source-call-read",
                 "document_title": "Topology",
                 "show_document_label": False,
                 "requested_offset": 1,
@@ -202,6 +224,7 @@ def _seed_legacy_chat_rows(
             "id": "legacy-external-source",
             "type": "data-external-source-tool-result",
             "data": {
+                "toolCallId": "source-call-external",
                 "result_kind": "fetch",
                 "source_statuses": [],
                 "entries": [
@@ -249,14 +272,62 @@ def _seed_legacy_chat_rows(
         assistant_parts[2]["state"] = "input-available"
     elif legacy_corruption == "invalid-annotation-index":
         assistant_parts[-1]["data"]["occurrences"][0]["text_part_index"] = 999
+    elif legacy_corruption == "duplicate-part-id":
+        assistant_parts[5]["id"] = assistant_parts[4]["id"]
+    elif legacy_corruption == "invalid-data-correlation":
+        assistant_parts[4]["data"]["toolCallId"] = ""
+    elif legacy_corruption == "empty-annotation-interval":
+        assistant_parts[-1]["data"]["occurrences"][0]["end_utf16"] = 0
+    elif legacy_corruption == "reversed-annotation-interval":
+        assistant_parts[-1]["data"]["occurrences"][0]["start_utf16"] = 5
+        assistant_parts[-1]["data"]["occurrences"][0]["end_utf16"] = 4
     assistant_metadata: object = {
         "checkpoint_id": "cp-1",
         "citation_context": {"current_pdf_document_id": str(uuid4())},
         "activity_duration_ms": 3,
+        "context_snapshot": {
+            "thread_id": thread_id,
+            "canonical_revision": 1,
+            "provider_slug": "openai",
+            "remote_model_id": "migration-model",
+            "context_limit_tokens": 100_000,
+            "used_tokens": 25,
+            "remaining_tokens": 99_975,
+            "effective_compaction_threshold_tokens": 90_000,
+            "compaction_threshold_source": "default",
+            "breakdown": {
+                "input_tokens": 20,
+                "reasoning_tokens": 0,
+                "tool_call_tokens": 0,
+                "output_tokens": 5,
+            },
+            "accounting_provenance": "authoritative",
+            "updated_at": "2026-09-01T12:00:00Z",
+        },
         "ui_parts": assistant_parts,
     }
+    assert isinstance(assistant_metadata, dict)
+    context_snapshot = assistant_metadata["context_snapshot"]
+    assert isinstance(context_snapshot, dict)
+    if legacy_terminal_compaction:
+        context_snapshot["last_compaction"] = {
+            "status": "succeeded",
+            "before_tokens": 80,
+            "after_tokens": 25,
+            "generation": 7,
+            "updated_at": "2026-09-01T11:59:00Z",
+        }
+    if legacy_corruption == "inconsistent-context-accounting":
+        breakdown = context_snapshot["breakdown"]
+        assert isinstance(breakdown, dict)
+        breakdown["output_tokens"] = 4
+    elif legacy_corruption == "invalid-context-remainder":
+        context_snapshot["remaining_tokens"] = 99_974
+    elif legacy_corruption == "invalid-context-threshold":
+        context_snapshot["effective_compaction_threshold_tokens"] = 100_001
+    elif legacy_corruption == "non-strict-context-integer":
+        context_snapshot["used_tokens"] = 25.0
     if legacy_corruption == "missing-ui-parts":
-        assert isinstance(assistant_metadata, dict)
         assistant_metadata.pop("ui_parts")
     elif legacy_corruption == "malformed-metadata":
         assistant_metadata = ["not", "an", "object"]
@@ -324,7 +395,7 @@ def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
         command.upgrade(config, "0001_current_schema")
         human_id, assistant_id = _seed_legacy_chat_rows(engine)
 
-        command.upgrade(config, "0002_promote_chat_message_parts")
+        command.upgrade(config, "0002_chat_message_parts_v2")
 
         with engine.connect() as connection:
             rows = {
@@ -341,6 +412,8 @@ def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
             assert human.parts_json["parts"][0]["text"] == (
                 "  **Prompt** $x$\r\n\U0001f9ee  "
             )
+            assert human.parts_json["schema_version"] == 2
+            assert assistant.parts_json["schema_version"] == 2
             assert [part["type"] for part in assistant.parts_json["parts"]] == [
                 "text",
                 "reasoning",
@@ -363,11 +436,45 @@ def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
             )
             assert assistant.metadata_json["checkpoint_id"] == "cp-1"
             assert assistant.metadata_json["activity_duration_ms"] == 3
+            assert assistant.metadata_json["context_snapshot"]["provider_slug"] == (
+                "openai"
+            )
             assert "ui_parts" not in assistant.metadata_json
             assert "content" not in {
                 column["name"]
                 for column in inspect(engine).get_columns("chat_messages")
             }
+
+
+def test_ordered_chat_parts_migration_normalizes_legacy_terminal_compaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        _, assistant_id = _seed_legacy_chat_rows(
+            engine,
+            legacy_terminal_compaction=True,
+        )
+
+        command.upgrade(config, "0002_chat_message_parts_v2")
+
+        with engine.connect() as connection:
+            metadata = connection.scalar(
+                text("SELECT metadata_json FROM chat_messages WHERE id=:id"),
+                {"id": assistant_id},
+            )
+        assert metadata["context_snapshot"]["last_compaction"] == {
+            "before_tokens": 80,
+            "after_tokens": 25,
+            "updated_at": "2026-09-01T11:59:00Z",
+        }
+        decoded = assistant_metadata_from_storage(
+            metadata,
+            message_id=UUID(assistant_id),
+        )
+        assert decoded.context_snapshot is not None
+        assert decoded.context_snapshot.last_compaction is not None
+        assert decoded.context_snapshot.last_compaction.before_tokens == 80
 
 
 def test_legacy_chat_rows_reach_current_head_as_runtime_v2_documents(
@@ -441,125 +548,22 @@ def test_legacy_chat_rows_reach_current_head_as_runtime_v2_documents(
         )
         assert assistant.parts_json["parts"][3]["state"] == "failed"
         assert assistant.parts_json["parts"][3]["error_text"] == "Search failed"
-        for data_part in assistant.parts_json["parts"][4:9]:
-            assert "toolCallId" not in data_part["data"]
+        assert assistant.parts_json["parts"][4]["data"]["toolCallId"] == (
+            "source-call-statement"
+        )
+        assert "toolCallId" not in assistant.parts_json["parts"][5]["data"]
+        assert assistant.parts_json["parts"][6]["data"]["toolCallId"] == (
+            "source-call-read"
+        )
+        assert "toolCallId" not in assistant.parts_json["parts"][7]["data"]
+        assert assistant.parts_json["parts"][8]["data"]["toolCallId"] == (
+            "source-call-external"
+        )
         assert (
             assistant.parts_json["parts"][-1]["data"]["occurrences"][0]["text_part_id"]
             == f"part-{assistant_id}-9"
         )
         assert assistant.metadata_json["checkpoint_id"] == "cp-1"
-
-
-def test_message_parts_v2_migration_preserves_mixed_current_v2_rows(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0001_current_schema")
-        human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0005_llm_model_enablement")
-        with engine.begin() as connection:
-            previous = {
-                str(row.id): row.parts_json
-                for row in connection.execute(
-                    text("SELECT id, parts_json FROM chat_messages")
-                ).mappings()
-            }
-            revision = ScriptDirectory.from_config(config).get_revision(
-                "0006_chat_message_parts_v2"
-            )
-            assert revision is not None
-            current_assistant = revision.module._migrate_v1_document(  # noqa: SLF001
-                previous[assistant_id],
-                message_id=UUID(assistant_id),
-                role="ai",
-            )
-            assert (
-                message_parts_to_storage(
-                    message_parts_from_storage(
-                        current_assistant,
-                        message_id=UUID(assistant_id),
-                    )
-                )
-                == current_assistant
-            )
-            connection.execute(
-                text(
-                    "UPDATE chat_messages SET parts_json=CAST(:parts AS jsonb) "
-                    "WHERE id=:id"
-                ),
-                {"id": assistant_id, "parts": json.dumps(current_assistant)},
-            )
-
-        command.upgrade(config, "0006_chat_message_parts_v2")
-
-        with engine.connect() as connection:
-            assert (
-                connection.scalar(
-                    text("SELECT parts_json FROM chat_messages WHERE id=:id"),
-                    {"id": assistant_id},
-                )
-                == current_assistant
-            )
-            assert set(
-                connection.scalars(
-                    text("SELECT message_id FROM _alembic_0006_chat_message_parts_v1")
-                )
-            ) == {UUID(human_id)}
-
-        command.downgrade(config, "0005_llm_model_enablement")
-
-        with engine.connect() as connection:
-            assert (
-                connection.scalar(
-                    text("SELECT parts_json FROM chat_messages WHERE id=:id"),
-                    {"id": human_id},
-                )
-                == previous[human_id]
-            )
-            assert (
-                connection.scalar(
-                    text("SELECT parts_json FROM chat_messages WHERE id=:id"),
-                    {"id": assistant_id},
-                )
-                == current_assistant
-            )
-            assert (
-                "_alembic_0006_chat_message_parts_v1"
-                not in inspect(engine).get_table_names()
-            )
-
-
-def test_message_parts_v2_migration_processes_bounded_keyset_batches(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0001_current_schema")
-        _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0005_llm_model_enablement")
-        revision = ScriptDirectory.from_config(config).get_revision(
-            "0006_chat_message_parts_v2"
-        )
-        assert revision is not None
-        monkeypatch.setattr(revision.module, "_BACKFILL_BATCH_SIZE", 1)
-
-        command.upgrade(config, "0006_chat_message_parts_v2")
-
-        with engine.connect() as connection:
-            assert (
-                connection.scalar(
-                    text("SELECT count(*) FROM _alembic_0006_chat_message_parts_v1")
-                )
-                == 2
-            )
-            assert (
-                connection.scalar(
-                    text(
-                        "SELECT count(*) FROM chat_messages "
-                        "WHERE parts_json->>'schema_version' = '2'"
-                    )
-                )
-                == 2
-            )
 
 
 def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
@@ -568,9 +572,7 @@ def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
     with _migrated_database(monkeypatch) as (config, engine):
         command.upgrade(config, "0001_current_schema")
         human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0002_promote_chat_message_parts")
-
-        command.upgrade(config, "0003_chat_message_search")
+        command.upgrade(config, "0002_chat_message_parts_v2")
 
         with engine.connect() as connection:
             rows = {
@@ -605,7 +607,7 @@ def test_chat_message_search_migration_backfills_canonical_text_and_bm25_index(
             )
 
 
-def test_chat_message_search_migration_replays_frozen_v1_projection(
+def test_chat_message_search_migration_replays_frozen_v2_projection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.chat import search_projection
@@ -627,16 +629,14 @@ def test_chat_message_search_migration_replays_frozen_v1_projection(
 
     with _migrated_database(monkeypatch) as (config, engine):
         revision = ScriptDirectory.from_config(config).get_revision(
-            "0003_chat_message_search"
+            "0002_chat_message_parts_v2"
         )
         assert revision is not None
         assert "project_stored_chat_message_search" not in vars(revision.module)
         assert "normalize_search_text" not in vars(revision.module)
         command.upgrade(config, "0001_current_schema")
         human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0002_promote_chat_message_parts")
-
-        command.upgrade(config, "0003_chat_message_search")
+        command.upgrade(config, "0002_chat_message_parts_v2")
 
         with engine.connect() as connection:
             rows = {
@@ -655,15 +655,15 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0004_llm_model_api_protocol")
+        command.upgrade(config, "0002_chat_message_parts_v2")
         with engine.begin() as connection:
             connection.execute(
                 text(
                     "INSERT INTO llm_provider_models "
                     "(provider_slug, remote_model_id, display_name, "
-                    "capability_hints, discovery_source, api_protocol) "
+                    "capability_hints, discovery_source) "
                     "VALUES ('openai', 'legacy-enabled', 'Legacy', "
-                    "CAST(:facts AS jsonb), 'remote', 'chat_completions')"
+                    "CAST(:facts AS jsonb), 'remote')"
                 ),
                 {"facts": '{"schema_version":1,"reasoning_control":null}'},
             )
@@ -671,9 +671,9 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                 text(
                     "INSERT INTO llm_provider_models "
                     "(provider_slug, remote_model_id, display_name, "
-                    "capability_hints, discovery_source, api_protocol) "
+                    "capability_hints, discovery_source) "
                     "VALUES ('openai', 'gpt-5-pro', 'GPT-5 Pro', "
-                    "CAST(:facts AS jsonb), 'remote', 'chat_completions')"
+                    "CAST(:facts AS jsonb), 'remote')"
                 ),
                 {"facts": '{"schema_version":1,"reasoning_control":null}'},
             )
@@ -685,7 +685,7 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                 )
             )
 
-        command.upgrade(config, "0005_llm_model_enablement")
+        command.upgrade(config, "0003_llm_model_catalog")
         with engine.connect() as connection:
             assert (
                 connection.scalar(
@@ -732,7 +732,7 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
             ).one()
             assert tuple(retained) == ("retained", True)
 
-        command.downgrade(config, "0004_llm_model_api_protocol")
+        command.downgrade(config, "0002_chat_message_parts_v2")
         with engine.connect() as connection:
             assert (
                 connection.scalar(
@@ -757,13 +757,17 @@ def test_sparse_llm_enablement_migration_preserves_rows_and_downgrades_cleanly(
                 column["name"]
                 for column in inspect(engine).get_columns("llm_provider_connections")
             }
+            assert "api_protocol" not in {
+                column["name"]
+                for column in inspect(engine).get_columns("llm_provider_models")
+            }
 
 
-def test_llm_model_protocol_migration_preserves_model_and_task_selection(
+def test_llm_model_catalog_migration_preserves_model_and_task_selection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0003_chat_message_search")
+        command.upgrade(config, "0002_chat_message_parts_v2")
         with engine.begin() as connection:
             connection.execute(
                 text(
@@ -783,7 +787,7 @@ def test_llm_model_protocol_migration_preserves_model_and_task_selection(
                 )
             )
 
-        command.upgrade(config, "0004_llm_model_api_protocol")
+        command.upgrade(config, "0003_llm_model_catalog")
 
         with engine.connect() as connection:
             model = connection.execute(
@@ -811,7 +815,7 @@ def test_ordered_chat_parts_migration_aborts_on_malformed_legacy_part(
         _seed_legacy_chat_rows(engine, malformed=True)
 
         with pytest.raises(RuntimeError, match="non-string text"):
-            command.upgrade(config, "0002_promote_chat_message_parts")
+            command.upgrade(config, "0002_chat_message_parts_v2")
 
 
 def test_ordered_chat_parts_migration_aborts_on_malformed_nested_data(
@@ -821,8 +825,8 @@ def test_ordered_chat_parts_migration_aborts_on_malformed_nested_data(
         command.upgrade(config, "0001_current_schema")
         _seed_legacy_chat_rows(engine, malformed_data=True)
 
-        with pytest.raises(RuntimeError, match="admitted deep codec"):
-            command.upgrade(config, "0002_promote_chat_message_parts")
+        with pytest.raises(RuntimeError, match="frozen storage schema"):
+            command.upgrade(config, "0002_chat_message_parts_v2")
 
 
 @pytest.mark.parametrize(
@@ -831,7 +835,24 @@ def test_ordered_chat_parts_migration_aborts_on_malformed_nested_data(
         ("malformed-metadata", "metadata is not an object"),
         ("missing-ui-parts", "metadata has no ui_parts"),
         ("incomplete-tool", "tool part 2 is incomplete"),
-        ("invalid-annotation-index", "annotation does not reference text"),
+        ("invalid-annotation-index", "annotation reference is missing or forward"),
+        ("duplicate-part-id", "duplicate or invalid ID"),
+        ("invalid-data-correlation", "frozen storage schema"),
+        ("empty-annotation-interval", "frozen storage schema"),
+        ("reversed-annotation-interval", "annotation interval is invalid"),
+        (
+            "inconsistent-context-accounting",
+            "context breakdown does not sum to used tokens",
+        ),
+        (
+            "invalid-context-remainder",
+            "context remaining tokens do not match the bounded remainder",
+        ),
+        (
+            "invalid-context-threshold",
+            "context compaction threshold exceeds the context limit",
+        ),
+        ("non-strict-context-integer", "used_tokens is not a strict integer"),
     ],
 )
 def test_ordered_chat_parts_migration_aborts_contextually_on_invalid_old_layout(
@@ -845,244 +866,44 @@ def test_ordered_chat_parts_migration_aborts_contextually_on_invalid_old_layout(
             engine,
             legacy_corruption=corruption,
         )
-
-        with pytest.raises(RuntimeError, match=rf"{assistant_id}.*{detail}"):
-            command.upgrade(config, "0002_promote_chat_message_parts")
-
-
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        "duplicate-part-id",
-        "unsupported-version",
-        "missing-annotation-reference",
-        "malformed-source-geometry",
-        "incomplete-line-identity",
-        "non-strict-nested-integer",
-        "metadata-ui-parts",
-        "citation-parts-mismatch",
-        "reasoning-duration-no-aggregate",
-        "reasoning-duration-exceeds-aggregate",
-        "timed-reasoning-missing-duration",
-        "aggregate-without-activity",
-        "canonical-v2-citation-mismatch",
-    ],
-)
-def test_message_parts_v2_forward_migration_aborts_atomically_and_contextually(
-    monkeypatch: pytest.MonkeyPatch,
-    corruption: str,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0001_current_schema")
-        human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0005_llm_model_enablement")
-
-        with engine.begin() as connection:
-            row = (
+        with engine.connect() as connection:
+            before = (
                 connection.execute(
                     text(
-                        "SELECT parts_json, metadata_json FROM chat_messages "
-                        "WHERE id=:id"
-                    ),
-                    {"id": assistant_id},
-                )
-                .mappings()
-                .one()
-            )
-            parts = deepcopy(row.parts_json)
-            metadata = deepcopy(row.metadata_json)
-            if corruption == "duplicate-part-id":
-                parts["parts"][1]["id"] = parts["parts"][0]["id"]
-            elif corruption == "unsupported-version":
-                parts["schema_version"] = 99
-            elif corruption == "missing-annotation-reference":
-                parts["parts"][-1]["data"]["occurrences"][0]["text_part_id"] = (
-                    "missing-text-part"
-                )
-            elif corruption == "malformed-source-geometry":
-                parts["parts"][4]["data"]["target"]["regions"][0]["bbox_2d"] = [
-                    1.0,
-                    2.0,
-                    1.0,
-                    4.0,
-                ]
-            elif corruption == "incomplete-line-identity":
-                parts["parts"][4]["data"]["target"] = {
-                    "kind": "lines",
-                    "regions": [
-                        {
-                            "page_index": 2,
-                            "bbox_2d": [1.0, 2.0, 3.0, 4.0],
-                            "line_index": 1,
-                        }
-                    ],
-                }
-            elif corruption == "non-strict-nested-integer":
-                parts["parts"][4]["data"]["statementIndex"] = 4.0
-            elif corruption == "metadata-ui-parts":
-                metadata["ui_parts"] = []
-            elif corruption == "citation-parts-mismatch":
-                metadata.pop("citation_context")
-            elif corruption == "reasoning-duration-no-aggregate":
-                metadata.pop("activity_duration_ms")
-            elif corruption == "reasoning-duration-exceeds-aggregate":
-                metadata["activity_duration_ms"] = 2
-            elif corruption == "timed-reasoning-missing-duration":
-                parts["parts"][1].pop("duration_ms")
-            elif corruption == "aggregate-without-activity":
-                parts = {
-                    "schema_version": 1,
-                    "parts": [
-                        {
-                            "id": f"part-{assistant_id}-0",
-                            "type": "text",
-                            "text": "No activity",
-                            "state": "completed",
-                        }
-                    ],
-                }
-                metadata = {"activity_duration_ms": 3}
-            else:
-                revision = ScriptDirectory.from_config(config).get_revision(
-                    "0006_chat_message_parts_v2"
-                )
-                assert revision is not None
-                parts = revision.module._migrate_v1_document(  # noqa: SLF001
-                    parts,
-                    message_id=UUID(assistant_id),
-                    role="ai",
-                )
-                metadata.pop("citation_context")
-            connection.execute(
-                text(
-                    "UPDATE chat_messages SET parts_json=CAST(:parts AS jsonb), "
-                    "metadata_json=CAST(:metadata AS jsonb) WHERE id=:id"
-                ),
-                {
-                    "id": assistant_id,
-                    "parts": json.dumps(parts),
-                    "metadata": json.dumps(metadata),
-                },
-            )
-
-        with pytest.raises(RuntimeError, match=assistant_id):
-            command.upgrade(config, "0006_chat_message_parts_v2")
-
-        with engine.connect() as connection:
-            assert (
-                connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0005_llm_model_enablement"
-            )
-            expected_v2_rows = (
-                1 if corruption == "canonical-v2-citation-mismatch" else 0
-            )
-            assert (
-                connection.scalar(
-                    text(
-                        "SELECT count(*) FROM chat_messages "
-                        "WHERE parts_json->>'schema_version' = '2'"
+                        "SELECT id, content, metadata_json FROM chat_messages "
+                        "ORDER BY canonical_index"
                     )
                 )
-                == expected_v2_rows
+                .mappings()
+                .all()
             )
 
-
-def test_message_parts_v2_downgrade_restores_provably_lossless_v1_documents(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0001_current_schema")
-        human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0005_llm_model_enablement")
-        assistant_v1 = {
-            "schema_version": 1,
-            "parts": [
-                {
-                    "id": f"part-{assistant_id}-0",
-                    "type": "text",
-                    "text": "Lossless assistant",
-                    "state": "completed",
-                }
-            ],
-        }
-        with engine.begin() as connection:
-            connection.execute(
-                text(
-                    "UPDATE chat_messages SET parts_json=CAST(:parts AS jsonb), "
-                    "metadata_json=CAST(:metadata AS jsonb) WHERE id=:id"
-                ),
-                {
-                    "id": assistant_id,
-                    "parts": json.dumps(assistant_v1),
-                    "metadata": json.dumps({"checkpoint_id": "cp-1"}),
-                },
-            )
-            original = {
-                str(row.id): row.parts_json
-                for row in connection.execute(
-                    text("SELECT id, parts_json FROM chat_messages")
-                ).mappings()
-            }
-
-        command.upgrade(config, "0006_chat_message_parts_v2")
-        command.downgrade(config, "0005_llm_model_enablement")
-
-        with engine.connect() as connection:
-            restored = {
-                str(row.id): row.parts_json
-                for row in connection.execute(
-                    text("SELECT id, parts_json FROM chat_messages")
-                ).mappings()
-            }
-        assert restored == original
-        assert restored[human_id]["schema_version"] == 1
-        assert restored[assistant_id] == assistant_v1
-
-
-def test_message_parts_v2_downgrade_rejects_changed_converted_document(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    with _migrated_database(monkeypatch) as (config, engine):
-        command.upgrade(config, "0001_current_schema")
-        human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0006_chat_message_parts_v2")
-        with engine.begin() as connection:
-            current = connection.scalar(
-                text("SELECT parts_json FROM chat_messages WHERE id=:id"),
-                {"id": assistant_id},
-            )
-            current["parts"][0]["text"] = "Changed after migration"
-            connection.execute(
-                text(
-                    "UPDATE chat_messages SET parts_json=CAST(:parts AS jsonb) "
-                    "WHERE id=:id"
-                ),
-                {"id": assistant_id, "parts": json.dumps(current)},
-            )
-
-        with pytest.raises(RuntimeError, match=rf"{assistant_id}.*changed after"):
-            command.downgrade(config, "0005_llm_model_enablement")
+        with pytest.raises(RuntimeError, match=rf"{assistant_id}.*{detail}"):
+            command.upgrade(config, "0002_chat_message_parts_v2")
 
         with engine.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0006_chat_message_parts_v2"
+                == "0001_current_schema"
             )
-            assert (
-                connection.scalar(
+            columns = {
+                column["name"]
+                for column in inspect(engine).get_columns("chat_messages")
+            }
+            assert "content" in columns
+            assert "parts_json" not in columns
+            assert "search_text" not in columns
+            after = (
+                connection.execute(
                     text(
-                        "SELECT parts_json->>'schema_version' FROM chat_messages "
-                        "WHERE id=:id"
-                    ),
-                    {"id": assistant_id},
+                        "SELECT id, content, metadata_json FROM chat_messages "
+                        "ORDER BY canonical_index"
+                    )
                 )
-                == "2"
+                .mappings()
+                .all()
             )
-            assert set(
-                connection.scalars(
-                    text("SELECT message_id FROM _alembic_0006_chat_message_parts_v1")
-                )
-            ) == {UUID(human_id), UUID(assistant_id)}
+        assert after == before
 
 
 def test_ordered_chat_parts_migration_downgrade_restores_legacy_spelling(
@@ -1091,7 +912,7 @@ def test_ordered_chat_parts_migration_downgrade_restores_legacy_spelling(
     with _migrated_database(monkeypatch) as (config, engine):
         command.upgrade(config, "0001_current_schema")
         human_id, assistant_id = _seed_legacy_chat_rows(engine)
-        command.upgrade(config, "0002_promote_chat_message_parts")
+        command.upgrade(config, "0002_chat_message_parts_v2")
 
         command.downgrade(config, "0001_current_schema")
 
@@ -1111,5 +932,51 @@ def test_ordered_chat_parts_migration_downgrade_restores_legacy_spelling(
         assert restored[2]["state"] == "output-available"
         assert restored[2]["toolCallId"] == _OPAQUE_PROVIDER_CALL_ID
         assert "tool_call_id" not in restored[2]
+        assert restored[4]["data"]["toolCallId"] == "source-call-statement"
+        assert "toolCallId" not in restored[5]["data"]
+        assert restored[6]["data"]["toolCallId"] == "source-call-read"
+        assert "toolCallId" not in restored[7]["data"]
+        assert restored[8]["data"]["toolCallId"] == "source-call-external"
         assert restored[-1]["data"]["occurrences"][0]["text_part_index"] == 9
         assert "id" not in restored[-1]
+
+
+def test_chat_parts_downgrade_rejects_nonlowerable_shape_before_schema_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "0001_current_schema")
+        human_id, _ = _seed_legacy_chat_rows(engine)
+        command.upgrade(config, "0002_chat_message_parts_v2")
+        with engine.begin() as connection:
+            parts = connection.scalar(
+                text("SELECT parts_json FROM chat_messages WHERE id=:id"),
+                {"id": human_id},
+            )
+            parts["parts"].append(
+                {
+                    "id": f"part-{human_id}-1",
+                    "type": "text",
+                    "text": "Second human part",
+                    "state": "completed",
+                }
+            )
+            connection.execute(
+                text(
+                    "UPDATE chat_messages SET parts_json=CAST(:parts AS jsonb) "
+                    "WHERE id=:id"
+                ),
+                {"id": human_id, "parts": json.dumps(parts)},
+            )
+
+        with pytest.raises(RuntimeError, match=rf"{human_id}.*exactly one text"):
+            command.downgrade(config, "0001_current_schema")
+
+        assert "content" not in {
+            column["name"] for column in inspect(engine).get_columns("chat_messages")
+        }
+        with engine.connect() as connection:
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0002_chat_message_parts_v2"
+            )
