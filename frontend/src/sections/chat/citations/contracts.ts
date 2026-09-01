@@ -75,7 +75,7 @@ export const statementMentionAnnotationsDataSchema = z.strictObject({
       overlap_group: z.string().nullable(),
       statement_index: z.number().int().nonnegative(),
       statement_name: z.string().min(1),
-      snippet: z.string().min(1).nullish(),
+      snippet: z.string().min(1).nullable(),
     }),
   ),
 });

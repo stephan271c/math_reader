@@ -657,7 +657,7 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
     status.textContent ?? "",
     /A category is locally small when each hom-class is a set\./,
   );
-  await user.click(view.getByTitle("Open source 1"));
+  await user.click(view.getByRole("button", { name: "Source 1" }));
 
   await waitFor(() =>
     assert.deepEqual(highlighted, [{ documentId: "doc-1", pageIndices: [3] }]),
@@ -735,7 +735,9 @@ test("one RAG source click highlights companions while navigating to the primary
   );
   const user = userEvent.setup();
 
-  await user.click(view.getByTitle("Theorem 4.5 statement"));
+  await user.click(
+    view.getByRole("button", { name: "Category Notes (chunk-45)" }),
+  );
 
   await waitFor(() =>
     assert.deepEqual(highlightCalls, [
@@ -812,7 +814,7 @@ test("statement tool markers hydrate missing geometry before navigation", async 
     name: "Using statement search: Completed",
   });
   await user.click(expandableSummary(statementStatus));
-  await user.click(view.getByTitle("Open source 1"));
+  await user.click(view.getByRole("button", { name: "Theorem 4.5" }));
 
   await waitFor(() => assert.equal(hydratedTargetId, "doc-1:statement:4"));
   await waitFor(() => assert.deepEqual(highlighted, ["doc-1"]));
@@ -1110,6 +1112,7 @@ test("running prefixes keep explicit sources live and defer full citation annota
                       overlap_group: null,
                       statement_index: 4,
                       statement_name: "Theorem 4.5",
+                      snippet: null,
                     },
                   ],
                 },
@@ -1139,10 +1142,10 @@ test("running prefixes keep explicit sources live and defer full citation annota
     await waitFor(() => {
       assert.equal((view.container.textContent ?? "").includes(prefix), true);
     });
-    assert.equal(view.queryByTitle("Theorem 4.5"), null);
+    assert.equal(view.queryByRole("button", { name: "Theorem 4.5" }), null);
   }
 
-  assert.ok(await view.findByTitle("Chunk source"));
+  assert.ok(await view.findByRole("button", { name: "[1]" }));
   assert.match(view.container.textContent ?? "", /\[source:chunk_001\]/);
 
   view.rerender(
@@ -1151,8 +1154,8 @@ test("running prefixes keep explicit sources live and defer full citation annota
     ]),
   );
 
-  assert.ok(await view.findByTitle("Theorem 4.5"));
-  assert.ok(await view.findByTitle("Chunk source"));
+  assert.ok(await view.findByRole("button", { name: "Theorem 4.5" }));
+  assert.ok(await view.findByRole("button", { name: /Alpha Notes/ }));
   await waitFor(() => {
     assert.doesNotMatch(
       view.container.textContent ?? "",
@@ -1200,6 +1203,7 @@ test("an incomplete current-document projection stays message-local and converge
               overlap_group: null,
               statement_index: 2,
               statement_name: "Lemma 2.1",
+              snippet: null,
             },
           ],
         },
@@ -1217,8 +1221,8 @@ test("an incomplete current-document projection stays message-local and converge
   );
 
   assert.ok(await view.findByText("Temporary Theorem 4.5 projection."));
-  assert.equal(view.queryByTitle("Theorem 4.5"), null);
-  assert.ok(await view.findByTitle("Lemma 2.1"));
+  assert.equal(view.queryByRole("button", { name: "Theorem 4.5" }), null);
+  assert.ok(await view.findByRole("button", { name: "Lemma 2.1" }));
 
   view.rerender(
     assistantMessagesElement(highlightContext, [
@@ -1236,7 +1240,7 @@ test("an incomplete current-document projection stays message-local and converge
     ]),
   );
   assert.ok(await view.findByText("Temporary Theorem 4.5 projection."));
-  assert.equal(view.queryByTitle("Theorem 4.5"), null);
+  assert.equal(view.queryByRole("button", { name: "Theorem 4.5" }), null);
 
   view.rerender(
     assistantMessagesElement(highlightContext, [
@@ -1255,6 +1259,7 @@ test("an incomplete current-document projection stays message-local and converge
                   overlap_group: null,
                   statement_index: 4,
                   statement_name: "Theorem 4.5",
+                  snippet: null,
                 },
               ],
             },
@@ -1264,7 +1269,7 @@ test("an incomplete current-document projection stays message-local and converge
       propsFor(unrelatedCompleteMessage),
     ]),
   );
-  assert.ok(await view.findByTitle("Theorem 4.5"));
+  assert.ok(await view.findByRole("button", { name: "Theorem 4.5" }));
 });
 
 test("older citation hydration cannot focus after a newer click", async () => {
@@ -1312,10 +1317,14 @@ test("older citation hydration cannot focus after a newer click", async () => {
       },
     ],
   );
-  const buttonA = await view.findByTitle("Citation A");
+  const buttonA = await view.findByRole("button", {
+    name: "Document A (chunk-a)",
+  });
 
   await user.click(buttonA);
-  const buttonB = await view.findByTitle("Citation B");
+  const buttonB = await view.findByRole("button", {
+    name: "Document B (chunk-b)",
+  });
   await user.click(buttonB);
   await waitFor(() => {
     assert.deepEqual(highlightCalls, ["document-b"]);
@@ -1328,11 +1337,15 @@ test("older citation hydration cannot focus after a newer click", async () => {
 
   assert.deepEqual(highlightCalls, ["document-b"]);
   assert.equal(
-    (await view.findByTitle("Citation A")).getAttribute("aria-pressed"),
+    (
+      await view.findByRole("button", { name: "Document A (chunk-a)" })
+    ).getAttribute("aria-pressed"),
     "false",
   );
   assert.equal(
-    (await view.findByTitle("Citation B")).getAttribute("aria-pressed"),
+    (
+      await view.findByRole("button", { name: "Document B (chunk-b)" })
+    ).getAttribute("aria-pressed"),
     "true",
   );
 });
@@ -1389,8 +1402,12 @@ test("citation intent is shared across distinct assistant messages", async () =>
     },
   ]);
 
-  await user.click(await view.findByTitle("Citation A"));
-  await user.click(await view.findByTitle("Citation B"));
+  await user.click(
+    await view.findByRole("button", { name: "Document A (chunk-a)" }),
+  );
+  await user.click(
+    await view.findByRole("button", { name: "Document B (chunk-b)" }),
+  );
   await waitFor(() => assert.deepEqual(highlightCalls, ["document-b"]));
 
   await act(async () => {
@@ -1435,11 +1452,19 @@ test("a citation hydration failure can be retried by clicking the same consumer"
   );
   const user = userEvent.setup();
 
-  await user.click(await view.findByTitle("Retry citation"));
+  await user.click(
+    await view.findByRole("button", {
+      name: "Retry Document (chunk-retry)",
+    }),
+  );
   await waitFor(() => assert.equal(hydrationAttempts, 1));
   assert.deepEqual(highlightedDocuments, []);
 
-  await user.click(await view.findByTitle("Retry citation"));
+  await user.click(
+    await view.findByRole("button", {
+      name: "Retry Document (chunk-retry)",
+    }),
+  );
   await waitFor(() => assert.equal(hydrationAttempts, 2));
   await waitFor(() =>
     assert.deepEqual(highlightedDocuments, ["document-retry"]),

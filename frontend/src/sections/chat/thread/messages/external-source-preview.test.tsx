@@ -12,11 +12,14 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import {
-  ExternalSourceCitationMarker,
-  ExternalSourcePreviewPopoverProvider,
-} from "@/sections/chat/citations/external-source-citation-preview";
-import type { ExternalSourceCitationTarget } from "@/sections/chat/citations/targets";
+import { ExternalSourceCitationMarker } from "@/sections/chat/citations/external-source-citation-preview";
+import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover";
+import { CitationButton } from "@/sections/chat/citations/citation-button";
+import type {
+  ChunkCitationTarget,
+  ExternalSourceCitationTarget,
+  StatementCitationTarget,
+} from "@/sections/chat/citations/targets";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
 
 ensureCssModuleHooks();
@@ -41,7 +44,7 @@ function installFakeWindowTimers(t: TestContext) {
   t.mock.method(window, "clearTimeout", (id: number | undefined) => {
     if (id !== undefined) timers.delete(id);
   });
-  return (elapsedMs: number) => {
+  const advance = (elapsedMs: number) => {
     now += elapsedMs;
     for (;;) {
       const due = [...timers.entries()]
@@ -52,6 +55,7 @@ function installFakeWindowTimers(t: TestContext) {
       due[1].callback();
     }
   };
+  return Object.assign(advance, { pendingCount: () => timers.size });
 }
 
 function target(
@@ -94,19 +98,21 @@ function PreviewHarness({
   target: ExternalSourceCitationTarget;
 }) {
   return (
-    <ExternalSourcePreviewPopoverProvider>
+    <CitationPreviewPopoverProvider>
       {leadingControl ? <button type="button">Previous control</button> : null}
       <ExternalSourceCitationMarker target={targetValue}>
         1
       </ExternalSourceCitationMarker>
       <button type="button">Next control</button>
-    </ExternalSourcePreviewPopoverProvider>
+    </CitationPreviewPopoverProvider>
   );
 }
 
 async function unmountPreview(view: ReturnType<typeof render>) {
-  act(() => view.unmount());
-  await delay(0);
+  await act(async () => {
+    view.unmount();
+    await delay(0);
+  });
 }
 
 test("external citation hover uses cancellable 500 ms show and hide delays", async (t) => {
@@ -141,6 +147,308 @@ test("external citation hover uses cancellable 500 ms show and hide delays", asy
   fireEvent.pointerLeave(dialog);
   act(() => advance(500));
   assert.equal(view.queryByRole("dialog"), null);
+  await unmountPreview(view);
+});
+
+test("PDF citation hover renders its snippet without a native title tooltip", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const finalChunkLine = "Final PDF chunk line remains visible.";
+  const targetValue: ChunkCitationTarget = {
+    id: "document-1:chunk:chunk_001",
+    kind: "chunk",
+    label: "chunk_001",
+    documentId: "document-1",
+    documentTitle: "Algebraic Geometry Notes",
+    chunkId: "chunk_001",
+    pageIndices: [4],
+    regions: [],
+    snippet: `A regular PDF chunk preview.\n\n${"Long chunk content. ".repeat(80)}\n\n${finalChunkLine}`,
+  };
+  let clicks = 0;
+  const view = render(
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue} onClick={() => clicks++}>
+        1
+      </CitationButton>
+    </CitationPreviewPopoverProvider>,
+  );
+  const marker = view.getByRole("button", { name: "1" });
+
+  assert.equal(marker.getAttribute("title"), null);
+  fireEvent.pointerEnter(marker);
+  act(() => advance(499));
+  assert.equal(view.queryByRole("tooltip"), null);
+
+  act(() => advance(1));
+  const preview = await view.findByRole("tooltip");
+  assert.ok(within(preview).getByText("Algebraic Geometry Notes"));
+  assert.ok(within(preview).getByText("chunk_001"));
+  assert.ok(within(preview).getByText(/A regular PDF chunk preview/));
+  assert.ok(within(preview).getByText(finalChunkLine));
+  assert.ok(preview.querySelector(".max-h-80.overflow-y-auto"));
+
+  await userEvent.click(marker);
+  assert.equal(clicks, 1);
+  await unmountPreview(view);
+});
+
+test("statement citation hover renders stored Markdown and math", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const finalStatementLine = "Final statement line remains visible.";
+  const targetValue: StatementCitationTarget = {
+    id: "document-1:statement:4",
+    kind: "statement",
+    label: "Theorem 4.5",
+    documentId: "document-1",
+    documentTitle: "Category Notes",
+    statementIndex: 4,
+    name: "Theorem 4.5",
+    pageIndices: [2],
+    regions: [],
+    snippet: `**Theorem 4.5.** Every object $X$ is compact.\n\n${"Long statement content. ".repeat(80)}\n\n${finalStatementLine}`,
+  };
+  const view = render(
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue}>1</CitationButton>
+    </CitationPreviewPopoverProvider>,
+  );
+  const marker = view.getByRole("button", { name: "Theorem 4.5" });
+
+  fireEvent.pointerEnter(marker);
+  act(() => advance(500));
+  const preview = await view.findByRole("tooltip");
+  assert.equal(
+    (await within(preview).findByText("Theorem 4.5.")).tagName,
+    "STRONG",
+  );
+  assert.ok(preview.querySelector(".katex"));
+  assert.ok(within(preview).getByText(finalStatementLine));
+  assert.ok(preview.querySelector(".max-h-80.overflow-y-auto"));
+  assert.equal(marker.getAttribute("title"), null);
+  await unmountPreview(view);
+});
+
+test("document citation markers transfer shared preview ownership", async () => {
+  const firstTarget: ChunkCitationTarget = {
+    id: "document-1:chunk:first",
+    kind: "chunk",
+    label: "first",
+    documentId: "document-1",
+    documentTitle: "First document",
+    chunkId: "first",
+    pageIndices: [0],
+    regions: [],
+    snippet: "First preview",
+  };
+  const secondTarget: ChunkCitationTarget = {
+    ...firstTarget,
+    id: "document-2:chunk:second",
+    label: "second",
+    documentId: "document-2",
+    documentTitle: "Second document",
+    chunkId: "second",
+    snippet: "Second preview",
+  };
+  const view = render(
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={firstTarget}>First marker</CitationButton>
+      <CitationButton target={secondTarget}>Second marker</CitationButton>
+    </CitationPreviewPopoverProvider>,
+  );
+
+  act(() => view.getByRole("button", { name: "First marker" }).focus());
+  assert.ok(
+    within(await view.findByRole("tooltip")).getByText("First preview"),
+  );
+
+  act(() => view.getByRole("button", { name: "Second marker" }).focus());
+  const preview = await view.findByRole("tooltip");
+  assert.ok(within(preview).getByText("Second preview"));
+  assert.equal(within(preview).queryByText("First preview"), null);
+  assert.equal(view.getAllByRole("tooltip").length, 1);
+  await unmountPreview(view);
+});
+
+test("pending document preview survives fresh same-ID target objects", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const liveTarget: ChunkCitationTarget = {
+    id: "document-1:chunk:stable",
+    kind: "chunk",
+    label: "stable",
+    documentId: "document-1",
+    documentTitle: "Stable document",
+    chunkId: "stable",
+    pageIndices: [0],
+    regions: [],
+    snippet: "Live preview",
+  };
+  const preview = (targetValue: ChunkCitationTarget) => (
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue}>Marker</CitationButton>
+    </CitationPreviewPopoverProvider>
+  );
+  const view = render(preview(liveTarget));
+  const marker = view.getByRole("button", { name: "Marker" });
+
+  fireEvent.pointerEnter(marker);
+  act(() => advance(250));
+  view.rerender(preview({ ...liveTarget, snippet: "Streamed preview" }));
+  assert.equal(view.getByRole("button", { name: "Marker" }), marker);
+  act(() => advance(250));
+  assert.ok(
+    within(await view.findByRole("tooltip")).getByText("Streamed preview"),
+  );
+  await unmountPreview(view);
+  assert.equal(advance.pendingCount(), 0);
+});
+
+test("open document preview survives repeated same-ID target objects", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const liveTarget: ChunkCitationTarget = {
+    id: "document-1:chunk:stable",
+    kind: "chunk",
+    label: "stable",
+    documentId: "document-1",
+    documentTitle: "Stable document",
+    chunkId: "stable",
+    pageIndices: [0],
+    regions: [],
+    snippet: "Live preview",
+  };
+  const preview = (targetValue: ChunkCitationTarget) => (
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue}>Marker</CitationButton>
+    </CitationPreviewPopoverProvider>
+  );
+  const view = render(preview(liveTarget));
+  const marker = view.getByRole("button", { name: "Marker" });
+
+  fireEvent.pointerEnter(marker);
+  act(() => advance(500));
+  assert.ok(within(await view.findByRole("tooltip")).getByText("Live preview"));
+
+  for (const snippet of ["Streaming preview", "Latest preview"]) {
+    view.rerender(preview({ ...liveTarget, snippet }));
+    assert.equal(view.getByRole("button", { name: "Marker" }), marker);
+    const tooltip = await view.findByRole("tooltip");
+    assert.ok(within(tooltip).getByText(snippet));
+    assert.equal(within(tooltip).queryByText("Live preview"), null);
+  }
+  assert.equal(view.getAllByRole("tooltip").length, 1);
+  await unmountPreview(view);
+});
+
+test("focused document preview stays described across target churn", async () => {
+  const liveTarget: ChunkCitationTarget = {
+    id: "document-1:chunk:stable",
+    kind: "chunk",
+    label: "stable",
+    documentId: "document-1",
+    documentTitle: "Stable document",
+    chunkId: "stable",
+    pageIndices: [0],
+    regions: [],
+    snippet: "Live preview",
+  };
+  const preview = (targetValue: ChunkCitationTarget) => (
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue}>Marker</CitationButton>
+    </CitationPreviewPopoverProvider>
+  );
+  const view = render(preview(liveTarget));
+  const marker = view.getByRole("button", { name: "Marker" });
+
+  act(() => marker.focus());
+  const initialTooltip = await view.findByRole("tooltip");
+  const descriptionId = marker.getAttribute("aria-describedby");
+  assert.equal(descriptionId, initialTooltip.id);
+
+  view.rerender(
+    preview({
+      ...liveTarget,
+      documentTitle: "Current document",
+      snippet: "Current preview",
+    }),
+  );
+  assert.equal(view.getByRole("button", { name: "Marker" }), marker);
+  assert.equal(marker.getAttribute("aria-describedby"), descriptionId);
+  const currentTooltip = await view.findByRole("tooltip");
+  assert.equal(currentTooltip.id, descriptionId);
+  assert.ok(within(currentTooltip).getByText("Current document"));
+  assert.ok(within(currentTooltip).getByText("Current preview"));
+  assert.equal(within(currentTooltip).queryByText("Live preview"), null);
+  await unmountPreview(view);
+});
+
+test("document citation blur uses the shared delayed close", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const targetValue: ChunkCitationTarget = {
+    id: "document-1:chunk:focusable",
+    kind: "chunk",
+    label: "focusable",
+    documentId: "document-1",
+    documentTitle: "Focusable document",
+    chunkId: "focusable",
+    pageIndices: [0],
+    regions: [],
+    snippet: "Focusable preview",
+  };
+  const view = render(
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={targetValue}>Marker</CitationButton>
+      <button type="button">Outside</button>
+    </CitationPreviewPopoverProvider>,
+  );
+  const marker = view.getByRole("button", { name: "Marker" });
+  const outside = view.getByRole("button", { name: "Outside" });
+
+  act(() => marker.focus());
+  assert.ok(await view.findByRole("tooltip"));
+  fireEvent.blur(marker, { relatedTarget: outside });
+  act(() => advance(499));
+  assert.ok(view.getByRole("tooltip"));
+  act(() => advance(1));
+  assert.equal(view.queryByRole("tooltip"), null);
+  assert.equal(advance.pendingCount(), 0);
+  await unmountPreview(view);
+});
+
+test("document citation unmount cancels pending and active previews", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const targetValue: ChunkCitationTarget = {
+    id: "document-1:chunk:removable",
+    kind: "chunk",
+    label: "removable",
+    documentId: "document-1",
+    documentTitle: "Removable document",
+    chunkId: "removable",
+    pageIndices: [0],
+    regions: [],
+    snippet: "Removable preview",
+  };
+  const preview = (showMarker: boolean) => (
+    <CitationPreviewPopoverProvider>
+      {showMarker ? (
+        <CitationButton target={targetValue}>Marker</CitationButton>
+      ) : null}
+      <button type="button">Outside</button>
+    </CitationPreviewPopoverProvider>
+  );
+  const view = render(preview(true));
+  const marker = view.getByRole("button", { name: "Marker" });
+
+  fireEvent.pointerEnter(marker);
+  view.rerender(preview(false));
+  assert.equal(advance.pendingCount(), 0);
+  act(() => advance(500));
+  assert.equal(view.queryByRole("tooltip"), null);
+
+  view.rerender(preview(true));
+  act(() => view.getByRole("button", { name: "Marker" }).focus());
+  assert.ok(await view.findByRole("tooltip"));
+  view.rerender(preview(false));
+  await waitFor(() => assert.equal(view.queryByRole("tooltip"), null));
+  assert.equal(advance.pendingCount(), 0);
   await unmountPreview(view);
 });
 

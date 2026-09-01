@@ -102,6 +102,7 @@ test(
                 overlap_group: null,
                 statement_index: 4,
                 statement_name: "Theorem 4.5",
+                snippet: null,
               },
             ],
           },

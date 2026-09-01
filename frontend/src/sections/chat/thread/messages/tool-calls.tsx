@@ -362,7 +362,7 @@ function SourceMarker({
   return (
     <CitationButton
       selected={selected}
-      title={`Open source ${index + 1}`}
+      target={target.kind === "external-source" ? undefined : target}
       onClick={() => onCitationClick?.(target)}
     >
       Source {index + 1}

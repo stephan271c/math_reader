@@ -108,7 +108,7 @@ export interface MarkdownTextImplProps {
   children: string;
   className?: string;
   citationTargets?: CitationTarget[];
-  presentation?: "default" | "external-source-preview";
+  presentation?: "default" | "citation-preview";
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;
@@ -328,9 +328,7 @@ export function MarkdownTextImpl({
     const dynamicComponents = {
       ...defaultComponents,
       code:
-        presentation === "external-source-preview"
-          ? plainCodeRenderer
-          : codeRenderer,
+        presentation === "citation-preview" ? plainCodeRenderer : codeRenderer,
       a: ({
         className,
         href,
@@ -358,7 +356,7 @@ export function MarkdownTextImpl({
             <CitationButton
               className={cn("mx-0.5 align-baseline", className)}
               selected={selected}
-              title={target.snippet ?? target.label}
+              target={target}
               onClick={() => onCitationClick?.(target)}
             >
               {linkChildren}

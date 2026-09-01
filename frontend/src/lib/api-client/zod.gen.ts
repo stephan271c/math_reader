@@ -809,7 +809,7 @@ export const zPublicReasoningPart = z.strictObject({
 export const zPublicStatementMentionOccurrence = z.strictObject({
     end_utf16: z.int().gte(1),
     overlap_group: z.string().nullable(),
-    snippet: z.string().min(1).nullish(),
+    snippet: z.string().min(1).nullable(),
     start_utf16: z.int().gte(0),
     statement_index: z.int().gte(0),
     statement_name: z.string().min(1),

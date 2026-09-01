@@ -262,13 +262,13 @@ export function AssistantMessageContent({
           <span className="min-w-0 break-words font-medium">
             {sourceRow.label}
           </span>
-          {sourceRow.buttons.map(({ target, label, title }) => {
+          {sourceRow.buttons.map(({ target, label }) => {
             const selected = selectedCitationId === target.id;
             return (
               <CitationButton
                 key={target.id}
                 selected={selected}
-                title={title}
+                target={target}
                 onClick={() => handleCitationClick(target)}
               >
                 [{label}]

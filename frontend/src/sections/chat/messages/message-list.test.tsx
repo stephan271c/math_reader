@@ -200,7 +200,8 @@ test("running typed source-only assistant output remains visible", async (t) => 
     reloads: [],
   });
 
-  assert.ok(await view.findByTitle("Live source"));
+  const marker = await view.findByRole("button", { name: "[chunk-1]" });
+  assert.equal(marker.getAttribute("title"), null);
 });
 
 test("running reasoning is nested and hidden until its thought is expanded", async (t) => {

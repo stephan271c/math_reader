@@ -290,7 +290,7 @@ class PublicStatementMentionOccurrence(_PublicMetadataModel):
     overlap_group: StrictStr | None
     statement_index: NonNegativeInt
     statement_name: NonBlankStr
-    snippet: Annotated[StrictStr, Field(min_length=1)] | None = None
+    snippet: Annotated[StrictStr, Field(min_length=1)] | None
 
 
 class PublicStatementMentionAnnotationsData(_PublicMetadataModel):
@@ -619,9 +619,8 @@ def _project_statement_mention_occurrence(
         "overlap_group": occurrence.overlap_group,
         "statement_index": occurrence.statement_index,
         "statement_name": occurrence.statement_name,
+        "snippet": occurrence.snippet,
     }
-    if occurrence.snippet is not None:
-        values["snippet"] = occurrence.snippet
     return PublicStatementMentionOccurrence.model_construct(
         _fields_set=set(values),
         **values,

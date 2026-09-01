@@ -3266,7 +3266,8 @@
           "end_utf16",
           "overlap_group",
           "statement_index",
-          "statement_name"
+          "statement_name",
+          "snippet"
         ],
         "title": "PublicStatementMentionOccurrence",
         "type": "object"

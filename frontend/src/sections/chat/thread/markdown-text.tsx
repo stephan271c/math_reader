@@ -9,7 +9,7 @@ export interface MarkdownTextProps {
   children: string;
   className?: string;
   citationTargets?: CitationTarget[];
-  presentation?: "default" | "external-source-preview";
+  presentation?: "default" | "citation-preview";
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;

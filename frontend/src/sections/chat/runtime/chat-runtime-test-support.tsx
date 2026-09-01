@@ -57,6 +57,7 @@ import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import {
   useRegisterWorkspaceCapture,
+  useWorkspaceCaptureReadiness,
   type WorkspaceCaptureReadiness,
 } from "@/sections/chat/run/chat-surface-context";
 import type { ActiveThreadSelectionHandoff } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
@@ -172,6 +173,7 @@ export type RuntimeSnapshot = Readonly<{
   localThreadId: string;
   presentation: ChatThreadPresentation;
   projectId: string;
+  workspaceCaptureReadiness: WorkspaceCaptureReadiness;
 }>;
 
 type ProbeSnapshot = RuntimeSnapshot;
@@ -187,6 +189,7 @@ function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
   const actions = useSessionCleanup();
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   const presentation = useMathReaderChatThreadPresentation(localThreadId);
+  const workspaceCaptureReadiness = useWorkspaceCaptureReadiness();
   const {
     activeProjectId,
     apiUrl: scopeApiUrl,
@@ -208,6 +211,7 @@ function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
       localThreadId,
       presentation,
       projectId: activeProjectId,
+      workspaceCaptureReadiness,
     });
   }, [
     actions,
@@ -217,6 +221,7 @@ function Probe({ onSnapshot }: { onSnapshot: (value: ProbeSnapshot) => void }) {
     localThreadId,
     onSnapshot,
     presentation,
+    workspaceCaptureReadiness,
   ]);
   return null;
 }
@@ -620,6 +625,7 @@ export function renderRuntimeHarness(
         "toolCallId" in part
       ) {
         return {
+          ...(part.id ? { id: part.id } : {}),
           input: part.input,
           state: part.state,
           title: part.title,
@@ -925,6 +931,31 @@ export function renderRuntimeHarness(
           supports_manual_models: false,
         },
       ]);
+    }
+    if (
+      request.method === "GET" &&
+      url.pathname === "/api/v1/llm/route-options"
+    ) {
+      return Response.json({
+        models: [
+          {
+            api_protocol: "chat_completions",
+            model_display_name: "Test Model",
+            provider_display_name: "Test Provider",
+            provider_slug: "provider-test",
+            reasoning_control: options.modelReasoningControl ?? null,
+            remote_model_id: "model-test-remote",
+          },
+          {
+            api_protocol: "chat_completions",
+            model_display_name: "Alternate Test Model",
+            provider_display_name: "Test Provider",
+            provider_slug: "provider-test",
+            reasoning_control: null,
+            remote_model_id: "model-alternate-remote",
+          },
+        ],
+      });
     }
     if (
       request.method === "GET" &&

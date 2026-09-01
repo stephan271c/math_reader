@@ -21,14 +21,14 @@ function ingestAssistant(parts: unknown): ValidatedAssistantHistoryMessage {
           return { ...value, id };
         }
         const data = value.data as
-          | { occurrences?: Record<string, unknown>[] }
-          | undefined;
+          { occurrences?: Record<string, unknown>[] } | undefined;
         return {
           ...value,
           id,
           data: {
             occurrences: (data?.occurrences ?? []).map((occurrence) => {
-              if (typeof occurrence.text_part_id === "string") return occurrence;
+              if (typeof occurrence.text_part_id === "string")
+                return occurrence;
               const textPartIndex = occurrence.text_part_index;
               const { text_part_index: _index, ...rest } = occurrence;
               return {
@@ -69,8 +69,7 @@ function withoutStablePartIdentity(parts: readonly unknown[]): unknown[] {
     if (value.type === "data-statement-mention-annotations") delete value.id;
     for (const field of ["providerMetadata", "callProviderMetadata"] as const) {
       const metadata = value[field] as
-        | { mathReader?: Record<string, unknown> }
-        | undefined;
+        { mathReader?: Record<string, unknown> } | undefined;
       if (!metadata?.mathReader) continue;
       delete metadata.mathReader.partId;
       if (!Object.keys(metadata.mathReader).length) delete value[field];
@@ -148,6 +147,7 @@ const compactPublicParts = [
           overlap_group: null,
           statement_index: 4,
           statement_name: "Lemma 4.4",
+          snippet: null,
         },
       ],
     },
@@ -268,6 +268,7 @@ test("UI projection receives the generated history validator's admitted value", 
             overlap_group: null,
             statement_index: 4,
             statement_name: "Lemma 4.4",
+            snippet: null,
           },
         ],
       },
@@ -291,10 +292,14 @@ test("UI projection receives the generated history validator's admitted value", 
       overlap_group: null,
       statement_index: 4,
       statement_name: "Lemma 4.4",
+      snippet: null,
       text_part_index: 0,
     },
   ]);
-  assert.equal(validatedPart.data.occurrences[0]?.text_part_id, "history-part-0");
+  assert.equal(
+    validatedPart.data.occurrences[0]?.text_part_id,
+    "history-part-0",
+  );
 });
 
 test("malformed public content parts fail at the closed adapter boundary", () => {

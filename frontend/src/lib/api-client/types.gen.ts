@@ -1810,7 +1810,7 @@ export type PublicStatementMentionOccurrence = {
     /**
      * Snippet
      */
-    snippet?: string | null;
+    snippet: string | null;
     /**
      * Start Utf16
      */

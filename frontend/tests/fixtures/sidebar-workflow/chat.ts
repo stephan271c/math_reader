@@ -123,6 +123,7 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
                 overlap_group: null,
                 statement_index: 0,
                 statement_name: "Lemma 1",
+                snippet: null,
               },
             ],
           },

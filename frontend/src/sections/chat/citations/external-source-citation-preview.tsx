@@ -1,15 +1,10 @@
 "use client";
 
 import {
-  createContext,
-  use,
   useCallback,
   useEffect,
   useId,
-  useMemo,
   useRef,
-  useState,
-  type FocusEvent,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -21,10 +16,13 @@ import {
   PopoverContent,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import {
+  remainsInsideCitationPreviewRegion,
+  useCitationPreviewPopover,
+} from "@/sections/chat/citations/citation-preview-popover";
 import { ExternalSourcePreviewBody } from "@/sections/chat/citations/external-source-preview";
 import type { ExternalSourceCitationTarget } from "@/sections/chat/citations/targets";
 
-const HOVER_DELAY_MS = 500;
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -33,169 +31,6 @@ const FOCUSABLE_SELECTOR = [
   "textarea:not([disabled])",
   '[tabindex]:not([tabindex="-1"])',
 ].join(",");
-
-type ActivePreview = Readonly<{
-  instanceId: string;
-  target: ExternalSourceCitationTarget;
-}>;
-
-type PreviewController = Readonly<{
-  active: ActivePreview | null;
-  cancelInstance: (instanceId: string) => void;
-  close: (instanceId: string) => void;
-  enterCard: (instanceId: string) => void;
-  focus: (instanceId: string, target: ExternalSourceCitationTarget) => void;
-  scheduleHide: (instanceId: string) => void;
-  scheduleShow: (
-    instanceId: string,
-    target: ExternalSourceCitationTarget,
-  ) => void;
-}>;
-
-const ExternalSourcePreviewPopoverContext =
-  createContext<PreviewController | null>(null);
-
-export function ExternalSourcePreviewPopoverProvider({
-  children,
-}: {
-  children: ReactNode;
-}) {
-  const [active, setActive] = useState<ActivePreview | null>(null);
-  const activeRef = useRef<ActivePreview | null>(null);
-  const intentRef = useRef<string | null>(null);
-  const showTimerRef = useRef<number | null>(null);
-  const hideTimerRef = useRef<number | null>(null);
-
-  const updateActive = useCallback((next: ActivePreview | null) => {
-    activeRef.current = next;
-    setActive(next);
-  }, []);
-  const clearShowTimer = useCallback(() => {
-    if (showTimerRef.current !== null) {
-      window.clearTimeout(showTimerRef.current);
-      showTimerRef.current = null;
-    }
-  }, []);
-  const clearHideTimer = useCallback(() => {
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
-    }
-  }, []);
-  const scheduleShow = useCallback(
-    (instanceId: string, target: ExternalSourceCitationTarget) => {
-      clearShowTimer();
-      clearHideTimer();
-      intentRef.current = instanceId;
-      if (activeRef.current?.instanceId !== instanceId) updateActive(null);
-      showTimerRef.current = window.setTimeout(() => {
-        showTimerRef.current = null;
-        if (intentRef.current === instanceId) {
-          updateActive({ instanceId, target });
-        }
-      }, HOVER_DELAY_MS);
-    },
-    [clearHideTimer, clearShowTimer, updateActive],
-  );
-  const scheduleHide = useCallback(
-    (instanceId: string) => {
-      if (
-        intentRef.current !== instanceId &&
-        activeRef.current?.instanceId !== instanceId
-      ) {
-        return;
-      }
-      clearShowTimer();
-      clearHideTimer();
-      hideTimerRef.current = window.setTimeout(() => {
-        hideTimerRef.current = null;
-        if (intentRef.current === instanceId) intentRef.current = null;
-        if (activeRef.current?.instanceId === instanceId) updateActive(null);
-      }, HOVER_DELAY_MS);
-    },
-    [clearHideTimer, clearShowTimer, updateActive],
-  );
-  const focus = useCallback(
-    (instanceId: string, target: ExternalSourceCitationTarget) => {
-      clearShowTimer();
-      clearHideTimer();
-      intentRef.current = instanceId;
-      updateActive({ instanceId, target });
-    },
-    [clearHideTimer, clearShowTimer, updateActive],
-  );
-  const enterCard = useCallback(
-    (instanceId: string) => {
-      if (activeRef.current?.instanceId === instanceId) clearHideTimer();
-    },
-    [clearHideTimer],
-  );
-  const close = useCallback(
-    (instanceId: string) => {
-      if (
-        intentRef.current !== instanceId &&
-        activeRef.current?.instanceId !== instanceId
-      ) {
-        return;
-      }
-      if (intentRef.current === instanceId) intentRef.current = null;
-      clearShowTimer();
-      clearHideTimer();
-      if (activeRef.current?.instanceId === instanceId) updateActive(null);
-    },
-    [clearHideTimer, clearShowTimer, updateActive],
-  );
-  const cancelInstance = useCallback(
-    (instanceId: string) => close(instanceId),
-    [close],
-  );
-
-  useEffect(
-    () => () => {
-      clearShowTimer();
-      clearHideTimer();
-    },
-    [clearHideTimer, clearShowTimer],
-  );
-
-  const controller = useMemo<PreviewController>(
-    () => ({
-      active,
-      cancelInstance,
-      close,
-      enterCard,
-      focus,
-      scheduleHide,
-      scheduleShow,
-    }),
-    [
-      active,
-      cancelInstance,
-      close,
-      enterCard,
-      focus,
-      scheduleHide,
-      scheduleShow,
-    ],
-  );
-  return (
-    <ExternalSourcePreviewPopoverContext.Provider value={controller}>
-      {children}
-    </ExternalSourcePreviewPopoverContext.Provider>
-  );
-}
-
-function remainsInsidePreviewRegion(
-  event: FocusEvent<HTMLElement>,
-  instanceId: string,
-): boolean {
-  const related = event.relatedTarget;
-  return (
-    related instanceof Element &&
-    related.closest(`[data-external-source-preview-region="${instanceId}"]`) !==
-      null
-  );
-}
 
 function focusElement(element: HTMLElement | null): boolean {
   if (element === null) return false;
@@ -216,9 +51,8 @@ function focusNextControlAfterMarker(
   for (const candidate of focusable.slice(markerIndex + 1)) {
     if (
       candidate.hasAttribute("data-radix-focus-guard") ||
-      candidate.closest(
-        `[data-external-source-preview-region="${instanceId}"]`,
-      ) !== null
+      candidate.closest(`[data-citation-preview-region="${instanceId}"]`) !==
+        null
     ) {
       continue;
     }
@@ -240,14 +74,14 @@ export function ExternalSourceCitationMarker({
   className?: string;
   target: ExternalSourceCitationTarget;
 }) {
-  const controller = use(ExternalSourcePreviewPopoverContext);
+  const controller = useCitationPreviewPopover();
   const cancelInstance = controller?.cancelInstance;
   const reactId = useId();
   const markerRef = useRef<HTMLAnchorElement>(null);
   const sourceLinkRef = useRef<HTMLAnchorElement>(null);
   const instanceId = `external-source-${reactId.replaceAll(":", "")}`;
   const contentId = `${instanceId}-preview`;
-  const open = controller?.active?.instanceId === instanceId;
+  const open = controller?.activeInstanceId === instanceId;
   const closeAndRestoreFocus = useCallback(() => {
     focusElement(markerRef.current);
     controller?.close(instanceId);
@@ -269,15 +103,15 @@ export function ExternalSourceCitationMarker({
         "mx-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded border border-amber-300 bg-amber-50 px-1 text-[11px] font-semibold leading-none text-amber-900 transition-colors hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200 dark:hover:bg-amber-900/60",
         className,
       )}
-      data-external-source-preview-region={instanceId}
+      data-citation-preview-region={instanceId}
       href={target.entry.canonical_url}
       ref={markerRef}
       onBlur={(event) => {
-        if (!remainsInsidePreviewRegion(event, instanceId)) {
+        if (!remainsInsideCitationPreviewRegion(event, instanceId)) {
           controller?.scheduleHide(instanceId);
         }
       }}
-      onFocus={() => controller?.focus(instanceId, target)}
+      onFocus={() => controller?.focus(instanceId)}
       onKeyDown={(event: KeyboardEvent<HTMLAnchorElement>) => {
         if (
           event.key === "Tab" &&
@@ -288,7 +122,7 @@ export function ExternalSourceCitationMarker({
           event.preventDefault();
         }
       }}
-      onPointerEnter={() => controller?.scheduleShow(instanceId, target)}
+      onPointerEnter={() => controller?.scheduleShow(instanceId)}
       onPointerLeave={() => controller?.scheduleHide(instanceId)}
       rel="noopener noreferrer"
       target="_blank"
@@ -312,9 +146,9 @@ export function ExternalSourceCitationMarker({
         aria-label={`${target.entry.title} source preview`}
         align="start"
         className="w-[min(36rem,calc(100vw-2rem))] p-3"
-        data-external-source-preview-region={instanceId}
+        data-citation-preview-region={instanceId}
         onBlurCapture={(event) => {
-          if (!remainsInsidePreviewRegion(event, instanceId)) {
+          if (!remainsInsideCitationPreviewRegion(event, instanceId)) {
             controller.scheduleHide(instanceId);
           }
         }}

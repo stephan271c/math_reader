@@ -41,6 +41,7 @@ from app.external_sources.errors import ExternalSourceInvariantError
 from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
     PublicChatMessageMetadata,
+    PublicStatementMentionOccurrence,
     PublicUiPart,
     project_public_assistant_metadata,
     project_public_chat_message_metadata,
@@ -785,7 +786,13 @@ def test_historical_long_sources_bound_labels_but_keep_complete_markdown() -> No
     assert projected["snippet"] == "s" * 400
 
 
-def test_statement_mention_annotations_project_as_closed_public_contract() -> None:
+@pytest.mark.parametrize(
+    "snippet",
+    [None, "**Theorem 4.5.** Every object is compact."],
+)
+def test_statement_mention_annotations_project_as_closed_public_contract(
+    snippet: str | None,
+) -> None:
     text_part_id = f"part-{ASSISTANT_MESSAGE_ID}-0"
     annotations_part_id = f"part-{ASSISTANT_MESSAGE_ID}-1"
     document = message_parts_from_storage(
@@ -810,7 +817,7 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                                 "overlap_group": None,
                                 "statement_index": 4,
                                 "statement_name": "Theorem 4.5",
-                                "snippet": "**Theorem 4.5.** Every object is compact.",
+                                "snippet": snippet,
                             }
                         ]
                     },
@@ -837,11 +844,28 @@ def test_statement_mention_annotations_project_as_closed_public_contract() -> No
                     "overlap_group": None,
                     "statement_index": 4,
                     "statement_name": "Theorem 4.5",
-                    "snippet": "**Theorem 4.5.** Every object is compact.",
+                    "snippet": snippet,
                 }
             ]
         },
     }
+
+
+def test_statement_mention_public_contract_requires_nullable_snippet() -> None:
+    adapter = TypeAdapter(PublicStatementMentionOccurrence)
+    occurrence = {
+        "text_part_id": "text-part-1",
+        "start_utf16": 0,
+        "end_utf16": 9,
+        "overlap_group": None,
+        "statement_index": 4,
+        "statement_name": "Lemma 4.4",
+    }
+
+    with pytest.raises(ValidationError):
+        adapter.validate_python(occurrence)
+    assert adapter.validate_python({**occurrence, "snippet": None}).snippet is None
+    assert "snippet" in adapter.json_schema()["required"]
 
 
 def test_typed_future_internal_fields_never_leak() -> None:

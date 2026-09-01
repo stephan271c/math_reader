@@ -73,28 +73,44 @@ async function streamFixture(
 }
 
 async function statementAnnotationStreamBody(): Promise<
-  ReadableStream<Uint8Array>
+  Readonly<{
+    body: ReadableStream<Uint8Array>;
+    finish: () => void;
+  }>
 > {
   const fixture = new TextDecoder()
     .decode(await streamFixture("statement-annotations"))
     .replaceAll("assistant-statement-annotations", ASSISTANT_MESSAGE_ID_C);
   const bytes = new TextEncoder().encode(fixture);
+  const finishMarker = 'data: {"type":"finish","finishReason":"stop"}';
+  const finishOffset = fixture.indexOf(finishMarker);
+  assert.ok(finishOffset > 0);
+  const finishByteOffset = new TextEncoder().encode(
+    fixture.slice(0, finishOffset),
+  ).byteLength;
   const contract = JSON.parse(
     await readFile(new URL("contract.json", streamFixtureRoot), "utf8"),
   ) as { statement_annotation_split_offsets: number[] };
   const offsets = [
     0,
-    ...contract.statement_annotation_split_offsets,
-    bytes.byteLength,
+    ...contract.statement_annotation_split_offsets.filter(
+      (offset) => offset > 0 && offset < finishByteOffset,
+    ),
+    finishByteOffset,
   ];
-  return new ReadableStream<Uint8Array>({
+  let finish!: () => void;
+  const body = new ReadableStream<Uint8Array>({
     start(controller) {
       for (let index = 0; index < offsets.length - 1; index += 1) {
         controller.enqueue(bytes.slice(offsets[index], offsets[index + 1]));
       }
-      controller.close();
+      finish = () => {
+        controller.enqueue(bytes.slice(finishByteOffset));
+        controller.close();
+      };
     },
   });
+  return { body, finish };
 }
 
 function resumableKey(threadId: CanonicalThreadId): string {
@@ -265,6 +281,31 @@ function assertTextMarkersInOrder(
   }
 }
 
+function assertSingleMountedAssistant(
+  harness: RuntimeHarness,
+  expectedMessageId: string,
+): HTMLElement {
+  const runtimeMessages = harness
+    .snapshot()
+    .controller.observation.getThread(threadA).messages;
+  assert.deepEqual(
+    runtimeMessages.map((message) => [message.id, message.role]),
+    [
+      [HUMAN_MESSAGE_ID_A, "user"],
+      [expectedMessageId, "assistant"],
+    ],
+  );
+  const mountedAssistants = [
+    ...harness.container.querySelectorAll<HTMLElement>(".assistant-message"),
+  ];
+  assert.equal(mountedAssistants.length, 1);
+  assert.equal(
+    mountedAssistants[0]?.getAttribute("data-message-id"),
+    expectedMessageId,
+  );
+  return mountedAssistants[0]!;
+}
+
 async function expandLatestActivityThoughts(
   container: HTMLElement,
 ): Promise<void> {
@@ -405,6 +446,7 @@ test(
     ];
 
     await waitFor(() => {
+      assertSingleMountedAssistant(harness, ASSISTANT_MESSAGE_ID_A);
       assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
       assertTextMarkersInOrder(harness.container.textContent ?? "", [
         "Before tool",
@@ -423,15 +465,19 @@ test(
         messages: canonicalMessages,
       });
     });
-    await waitFor(
-      () =>
-        assert.ok(
-          within(harness.container).getByText(
-            /^(?:Worked(?: for .+)?|Work details)$/,
-          ),
-        ),
-      boundedWait,
-    );
+    await waitFor(() => {
+      const mountedAssistant = assertSingleMountedAssistant(
+        harness,
+        ASSISTANT_MESSAGE_ID_A,
+      );
+      assert.equal(
+        within(mountedAssistant).getAllByText(
+          /^(?:Worked(?: for .+)?|Work details)$/,
+        ).length,
+        2,
+      );
+      assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
+    }, boundedWait);
     await expandLatestActivityThoughts(harness.container);
     await waitFor(() => {
       assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
@@ -443,9 +489,22 @@ test(
       ]);
     }, boundedWait);
     await waitFor(() => {
+      const cachedMessages = harness.getCachedMessages(threadA);
+      assert.ok(cachedMessages);
+      assert.deepEqual(harness.messageRequests, [
+        { before: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
       assert.deepEqual(
-        harness.getCachedMessages(threadA)?.[1]?.parts,
-        canonicalAssistant.parts,
+        cachedMessages.map((message) => [message.id, message.role]),
+        [
+          [HUMAN_MESSAGE_ID_A, "user"],
+          [ASSISTANT_MESSAGE_ID_A, "assistant"],
+        ],
+      );
+      assert.deepEqual(
+        cachedMessages[1]?.parts,
+        assembledAssistantMessage(runtime).parts,
       );
     }, boundedWait);
   },
@@ -456,10 +515,14 @@ async function submitComposer(
   text: string,
 ): Promise<void> {
   const { container } = harness;
-  await waitFor(
-    () => assert.equal(harness.pendingQueryCount(), 0),
-    boundedWait,
-  );
+  await waitFor(() => {
+    const { presentation, workspaceCaptureReadiness } = harness.snapshot();
+    assert.equal(harness.pendingQueryCount(), 0);
+    assert.equal(workspaceCaptureReadiness, "ready");
+    assert.equal(presentation.modelSelection.isLoading, false);
+    assert.equal(presentation.modelSelection.error, false);
+    assert.equal(presentation.modelSelection.selected?.available, true);
+  }, boundedWait);
   const panel = within(container);
   if (panel.queryByRole("heading", { name: "Projects" })) {
     await panel.findByRole("button", { name: "Project A" });
@@ -693,9 +756,10 @@ test(
 );
 
 test(
-  "resumed typed sources use the full citation projector after canonical handoff",
+  "resumed citation preview survives streaming rerenders until canonical handoff",
   { timeout: 5_000 },
   async (t) => {
+    const user = userEvent.setup();
     const answer = "Use [source:chunk-1].";
     const canonicalMessages = [
       historyMessage(threadA, HUMAN_MESSAGE_ID_B, "human", "Question"),
@@ -707,12 +771,24 @@ test(
     const finishOffset = fixtureText.indexOf(
       'data: {"type":"finish","finishReason":"stop"}',
     );
-    assert.ok(finishOffset > 0);
+    const metadataOffset = fixtureText.indexOf(
+      'data: {"type":"message-metadata"',
+    );
+    assert.ok(metadataOffset > 0);
+    assert.ok(finishOffset > metadataOffset);
+    let replayMetadata!: () => void;
     let finishReplay!: () => void;
     const replayBody = new ReadableStream<Uint8Array>({
       start(controller) {
         const encoder = new TextEncoder();
-        controller.enqueue(encoder.encode(fixtureText.slice(0, finishOffset)));
+        controller.enqueue(
+          encoder.encode(fixtureText.slice(0, metadataOffset)),
+        );
+        replayMetadata = () => {
+          controller.enqueue(
+            encoder.encode(fixtureText.slice(metadataOffset, finishOffset)),
+          );
+        };
         finishReplay = () => {
           controller.enqueue(encoder.encode(fixtureText.slice(finishOffset)));
           controller.close();
@@ -740,6 +816,14 @@ test(
               type: "reasoning",
               text: "Checking",
               state: "done",
+            },
+            {
+              id: "tool-part-1",
+              type: "tool-statement_search",
+              toolCallId: "tool-1",
+              state: "output-available",
+              title: "Search statements",
+              input: { summary: "Search statements" },
             },
             {
               type: "data-rag-sources",
@@ -784,11 +868,47 @@ test(
     );
     await expandLatestActivityThoughts(harness.container);
 
+    let liveProjection!: ReturnType<typeof buildAssistantCitationProjection>;
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
       assert.match(harness.container.textContent ?? "", /\[source:chunk-1\]/);
       assert.match(harness.container.textContent ?? "", /Checking/);
-      assert.ok(within(harness.container).getByTitle("Lemma source"));
+      const marker = within(harness.container).getByRole("button", {
+        name: "[chunk-1]",
+      });
+      assert.equal(marker.getAttribute("title"), null);
+      liveProjection = buildAssistantCitationProjection(
+        assembledAssistantMessage(runtime),
+      );
+    }, boundedWait);
+    const liveMarker = within(harness.container).getByRole("button", {
+      name: "[chunk-1]",
+    });
+    await user.click(liveMarker);
+    assert.ok(
+      within(await within(document.body).findByRole("tooltip")).getByText(
+        "Lemma source",
+      ),
+    );
+
+    await act(async () => replayMetadata());
+    await waitFor(() => {
+      assert.equal(runtime.observation.getThread(threadA).isRunning, true);
+      assert.equal(
+        assembledAssistantMessage(runtime).metadata?.activity_duration_ms,
+        31,
+      );
+      assert.equal(
+        within(harness.container).getByRole("button", {
+          name: "[chunk-1]",
+        }),
+        liveMarker,
+      );
+      assert.ok(
+        within(within(document.body).getByRole("tooltip")).getByText(
+          "Lemma source",
+        ),
+      );
     }, boundedWait);
 
     await act(async () => {
@@ -800,21 +920,41 @@ test(
       });
     });
     await waitForStopped(runtime, [threadA]);
+    let canonicalRuntimeParts!: PdfChatMessage["parts"];
     await waitFor(() => {
+      assert.equal(within(document.body).queryByRole("tooltip"), null);
       assert.doesNotMatch(
         harness.container.textContent ?? "",
         /\[source:chunk-1\]/,
       );
       assert.doesNotMatch(harness.container.textContent ?? "", /Checking/);
       assert.match(harness.container.textContent ?? "", /Notes \(chunk-1\)/);
-      assert.ok(within(harness.container).getByTitle("Lemma source"));
+      const marker = within(harness.container).getByRole("button", {
+        name: "Notes (chunk-1)",
+      });
+      assert.equal(marker.getAttribute("title"), null);
+      const canonicalMessage = assembledAssistantMessage(runtime);
+      canonicalRuntimeParts = canonicalMessage.parts;
+      assert.deepEqual(
+        buildAssistantCitationProjection(canonicalMessage),
+        liveProjection,
+      );
     }, boundedWait);
+    const canonicalMarker = within(harness.container).getByRole("button", {
+      name: "Notes (chunk-1)",
+    });
+    await user.click(canonicalMarker);
+    assert.ok(
+      within(await within(document.body).findByRole("tooltip")).getByText(
+        "Lemma source",
+      ),
+    );
     await expandLatestActivityThoughts(harness.container);
     assert.match(harness.container.textContent ?? "", /Checking/);
     assert.deepEqual(canonicalMessages, canonicalSnapshot);
     assert.deepEqual(
       harness.getCachedMessages(threadA)?.[1]?.parts,
-      canonicalSnapshot[1]?.parts,
+      canonicalRuntimeParts,
     );
   },
 );
@@ -835,6 +975,7 @@ test(
             overlap_group: null,
             statement_index: 4,
             statement_name: "Theorem 4.5",
+            snippet: null,
           },
         ],
       },
@@ -851,6 +992,7 @@ test(
             overlap_group: null,
             statement_index: 4,
             statement_name: "Theorem 4.5",
+            snippet: null,
           },
         ],
       },
@@ -873,11 +1015,15 @@ test(
           mathReader: { partId: `text-${ASSISTANT_MESSAGE_ID_C}` },
         },
       },
-      liveAnnotationPart,
+      {
+        ...liveAnnotationPart,
+        id: annotationPart.id,
+      },
     ];
     const canonicalMessages = [
       historyMessage(threadA, HUMAN_MESSAGE_ID_C, "human", "Question"),
     ];
+    const annotationReplay = await statementAnnotationStreamBody();
     window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_C);
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
@@ -892,7 +1038,7 @@ test(
         });
       },
       resumeResponse: {
-        body: await statementAnnotationStreamBody(),
+        body: annotationReplay.body,
         status: 200,
       },
     });
@@ -914,7 +1060,7 @@ test(
         liveAnnotationPart,
       );
     }, boundedWait);
-    await waitForStopped(runtime, [threadA]);
+    assert.equal(runtime.observation.getThread(threadA).isRunning, true);
     liveMessage = assembledAssistantMessage(runtime);
     const liveProjection = buildAssistantCitationProjection(liveMessage);
     assert.equal(
@@ -925,6 +1071,9 @@ test(
       liveProjection.citationTargets.map((target) => target.id),
       ["doc-1:statement:4"],
     );
+    assert.deepEqual(harness.resumeRequests, [
+      { streamId: STREAM_ID_C, threadId: threadA },
+    ]);
 
     await act(async () => {
       harness.setThreadObservation(threadA, {
@@ -932,6 +1081,7 @@ test(
         canonicalRevision: canonicalMessages.length,
         messages: canonicalMessages,
       });
+      annotationReplay.finish();
     });
     await waitForStopped(runtime, [threadA]);
     let historyMessageProjection!: ReturnType<
@@ -939,16 +1089,29 @@ test(
     >;
     await waitFor(() => {
       const historyMessage = assembledAssistantMessage(runtime);
+      assert.deepEqual(harness.messageRequests, [
+        { before: null, threadId: threadA },
+        { before: null, threadId: threadA },
+      ]);
+      assert.equal(harness.getCachedMessages(threadA)?.length, 2);
       assert.notStrictEqual(historyMessage, liveMessage);
       assert.deepEqual(historyMessage.parts, canonicalUiParts);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.[1]?.parts,
-        canonicalParts,
+        canonicalUiParts,
       );
       historyMessageProjection =
         buildAssistantCitationProjection(historyMessage);
     }, boundedWait);
 
+    assert.deepEqual(
+      canonicalMessages.map((message) => message.id),
+      [HUMAN_MESSAGE_ID_C, ASSISTANT_MESSAGE_ID_C],
+    );
+    assert.deepEqual(harness.resumeRequests, [
+      { streamId: STREAM_ID_C, threadId: threadA },
+    ]);
+    assert.deepEqual(canonicalMessages[1]?.parts, canonicalParts);
     assert.deepEqual(historyMessageProjection, liveProjection);
   },
 );
@@ -1397,8 +1560,8 @@ test(
       ),
       [
         `create:${initialization.threadId}`,
-        `post:${initialization.threadId}`,
         `navigate:${initialization.threadId}`,
+        `post:${initialization.threadId}`,
       ],
     );
     await act(async () => {

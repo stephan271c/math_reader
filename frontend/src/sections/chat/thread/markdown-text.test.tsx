@@ -22,7 +22,7 @@ type MarkdownTextComponent = ComponentType<{
   children: string;
   className?: string;
   citationTargets?: CitationTarget[];
-  presentation?: "default" | "external-source-preview";
+  presentation?: "default" | "citation-preview";
   suppressLinksAndImages?: boolean;
   selectedCitationId?: string | null;
   onCitationClick?: (target: CitationTarget) => void;
@@ -67,7 +67,7 @@ test("MarkdownText renders known citation links as citation buttons", async () =
 
   const button = await findByRole("button", { name: "1" });
 
-  assert.equal(button.getAttribute("title"), "Relevant source excerpt");
+  assert.equal(button.getAttribute("title"), null);
   assert.equal(button.getAttribute("aria-pressed"), "true");
 
   await userEvent.click(button);
@@ -218,10 +218,10 @@ test("MarkdownText suppresses links and images when requested", async () => {
   assert.ok(getByText("Diagram"));
 });
 
-test("external-source preview presentation renders fenced code as plain code", async () => {
+test("citation preview presentation renders fenced code as plain code", async () => {
   const MarkdownText = await loadMarkdownText();
   const view = render(
-    <MarkdownText presentation="external-source-preview">
+    <MarkdownText presentation="citation-preview">
       {"```js\nconst answer = 42;\n```"}
     </MarkdownText>,
   );

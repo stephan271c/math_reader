@@ -460,6 +460,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "overlap_group",
         "statement_index",
         "statement_name",
+        "snippet",
     }
 
 

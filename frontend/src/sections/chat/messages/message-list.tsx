@@ -19,7 +19,7 @@ import { toast } from "sonner";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
-import { ExternalSourcePreviewPopoverProvider } from "@/sections/chat/citations/external-source-citation-preview";
+import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover";
 import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
   AssistantMessage,
@@ -153,9 +153,7 @@ function RuntimeMessageList({
 
 function VisibleThreadPreviewPopover({ children }: { children: ReactNode }) {
   return (
-    <ExternalSourcePreviewPopoverProvider>
-      {children}
-    </ExternalSourcePreviewPopoverProvider>
+    <CitationPreviewPopoverProvider>{children}</CitationPreviewPopoverProvider>
   );
 }
 

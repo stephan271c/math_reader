@@ -80,6 +80,7 @@ const publicStatementMentionAnnotationsPartIngressSchema =
       occurrences: z.array(
         zPublicStatementMentionOccurrence.safeExtend({
           text_part_id: publicPartIdSchema,
+          snippet: z.string().min(1).nullable(),
         }),
       ),
     }),
@@ -104,11 +105,10 @@ export const validatedAssistantHistoryMessageSchema =
     })
     .brand<"ValidatedAssistantHistoryMessage">();
 
-const validatedHumanHistoryMessageSchema = zChatHumanHistoryMessageRead.safeExtend({
-  parts: z.tuple([
-    zPublicTextPart.safeExtend({ id: publicPartIdSchema }),
-  ]),
-});
+const validatedHumanHistoryMessageSchema =
+  zChatHumanHistoryMessageRead.safeExtend({
+    parts: z.tuple([zPublicTextPart.safeExtend({ id: publicPartIdSchema })]),
+  });
 
 const validatedHistoryMessageSchema = z.union([
   validatedHumanHistoryMessageSchema,

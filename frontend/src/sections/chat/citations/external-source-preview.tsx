@@ -28,7 +28,7 @@ export function ExternalSourcePreviewBody({
     >
       <MarkdownText
         className="text-sm [&_h1]:mb-3 [&_h1]:text-lg [&_h2]:mb-2 [&_h2]:mt-4 [&_h2]:text-base [&_h3]:mb-2 [&_h3]:mt-3 [&_h3]:text-sm [&_p]:my-2"
-        presentation="external-source-preview"
+        presentation="citation-preview"
         suppressLinksAndImages
       >
         {entry.previewMarkdown}

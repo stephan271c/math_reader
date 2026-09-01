@@ -40,6 +40,7 @@ function mention(options: {
     overlap_group: options.overlapGroup ?? null,
     statement_index: options.statementIndex,
     statement_name: options.statementName,
+    snippet: null,
   };
 }
 
