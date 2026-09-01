@@ -281,6 +281,10 @@ def _seed_legacy_chat_rows(
     elif legacy_corruption == "reversed-annotation-interval":
         assistant_parts[-1]["data"]["occurrences"][0]["start_utf16"] = 5
         assistant_parts[-1]["data"]["occurrences"][0]["end_utf16"] = 4
+    elif legacy_corruption == "integral-float-annotation-offset":
+        assistant_parts[-1]["data"]["occurrences"][0]["start_utf16"] = 0.0
+    elif legacy_corruption == "integral-float-page-index":
+        assistant_parts[4]["data"]["target"]["pageIndices"][0] = 2.0
     assistant_metadata: object = {
         "checkpoint_id": "cp-1",
         "citation_context": {"current_pdf_document_id": str(uuid4())},
@@ -327,6 +331,12 @@ def _seed_legacy_chat_rows(
         context_snapshot["effective_compaction_threshold_tokens"] = 100_001
     elif legacy_corruption == "non-strict-context-integer":
         context_snapshot["used_tokens"] = 25.0
+    elif legacy_corruption == "integral-float-activity-duration":
+        assistant_metadata["activity_duration_ms"] = 3.0
+    elif legacy_corruption == "nonintegral-float-activity-duration":
+        assistant_metadata["activity_duration_ms"] = 3.5
+    elif legacy_corruption == "boolean-activity-duration":
+        assistant_metadata["activity_duration_ms"] = True
     if legacy_corruption == "missing-ui-parts":
         assistant_metadata.pop("ui_parts")
     elif legacy_corruption == "malformed-metadata":
@@ -444,6 +454,15 @@ def test_ordered_chat_parts_migration_backfills_and_remaps_without_loss(
                 column["name"]
                 for column in inspect(engine).get_columns("chat_messages")
             }
+            for message_id, row in rows.items():
+                message_parts_from_storage(
+                    row.parts_json,
+                    message_id=UUID(message_id),
+                )
+            assistant_metadata_from_storage(
+                assistant.metadata_json,
+                message_id=UUID(assistant_id),
+            )
 
 
 def test_ordered_chat_parts_migration_normalizes_legacy_terminal_compaction(
@@ -852,7 +871,12 @@ def test_ordered_chat_parts_migration_aborts_on_malformed_nested_data(
             "invalid-context-threshold",
             "context compaction threshold exceeds the context limit",
         ),
-        ("non-strict-context-integer", "used_tokens is not a strict integer"),
+        ("non-strict-context-integer", "frozen storage schema"),
+        ("integral-float-activity-duration", "frozen storage schema"),
+        ("nonintegral-float-activity-duration", "frozen storage schema"),
+        ("boolean-activity-duration", "frozen storage schema"),
+        ("integral-float-annotation-offset", "frozen storage schema"),
+        ("integral-float-page-index", "frozen storage schema"),
     ],
 )
 def test_ordered_chat_parts_migration_aborts_contextually_on_invalid_old_layout(
