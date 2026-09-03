@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -8,13 +9,13 @@ import pytest
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
+    ArxivHtmlIdentityError,
     ArxivRenderer,
     ArxivResearchContractError,
     ArxivSearchQuery,
     admit_versioned_arxiv_id,
     convert_arxiv_html,
     parse_arxiv_atom,
-    read_arxiv_window,
     renderer_url,
 )
 
@@ -38,6 +39,37 @@ def _atom(*, duplicate: bool = False, identity: str = "2012.40076v2") -> bytes:
   {entry}
   {entry if duplicate else ""}
 </feed>""".encode()
+
+
+def _convert_arxiv_html(
+    payload: bytes,
+    *,
+    versioned_arxiv_id: str,
+    renderer: ArxivRenderer,
+):
+    document = payload.decode()
+    identity = (
+        f'<link rel="canonical" href="/abs/{versioned_arxiv_id}">'
+        if renderer is ArxivRenderer.official
+        else (
+            f'<link rel="canonical" href="https://ar5iv.labs.arxiv.org/'
+            f'html/{versioned_arxiv_id}">'
+        )
+    )
+    document = (
+        document.replace("</head>", f"{identity}</head>", 1)
+        .replace(
+            "<body>",
+            '<body><article class="ltx_document">',
+            1,
+        )
+        .replace("</body>", "</article></body>", 1)
+    )
+    return convert_arxiv_html(
+        document.encode(),
+        versioned_arxiv_id=versioned_arxiv_id,
+        renderer=renderer,
+    )
 
 
 def test_search_query_builds_bounded_escaped_official_parameters() -> None:
@@ -120,7 +152,7 @@ def test_atom_parser_rejects_malformed_or_unversioned_entries(payload: bytes) ->
 
 
 def test_html_conversion_keeps_title_as_metadata_and_defaults_to_body_lead() -> None:
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         b"""<!doctype html><html><head><title>Exact &amp; Paper</title>
         <meta name="citation_title" content="not body">
         <script>head script is not paper</script></head>
@@ -136,38 +168,191 @@ def test_html_conversion_keeps_title_as_metadata_and_defaults_to_body_lead() -> 
     )
 
     assert document.title == "Exact & Paper"
-    assert [(section.section_id, section.title) for section in document.sections] == [
-        ("lead", "Overview"),
-        ("section-1", "Introduction"),
-        ("section-2", "Fallback"),
-    ]
-    default_window = read_arxiv_window(document)
-    assert default_window.content == "A substantive abstract before headings."
-    markdown = "\n".join(section.markdown for section in document.sections)
+    markdown = document.markdown
+    assert markdown == (
+        "A substantive abstract before headings.\n\n"
+        "# Introduction\n\nThe first substantive section.\n\n"
+        "## Fallback\n\nAnother section."
+    )
     assert "Exact & Paper" not in markdown
     assert "head script is not paper" not in markdown
     assert "not paper" not in markdown
 
 
 def test_html_conversion_defaults_to_first_heading_without_a_body_lead() -> None:
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         b"""<html><head><title>Heading Paper</title></head><body>
         <h1>Introduction</h1><p>Actual paper content.</p></body></html>""",
         versioned_arxiv_id="2012.40076v2",
         renderer=ArxivRenderer.official,
     )
 
-    assert [(section.section_id, section.title) for section in document.sections] == [
-        ("section-1", "Introduction")
-    ]
-    assert read_arxiv_window(document).content == (
-        "# Introduction\n\nActual paper content."
+    assert document.markdown == ("# Introduction\n\nActual paper content.")
+
+
+def test_ar5iv_conversion_admits_an_exact_canonical_renderer_identity() -> None:
+    document = _convert_arxiv_html(
+        b"<html><head><title>Fallback</title></head><body><p>Paper body.</p></body></html>",
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.ar5iv,
     )
+
+    assert document.versioned_arxiv_id == "2012.40076v2"
+    assert document.renderer is ArxivRenderer.ar5iv
+    assert document.markdown == "Paper body."
+
+
+def test_ar5iv_conversion_admits_matching_unversioned_canonical_identity() -> None:
+    payload = b"""<html><head><title>Fallback</title>
+    <link rel="canonical" href="https://ar5iv.labs.arxiv.org/html/2012.40076">
+    </head><body><article class="ltx_document"><p>Paper body.</p>
+    </article></body></html>"""
+
+    document = convert_arxiv_html(
+        payload,
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.ar5iv,
+    )
+
+    assert document.versioned_arxiv_id == "2012.40076v2"
+    assert document.markdown == "Paper body."
+
+
+def test_ar5iv_conversion_rejects_different_unversioned_canonical_identity() -> None:
+    payload = b"""<html><head><title>Wrong fallback</title>
+    <link rel="canonical" href="https://ar5iv.labs.arxiv.org/html/2012.40075">
+    </head><body><article class="ltx_document"><p>Other paper.</p>
+    </article></body></html>"""
+
+    with pytest.raises(ArxivHtmlIdentityError):
+        convert_arxiv_html(
+            payload,
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.ar5iv,
+        )
+
+
+def test_representative_official_page_converts_after_skipped_void_elements() -> None:
+    payload = (
+        Path(__file__).parents[2] / "fixtures" / "arxiv" / "current_official_page.html"
+    ).read_bytes()
+
+    document = convert_arxiv_html(
+        payload,
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    assert document.markdown == (
+        "A representative abstract.\n\n"
+        "# Introduction\n\n"
+        "The paper body remains visible after skipped renderer chrome."
+    )
+    assert "Report GitHub Issue" not in document.markdown
+    assert "renderer announcement" not in document.markdown
+    assert "Contents" not in document.markdown
+    assert "maintenance notice" not in document.markdown
+
+
+def test_html_conversion_uses_the_complete_outer_paper_article() -> None:
+    payload = b"""<html><head><title>Nested paper</title>
+    <link href="/abs/2012.40076v2"></head><body>
+    <p>Pre-article notice.</p><article class="ltx_document">
+    <p>Outer opening.</p><article><p>Nested article.</p></article>
+    <p>Outer closing.</p></article><p>Post-article notice.</p></body></html>"""
+
+    document = convert_arxiv_html(
+        payload,
+        versioned_arxiv_id="2012.40076v2",
+        renderer=ArxivRenderer.official,
+    )
+
+    assert document.markdown == ("Outer opening.\n\nNested article.\n\nOuter closing.")
+
+
+@pytest.mark.parametrize("renderer", list(ArxivRenderer))
+def test_html_conversion_rejects_wrong_exact_renderer_identity(
+    renderer: ArxivRenderer,
+) -> None:
+    prefix = "abs" if renderer is ArxivRenderer.official else "html"
+    rel = ' rel="canonical"' if renderer is ArxivRenderer.ar5iv else ""
+    payload = (
+        f"<html><head><title>Wrong paper</title>"
+        f'<link{rel} href="https://arxiv.org/{prefix}/2012.40075v1">'
+        '</head><body><article class="ltx_document"><p>'
+        "Unrelated paper body.</p></article></body></html>"
+    ).encode()
+
+    with pytest.raises(ArxivHtmlIdentityError):
+        convert_arxiv_html(
+            payload,
+            versioned_arxiv_id="2012.40076v2",
+            renderer=renderer,
+        )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"<html><head><title>No identity</title></head><body><article class='ltx_document'><p>Paper body.</p></article></body></html>",
+        b"<html><head><title>Service notice</title><link href='/abs/2012.40076v2'></head><body><p>Temporarily unavailable; retry later.</p></body></html>",
+        b"<html><head><title>Empty paper</title><link href='/abs/2012.40076v2'></head><body><article class='ltx_document'></article><p>retry later</p></body></html>",
+        b"<html><head><title>Empty paper</title><link href='/abs/2012.40076v2'></head><body><article class='ltx_document'><img><br><hr><input><meta><link></article><p>retry later</p></body></html>",
+    ],
+)
+def test_html_conversion_requires_identity_and_structured_paper_body(
+    payload: bytes,
+) -> None:
+    with pytest.raises(ArxivHtmlConversionError):
+        convert_arxiv_html(
+            payload,
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
+
+
+def test_html_conversion_rejects_skipped_only_paper_before_service_notice() -> None:
+    payload = b"""<html><head><title>Unavailable</title>
+    <link href="/abs/2012.40076v2"></head><body>
+    <article class="ltx_document">
+    <script>script text</script><style>style text</style>
+    <noscript>noscript text</noscript><svg><text>svg text</text></svg>
+    <nav>navigation text</nav><footer>footer text</footer>
+    </article><p>Retry later.</p></body></html>"""
+
+    with pytest.raises(ArxivHtmlConversionError):
+        convert_arxiv_html(
+            payload,
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
+
+
+def test_html_conversion_rejects_truncated_paper_article() -> None:
+    payload = b"""<html><head><title>Truncated</title>
+    <link href="/abs/2012.40076v2"></head><body>
+    <article class="ltx_document"><section><p>Partial paper text.</p></section>"""
+
+    with pytest.raises(ArxivHtmlConversionError):
+        convert_arxiv_html(
+            payload,
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
+
+
+def test_html_conversion_rejects_nul_before_canonical_draft_creation() -> None:
+    with pytest.raises(ArxivHtmlConversionError, match="NUL"):
+        convert_arxiv_html(
+            b"<html>\x00</html>",
+            versioned_arxiv_id="2012.40076v2",
+            renderer=ArxivRenderer.official,
+        )
 
 
 def test_html_conversion_rejects_title_without_substantive_body() -> None:
     with pytest.raises(ArxivHtmlConversionError):
-        convert_arxiv_html(
+        _convert_arxiv_html(
             b"""<html><head><title>Only a title</title>
             <style>body { display: none }</style></head>
             <body><nav>navigation</nav><footer>footer</footer></body></html>""",
@@ -189,7 +374,7 @@ def test_html_conversion_rejects_title_without_substantive_body() -> None:
 def test_html_conversion_decodes_visible_and_tex_references_exactly_once(
     encoding: str,
 ) -> None:
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         f"""<html><head><title>Entity Paper</title></head><body>
         <p>Visible: &lt; &gt; &amp; &quot; &apos; &#60; &#x3e;.</p>
         <p>Inline <math alttext="wrong"><semantics><mrow><mi>x</mi></mrow>
@@ -201,7 +386,7 @@ def test_html_conversion_decodes_visible_and_tex_references_exactly_once(
         renderer=ArxivRenderer.official,
     )
 
-    markdown = document.sections[0].markdown
+    markdown = document.markdown
     assert "Visible: < > & \" ' < >." in markdown
     assert "$a < b > c & d \"q\" 's' < >$" in markdown
     assert "$$y > 0$$" in markdown
@@ -210,7 +395,7 @@ def test_html_conversion_decodes_visible_and_tex_references_exactly_once(
 
 
 def test_html_conversion_without_tex_retains_mathml_not_alttext() -> None:
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         b"""<html><head><title>Fallback Paper</title></head><body><p>Formula
         <math alttext="$not_tex$" aria-label="also not TeX">
         <mrow><mi>x</mi><mo>+</mo><mn>1</mn></mrow></math>.</p></body></html>""",
@@ -218,7 +403,7 @@ def test_html_conversion_without_tex_retains_mathml_not_alttext() -> None:
         renderer=ArxivRenderer.official,
     )
 
-    markdown = document.sections[0].markdown
+    markdown = document.markdown
     assert markdown.startswith("Formula\n        <math")
     start = markdown.index("<math")
     end = markdown.index("</math>") + len("</math>")
@@ -243,7 +428,7 @@ def test_tex_delimiters_follow_math_display_context(
     expected: str,
 ) -> None:
     display_attribute = f' display="{display}"' if display is not None else ""
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         (
             "<html><head><title>Delimiter Paper</title></head><body><p>"
             f'<math{display_attribute}><annotation encoding="application/x-tex">'
@@ -253,11 +438,11 @@ def test_tex_delimiters_follow_math_display_context(
         renderer=ArxivRenderer.official,
     )
 
-    assert document.sections[0].markdown == expected
+    assert document.markdown == expected
 
 
 def test_html_conversion_retains_valid_mathml_without_double_escaping() -> None:
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         b"""<html><head><title>MathML Paper</title></head><body><p>
         <math display="block" data-note="a &lt; b &amp; c"><mrow><mi>a</mi>
         <mspace width="1&amp;2"/><mo>&lt;</mo><mi>b</mi><mo>&amp;</mo><mi>c</mi>
@@ -267,7 +452,7 @@ def test_html_conversion_retains_valid_mathml_without_double_escaping() -> None:
         renderer=ArxivRenderer.official,
     )
 
-    markdown = document.sections[0].markdown
+    markdown = document.markdown
     start = markdown.index("<math")
     end = markdown.index("</math>") + len("</math>")
     raw_mathml = markdown[start:end]
@@ -293,7 +478,7 @@ def test_html_conversion_rejects_formatting_without_visible_or_math_content(
     body: bytes,
 ) -> None:
     with pytest.raises(ArxivHtmlConversionError):
-        convert_arxiv_html(
+        _convert_arxiv_html(
             b"<html><head><title>Formatting</title></head><body>"
             + body
             + b"</body></html>",
@@ -302,47 +487,16 @@ def test_html_conversion_rejects_formatting_without_visible_or_math_content(
         )
 
 
-def test_bounded_section_windows_are_exact_and_cursor_is_identity_bound() -> None:
+def test_conversion_retains_one_complete_normalized_markdown_snapshot() -> None:
     body = "Paragraph one.\n\n" + ("second sentence " * 20)
-    document = convert_arxiv_html(
+    document = _convert_arxiv_html(
         f"<html><head><title>Cursor Paper</title></head><body>"
         f"<h1>Long section</h1><p>{body}</p></body></html>".encode(),
         versioned_arxiv_id="2012.40076v2",
         renderer=ArxivRenderer.official,
     )
-    first = read_arxiv_window(document, section_id="section-1", max_chars=60)
-    assert first.section_title == "Long section"
-    assert 1 <= len(first.content) <= 60
-    assert first.next_cursor is not None
-
-    second = read_arxiv_window(document, cursor=first.next_cursor, max_chars=60)
-    section = document.sections[0]
-    assert section.markdown.startswith(first.content + second.content)
-
-    other = convert_arxiv_html(
-        b"<html><head><title>Other</title></head><body><p>text</p></body></html>",
-        versioned_arxiv_id="2012.40077v1",
-        renderer=ArxivRenderer.official,
+    assert document.markdown == (
+        "# Long section\n\nParagraph one.\n\n" + ("second sentence " * 20).rstrip()
     )
-    with pytest.raises(ArxivResearchContractError, match="another paper"):
-        read_arxiv_window(other, cursor=first.next_cursor)
-
-    other_renderer = convert_arxiv_html(
-        b"<html><head><title>Cursor Paper</title></head><body>text</body></html>",
-        versioned_arxiv_id="2012.40076v2",
-        renderer=ArxivRenderer.ar5iv,
-    )
-    with pytest.raises(ArxivResearchContractError, match="another renderer"):
-        read_arxiv_window(other_renderer, cursor=first.next_cursor)
-
-
-@pytest.mark.parametrize("cursor", ["not-base64", "e30", "a" * 513])
-def test_read_rejects_malformed_cursors(cursor: str) -> None:
-    document = convert_arxiv_html(
-        b"<html><head><title>Paper</title></head><body>text</body></html>",
-        versioned_arxiv_id="2012.40076v2",
-        renderer=ArxivRenderer.official,
-    )
-
-    with pytest.raises(ArxivResearchContractError, match="invalid arXiv cursor"):
-        read_arxiv_window(document, cursor=cursor)
+    assert document.versioned_arxiv_id == "2012.40076v2"
+    assert document.renderer is ArxivRenderer.official

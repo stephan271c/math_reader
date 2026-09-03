@@ -30,6 +30,12 @@ Primary consumers are `app.arxiv.client.ArxivClient` and
 `research_pipeline.s01_ingest.download_arxiv_papers.ResearchArxivClient`.
 Persisted downloaded source outcomes are later consumed by TeX ingestion.
 
+The separate research reader converts an exact-version renderer response to one
+complete normalized Markdown snapshot. The application persists that immutable
+snapshot under the exact version ID and serves bounded, one-indexed numbered-line
+windows from it. Renderer fallback and converter details remain internal
+provenance; repeated reads never depend on live renderer output.
+
 ## How it works
 
 ```text
@@ -90,3 +96,6 @@ application is the principal runtime consumer.
   unavailable and transient outcomes carry a bounded diagnostic instead.
 - `AcquiredArxivDocument` requires a PDF byte count matching its payload and a
   lowercase SHA-256-shaped digest, while source absence remains a valid outcome.
+- Research reads require a canonical versioned ID. One successful full Markdown
+  conversion is the stable source for every later line offset; incomplete or
+  failed conversions are never persisted.

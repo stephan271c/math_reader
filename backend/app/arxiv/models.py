@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ForeignKey
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index
 from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.db.base import Base
-from app.db.types import NulStrippingString
+from app.db.types import NulStrippingString, NulStrippingText
 from doc_processing.arxiv import ArxivIdentifier, normalize_arxiv_identifier
 
 
@@ -62,3 +63,68 @@ class ArxivDocumentSource(Base):
     @property
     def source_url(self) -> str:
         return self.identifier.source_url
+
+
+class ArxivReadSnapshot(Base):
+    """One immutable complete Markdown projection of an exact paper version."""
+
+    __tablename__ = "arxiv_read_snapshots"
+    __table_args__ = (
+        CheckConstraint(
+            "renderer IN ('official', 'ar5iv')",
+            name="ck_arxiv_read_snapshots_renderer",
+        ),
+        CheckConstraint(
+            "char_length(content_hash) = 64",
+            name="ck_arxiv_read_snapshots_content_hash_length",
+        ),
+        CheckConstraint(
+            "last_read_at >= fetched_at",
+            name="ck_arxiv_read_snapshots_read_after_fetch",
+        ),
+        Index("ix_arxiv_read_snapshots_last_read_at", "last_read_at"),
+    )
+
+    versioned_arxiv_id: Mapped[str] = mapped_column(
+        NulStrippingString(72), primary_key=True
+    )
+    title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    markdown: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
+    content_hash: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
+    renderer: Mapped[str] = mapped_column(NulStrippingString(16), nullable=False)
+    converter_fingerprint: Mapped[str] = mapped_column(
+        NulStrippingString(128), nullable=False
+    )
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_read_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+
+    @validates("versioned_arxiv_id")
+    def _validate_versioned_arxiv_id(self, _key: str, value: str) -> str:
+        identifier = normalize_arxiv_identifier(value)
+        if identifier.requested_version is None or identifier.requested_id != value:
+            raise ValueError("arXiv read snapshot requires a canonical exact version.")
+        return value
+
+
+class ArxivReadSnapshotChatReference(Base):
+    """Retention pin from one durable assistant artifact to its read snapshot."""
+
+    __tablename__ = "arxiv_read_snapshot_chat_references"
+    __table_args__ = (
+        Index(
+            "ix_arxiv_read_snapshot_chat_references_snapshot",
+            "versioned_arxiv_id",
+        ),
+    )
+
+    message_id: Mapped[UUID] = mapped_column(
+        ForeignKey("chat_messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    versioned_arxiv_id: Mapped[str] = mapped_column(
+        ForeignKey("arxiv_read_snapshots.versioned_arxiv_id", ondelete="RESTRICT"),
+        primary_key=True,
+    )

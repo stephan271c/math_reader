@@ -1,8 +1,11 @@
-# arXiv Document Import
+# arXiv Import and Research Reads
 
 This package integrates exact-version arXiv acquisition with application
 documents. It validates requests, downloads remote artifacts, translates
 transport errors, persists exact product identity, and emits safe diagnostics.
+It also owns exact-version HTML research reads: the first successful conversion
+is persisted as immutable Markdown and every later read is a local numbered-line
+window over those same bytes.
 
 The project-scoped HTTP route and post-commit OCR dispatch live in
 `app.projects.routes`. Generic document creation belongs to `app.ingestion` and
@@ -20,9 +23,13 @@ remain independent of FastAPI, SQLAlchemy, and application settings.
 - `service.py`: validates acquired PDF bytes through the normal upload contract,
   creates the document/project graph, stages matching exact identity, and hands an
   already acquired source to automatic processing admission.
-- `models.py`: the one-to-one `ArxivDocumentSource` row containing only the
-  document ID and exact arXiv ID; identifier parts and URLs are derived.
-- `repository.py`: exact identity creation and lookup only.
+- `models.py`: import provenance plus separate immutable research snapshots and
+  retained-chat reference pins.
+- `repository.py`: exact identity persistence, conflict-safe snapshot publication,
+  retention pins, and bounded deletion of old unreferenced snapshots.
+- `research.py`: metadata search, exact renderer acquisition/fallback, durable
+  snapshot orchestration, and local line-window reads.
+- `maintenance.py`: daily bounded retention cleanup.
 - `observability.py`: best-effort, document/project-correlated stage events that
   omit submitted identifiers and remote exception messages.
 - `exceptions.py`: stable API errors for missing, unavailable, or oversized artifacts.
@@ -62,6 +69,14 @@ makes one bounded best-effort acquisition. Successful statement publication, fre
 generation replacement, and expiry maintenance delete temporary source. The permanent
 arXiv row remains sufficient for history and later best-effort re-fetch.
 
+Research reads never create project documents. On a snapshot miss, the service
+acquires and converts the complete exact version without an open database
+transaction, then publishes it with an insert-only conflict boundary. One
+process-local lock prevents duplicate first fetches in the normal app process;
+the primary key makes racing processes converge on the already-published winner.
+Assistant fetch artifacts pin snapshots for retention, and forked messages copy
+those pins. Message deletion releases them by cascade.
+
 ## Usage
 
 The public entry point is:
@@ -98,3 +113,8 @@ consumers include project routes, ingestion, TeX loading, and document cleanup.
   submitted identifier or remote exception text.
 - Imports are not deduplicated: repeated requests create distinct documents
   with their own exact provenance rows.
+- Research snapshots are keyed by canonical versioned ID, so versions remain
+  independent and existing Markdown is never replaced after converter changes.
+- Cache hits perform no renderer body request. Failed acquisition or conversion
+  publishes no row, and cleanup cannot delete a snapshot referenced by a retained
+  assistant artifact.

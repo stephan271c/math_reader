@@ -8,13 +8,11 @@ and the deterministic HTML-to-Markdown projection.  Network policy belongs to
 
 from __future__ import annotations
 
-from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
 from html import escape, unescape
 from html.parser import HTMLParser
-import json
 import re
 from typing import Final
 from urllib.parse import urlsplit
@@ -28,12 +26,10 @@ from .identifier import InvalidArxivIdentifierError, normalize_arxiv_identifier
 ARXIV_SEARCH_MAX_RESULTS: Final = 20
 ARXIV_QUERY_MAX_CHARS: Final = 512
 ARXIV_FILTER_MAX_COUNT: Final = 8
-ARXIV_READ_MAX_CHARS: Final = 20_000
 
 _ATOM = "http://www.w3.org/2005/Atom"
 _ARXIV = "http://arxiv.org/schemas/atom"
 _CATEGORY_RE = re.compile(r"[A-Za-z][A-Za-z0-9.-]{0,31}")
-_SECTION_ID_RE = re.compile(r"(?:lead|section-[1-9]\d{0,3})")
 _XML_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)?")
 _TEX_ENCODINGS = frozenset(
     {"application/tex", "application/x-tex", "application/x-latex", "text/x-tex"}
@@ -50,6 +46,10 @@ class ArxivAtomParseError(ArxivResearchContractError):
 
 class ArxivHtmlConversionError(ArxivResearchContractError):
     """The selected renderer payload cannot form readable Markdown."""
+
+
+class ArxivHtmlIdentityError(ArxivResearchContractError):
+    """The renderer explicitly identified a different arXiv paper or version."""
 
 
 class ArxivRenderer(StrEnum):
@@ -166,52 +166,16 @@ class ArxivMetadataResult:
 
 
 @dataclass(frozen=True, slots=True)
-class ArxivSection:
-    section_id: str
-    title: str
-    markdown: str
-
-    def __post_init__(self) -> None:
-        if _SECTION_ID_RE.fullmatch(self.section_id) is None:
-            raise ArxivHtmlConversionError("invalid generated section identity")
-        if not self.title or not self.markdown:
-            raise ArxivHtmlConversionError("generated section is empty")
-
-
-@dataclass(frozen=True, slots=True)
 class ConvertedArxivDocument:
     versioned_arxiv_id: str
     renderer: ArxivRenderer
     title: str
-    sections: tuple[ArxivSection, ...]
+    markdown: str
 
     def __post_init__(self) -> None:
         admit_versioned_arxiv_id(self.versioned_arxiv_id)
-        if not self.title or not self.sections:
+        if not self.title or not self.markdown:
             raise ArxivHtmlConversionError("converted arXiv document is empty")
-
-
-@dataclass(frozen=True, slots=True)
-class ArxivReadWindow:
-    versioned_arxiv_id: str
-    title: str
-    canonical_abstract_url: str
-    renderer: ArxivRenderer
-    section_id: str
-    section_title: str
-    content: str
-    next_cursor: str | None
-    sections: tuple[tuple[str, str], ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ArxivReadCursor:
-    """Admitted continuation facts, never an upstream fetch target."""
-
-    versioned_arxiv_id: str
-    renderer: ArxivRenderer
-    section_id: str
-    offset: int
 
 
 def admit_versioned_arxiv_id(value: str) -> str:
@@ -230,48 +194,6 @@ def admit_versioned_arxiv_id(value: str) -> str:
     if identifier.requested_id != value:
         raise ArxivResearchContractError("arXiv ID is not canonical")
     return identifier.requested_id
-
-
-def admit_arxiv_read_cursor(cursor: str, *, versioned_arxiv_id: str) -> ArxivReadCursor:
-    """Decode one structurally bounded cursor for an already selected paper."""
-
-    exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
-    if not isinstance(cursor, str) or not cursor or len(cursor) > 512:
-        raise ArxivResearchContractError("invalid arXiv cursor")
-    try:
-        padding = "=" * (-len(cursor) % 4)
-        decoded = urlsafe_b64decode(cursor + padding)
-        if urlsafe_b64encode(decoded).decode().rstrip("=") != cursor:
-            raise ValueError("non-canonical cursor encoding")
-        value = json.loads(decoded)
-    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ArxivResearchContractError("invalid arXiv cursor") from exc
-    if (
-        not isinstance(value, list)
-        or len(value) != 5
-        or type(value[0]) is not int
-        or value[0] != 1
-        or not isinstance(value[1], str)
-        or not isinstance(value[2], str)
-        or not isinstance(value[3], str)
-        or _SECTION_ID_RE.fullmatch(value[3]) is None
-        or type(value[4]) is not int
-        or value[4] < 0
-    ):
-        raise ArxivResearchContractError("invalid arXiv cursor")
-    try:
-        cursor_id = admit_versioned_arxiv_id(value[1])
-        renderer = ArxivRenderer(value[2])
-    except (ArxivResearchContractError, ValueError) as exc:
-        raise ArxivResearchContractError("invalid arXiv cursor") from exc
-    if cursor_id != exact_id:
-        raise ArxivResearchContractError("arXiv cursor belongs to another paper")
-    return ArxivReadCursor(
-        versioned_arxiv_id=cursor_id,
-        renderer=renderer,
-        section_id=value[3],
-        offset=value[4],
-    )
 
 
 def parse_arxiv_atom(payload: bytes, *, limit: int) -> tuple[ArxivMetadataResult, ...]:
@@ -307,78 +229,112 @@ def convert_arxiv_html(
     """Convert renderer HTML while preferring exact TeX over generic DOM text."""
 
     exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
+    if b"\x00" in payload:
+        raise ArxivHtmlConversionError("arXiv HTML contains unsupported NUL bytes")
     try:
         document = payload.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ArxivHtmlConversionError("arXiv HTML is not UTF-8") from exc
-    parser = _ArxivMarkdownParser()
+    admission = _ArxivHtmlAdmissionParser(renderer)
     try:
+        admission.feed(document)
+        admission.close()
+        admission.require_exact_identity(exact_id)
+        parser = _ArxivMarkdownParser()
         parser.feed(document)
         parser.close()
         title, markdown = parser.result()
+    except ArxivHtmlIdentityError:
+        raise
     except (AssertionError, ValueError) as exc:
         raise ArxivHtmlConversionError("arXiv HTML conversion failed") from exc
-    sections = _markdown_sections(markdown, title=title)
     return ConvertedArxivDocument(
         versioned_arxiv_id=exact_id,
         renderer=renderer,
         title=title,
-        sections=sections,
+        markdown=markdown,
     )
 
 
-def read_arxiv_window(
-    document: ConvertedArxivDocument,
-    *,
-    section_id: str | None = None,
-    cursor: str | None = None,
-    max_chars: int = 8_000,
-) -> ArxivReadWindow:
-    """Read one identity-bound section window with an opaque continuation."""
+class _ArxivHtmlAdmissionParser(HTMLParser):
+    """Read the renderer-owned identity used to admit conversion."""
 
-    if type(max_chars) is not int or not 1 <= max_chars <= ARXIV_READ_MAX_CHARS:
-        raise ArxivResearchContractError(
-            f"max_chars must be between 1 and {ARXIV_READ_MAX_CHARS}"
+    def __init__(self, renderer: ArxivRenderer) -> None:
+        super().__init__(convert_charrefs=True)
+        self.renderer = renderer
+        self.identity: str | None = None
+        self.saw_paper_body = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        attributes = {name.lower(): value for name, value in attrs}
+        if not self.saw_paper_body:
+            identity = self._renderer_identity(tag, attributes)
+            if identity is not None and self.identity is None:
+                self.identity = identity
+        classes = frozenset((attributes.get("class") or "").split())
+        if tag == "article" and "ltx_document" in classes:
+            self.saw_paper_body = True
+
+    def handle_startendtag(
+        self,
+        tag: str,
+        attrs: list[tuple[str, str | None]],
+    ) -> None:
+        if not self.saw_paper_body:
+            identity = self._renderer_identity(
+                tag.lower(),
+                {name.lower(): value for name, value in attrs},
+            )
+            if identity is not None and self.identity is None:
+                self.identity = identity
+
+    def require_exact_identity(self, exact_id: str) -> None:
+        if self.identity is None:
+            raise ArxivHtmlConversionError(
+                "arXiv renderer response lacks a verifiable paper identity"
+            )
+        if not self._identity_matches(exact_id):
+            raise ArxivHtmlIdentityError(
+                "arXiv renderer response identity differs from the request"
+            )
+
+    def _identity_matches(self, exact_id: str) -> bool:
+        if self.identity == exact_id:
+            return True
+        if self.renderer is not ArxivRenderer.ar5iv or self.identity is None:
+            return False
+        rendered = normalize_arxiv_identifier(self.identity)
+        requested = normalize_arxiv_identifier(exact_id)
+        return (
+            rendered.base_id == requested.base_id and rendered.requested_version is None
         )
-    if section_id is not None and cursor is not None:
-        raise ArxivResearchContractError("section_id and cursor are mutually exclusive")
-    offset = 0
-    if cursor is not None:
-        continuation = admit_arxiv_read_cursor(
-            cursor,
-            versioned_arxiv_id=document.versioned_arxiv_id,
-        )
-        if continuation.renderer is not document.renderer:
-            raise ArxivResearchContractError("arXiv cursor belongs to another renderer")
-        selected_id, offset = continuation.section_id, continuation.offset
-    else:
-        selected_id = section_id or document.sections[0].section_id
-    section = next(
-        (item for item in document.sections if item.section_id == selected_id),
-        None,
-    )
-    if section is None:
-        raise ArxivResearchContractError("unknown arXiv section")
-    if offset < 0 or offset >= len(section.markdown):
-        raise ArxivResearchContractError("arXiv cursor is outside its section")
-    end = _window_end(section.markdown, offset=offset, max_chars=max_chars)
-    content = section.markdown[offset:end]
-    next_cursor = (
-        _encode_cursor(document=document, section_id=selected_id, offset=end)
-        if end < len(section.markdown)
-        else None
-    )
-    return ArxivReadWindow(
-        versioned_arxiv_id=document.versioned_arxiv_id,
-        title=document.title,
-        canonical_abstract_url=(f"https://arxiv.org/abs/{document.versioned_arxiv_id}"),
-        renderer=document.renderer,
-        section_id=section.section_id,
-        section_title=section.title,
-        content=content,
-        next_cursor=next_cursor,
-        sections=tuple((item.section_id, item.title) for item in document.sections),
-    )
+
+    def _renderer_identity(
+        self,
+        tag: str,
+        attributes: dict[str, str | None],
+    ) -> str | None:
+        href = attributes.get("href")
+        if not href:
+            return None
+        if self.renderer is ArxivRenderer.official:
+            if tag not in {"a", "link"}:
+                return None
+            prefix = "/abs/"
+        else:
+            rel = frozenset((attributes.get("rel") or "").lower().split())
+            if tag != "link" or "canonical" not in rel:
+                return None
+            prefix = "/html/"
+        try:
+            path = urlsplit(href).path
+            if not path.startswith(prefix):
+                return None
+            identifier = normalize_arxiv_identifier(path.removeprefix(prefix))
+        except (InvalidArxivIdentifierError, ValueError):
+            return None
+        return identifier.requested_id
 
 
 def renderer_url(renderer: ArxivRenderer, versioned_arxiv_id: str) -> str:
@@ -500,7 +456,10 @@ class _ArxivMarkdownParser(HTMLParser):
         self.title_parts: list[str] = []
         self.in_head = False
         self.in_title = False
-        self.skip_depth = 0
+        self.saw_paper_body = False
+        self.paper_article_depth = 0
+        self.paper_body_complete = False
+        self.skipped_roots: list[str] = []
         self.math: _MathCapture | None = None
         self.link_stack: list[str | None] = []
         self.has_substantive_content = False
@@ -508,6 +467,21 @@ class _ArxivMarkdownParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         attributes = {name.lower(): value for name, value in attrs}
+        if not self.saw_paper_body:
+            if tag == "head":
+                self.in_head = True
+                return
+            if self.in_head:
+                if tag == "title":
+                    self.in_title = True
+                return
+            classes = frozenset((attributes.get("class") or "").split())
+            if tag == "article" and "ltx_document" in classes:
+                self.saw_paper_body = True
+                self.paper_article_depth = 1
+            return
+        if not self.paper_article_depth:
+            return
         if self.math is not None:
             self.math.depth += 1
             self.math.raw.append(_serialize_xml_start_tag(tag, attrs))
@@ -517,22 +491,17 @@ class _ArxivMarkdownParser(HTMLParser):
                 self.math.annotation_depth = self.math.depth
                 self.math.annotation = []
             return
-        if self.skip_depth:
-            self.skip_depth += 1
-            return
-        if tag == "title":
-            self.in_title = True
-            return
-        if tag == "head":
-            self.in_head = True
-            return
-        if self.in_head:
+        if self.skipped_roots:
+            if tag == self.skipped_roots[-1]:
+                self.skipped_roots.append(tag)
             return
         if tag in self._SKIPPED or (
             tag == "header" and "ltx_page_header" in (attributes.get("class") or "")
         ):
-            self.skip_depth = 1
+            self.skipped_roots.append(tag)
             return
+        if tag == "article":
+            self.paper_article_depth += 1
         if tag == "math":
             self.math = _MathCapture(
                 depth=1,
@@ -585,6 +554,14 @@ class _ArxivMarkdownParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
+        if not self.saw_paper_body:
+            if tag == "title" and self.in_title:
+                self.in_title = False
+            elif tag == "head" and self.in_head:
+                self.in_head = False
+            return
+        if not self.paper_article_depth:
+            return
         if self.math is not None:
             capture = self.math
             if capture.annotation_depth == capture.depth and tag == "annotation":
@@ -595,17 +572,16 @@ class _ArxivMarkdownParser(HTMLParser):
                 self.math = None
                 self._append_math(capture)
             return
-        if self.skip_depth:
-            self.skip_depth -= 1
+        if self.skipped_roots:
+            if tag == self.skipped_roots[-1]:
+                self.skipped_roots.pop()
             return
-        if tag == "title":
-            self.in_title = False
-            return
-        if tag == "head":
-            self.in_head = False
-            return
-        if self.in_head:
-            return
+        if tag == "article":
+            self.paper_article_depth -= 1
+            if not self.paper_article_depth:
+                self.paper_body_complete = True
+                self._break(2)
+                return
         if tag in {
             "h1",
             "h2",
@@ -635,6 +611,11 @@ class _ArxivMarkdownParser(HTMLParser):
             self.parts.append(f"]({href})" if href else "]")
 
     def handle_data(self, data: str) -> None:
+        if self.in_title:
+            self.title_parts.append(data)
+            return
+        if not self.paper_article_depth:
+            return
         if self.math is not None:
             self.math.raw.append(escape(data))
             if (
@@ -645,12 +626,7 @@ class _ArxivMarkdownParser(HTMLParser):
             elif data.strip():
                 self.math.has_presentation_content = True
             return
-        if self.skip_depth:
-            return
-        if self.in_title:
-            self.title_parts.append(data)
-            return
-        if self.in_head:
+        if self.skipped_roots:
             return
         if data:
             self.parts.append(data)
@@ -664,13 +640,24 @@ class _ArxivMarkdownParser(HTMLParser):
         self.handle_data(unescape(f"&#{name};"))
 
     def result(self) -> tuple[str, str]:
-        if self.math is not None or self.skip_depth or self.in_head or self.in_title:
+        if (
+            self.math is not None
+            or self.skipped_roots
+            or self.in_head
+            or self.in_title
+            or self.paper_article_depth
+        ):
             raise ValueError("unclosed arXiv HTML structure")
         title = _one_line("".join(self.title_parts))
         markdown = _normalize_markdown("".join(self.parts))
         if not title:
             title = _first_heading(markdown) or "arXiv paper"
-        if not markdown or not self.has_substantive_content:
+        if (
+            not self.saw_paper_body
+            or not self.paper_body_complete
+            or not markdown
+            or not self.has_substantive_content
+        ):
             raise ValueError("empty arXiv HTML")
         return title, markdown
 
@@ -762,68 +749,20 @@ def _first_heading(markdown: str) -> str | None:
     return _one_line(match.group(1)) if match else None
 
 
-def _markdown_sections(markdown: str, *, title: str) -> tuple[ArxivSection, ...]:
-    matches = list(re.finditer(r"(?m)^(#{1,6})\s+(.+?)\s*$", markdown))
-    generated: list[ArxivSection] = []
-    lead_end = matches[0].start() if matches else len(markdown)
-    lead = markdown[:lead_end].strip()
-    if lead:
-        generated.append(ArxivSection("lead", "Overview", lead))
-    for index, match in enumerate(matches, start=1):
-        end = matches[index].start() if index < len(matches) else len(markdown)
-        content = markdown[match.start() : end].strip()
-        if content:
-            generated.append(
-                ArxivSection(
-                    f"section-{index}",
-                    _one_line(match.group(2)),
-                    content,
-                )
-            )
-    if not generated:
-        generated.append(ArxivSection("lead", title, markdown))
-    return tuple(generated)
-
-
-def _window_end(text: str, *, offset: int, max_chars: int) -> int:
-    hard_end = min(len(text), offset + max_chars)
-    if hard_end == len(text):
-        return hard_end
-    paragraph = text.rfind("\n\n", offset + 1, hard_end + 1)
-    if paragraph > offset:
-        return paragraph
-    newline = text.rfind("\n", offset + 1, hard_end + 1)
-    return newline if newline > offset else hard_end
-
-
-def _encode_cursor(
-    *, document: ConvertedArxivDocument, section_id: str, offset: int
-) -> str:
-    payload = json.dumps(
-        [1, document.versioned_arxiv_id, document.renderer.value, section_id, offset],
-        separators=(",", ":"),
-    ).encode()
-    return urlsafe_b64encode(payload).decode().rstrip("=")
-
-
 __all__ = [
     "ARXIV_QUERY_MAX_CHARS",
-    "ARXIV_READ_MAX_CHARS",
     "ARXIV_SEARCH_MAX_RESULTS",
     "ArxivAtomParseError",
     "ArxivHtmlConversionError",
+    "ArxivHtmlIdentityError",
     "ArxivMetadataResult",
-    "ArxivReadCursor",
-    "ArxivReadWindow",
     "ArxivRenderer",
     "ArxivResearchContractError",
     "ArxivSearchQuery",
     "ConvertedArxivDocument",
     "HtmlAvailability",
-    "admit_arxiv_read_cursor",
     "admit_versioned_arxiv_id",
     "convert_arxiv_html",
     "parse_arxiv_atom",
-    "read_arxiv_window",
     "renderer_url",
 ]

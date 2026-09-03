@@ -8,38 +8,55 @@ whole request and spaces request starts.  Callers should share one gate for all
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Generic, TypeVar
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.arxiv.admission import (
     ArxivRequestGate,
     retry_after_seconds,
+)
+from app.arxiv.models import ArxivReadSnapshot
+from app.arxiv.repository import (
+    ArxivReadSnapshotDraft,
+    ArxivReadSnapshotRepository,
+)
+from app.db.session import get_session_factory
+from app.line_window import (
+    DEFAULT_LINE_WINDOW_LIMIT,
+    MAX_LINE_WINDOW_LIMIT,
+    render_line_window,
 )
 from doc_processing.arxiv import ArxivDownloadLimitError
 from doc_processing.arxiv.acquisition import collect_bounded_async
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
+    ArxivHtmlIdentityError,
     ArxivMetadataResult,
-    ArxivReadWindow,
     ArxivRenderer,
     ArxivResearchContractError,
     ArxivSearchQuery,
-    admit_arxiv_read_cursor,
     admit_versioned_arxiv_id,
     convert_arxiv_html,
     parse_arxiv_atom,
-    read_arxiv_window,
     renderer_url,
 )
 
 
 _T = TypeVar("_T")
+ARXIV_MARKDOWN_CONVERTER_FINGERPRINT = "arxiv-html-markdown-v1"
+ARXIV_READ_DEFAULT_LIMIT = DEFAULT_LINE_WINDOW_LIMIT
+ARXIV_READ_MAX_LIMIT = MAX_LINE_WINDOW_LIMIT
 
 
 class ArxivResearchServiceError(RuntimeError):
@@ -83,6 +100,49 @@ class _HttpPayload:
     status_code: int
     headers: httpx.Headers
     content: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class ArxivReadWindow:
+    """One numbered line window plus exact persisted provenance for its artifact."""
+
+    versioned_arxiv_id: str
+    title: str
+    renderer: ArxivRenderer
+    content_hash: str
+    converter_fingerprint: str
+    fetched_at: datetime
+    text: str
+    canonical_text: str
+    next_offset: int | None
+
+
+class _KeyedReadLocks:
+    """Bounded-lifetime process-local single-flight locks by exact paper version."""
+
+    def __init__(self) -> None:
+        self._guard = asyncio.Lock()
+        self._entries: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def hold(self, key: str) -> AsyncIterator[None]:
+        async with self._guard:
+            lock, users = self._entries.get(key, (asyncio.Lock(), 0))
+            self._entries[key] = (lock, users + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            async with self._guard:
+                current_lock, current_users = self._entries[key]
+                if current_lock is not lock:
+                    raise RuntimeError(
+                        "arXiv read lock ownership changed unexpectedly."
+                    )
+                if current_users == 1:
+                    del self._entries[key]
+                else:
+                    self._entries[key] = (lock, current_users - 1)
 
 
 class BoundedTtlCache(Generic[_T]):
@@ -133,10 +193,12 @@ class ArxivResearchService:
         http_client: httpx.AsyncClient,
         *,
         request_gate: ArxivRequestGate,
+        session_factory: async_sessionmaker[AsyncSession] | None = None,
         metadata_cache: BoundedTtlCache[tuple[ArxivMetadataResult, ...]] | None = None,
         metadata_max_bytes: int = 2 * 1024 * 1024,
         html_max_bytes: int = 8 * 1024 * 1024,
         allow_ar5iv: bool = True,
+        utc_now: Callable[[], datetime] | None = None,
     ) -> None:
         if metadata_max_bytes < 1 or html_max_bytes < 1:
             raise ValueError("arXiv response limits must be positive")
@@ -148,6 +210,9 @@ class ArxivResearchService:
         self._metadata_max_bytes = metadata_max_bytes
         self._html_max_bytes = html_max_bytes
         self._allow_ar5iv = allow_ar5iv
+        self._session_factory = session_factory or get_session_factory()
+        self._utc_now = utc_now or (lambda: datetime.now(UTC))
+        self._read_locks = _KeyedReadLocks()
 
     async def search(self, query: ArxivSearchQuery) -> tuple[ArxivMetadataResult, ...]:
         """Search with relevance ranking and cache only admitted metadata values."""
@@ -195,27 +260,80 @@ class ArxivResearchService:
         self,
         versioned_arxiv_id: str,
         *,
-        section_id: str | None = None,
-        cursor: str | None = None,
-        max_chars: int = 8_000,
+        offset: int = 1,
+        limit: int = ARXIV_READ_DEFAULT_LIMIT,
     ) -> ArxivReadWindow:
-        """Fetch one selected paper and return a bounded Markdown window."""
+        """Read stable numbered lines from one persisted exact-version snapshot."""
 
         exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
-        if section_id is not None and cursor is not None:
+        if type(offset) is not int or offset < 1:
             raise ArxivResearchContractError(
-                "section_id and cursor are mutually exclusive"
+                "arXiv read offset must be a positive integer"
             )
-        if cursor is not None:
-            continuation = admit_arxiv_read_cursor(
-                cursor,
-                versioned_arxiv_id=exact_id,
+        if type(limit) is not int or not 1 <= limit <= ARXIV_READ_MAX_LIMIT:
+            raise ArxivResearchContractError(
+                f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}"
             )
-            renderers = [continuation.renderer]
-        else:
-            renderers = [ArxivRenderer.official]
-            if self._allow_ar5iv:
-                renderers.append(ArxivRenderer.ar5iv)
+        read_at = self._utc_now()
+        snapshot = await self._load_snapshot(exact_id, read_at=read_at)
+        if snapshot is None:
+            async with self._read_locks.hold(exact_id):
+                snapshot = await self._load_snapshot(exact_id, read_at=read_at)
+                if snapshot is None:
+                    draft = await self._acquire_snapshot(exact_id)
+                    snapshot = await self._publish_snapshot(draft, read_at=read_at)
+        lines = snapshot.markdown.splitlines()
+        if offset > len(lines):
+            raise ArxivResearchContractError("arXiv read offset is beyond end of paper")
+        window = render_line_window(lines, offset=offset, limit=limit)
+        return ArxivReadWindow(
+            versioned_arxiv_id=snapshot.versioned_arxiv_id,
+            title=snapshot.title,
+            renderer=ArxivRenderer(snapshot.renderer),
+            content_hash=snapshot.content_hash,
+            converter_fingerprint=snapshot.converter_fingerprint,
+            fetched_at=snapshot.fetched_at,
+            text=window.text,
+            canonical_text=window.canonical_text,
+            next_offset=window.next_offset,
+        )
+
+    async def _load_snapshot(
+        self,
+        exact_id: str,
+        *,
+        read_at: datetime,
+    ) -> ArxivReadSnapshot | None:
+        try:
+            async with self._session_factory() as session:
+                async with session.begin():
+                    return await ArxivReadSnapshotRepository(session).get(
+                        exact_id,
+                        read_at=read_at,
+                    )
+        except SQLAlchemyError as exc:
+            raise ArxivResearchServiceError("arXiv snapshot storage failed") from exc
+
+    async def _publish_snapshot(
+        self,
+        draft: ArxivReadSnapshotDraft,
+        *,
+        read_at: datetime,
+    ) -> ArxivReadSnapshot:
+        try:
+            async with self._session_factory() as session:
+                async with session.begin():
+                    return await ArxivReadSnapshotRepository(session).insert_if_absent(
+                        draft,
+                        read_at=read_at,
+                    )
+        except SQLAlchemyError as exc:
+            raise ArxivResearchServiceError("arXiv snapshot storage failed") from exc
+
+    async def _acquire_snapshot(self, exact_id: str) -> ArxivReadSnapshotDraft:
+        renderers = [ArxivRenderer.official]
+        if self._allow_ar5iv:
+            renderers.append(ArxivRenderer.ar5iv)
         attempts: list[tuple[ArxivRenderer, str]] = []
         for renderer in renderers:
             try:
@@ -225,11 +343,13 @@ class ArxivResearchService:
                     versioned_arxiv_id=exact_id,
                     renderer=renderer,
                 )
-                return read_arxiv_window(
-                    converted,
-                    section_id=section_id,
-                    cursor=cursor,
-                    max_chars=max_chars,
+                return ArxivReadSnapshotDraft(
+                    versioned_arxiv_id=converted.versioned_arxiv_id,
+                    title=converted.title,
+                    markdown=converted.markdown,
+                    renderer=converted.renderer,
+                    converter_fingerprint=ARXIV_MARKDOWN_CONVERTER_FINGERPRINT,
+                    fetched_at=self._utc_now(),
                 )
             except ArxivResearchRateLimitedError:
                 raise
@@ -237,10 +357,14 @@ class ArxivResearchService:
                 raise
             except ArxivResponseTooLargeError:
                 raise
+            except ArxivHtmlIdentityError as exc:
+                raise ArxivRendererIdentityError(
+                    "arXiv renderer returned a different paper identity"
+                ) from exc
             except ArxivHtmlConversionError as exc:
                 attempts.append((renderer, f"conversion:{type(exc).__name__}"))
             except ArxivResearchContractError:
-                # Invalid IDs/cursors are caller failures, never fallback signals.
+                # Caller contract failures are never renderer fallback signals.
                 raise
             except ArxivHtmlResponseError as exc:
                 attempts.append((renderer, str(exc)))
@@ -330,6 +454,9 @@ class ArxivResearchService:
 
 
 __all__ = [
+    "ARXIV_MARKDOWN_CONVERTER_FINGERPRINT",
+    "ARXIV_READ_DEFAULT_LIMIT",
+    "ARXIV_READ_MAX_LIMIT",
     "ArxivHtmlResponseError",
     "ArxivHtmlUnavailableError",
     "ArxivMetadataResponseError",
@@ -337,6 +464,7 @@ __all__ = [
     "ArxivRendererIdentityError",
     "ArxivRequestGate",
     "ArxivResearchRateLimitedError",
+    "ArxivReadWindow",
     "ArxivResearchService",
     "ArxivResearchServiceError",
     "ArxivResponseTooLargeError",
