@@ -25,6 +25,106 @@
       "default": null,
       "generated": "",
       "identity": "",
+      "name": "message_id",
+      "nullable": false,
+      "table": "arxiv_read_snapshot_chat_references",
+      "type": "uuid"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "versioned_arxiv_id",
+      "nullable": false,
+      "table": "arxiv_read_snapshot_chat_references",
+      "type": "character varying(72)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "versioned_arxiv_id",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "character varying(72)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "text"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "markdown",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "text"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "content_hash",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "character varying(64)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "renderer",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "character varying(16)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "converter_fingerprint",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "character varying(128)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "fetched_at",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "last_read_at",
+      "nullable": false,
+      "table": "arxiv_read_snapshots",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
       "name": "thread_id",
       "nullable": false,
       "table": "chat_messages",
@@ -2083,6 +2183,69 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "FOREIGN KEY (message_id) REFERENCES chat_messages(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "arxiv_read_snapshot_chat_references_message_id_fkey",
+      "table": "arxiv_read_snapshot_chat_references",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (message_id, versioned_arxiv_id)",
+      "kind": "p",
+      "name": "arxiv_read_snapshot_chat_references_pkey",
+      "table": "arxiv_read_snapshot_chat_references",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (versioned_arxiv_id) REFERENCES arxiv_read_snapshots(versioned_arxiv_id) ON DELETE RESTRICT",
+      "kind": "f",
+      "name": "arxiv_read_snapshot_chat_references_versioned_arxiv_id_fkey",
+      "table": "arxiv_read_snapshot_chat_references",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (versioned_arxiv_id)",
+      "kind": "p",
+      "name": "arxiv_read_snapshots_pkey",
+      "table": "arxiv_read_snapshots",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (char_length(content_hash::text) = 64)",
+      "kind": "c",
+      "name": "ck_arxiv_read_snapshots_content_hash_length",
+      "table": "arxiv_read_snapshots",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (last_read_at >= fetched_at)",
+      "kind": "c",
+      "name": "ck_arxiv_read_snapshots_read_after_fetch",
+      "table": "arxiv_read_snapshots",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (renderer::text = ANY (ARRAY['official'::character varying, 'ar5iv'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_arxiv_read_snapshots_renderer",
+      "table": "arxiv_read_snapshots",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "PRIMARY KEY (id)",
       "kind": "p",
       "name": "chat_messages_pkey",
@@ -2971,6 +3134,102 @@
       "reloptions": [],
       "table": "arxiv_document_sources",
       "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "message_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "versioned_arxiv_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "arxiv_read_snapshot_chat_references_pkey",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "arxiv_read_snapshot_chat_references",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "versioned_arxiv_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_arxiv_read_snapshot_chat_references_snapshot",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "arxiv_read_snapshot_chat_references",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "versioned_arxiv_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "arxiv_read_snapshots_pkey",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "arxiv_read_snapshots",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "last_read_at",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.timestamptz_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_arxiv_read_snapshots_last_read_at",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "arxiv_read_snapshots",
+      "unique": false,
       "valid": true
     },
     {
@@ -5006,6 +5265,18 @@
     {
       "kind": "ordinary_table",
       "name": "arxiv_document_sources",
+      "persistence": "p",
+      "reloptions": []
+    },
+    {
+      "kind": "ordinary_table",
+      "name": "arxiv_read_snapshot_chat_references",
+      "persistence": "p",
+      "reloptions": []
+    },
+    {
+      "kind": "ordinary_table",
+      "name": "arxiv_read_snapshots",
       "persistence": "p",
       "reloptions": []
     },

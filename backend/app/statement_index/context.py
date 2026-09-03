@@ -27,7 +27,7 @@ from app.statement_index.schemas import (
 from app.statement_index.types import (
     StatementMarkdownLocation,
     StatementRetrievalMetadataResult,
-    StatementSearchResult,
+    StatementSearchMatch,
     StatementSearchSourceArtifact,
     statement_markdown_location,
 )
@@ -346,8 +346,27 @@ def _relationship_names(statements: list[StatementIndexRecord]) -> list[str]:
 
 def statement_search_model_result(
     record: StatementSearchRecord,
-) -> StatementSearchResult:
-    """Build the compact model-facing statement search response."""
+) -> StatementSearchMatch:
+    """Build one compact model-facing statement search candidate."""
+
+    statement = record.statement
+    return {
+        "name": statement_display_name(statement),
+        "statement": statement.statement_text,
+        "proof": statement.proof_text,
+        "references": _relationship_names(record.references),
+        "used_by": _relationship_names(record.used_by),
+        "source_ref": _statement_citation_id(statement),
+    }
+
+
+def statement_search_source_artifact(
+    record: StatementSearchRecord,
+    *,
+    rank: int,
+    target: CitationPreferredTarget | None,
+) -> StatementSearchSourceArtifact:
+    """Build source highlights paired with a model-facing search result."""
 
     statement = record.statement
     markdown_start_offset, markdown_end_offset = statement_source_span_offsets(
@@ -356,49 +375,32 @@ def statement_search_model_result(
     proof_markdown_start_offset, proof_markdown_end_offset = (
         statement_source_span_offsets(statement.proof_source_span)
     )
+    source_ref = _statement_citation_id(statement)
     return {
-        "document_id": str(statement.document_id),
-        "document_title": record.document_title,
+        "citationId": source_ref,
+        "sourceRef": source_ref,
+        "documentId": str(statement.document_id),
+        "title": record.document_title,
+        "statementIndex": statement.statement_index,
         "name": statement_display_name(statement),
-        "statement": statement.statement_text,
-        "proof": statement.proof_text,
-        "markdown_location": statement_markdown_location(
+        "rank": rank,
+        "markdownLocation": statement_markdown_location(
             start_line=None,
             end_line=None,
             start_offset=markdown_start_offset,
             end_offset=markdown_end_offset,
         ),
-        "proof_markdown_location": statement_markdown_location(
+        "proofMarkdownLocation": statement_markdown_location(
             start_line=None,
             end_line=None,
             start_offset=proof_markdown_start_offset,
             end_offset=proof_markdown_end_offset,
         ),
-        "equations": [],
-        "references": _relationship_names(record.references),
-        "used_by": _relationship_names(record.used_by),
-        "name_resolution": {
+        "nameResolution": {
             "method": record.name_resolution["method"],
             "type_match_method": record.name_resolution["type_match_method"],
             "ambiguous": record.name_resolution["ambiguous"],
             "candidate_count": record.name_resolution["candidate_count"],
         },
-    }
-
-
-def statement_search_source_artifact(
-    record: StatementSearchRecord,
-    *,
-    target: CitationPreferredTarget | None,
-) -> StatementSearchSourceArtifact:
-    """Build source highlights paired with a model-facing search result."""
-
-    statement = record.statement
-    return {
-        "citationId": _statement_citation_id(statement),
-        "documentId": str(statement.document_id),
-        "title": record.document_title,
-        "statementIndex": statement.statement_index,
-        "name": statement_display_name(statement),
         "target": target,
     }

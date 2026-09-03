@@ -4,7 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from app.core.config import get_settings
-from app.documents.alignment.reader import AlignmentInvariantError
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.enums import DocumentStatus, RAGIndexingState
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.rag.chunking.contracts import (
@@ -192,7 +192,7 @@ async def test_store_rag_result_rejects_chunk_without_drawable_current_geometry(
             ],
         }
 
-        with pytest.raises(AlignmentInvariantError, match="drawable geometry"):
+        with pytest.raises(AlignmentUnavailableError):
             await RAGRepository(session).store_rag_result(
                 result=result,
                 fence=_fence(document_id),

@@ -205,6 +205,36 @@ def upgrade() -> None:
         unique=False,
     )
     op.create_table(
+        "arxiv_read_snapshots",
+        sa.Column("versioned_arxiv_id", sa.String(length=72), nullable=False),
+        sa.Column("title", sa.Text(), nullable=False),
+        sa.Column("markdown", sa.Text(), nullable=False),
+        sa.Column("content_hash", sa.String(length=64), nullable=False),
+        sa.Column("renderer", sa.String(length=16), nullable=False),
+        sa.Column("converter_fingerprint", sa.String(length=128), nullable=False),
+        sa.Column("fetched_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("last_read_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "char_length(content_hash) = 64",
+            name="ck_arxiv_read_snapshots_content_hash_length",
+        ),
+        sa.CheckConstraint(
+            "last_read_at >= fetched_at",
+            name="ck_arxiv_read_snapshots_read_after_fetch",
+        ),
+        sa.CheckConstraint(
+            "renderer IN ('official', 'ar5iv')",
+            name="ck_arxiv_read_snapshots_renderer",
+        ),
+        sa.PrimaryKeyConstraint("versioned_arxiv_id"),
+    )
+    op.create_index(
+        "ix_arxiv_read_snapshots_last_read_at",
+        "arxiv_read_snapshots",
+        ["last_read_at"],
+        unique=False,
+    )
+    op.create_table(
         "external_source_projection_generations",
         sa.Column("id", sa.Integer(), nullable=False),
         sa.Column("generation", sa.BigInteger(), nullable=False),
@@ -779,6 +809,26 @@ def upgrade() -> None:
         postgresql_using="gin",
     )
     op.create_table(
+        "arxiv_read_snapshot_chat_references",
+        sa.Column("message_id", sa.Uuid(), nullable=False),
+        sa.Column("versioned_arxiv_id", sa.String(length=72), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["message_id"], ["chat_messages.id"], ondelete="CASCADE"
+        ),
+        sa.ForeignKeyConstraint(
+            ["versioned_arxiv_id"],
+            ["arxiv_read_snapshots.versioned_arxiv_id"],
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("message_id", "versioned_arxiv_id"),
+    )
+    op.create_index(
+        "ix_arxiv_read_snapshot_chat_references_snapshot",
+        "arxiv_read_snapshot_chat_references",
+        ["versioned_arxiv_id"],
+        unique=False,
+    )
+    op.create_table(
         "chat_thread_creation_requests",
         sa.Column("project_id", sa.Uuid(), nullable=False),
         sa.Column("idempotency_key_digest", sa.String(length=64), nullable=False),
@@ -1031,6 +1081,11 @@ def downgrade() -> None:
         table_name="chat_thread_creation_requests",
     )
     op.drop_table("chat_thread_creation_requests")
+    op.drop_index(
+        "ix_arxiv_read_snapshot_chat_references_snapshot",
+        table_name="arxiv_read_snapshot_chat_references",
+    )
+    op.drop_table("arxiv_read_snapshot_chat_references")
     op.drop_index("ix_chat_messages_turn_id", table_name="chat_messages")
     op.drop_index("ix_chat_messages_thread_id", table_name="chat_messages")
     op.drop_table("chat_messages")
@@ -1136,6 +1191,11 @@ def downgrade() -> None:
         table_name="external_source_documents",
     )
     op.drop_table("external_source_documents")
+    op.drop_index(
+        "ix_arxiv_read_snapshots_last_read_at",
+        table_name="arxiv_read_snapshots",
+    )
+    op.drop_table("arxiv_read_snapshots")
     op.drop_index("ix_documents_status", table_name="documents")
     op.drop_table("documents")
     op.execute("DROP EXTENSION IF EXISTS pg_textsearch")

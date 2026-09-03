@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 import os
 from pathlib import Path
@@ -221,6 +221,15 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
         fail_checkpoint_cleanup,
     )
 
+    async def no_arxiv_cleanup(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(
+        main_module,
+        "run_daily_arxiv_read_snapshot_prune",
+        no_arxiv_cleanup,
+    )
+
     async def no_context_refresh(_session_factory) -> int:
         return 0
 
@@ -234,6 +243,7 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     app.state.session_factory = object()
     app.state.settings = Settings(_env_file=None)
     app.state.processing_checkpoint_prune_gate = DailyRunGate()
+    app.state.arxiv_read_snapshot_prune_gate = DailyRunGate()
 
     with capture_app_logger(caplog, logging.WARNING, "app.main"):
         await main_module._run_startup_maintenance(
@@ -365,6 +375,26 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
         prune_processing_checkpoints_once_per_day,
     )
 
+    arxiv_gate = DailyRunGate()
+
+    async def prune_arxiv_snapshots_once_per_day(
+        received_session_factory,
+        *,
+        gate,
+        run_at,
+        retention,
+        batch_size,
+    ) -> None:
+        assert retention == timedelta(days=30)
+        assert batch_size == 100
+        calls.append(("arxiv", received_session_factory, gate, run_at))
+
+    monkeypatch.setattr(
+        main_module,
+        "run_daily_arxiv_read_snapshot_prune",
+        prune_arxiv_snapshots_once_per_day,
+    )
+
     async def refresh_context_limits(received_session_factory) -> int:
         calls.append(("context", received_session_factory, None, run_at))
         return 0
@@ -381,10 +411,12 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
     app.state.settings = settings
     checkpoint_gate = DailyRunGate()
     app.state.processing_checkpoint_prune_gate = checkpoint_gate
+    app.state.arxiv_read_snapshot_prune_gate = arxiv_gate
 
     await main_module._run_startup_maintenance(app, run_at=run_at)
 
     assert calls == [
         ("context", session_factory, None, run_at),
         ("checkpoints", session_factory, checkpoint_gate, run_at),
+        ("arxiv", session_factory, arxiv_gate, run_at),
     ]

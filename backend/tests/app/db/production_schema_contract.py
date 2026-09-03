@@ -70,6 +70,18 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "replace with document import identity",
         "document lifetime",
     ),
+    "arxiv_read_snapshot_chat_references": TableAuthority(
+        "Retention pins from durable assistant artifacts to exact arXiv snapshots",
+        "arXiv snapshot cleanup",
+        "chat repository on assistant persistence and fork",
+        "chat-message lifetime",
+    ),
+    "arxiv_read_snapshots": TableAuthority(
+        "Immutable normalized Markdown for exact-version arXiv line reads",
+        "arXiv research service",
+        "first successful read and bounded daily cleanup",
+        "configured inactivity retention unless pinned by a retained chat artifact",
+    ),
     "chat_messages": TableAuthority(
         "Visible canonical conversation messages plus rebuildable normalized search text",
         "chat history, replay, and per-message built-in PostgreSQL FTS",
@@ -332,6 +344,12 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
 }
 
 TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
+    "arxiv_read_snapshots.fetched_at": TimestampBehavior(
+        "successful renderer acquisition time", "arXiv research service"
+    ),
+    "arxiv_read_snapshots.last_read_at": TimestampBehavior(
+        "snapshot inactivity retention boundary", "arXiv snapshot repository"
+    ),
     "chat_threads.updated_at": TimestampBehavior(
         "conversation activity order and optimistic observation",
         "chat repository on visible mutation",

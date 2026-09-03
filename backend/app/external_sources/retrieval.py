@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from uuid import UUID
 
 from sqlalchemy import (
     Integer,
@@ -75,6 +76,8 @@ class ExternalSourceSearchResult:
     end_offset: int
     canonical_source_length: int
     references: tuple[ExternalSourceReference, ...] = ()
+    document_id: UUID | None = None
+    content_hash: str | None = None
 
 
 class ExternalSourceRetrievalDatabaseBoundaryError(ExternalSourceInvariantError):
@@ -262,6 +265,8 @@ class ExternalSourceRetrievalService:
             end_offset=chunk.end_offset,
             canonical_source_length=len(document.markdown),
             references=_document_references(document),
+            document_id=document.id,
+            content_hash=document.content_hash,
         )
 
     async def _exact_titles(
@@ -324,6 +329,8 @@ class ExternalSourceRetrievalService:
                     end_offset=chunk.end_offset,
                     canonical_source_length=len(document.markdown),
                     references=_document_references(document),
+                    document_id=document.id,
+                    content_hash=document.content_hash,
                 )
             )
             if len(results) >= limit:
@@ -638,6 +645,8 @@ def _project_result(
         end_offset=chunk.end_offset,
         canonical_source_length=len(document.markdown),
         references=_document_references(document),
+        document_id=document.id,
+        content_hash=document.content_hash,
     )
 
 

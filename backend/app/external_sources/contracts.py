@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 
 EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS = 50_000
@@ -76,17 +77,32 @@ class ExternalSourceReference:
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceReadReference:
-    """Stable model-facing location in locally stored article Markdown."""
+    """Server-internal facts authorized by one opaque model read ref."""
 
     source: Literal["nlab", "stacks", "wikipedia"]
-    article: str
-    offset: int = 1
+    document_id: UUID
+    content_hash: str
+    first_line: int = 1
 
     def __post_init__(self) -> None:
-        if not self.article.strip():
-            raise ValueError("external-source read article must not be blank")
-        if type(self.offset) is not int or self.offset < 1:
-            raise ValueError("external-source read offset must be a positive integer")
+        if len(self.content_hash) != 64 or any(
+            character not in "0123456789abcdef" for character in self.content_hash
+        ):
+            raise ValueError("external-source read content hash must be canonical")
+        if type(self.first_line) is not int or self.first_line < 1:
+            raise ValueError("external-source first line must be a positive integer")
+
+
+@dataclass(frozen=True, slots=True)
+class ExternalSourceLinkedReadReference:
+    """A titled graph target paired with its exact readable location."""
+
+    title: str
+    reference: ExternalSourceReadReference
+
+    def __post_init__(self) -> None:
+        if not self.title.strip():
+            raise ValueError("external-source linked title must not be blank")
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,8 +146,8 @@ class ExternalSourceEvidence:
     """Explicit model-visible, canonical, and presentation projections.
 
     Fetch previews may contain complete persisted semantic chunks around an exact
-    line read. ``exact_model_visible_text`` remains the numbered tool result, while
-    ``canonical_text`` and the canonical offsets remain the exact unnumbered read.
+    line read. ``exact_model_visible_text`` and ``canonical_text`` remain the exact
+    unnumbered read described by the canonical offsets.
     """
 
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]

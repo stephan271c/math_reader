@@ -14,6 +14,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.contracts import ExternalSourceReadReference
 from app.external_sources.models import (
     ExternalSourceDocument,
     ExternalSourcePreferenceSource,
@@ -423,8 +424,11 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     original_group_id = original["Zeta_widget_(fixture)"].id
     original_fetch = await fetch_external_source(
         session_factory=session_factory,
-        source="wikipedia",
-        article="Zeta_widget_(fixture)",
+        reference=ExternalSourceReadReference(
+            source="wikipedia",
+            document_id=original["Zeta_widget_(fixture)"].id,
+            content_hash=original["Zeta_widget_(fixture)"].content_hash,
+        ),
     )
     assert "source changed" not in original_fetch.text
 
@@ -448,10 +452,13 @@ async def test_changed_article_replaces_one_document_and_removed_article_disappe
     assert runtime.calls == 1
     changed_fetch = await fetch_external_source(
         session_factory=session_factory,
-        source="wikipedia",
-        article="Zeta_widget_(fixture)",
+        reference=ExternalSourceReadReference(
+            source="wikipedia",
+            document_id=current["Zeta_widget_(fixture)"].id,
+            content_hash=current["Zeta_widget_(fixture)"].content_hash,
+        ),
     )
-    assert changed_fetch.article == "Zeta_widget_(fixture)"
+    assert changed_fetch.title == "Zeta widget (fixture)"
     assert "source changed" in changed_fetch.text
 
 
@@ -843,12 +850,10 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
     )
 
     result = response.groups[0].results[0]
-    assert result.reference.article == "Zeta_widget_(fixture)"
+    assert result.reference.source == "wikipedia"
     fetched = await fetch_external_source(
         session_factory=session_factory,
-        source=result.reference.source,
-        article=result.reference.article,
-        offset=result.reference.offset,
+        reference=result.reference,
     )
     assert response.groups[0].source == "wikipedia"
     assert "composable fixture operation" in result.chunk

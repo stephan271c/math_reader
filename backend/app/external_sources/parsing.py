@@ -1,4 +1,12 @@
-"""Faithful, dependency-free parsers for the nLab and Stacks source mirrors."""
+"""Faithful, dependency-free parsers for the nLab and Stacks source mirrors.
+
+These adapters parse two pinned upstream corpus grammars, not arbitrary Markdown or
+TeX supplied by users.  nLab pages use Markdown headings plus bounded, nestable
+``+-- {: ...}``/``=--`` directives.  Stacks chapters use a regular section hierarchy,
+balanced TeX environments, and the repository's tag manifest as identity authority.
+Unknown constructs should remain source-visible; they do not justify a general
+Markdown/TeX recovery layer or guessed semantic identities.
+"""
 
 from __future__ import annotations
 
@@ -172,8 +180,13 @@ def parse_nlab_document(
     title: str | None = None,
     canonical_url: str | None = None,
 ) -> ParsedExternalSourceDocument:
-    """Parse Markdown+iTeX headings without rewriting any source content."""
+    """Parse the bounded nLab Markdown+iTeX grammar without rewriting source."""
 
+    # Corpus contract: synchronization supplies pages from the pinned nLab mirror.
+    # Its semantic structure is expressed by ATX headings and line-oriented nLab
+    # directives, which may nest.  Treat unsupported or malformed forms as ordinary
+    # source text; do not grow this adapter into a CommonMark parser, directive AST,
+    # or speculative recovery framework for arbitrary Markdown.
     document_title = (title or _title_from_source_key(source_key)).strip()
     structure = _nlab_structure(raw_source)
     return ParsedExternalSourceDocument(
@@ -199,8 +212,13 @@ def parse_stacks_document(
     canonical_url: str | None = None,
     tags: Mapping[str, str] | None = None,
 ) -> ParsedExternalSourceDocument:
-    """Parse Stacks headings, tagged statements, and linked proofs faithfully."""
+    """Parse the bounded Stacks chapter grammar and manifest-owned identities."""
 
+    # Corpus contract: these are official Stacks TeX chapters, not arbitrary TeX
+    # uploads.  The mirror uses a shallow section/subsection hierarchy, balanced
+    # environments, and an authoritative tag manifest.  Formatting environments
+    # remain literal content when they are not semantic; do not invent tag recovery,
+    # generic TeX repair, or alternate identity sources for hypothetical inputs.
     admitted_tags = tags or {}
     document_title = (
         title or _stacks_title(raw_source) or _title_from_source_key(source_key)

@@ -7,6 +7,7 @@ from app.external_sources.catalog import add_nlab_section_identities
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import (
     ExternalSourceChunkingConfig,
+    ExternalSourceReadReference,
     ExternalSourceReference,
 )
 from app.external_sources.indexing import (
@@ -22,6 +23,7 @@ from app.external_sources.references import (
 )
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import ExternalSourceRetrievalService
+from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.external_sources.service import fetch_external_source
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.chat.agent.tool.external_sources import external_source_fetch_impl
@@ -828,7 +830,9 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
 
     async with session_factory() as session, session.begin():
         repository = ExternalSourceRepository(session)
-        await repository.replace_document(target, build_external_source_chunks(target))
+        stored_target = await repository.replace_document(
+            target, build_external_source_chunks(target)
+        )
         await repository.replace_document(source, build_external_source_chunks(source))
 
     async with session_factory() as session:
@@ -841,16 +845,24 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
         )
     fetched = await fetch_external_source(
         session_factory=session_factory,
-        source="nlab",
-        article=target.source_key,
+        reference=ExternalSourceReadReference(
+            source="nlab",
+            document_id=stored_target.id,
+            content_hash=stored_target.content_hash,
+        ),
     )
     assert fetched.title == "Zeta widget lemma"
     assert "Target content." in fetched.text
 
     model_content, _ = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article=target.source_key,
+        read_ref=ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key).seal(
+            ExternalSourceReadReference(
+                source="nlab",
+                document_id=stored_target.id,
+                content_hash=stored_target.content_hash,
+            )
+        ),
     )
     assert model_content["title"] == "Zeta widget lemma"
     assert "Target content." in model_content["text"]

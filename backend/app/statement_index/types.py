@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Self, TypedDict
+from typing import Self, TypedDict
 
 from app.documents.regions import (
     CitationPreferredTarget,
@@ -150,20 +150,21 @@ def statement_markdown_location(
     }
 
 
-class StatementSearchResult(TypedDict):
-    """Compact search response returned to model-facing statement tools."""
+class StatementSearchMatch(TypedDict):
+    """One useful model-facing statement candidate."""
 
-    document_id: str
-    document_title: str
     name: str
     statement: str
     proof: str | None
-    markdown_location: StatementMarkdownLocation
-    proof_markdown_location: StatementMarkdownLocation
-    equations: list[Any]
     references: list[str]
     used_by: list[str]
-    name_resolution: "StatementNameResolutionOutcome"
+    source_ref: str
+
+
+class StatementSearchResult(TypedDict):
+    """Bounded exact-name candidates returned to the model."""
+
+    matches: list[StatementSearchMatch]
 
 
 class StatementNameResolutionOutcome(TypedDict):
@@ -176,11 +177,20 @@ class StatementNameResolutionOutcome(TypedDict):
 
 
 class StatementSearchSourceArtifact(TypedDict):
-    """Compact citation target paired with a statement-search result."""
+    """Internal citation and resolution details for one candidate."""
 
     citationId: str
+    sourceRef: str
     documentId: str
     title: str
     statementIndex: int
     name: str
+    rank: int
+    markdownLocation: StatementMarkdownLocation
+    proofMarkdownLocation: StatementMarkdownLocation
+    nameResolution: StatementNameResolutionOutcome
     target: CitationPreferredTarget | None
+
+
+class StatementSearchSourcesArtifact(TypedDict):
+    sources: list[StatementSearchSourceArtifact]

@@ -20,7 +20,7 @@ from app.documents.models import Document, DocumentArtifact
 from app.projects.models import Project, ProjectDocument
 from app.projects.snapshots import ProjectDocumentSnapshot
 
-PROJECT_DOCUMENT_TOOL_LIMIT = 50
+PROJECT_DOCUMENT_TOOL_LIMIT = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +262,7 @@ class ProjectsRepository:
         self,
         project_id: UUID,
     ) -> tuple[list[ProjectDocumentToolRow], bool]:
-        """Read at most 50 model-tool rows plus one truncation sentinel row."""
+        """Read at most 500 model-tool rows plus one truncation sentinel row."""
 
         result = await self.session.execute(
             select(

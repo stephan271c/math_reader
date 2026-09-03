@@ -18,6 +18,7 @@ from app.documents.alignment.resolver import (
     MarkdownGeometrySpan,
     resolve_geometry_for_markdown_spans,
 )
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.regions import (
     page_indices_from_app_regions,
     preferred_citation_target,
@@ -39,7 +40,7 @@ from app.statement_index.schemas import (
 )
 from app.statement_index.types import (
     StatementSearchResult,
-    StatementSearchSourceArtifact,
+    StatementSearchSourcesArtifact,
 )
 
 _STATEMENT_NAME_RE = re.compile(r"^\s*([A-Za-z]+)\.?\s+(.+?)\s*$")
@@ -70,72 +71,80 @@ class StatementNameSearch:
         *,
         document_id: UUID,
         query: str,
-    ) -> StatementSearchResult | None:
+    ) -> StatementSearchResult:
         """Search by normalized exact-label lookup and return the model shape."""
 
-        record = await self._search_document_statement_record(
+        records = await self._search_document_statement_records(
             document_id=document_id,
             query=query,
         )
-        if record is None:
-            return None
-        return statement_search_model_result(record)
+        return {
+            "matches": [statement_search_model_result(record) for record in records]
+        }
 
     async def search_document_statement_with_source(
         self,
         *,
         document_id: UUID,
         query: str,
-    ) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
+    ) -> tuple[StatementSearchResult, StatementSearchSourcesArtifact]:
         """Search by name and return both model payload and source artifact."""
 
-        record = await self._search_document_statement_record(
+        records = await self._search_document_statement_records(
             document_id=document_id,
             query=query,
         )
-        if record is None:
-            return None
-        spans = []
-        for source_span in (
-            record.statement.source_span,
-            record.statement.proof_source_span,
-        ):
-            start, end = statement_source_span_offsets(source_span)
-            if start is not None and end is not None:
-                spans.append(MarkdownGeometrySpan(start, end))
-        geometry = await resolve_geometry_for_markdown_spans(
-            document_id,
-            spans,
-            session=self.session,
-        )
-        target = next(
-            (
-                preferred_citation_target(
-                    page_indices=page_indices_from_app_regions(
-                        item.line_regions, item.pdf_regions
-                    ),
-                    line_regions=item.line_regions,
-                    pdf_regions=item.pdf_regions,
+        artifacts = []
+        for rank, record in enumerate(records, start=1):
+            start, end = statement_source_span_offsets(record.statement.source_span)
+            spans = (
+                [MarkdownGeometrySpan(start, end)]
+                if start is not None and end is not None
+                else []
+            )
+            try:
+                geometry = await resolve_geometry_for_markdown_spans(
+                    document_id,
+                    spans,
+                    session=self.session,
                 )
-                for item in geometry
-                if item.line_regions or item.pdf_regions
-            ),
-            None,
-        )
+            except AlignmentUnavailableError:
+                geometry = ()
+            target = next(
+                (
+                    preferred_citation_target(
+                        page_indices=page_indices_from_app_regions(
+                            item.line_regions, item.pdf_regions
+                        ),
+                        line_regions=item.line_regions,
+                        pdf_regions=item.pdf_regions,
+                    )
+                    for item in geometry
+                    if item.line_regions or item.pdf_regions
+                ),
+                None,
+            )
+            artifacts.append(
+                statement_search_source_artifact(
+                    record,
+                    rank=rank,
+                    target=target,
+                )
+            )
         return (
-            statement_search_model_result(record),
-            statement_search_source_artifact(record, target=target),
+            {"matches": [statement_search_model_result(record) for record in records]},
+            {"sources": artifacts},
         )
 
-    async def _search_document_statement_record(
+    async def _search_document_statement_records(
         self,
         *,
         document_id: UUID,
         query: str,
-    ) -> StatementSearchRecord | None:
+    ) -> tuple[StatementSearchRecord, ...]:
         parsed_name = _parse_statement_name_query(query)
         if parsed_name is None:
-            return None
+            return ()
 
         normalized_labels = tuple(
             item.value
@@ -149,7 +158,7 @@ class StatementNameSearch:
             labels=normalized_labels,
         )
         if not matches:
-            return None
+            return ()
         registry = tuple(
             statement_name_registry_entry(
                 target=candidate,
@@ -166,13 +175,23 @@ class StatementNameSearch:
         )
         resolution = resolve_statement_name(parsed_name, registry)
         if resolution is None:
-            return None
-        _log_resolution_fallback(resolution.to_metadata(), consumer="search")
+            return ()
+        resolution_metadata = resolution.to_metadata()
+        _log_resolution_fallback(resolution_metadata, consumer="search")
 
-        matched = resolution.target
-        statement = matched
+        matches_by_index = {
+            candidate.statement_index: candidate for candidate in matches
+        }
+        statements = tuple(
+            matches_by_index[statement_index]
+            for statement_index in resolution.ranked_candidate_indices[:5]
+        )
         target_indices = list(
-            dict.fromkeys((*statement.references, *statement.used_by))
+            dict.fromkeys(
+                pointer
+                for statement in statements
+                for pointer in (*statement.references, *statement.used_by)
+            )
         )
         relationship_records = await self.queries.get_statements_by_indices(
             document_id=document_id,
@@ -187,24 +206,27 @@ class StatementNameSearch:
             raise StatementIndexContractError(
                 "Matched statement document title does not resolve for "
                 f"document_id={document_id!s}, "
-                f"statement_index={statement.statement_index}."
+                f"statement_index={statements[0].statement_index}."
             )
-        return StatementSearchRecord(
-            document_title=document_title,
-            statement=statement,
-            references=_resolved_relationship_records(
+        return tuple(
+            StatementSearchRecord(
+                document_title=document_title,
                 statement=statement,
-                field_name="references",
-                pointers=statement.references,
-                by_key=by_key,
-            ),
-            used_by=_resolved_relationship_records(
-                statement=statement,
-                field_name="used_by",
-                pointers=statement.used_by,
-                by_key=by_key,
-            ),
-            name_resolution=resolution.to_metadata(),
+                references=_resolved_relationship_records(
+                    statement=statement,
+                    field_name="references",
+                    pointers=statement.references,
+                    by_key=by_key,
+                ),
+                used_by=_resolved_relationship_records(
+                    statement=statement,
+                    field_name="used_by",
+                    pointers=statement.used_by,
+                    by_key=by_key,
+                ),
+                name_resolution=resolution_metadata,
+            )
+            for statement in statements
         )
 
 

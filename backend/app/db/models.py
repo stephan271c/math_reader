@@ -6,7 +6,11 @@ at import review time instead of during migration generation.
 """
 
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
-from app.arxiv.models import ArxivDocumentSource
+from app.arxiv.models import (
+    ArxivDocumentSource,
+    ArxivReadSnapshot,
+    ArxivReadSnapshotChatReference,
+)
 from app.documents.models import (
     Document,
     DocumentAlignmentPage,
@@ -48,6 +52,8 @@ __all__ = [
     "ChatThread",
     "ChatThreadCreationRequest",
     "ArxivDocumentSource",
+    "ArxivReadSnapshot",
+    "ArxivReadSnapshotChatReference",
     "Document",
     "DocumentAlignmentPage",
     "DocumentArtifact",

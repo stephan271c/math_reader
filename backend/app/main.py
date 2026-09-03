@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager, suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import logging
 from typing import Any
 
@@ -22,6 +22,7 @@ import app.db.models  # noqa: F401
 from app.api.router import api_router
 from app.arxiv.admission import ArxivRequestGate
 from app.arxiv.client import ArxivClient, build_httpx_client
+from app.arxiv.maintenance import run_daily_arxiv_read_snapshot_prune
 from app.chat.agent.runtime import (
     close_pdf_chat_agent,
     start_pdf_chat_agent,
@@ -68,6 +69,17 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
             session_factory,
             gate=app.state.processing_checkpoint_prune_gate,
             run_at=run_at,
+        ),
+    )
+    settings = app.state.settings
+    await _run_startup_maintenance_step(
+        "arXiv read snapshot cleanup",
+        run_daily_arxiv_read_snapshot_prune(
+            session_factory,
+            gate=app.state.arxiv_read_snapshot_prune_gate,
+            run_at=run_at,
+            retention=timedelta(days=settings.arxiv_read_snapshot_retention_days),
+            batch_size=settings.arxiv_read_snapshot_cleanup_batch_size,
         ),
     )
     logger.info("Startup maintenance completed.")
@@ -156,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.embedding_runtime = EmbeddingModelCache(settings)
     app.state.processing_checkpoint_prune_gate = DailyRunGate()
+    app.state.arxiv_read_snapshot_prune_gate = DailyRunGate()
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate
     # ChatThread.metadata_json. Supporting shared users or multiple chat writers

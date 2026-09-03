@@ -482,20 +482,18 @@ The quasaric frobnicator argument proves the assertion uniquely.
         session_factory=postgres_session_factory,
         query="quasaric frobnicator",
         sources=("stacks",),
-        limit_per_source=1,
     )
 
     group = searched["sources"][0]
     assert group["status"] == "success"
     result = group["results"][0]
-    assert result["reference"]["source"] == "stacks"
-    assert result["reference"]["article"] == "descent.tex"
-    assert result["chunk"] == statement_proof_chunk.model_text
-    assert statement.content in result["chunk"]
-    assert proof.content in result["chunk"]
+    assert result["read_ref"].startswith("external-read:v1:")
+    assert result["text"] == statement_proof_chunk.model_text
+    assert statement.content in result["text"]
+    assert proof.content in result["text"]
     search_evidence = search_artifact["entries"][0]
     assert search_evidence["section_label_or_tag"] == "ZE02"
-    assert search_evidence["exact_model_visible_text"] == result["chunk"]
+    assert search_evidence["exact_model_visible_text"] == result["text"]
     assert search_evidence["canonical_text"] == statement_proof_chunk.canonical_text
     assert search_evidence["canonical_url"] == (
         "https://stacks.math.columbia.edu/tag/ZE02"
@@ -503,7 +501,7 @@ The quasaric frobnicator argument proves the assertion uniquely.
 
     fetched, fetch_artifact = await external_source_fetch_impl(
         session_factory=postgres_session_factory,
-        **result["reference"],
+        read_ref=result["read_ref"],
         limit=50,
     )
 

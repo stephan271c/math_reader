@@ -1,7 +1,7 @@
 """Chat-facing adapter over local external-source retrieval and line reading.
 
-Model-visible reads use stable source-native article keys and line offsets.
-Opaque artifact identities and retrieval diagnostics stay behind this boundary.
+Model-visible reads use opaque authenticated references. Exact source coordinates,
+artifact identities, and retrieval diagnostics stay behind this boundary.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from app.core.config import Settings
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
     ExternalSourceEvidence,
+    ExternalSourceLinkedReadReference,
     ExternalSourceReadReference,
     ExternalSourceReference,
 )
@@ -71,7 +72,6 @@ _DISPLAY_MARKDOWN_OMITTED_MARKER = (
 _MARKDOWN_FENCE_RE = re.compile(r"^[ \t]{0,3}(?P<marker>`{3,}|~{3,})")
 _RENDERER_FENCE_LABEL_RE = re.compile(r"\*(?:Code example|Diagram|TeX definition):\*")
 ExternalSourceServiceSource = Literal["nlab", "stacks", "wikipedia"]
-ExternalSourceSearchErrorCode = Literal["source_temporarily_unavailable"]
 logger = logging.getLogger(__name__)
 
 
@@ -91,8 +91,8 @@ class ExternalSourceSearchItem:
     source_ref: str | None
     reference: ExternalSourceReadReference
     title: str
-    chunk: str
-    references: tuple[ExternalSourceReadReference, ...] = ()
+    text: str
+    linked_articles: tuple[ExternalSourceLinkedReadReference, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,8 +100,6 @@ class ExternalSourceSearchGroup:
     source: ExternalSourceServiceSource
     status: Literal["success", "no_results", "error"]
     results: tuple[ExternalSourceSearchItem, ...]
-    error_code: ExternalSourceSearchErrorCode | None = None
-    retryable: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,17 +111,9 @@ class ExternalSourceSearchResponse:
 @dataclass(frozen=True, slots=True)
 class ExternalSourceFetchResponse:
     source: ExternalSourceServiceSource
-    article: str
     title: str
-    offset: int
-    limit: int
-    total_lines: int
-    start_line: int
-    end_line: int
-    has_more: bool
-    next_offset: int | None
-    truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
+    next_reference: ExternalSourceReadReference | None
     evidence: ExternalSourceEvidence
     source_ref: str | None
 
@@ -174,8 +164,6 @@ async def search_external_sources(
                     source=source_name,
                     status="error",
                     results=(),
-                    error_code="source_temporarily_unavailable",
-                    retryable=True,
                 )
             )
             continue
@@ -246,9 +234,7 @@ async def _search_external_source(
 async def fetch_external_source(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    source: ExternalSourceServiceSource,
-    article: str,
-    offset: int = 1,
+    reference: ExternalSourceReadReference,
     limit: int = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     diagnostic_context: ExternalSourceDiagnosticContext | None = None,
     source_ref_allocator: ExternalSourceCitationRefAllocator | None = None,
@@ -258,9 +244,7 @@ async def fetch_external_source(
     try:
         return await _fetch_external_source(
             session_factory=session_factory,
-            source=source,
-            article=article,
-            offset=offset,
+            reference=reference,
             limit=limit,
             source_ref_allocator=(
                 source_ref_allocator or ExternalSourceCitationRefAllocator()
@@ -277,7 +261,7 @@ async def fetch_external_source(
         unavailable.__cause__ = exc
         _log_external_source_exception(
             unavailable,
-            source=source,
+            source=reference.source,
             operation="fetch",
             diagnostic_context=diagnostic_context,
         )
@@ -285,7 +269,7 @@ async def fetch_external_source(
     except Exception as exc:
         _log_external_source_exception(
             exc,
-            source=source,
+            source=reference.source,
             operation="fetch",
             diagnostic_context=diagnostic_context,
         )
@@ -295,49 +279,40 @@ async def fetch_external_source(
 async def _fetch_external_source(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    source: ExternalSourceServiceSource,
-    article: str,
-    offset: int,
+    reference: ExternalSourceReadReference,
     limit: int,
     source_ref_allocator: ExternalSourceCitationRefAllocator,
 ) -> ExternalSourceFetchResponse:
     """Perform one exact read; the public wrapper owns error classification."""
 
-    if not article.strip():
-        raise ExternalSourceHandleError("External-source article must not be blank.")
-    if type(offset) is not int or offset < 1:
-        raise ExternalSourceHandleError("External-source offset must be at least 1.")
     if type(limit) is not int or not 1 <= limit <= EXTERNAL_SOURCE_READ_MAX_LIMIT:
         raise ExternalSourceHandleError(
             f"External-source limit must be between 1 and {EXTERNAL_SOURCE_READ_MAX_LIMIT}."
         )
 
-    source_value = ExternalSource(source)
+    source_value = ExternalSource(reference.source)
     async with session_factory() as session:
         document_query = select(ExternalSourceDocument)
         if source_value is ExternalSource.STACKS:
             document_query = document_query.options(
                 selectinload(ExternalSourceDocument.sections)
             )
-        documents = list(
-            await session.scalars(
-                document_query.where(
-                    ExternalSourceDocument.source == source_value.value,
-                    ExternalSourceDocument.source_key == article,
-                )
-                .order_by(ExternalSourceDocument.source_key)
-                .limit(2)
-            )
+        document = await session.scalar(
+            document_query.where(ExternalSourceDocument.id == reference.document_id)
         )
-        if not documents:
+        if document is None:
             raise ExternalSourceNotFoundError("External-source article was not found.")
-        if len(documents) > 1:
-            raise ExternalSourceInvariantError(
-                "Exact external-source lookup returned duplicate documents."
+        if (
+            document.source != source_value.value
+            or document.content_hash != reference.content_hash
+        ):
+            raise ExternalSourceNotFoundError(
+                "External-source read ref no longer matches the stored article."
             )
-        document = documents[0]
 
-        window = _read_markdown_lines(document.markdown, offset=offset, limit=limit)
+        window = _read_markdown_lines(
+            document.markdown, offset=reference.first_line, limit=limit
+        )
         source_ref = (
             source_ref_allocator.reserve(1)[0]
             if source_value in {ExternalSource.NLAB, ExternalSource.STACKS}
@@ -345,7 +320,7 @@ async def _fetch_external_source(
         )
         start_offset, end_offset = _line_window_character_span(
             document.markdown,
-            start_line=offset,
+            start_line=reference.first_line,
             end_line=window.end_line,
             truncated_by=window.truncated_by,
             canonical_text=window.canonical_text,
@@ -391,7 +366,7 @@ async def _fetch_external_source(
             title=document.title,
             canonical_url=canonical_url,
             section_label_or_tag=tag,
-            exact_model_visible_text=window.text,
+            exact_model_visible_text=canonical_text,
             canonical_text=canonical_text,
             display_markdown=display_markdown,
             result_kind="fetch",
@@ -405,17 +380,18 @@ async def _fetch_external_source(
         await session.commit()
         return ExternalSourceFetchResponse(
             source=source_value.value,  # type: ignore[arg-type]
-            article=_read_article_key(document),
             title=document.title,
-            offset=offset,
-            limit=limit,
-            total_lines=window.total_lines,
-            start_line=offset,
-            end_line=window.end_line,
-            has_more=window.has_more,
-            next_offset=window.next_offset,
-            truncated_by=window.truncated_by,
-            text=window.text,
+            text=canonical_text,
+            next_reference=(
+                ExternalSourceReadReference(
+                    source=reference.source,
+                    document_id=reference.document_id,
+                    content_hash=reference.content_hash,
+                    first_line=window.next_offset,
+                )
+                if window.next_offset is not None
+                else None
+            ),
             evidence=evidence,
             source_ref=source_ref,
         )
@@ -443,9 +419,26 @@ async def _search_items(
 ) -> tuple[ExternalSourceSearchItem, ...]:
     """Project graph targets to directly readable article line locations."""
 
+    primary_references = tuple(
+        ExternalSourceReference(
+            source=result.source.value,  # type: ignore[arg-type]
+            article=result.source_key,
+            title=result.title,
+        )
+        for result in results
+    )
     internal_references = tuple(
         dict.fromkeys(
-            reference for result in results for reference in result.references
+            (
+                *(
+                    reference
+                    for result, reference in zip(
+                        results, primary_references, strict=True
+                    )
+                    if result.document_id is None or result.content_hash is None
+                ),
+                *(ref for result in results for ref in result.references),
+            )
         )
     )
     reference_locations = await _read_reference_locations(
@@ -453,20 +446,40 @@ async def _search_items(
         internal_references,
     )
     items: list[ExternalSourceSearchItem] = []
-    for result, source_ref in zip(results, source_refs, strict=True):
+    for result, source_ref, primary_reference in zip(
+        results, source_refs, primary_references, strict=True
+    ):
+        primary_location = (
+            ExternalSourceReadReference(
+                source=result.source.value,  # type: ignore[arg-type]
+                document_id=result.document_id,
+                content_hash=result.content_hash,
+                first_line=result.offset,
+            )
+            if result.document_id is not None and result.content_hash is not None
+            else reference_locations.get(primary_reference)
+        )
+        if primary_location is None:
+            raise ExternalSourceInvariantError(
+                "External-source search result has no stored read location."
+            )
         items.append(
             ExternalSourceSearchItem(
                 source_ref=source_ref,
                 reference=ExternalSourceReadReference(
-                    source=result.source.value,  # type: ignore[arg-type]
-                    article=result.source_key,
-                    offset=result.offset,
+                    source=primary_location.source,
+                    document_id=primary_location.document_id,
+                    content_hash=primary_location.content_hash,
+                    first_line=result.offset,
                 ),
                 title=result.title,
-                chunk=result.model_text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS],
-                references=tuple(
+                text=result.model_text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS],
+                linked_articles=tuple(
                     dict.fromkeys(
-                        location
+                        ExternalSourceLinkedReadReference(
+                            title=reference.title,
+                            reference=location,
+                        )
                         for reference in result.references
                         if (location := reference_locations.get(reference)) is not None
                     )
@@ -828,18 +841,15 @@ async def _read_reference_locations(
             character_offset = section.start_offset
         locations[reference] = ExternalSourceReadReference(
             source=reference.source,
-            article=_read_article_key(document),
-            offset=_markdown_line_offset(document.markdown, character_offset),
+            document_id=document.id,
+            content_hash=document.content_hash,
+            first_line=_markdown_line_offset(document.markdown, character_offset),
         )
     return locations
 
 
 def _markdown_line_offset(markdown: str, character_offset: int) -> int:
     return markdown.count("\n", 0, character_offset) + 1
-
-
-def _read_article_key(document: ExternalSourceDocument) -> str:
-    return document.source_key
 
 
 def _read_markdown_lines(markdown: str, *, offset: int, limit: int) -> LineWindow:

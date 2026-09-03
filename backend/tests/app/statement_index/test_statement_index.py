@@ -7,9 +7,13 @@ import pytest
 from sqlalchemy import func, select
 
 import app.statement_index.name_search as statement_name_search_module
+from app.documents.alignment.reader import (
+    AlignmentInvariantError,
+    AlignmentUnavailableError,
+)
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.regions import (
     AppPdfRegion,
 )
@@ -1249,30 +1253,17 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
             query="THEOREM 2",
         )
 
-    assert exact is not None
-    assert (exact["document_title"], exact["name"]) == ("Alpha Notes", "Theorem 2")
-    assert exact["statement"] == "Theorem 2. Spectral gap."
-    assert exact["proof"] == "Proof uses compactness from Lemma 1."
-    assert exact["markdown_location"] == {
-        "start_line": None,
-        "end_line": None,
-        "start_offset": 78,
-        "end_offset": 102,
-    }
-    assert exact["proof_markdown_location"] == {
-        "start_line": None,
-        "end_line": None,
-        "start_offset": 22,
-        "end_offset": 58,
-    }
-    assert exact["equations"] == []
-    assert exact["references"] == ["Lemma 1"]
-    assert exact["used_by"] == ["Corollary 3"]
-    assert exact["name_resolution"] == {
-        "method": "exact",
-        "type_match_method": "exact",
-        "ambiguous": False,
-        "candidate_count": 1,
+    assert exact == {
+        "matches": [
+            {
+                "name": "Theorem 2",
+                "statement": "Theorem 2. Spectral gap.",
+                "proof": "Proof uses compactness from Lemma 1.",
+                "references": ["Lemma 1"],
+                "used_by": ["Corollary 3"],
+                "source_ref": f"{first_document_id}:statement:1",
+            }
+        ]
     }
     assert label_lookups == [(first_document_id, ("2",))]
     assert relationship_lookups == [[0, 2]]
@@ -1299,10 +1290,8 @@ async def test_statement_search_normalizes_case_whitespace_and_limited_type_typo
                 document_id=first_document_id,
                 query=query,
             )
-            assert result is not None, query
-            assert (result["document_title"], result["name"]) == (
-                "Alpha Notes",
-                expected_name,
+            assert [match["name"] for match in result["matches"]] == [expected_name], (
+                query
             )
 
 
@@ -1328,21 +1317,15 @@ async def test_statement_search_scopes_results_to_document(session_factory) -> N
             query="Theorem 2",
         )
 
-    assert first_result is not None
-    assert (first_result["document_title"], first_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 2",
-    )
-    assert second_result is not None
-    assert (second_result["document_title"], second_result["name"]) == (
-        "Beta Notes",
-        "Theorem 2",
-    )
-    assert other_result is not None
-    assert (other_result["document_title"], other_result["name"]) == (
-        "Other Notes",
-        "Theorem 2",
-    )
+    assert [match["statement"] for match in first_result["matches"]] == [
+        "Theorem 2. Spectral gap."
+    ]
+    assert [match["statement"] for match in second_result["matches"]] == [
+        "Theorem 2. Duplicate project result."
+    ]
+    assert [match["statement"] for match in other_result["matches"]] == [
+        "Theorem 2. Other project spectral result."
+    ]
 
 
 async def test_statement_search_distinguishes_parenthesized_labels(
@@ -1361,19 +1344,11 @@ async def test_statement_search_distinguishes_parenthesized_labels(
             query="Theorem 1(i)",
         )
 
-    assert parent_result is not None
-    assert (parent_result["document_title"], parent_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 1",
-    )
-    assert subitem_result is not None
-    assert (subitem_result["document_title"], subitem_result["name"]) == (
-        "Alpha Notes",
-        "Theorem 1(i)",
-    )
+    assert [match["name"] for match in parent_result["matches"]] == ["Theorem 1"]
+    assert [match["name"] for match in subitem_result["matches"]] == ["Theorem 1(i)"]
 
 
-async def test_statement_search_returns_none_for_invalid_or_missing_queries(
+async def test_statement_search_returns_empty_matches_for_invalid_or_missing_queries(
     session_factory,
 ) -> None:
     first_document_id, _, _ = await _seed_statement_search_index(session_factory)
@@ -1387,21 +1362,60 @@ async def test_statement_search_returns_none_for_invalid_or_missing_queries(
     async with session_factory() as session:
         service = StatementNameSearch(session)
         for query in queries:
-            assert (
-                await service.search_document_statement(
-                    document_id=first_document_id,
-                    query=query,
-                )
-                is None
-            ), query
+            assert await service.search_document_statement(
+                document_id=first_document_id,
+                query=query,
+            ) == {"matches": []}, query
+
+
+async def test_statement_search_caps_duplicate_name_candidates_at_five(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_document(session_factory, document_id=document_id)
+    statements = [
+        {
+            "index": index,
+            "type": "Theorem",
+            "author_label": "8",
+            "statement": f"Theorem 8. Candidate {index}.",
+            "markdown_start_offset": index,
+            "markdown_end_offset": index + 1,
+        }
+        for index in range(7)
+    ]
+    async with session_factory() as session:
+        await seed_statement_index_rows(
+            session,
+            document_id=document_id,
+            app_resolved_statements=_app_resolved({"statements": statements}),
+            ocr_markdown="\n".join(item["statement"] for item in statements),
+        )
+        await session.commit()
+
+    async with session_factory() as session:
+        result = await StatementNameSearch(session).search_document_statement(
+            document_id=document_id,
+            query="Theorem 8",
+        )
+
+    assert [match["statement"] for match in result["matches"]] == [
+        f"Theorem 8. Candidate {index}." for index in range(5)
+    ]
+    assert [match["source_ref"] for match in result["matches"]] == [
+        f"{document_id}:statement:{index}" for index in range(5)
+    ]
 
 
 async def test_statement_search_with_source_returns_compact_statement_artifact(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    resolved_spans = []
+
     async def resolve(_document_id, spans, *, session):
         del session
+        resolved_spans.extend(spans)
         return tuple(
             ResolvedMarkdownGeometry(
                 span=span,
@@ -1429,21 +1443,192 @@ async def test_statement_search_with_source_returns_compact_statement_artifact(
             query="THEOREM 2",
         )
 
-    assert exact_with_source is not None
     exact_model, exact_artifact = exact_with_source
     assert exact_model == exact
+    assert [(span.start, span.end) for span in resolved_spans] == [(78, 102)]
     assert exact_artifact == {
-        "citationId": f"{first_document_id}:statement:1",
-        "documentId": str(first_document_id),
-        "title": "Alpha Notes",
-        "statementIndex": 1,
-        "name": "Theorem 2",
-        "target": {
-            "kind": "pdf",
-            "pageIndices": [1],
-            "regions": [{"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
-        },
+        "sources": [
+            {
+                "citationId": f"{first_document_id}:statement:1",
+                "sourceRef": f"{first_document_id}:statement:1",
+                "documentId": str(first_document_id),
+                "title": "Alpha Notes",
+                "statementIndex": 1,
+                "name": "Theorem 2",
+                "rank": 1,
+                "markdownLocation": {
+                    "start_line": None,
+                    "end_line": None,
+                    "start_offset": 78,
+                    "end_offset": 102,
+                },
+                "proofMarkdownLocation": {
+                    "start_line": None,
+                    "end_line": None,
+                    "start_offset": 22,
+                    "end_offset": 58,
+                },
+                "nameResolution": {
+                    "method": "exact",
+                    "type_match_method": "exact",
+                    "ambiguous": False,
+                    "candidate_count": 1,
+                },
+                "target": {
+                    "kind": "pdf",
+                    "pageIndices": [1],
+                    "regions": [{"page_index": 1, "bbox_2d": [2.0, 3.0, 4.0, 5.0]}],
+                },
+            }
+        ]
     }
+
+
+@pytest.mark.parametrize(
+    "alignment_error",
+    [
+        AlignmentUnavailableError(
+            requested_page_indices=[0],
+            missing_page_indices=[0],
+            stale_page_indices=[],
+        ),
+        AlignmentUnavailableError(
+            requested_page_indices=[0],
+            missing_page_indices=[],
+            stale_page_indices=[0],
+        ),
+    ],
+)
+async def test_statement_search_preserves_match_when_alignment_is_unavailable(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    alignment_error: Exception,
+) -> None:
+    async def unavailable(*_args, **_kwargs):
+        raise alignment_error
+
+    monkeypatch.setattr(
+        statement_name_search_module,
+        "resolve_geometry_for_markdown_spans",
+        unavailable,
+    )
+    document_id, _, _ = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        model_result, artifact = await StatementNameSearch(
+            session
+        ).search_document_statement_with_source(
+            document_id=document_id,
+            query="THEOREM 2",
+        )
+
+    assert len(model_result["matches"]) == 1
+    assert artifact["sources"][0]["target"] is None
+
+
+@pytest.mark.parametrize("alignment_state", ["stale", "undrawable"])
+async def test_statement_search_preserves_match_for_optional_alignment_state(
+    session_factory,
+    alignment_state: str,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2. By Lemma 1, B.",
+                "markdown_start_offset": 31,
+                "markdown_end_offset": len(OCR_MARKDOWN),
+            }
+        ],
+    )
+    async with session_factory() as session:
+        page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+        assert page is not None
+        if alignment_state == "stale":
+            page.ocr_revision += 1
+        else:
+            page.alignment_json = {"mappings": []}
+        await session.commit()
+
+    async with session_factory() as session:
+        model_result, artifact = await StatementNameSearch(
+            session
+        ).search_document_statement_with_source(
+            document_id=document_id,
+            query="THEOREM 2",
+        )
+
+    assert len(model_result["matches"]) == 1
+    assert artifact["sources"][0]["target"] is None
+
+
+async def test_statement_search_propagates_malformed_current_alignment(
+    session_factory,
+) -> None:
+    document_id = uuid4()
+    await _seed_statement_index(
+        session_factory,
+        document_id=document_id,
+        statements=[
+            {
+                "index": 0,
+                "type": "Theorem",
+                "author_label": "2",
+                "statement": "Theorem 2. By Lemma 1, B.",
+                "markdown_start_offset": 31,
+                "markdown_end_offset": len(OCR_MARKDOWN),
+            }
+        ],
+    )
+    async with session_factory() as session:
+        page = await session.get(
+            DocumentAlignmentPage,
+            {"document_id": document_id, "page_index": 0},
+        )
+        assert page is not None
+        page.alignment_json = {"mappings": [{"markdown_start": "malformed"}]}
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentInvariantError):
+            await StatementNameSearch(session).search_document_statement_with_source(
+                document_id=document_id,
+                query="THEOREM 2",
+            )
+
+
+async def test_statement_search_propagates_unexpected_geometry_failure(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defect = RuntimeError("unexpected repository failure")
+
+    async def fail(*_args, **_kwargs):
+        raise defect
+
+    monkeypatch.setattr(
+        statement_name_search_module,
+        "resolve_geometry_for_markdown_spans",
+        fail,
+    )
+    document_id, _, _ = await _seed_statement_search_index(session_factory)
+
+    async with session_factory() as session:
+        with pytest.raises(RuntimeError) as exc_info:
+            await StatementNameSearch(session).search_document_statement_with_source(
+                document_id=document_id,
+                query="THEOREM 2",
+            )
+
+    assert exc_info.value is defect
 
 
 async def test_statement_index_rows_are_deleted_with_document(session_factory) -> None:
