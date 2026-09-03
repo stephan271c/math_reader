@@ -81,9 +81,11 @@ queue, subscriber registry, or disconnect cleanup state.
   processes or database writers.
 - Preparation commits any command-owned state before provider execution. For a
   new submission this includes workspace state, the human message and anchors,
-  and the canonical revision. Edit and regeneration transcript replacements stay
-  deferred until a successful assistant commit.
-- SQL messages plus validated canonical checkpoint references are durable truth.
+  its LangGraph input-checkpoint ID, and the canonical revision. Edit and
+  regeneration transcript replacements stay deferred until a successful
+  assistant commit.
+- SQL messages plus validated human-input and assistant-output checkpoint
+  references are durable truth.
   Active indexes and buffered UI-stream bytes are bounded, process-local replay
   conveniences and disappear on restart.
 - At most one active run may own a thread. Different threads can progress
@@ -91,8 +93,13 @@ queue, subscriber registry, or disconnect cleanup state.
 - New reservations briefly take the destructive-admission gate. Delete and Fork
   hold it through their stable SQL boundary without cancelling unrelated active
   producers; the gate is always acquired before the manager condition.
-- Replay and regeneration use checkpoint ancestry and checkpoint messages as the
-  authority for historical facts. Edits replace only the selected human input.
+- An unanswered retry invokes the human-owned input checkpoint with `None`, so
+  every attempt is a sibling branch and failed output is never replayed. A
+  successful answered regeneration or edit moves that human's input pointer to
+  the winning branch in the same transaction as the assistant replacement.
+  Historical unanswered humans without a native input pointer cannot be retried
+  or edited; those operations fail closed instead of inferring input from failed
+  assistant branches.
 - Edit commands do not accept selection input; they preserve the target human
   turn's compact product attachment while replaying checkpoint-owned context.
 - Edit or regeneration replacement is planned during preparation but applied

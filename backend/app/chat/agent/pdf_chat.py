@@ -28,6 +28,7 @@ from langchain_core.outputs import ChatResult
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import START
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -84,7 +85,7 @@ class PdfChatAgent(Protocol):
 
     def astream(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext,
@@ -94,7 +95,7 @@ class PdfChatAgent(Protocol):
 
     async def ainvoke(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext,
@@ -108,6 +109,12 @@ class PdfChatAgent(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+    async def aseed_turn_input(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig,
+    ) -> RunnableConfig: ...
 
     async def context_tools(self) -> Sequence[BaseTool]:
         """Return the exact currently authorized model-facing tool contracts."""
@@ -218,7 +225,7 @@ class FixedPdfChatModelResolver:
 class _CompiledPdfChatGraph(Protocol):
     def astream(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext | None = None,
@@ -229,7 +236,7 @@ class _CompiledPdfChatGraph(Protocol):
 
     async def ainvoke(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext | None = None,
@@ -244,6 +251,13 @@ class _CompiledPdfChatGraph(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+    async def aupdate_state(
+        self,
+        config: RunnableConfig,
+        values: PdfTurnAgentInput,
+        as_node: str | None = None,
+    ) -> RunnableConfig: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -276,7 +290,7 @@ class _PdfChatAgentAdapter:
 
     def astream(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext,
@@ -293,7 +307,7 @@ class _PdfChatAgentAdapter:
 
     async def ainvoke(
         self,
-        input: PdfTurnAgentInput,
+        input: PdfTurnAgentInput | None,
         config: RunnableConfig | None = None,
         *,
         context: PdfChatModelCallContext,
@@ -315,6 +329,19 @@ class _PdfChatAgentAdapter:
         subgraphs: bool = False,
     ) -> StateSnapshot:
         return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
+
+    async def aseed_turn_input(
+        self,
+        input: PdfTurnAgentInput,
+        config: RunnableConfig,
+    ) -> RunnableConfig:
+        """Persist an exact graph input boundary without executing the model."""
+
+        return await self._compiled_graph.aupdate_state(
+            config,
+            input,
+            as_node=START,
+        )
 
     async def context_tools(self) -> Sequence[BaseTool]:
         return await authorized_model_tools(

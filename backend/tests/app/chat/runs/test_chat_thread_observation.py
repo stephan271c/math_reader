@@ -99,6 +99,16 @@ class _PartialThenTerminalAgent:
         self.release = asyncio.Event()
         self.closed = asyncio.Event()
 
+    async def aseed_turn_input(
+        self,
+        agent_input: object,
+        config: dict,
+    ) -> dict:
+        del agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = str(uuid4())
+        return stored
+
     async def astream(
         self,
         agent_input: object,

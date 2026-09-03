@@ -788,6 +788,7 @@ def upgrade() -> None:
         ),
         sa.Column("canonical_index", sa.Integer(), server_default="0", nullable=False),
         sa.Column("metadata_json", json_type, nullable=True),
+        sa.Column("input_checkpoint_id", sa.String(length=128), nullable=True),
         sa.Column("turn_id", sa.Uuid(), nullable=True),
         sa.Column("id", sa.Uuid(), nullable=False),
         sa.Column("parts_json", json_type, nullable=False),

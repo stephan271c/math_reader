@@ -83,9 +83,9 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "configured inactivity retention unless pinned by a retained chat artifact",
     ),
     "chat_messages": TableAuthority(
-        "Visible canonical conversation messages plus rebuildable normalized search text",
+        "Visible canonical conversation messages, human-owned LangGraph input-checkpoint references, plus rebuildable normalized search text",
         "chat history, replay, and per-message built-in PostgreSQL FTS",
-        "chat repository on create, completion, edit, replacement, and fork via app.chat.search_projection",
+        "chat repository on create, checkpoint admission, completion, edit, replacement, and fork via app.chat.search_projection",
         "thread lifetime; the projection deletes with its message row",
     ),
     "chat_thread_creation_requests": TableAuthority(

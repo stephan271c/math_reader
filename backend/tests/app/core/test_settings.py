@@ -16,6 +16,38 @@ from app.core.config import (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
+def test_langgraph_checkpoint_retention_defaults_are_bounded() -> None:
+    settings = Settings(_env_file=None)
+
+    assert settings.langgraph_checkpoint_retention_days == 30
+    assert settings.langgraph_checkpoint_cleanup_batch_size == 100
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("langgraph_checkpoint_retention_days", 0, id="zero-days"),
+        pytest.param("langgraph_checkpoint_retention_days", -1, id="negative-days"),
+        pytest.param(
+            "langgraph_checkpoint_cleanup_batch_size",
+            0,
+            id="zero-batch",
+        ),
+        pytest.param(
+            "langgraph_checkpoint_cleanup_batch_size",
+            1_001,
+            id="oversized-batch",
+        ),
+    ],
+)
+def test_langgraph_checkpoint_retention_settings_reject_unsafe_values(
+    field: str,
+    value: int,
+) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **{field: value})  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

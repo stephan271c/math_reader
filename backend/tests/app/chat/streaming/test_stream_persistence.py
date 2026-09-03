@@ -155,11 +155,17 @@ async def test_assistant_replacement_advances_canonical_revision_once(
         ],
     )
     async with session_factory() as session:
-        previous = await ChatRepository(session).get_message(
-            thread_id, previous_assistant_id
-        )
+        repository = ChatRepository(session)
+        previous = await repository.get_message(thread_id, previous_assistant_id)
         assert previous is not None and previous.turn_id is not None
         turn_id = previous.turn_id
+        await repository.set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            checkpoint_id="old-input-checkpoint",
+        )
+        await session.commit()
 
     replacement_id = uuid4()
     await persist_assistant_message(
@@ -181,6 +187,7 @@ async def test_assistant_replacement_advances_canonical_revision_once(
             turn_id=turn_id,
             producer_assistant_run_id=replacement_id,
         ),
+        input_checkpoint_id="replacement-input-checkpoint",
     )
 
     async with session_factory() as session:
@@ -192,6 +199,7 @@ async def test_assistant_replacement_advances_canonical_revision_once(
         (replacement_id, ""),
     ]
     replacement = history.messages[-1]
+    assert history.messages[0].input_checkpoint_id == "replacement-input-checkpoint"
     assert replacement.metadata_json is not None
     assert replacement.metadata_json["ui_parts"] == [
         {"type": "text", "text": "new answer", "state": "done"}

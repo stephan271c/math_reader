@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -83,17 +83,31 @@ class _ToolAgent:
     ) -> None:
         self.status = status
         self.checkpoint_history = checkpoint_history
+        self.seeded_inputs: dict[str, PdfTurnAgentInput] = {}
+
+    async def aseed_turn_input(
+        self,
+        agent_input: PdfTurnAgentInput,
+        config: dict,
+    ) -> dict:
+        checkpoint_id = str(uuid4())
+        self.seeded_inputs[checkpoint_id] = agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = checkpoint_id
+        return stored
 
     async def astream(
         self,
-        agent_input: PdfTurnAgentInput,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,
         stream_mode: object,
         version: str,
     ) -> AsyncIterator[dict]:
-        del config, stream_mode, version
+        del stream_mode, version
+        if agent_input is None:
+            agent_input = self.seeded_inputs[config["configurable"]["checkpoint_id"]]
         execution_ref = context["agentRuntimeOverride"].execution_ref
         assert isinstance(execution_ref, ModelExecutionRef)
         tool_call = annotate_model_response_message(

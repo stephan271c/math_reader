@@ -80,12 +80,15 @@ consumes AI SDK streams and closed public history.
 
 - Correctness currently assumes one trusted local user and one chat-serving API
   process. Mutation locks and active-run indexes are not cross-process fences.
-- SQL messages plus validated canonical checkpoint references are durable
-  truth; retained streams, active indexes, and replay bytes are bounded
-  process-local state.
-- Human admission commits before model execution. Assistant content becomes
-  canonical only when its transcript mutation and checkpoint identity commit
-  together; cancellation before that point leaves no partial assistant.
+- SQL messages plus validated human-input and assistant-output checkpoint
+  references are durable truth; retained streams, active indexes, and replay
+  bytes are bounded process-local state.
+- Admission seeds an exact LangGraph input checkpoint before model execution.
+  New and unanswered humans commit that ID immediately; successful edit or
+  regeneration settlement moves the human's pointer to the winning branch.
+  Assistant content becomes canonical only when its transcript mutation and
+  output checkpoint identity commit together;
+  cancellation before that point leaves no partial assistant.
 - At most one active run owns a thread. New reservations hold the one
   process-local destructive-admission gate only through reservation. Delete
   holds it through matching-run quiescence and SQL commit; Fork holds it through

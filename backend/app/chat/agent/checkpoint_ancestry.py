@@ -11,11 +11,14 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+    CHAT_CHECKPOINT_KIND_METADATA_KEY,
+    CHAT_HUMAN_MESSAGE_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     PDF_CHAT_CHECKPOINT_NS,
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
     pdf_chat_agent_config,
 )
 from app.chat.checkpoints import CanonicalCheckpointError, CanonicalCheckpointRef
@@ -26,9 +29,27 @@ class ParsedCheckpoint:
     """Validated application identity and parent edge for one saver tuple."""
 
     value: CheckpointTuple
-    ref: CanonicalCheckpointRef
+    checkpoint_id: str
+    turn_id: UUID
+    producer_assistant_run_id: UUID | None
+    input_human_message_id: UUID | None
     metadata: Mapping[str, object]
     parent_checkpoint_id: str | None
+
+    @property
+    def is_turn_input(self) -> bool:
+        return self.input_human_message_id is not None
+
+    def assistant_ref(self) -> CanonicalCheckpointRef:
+        if self.producer_assistant_run_id is None or self.is_turn_input:
+            raise CanonicalCheckpointError(
+                "Turn input checkpoint cannot be used as an assistant checkpoint."
+            )
+        return CanonicalCheckpointRef(
+            checkpoint_id=self.checkpoint_id,
+            turn_id=self.turn_id,
+            producer_assistant_run_id=self.producer_assistant_run_id,
+        )
 
 
 async def iter_checkpoint_ancestry(
@@ -119,17 +140,46 @@ def _parse_checkpoint(
         metadata.get(CHAT_TURN_ID_METADATA_KEY),
         error=CanonicalCheckpointError("Checkpoint turn id is invalid."),
     )
-    producer_value = _require_nonblank_string(
-        metadata.get(CHAT_ASSISTANT_RUN_ID_METADATA_KEY),
-        error=CanonicalCheckpointError("Checkpoint producer id is invalid."),
-    )
+    checkpoint_kind = metadata.get(CHAT_CHECKPOINT_KIND_METADATA_KEY)
+    is_turn_input = checkpoint_kind == PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND
+    if checkpoint_kind is not None and not is_turn_input:
+        raise CanonicalCheckpointError("Checkpoint kind is invalid.")
     try:
         turn_id = UUID(turn_value)
-        producer_id = UUID(producer_value)
     except ValueError as exc:
         raise CanonicalCheckpointError(
             "Checkpoint canonical identity is invalid."
         ) from exc
+    if is_turn_input:
+        if metadata.get(CHAT_ASSISTANT_RUN_ID_METADATA_KEY) is not None:
+            raise CanonicalCheckpointError(
+                "Turn input checkpoint has an assistant producer."
+            )
+        human_value = _require_nonblank_string(
+            metadata.get(CHAT_HUMAN_MESSAGE_ID_METADATA_KEY),
+            error=CanonicalCheckpointError(
+                "Turn input checkpoint human id is invalid."
+            ),
+        )
+        try:
+            input_human_message_id = UUID(human_value)
+        except ValueError as exc:
+            raise CanonicalCheckpointError(
+                "Turn input checkpoint human id is invalid."
+            ) from exc
+        producer_id = None
+    else:
+        producer_value = _require_nonblank_string(
+            metadata.get(CHAT_ASSISTANT_RUN_ID_METADATA_KEY),
+            error=CanonicalCheckpointError("Checkpoint producer id is invalid."),
+        )
+        try:
+            producer_id = UUID(producer_value)
+        except ValueError as exc:
+            raise CanonicalCheckpointError(
+                "Checkpoint canonical identity is invalid."
+            ) from exc
+        input_human_message_id = None
 
     parent_checkpoint_id = _parent_checkpoint_id(
         checkpoint,
@@ -137,11 +187,10 @@ def _parse_checkpoint(
     )
     return ParsedCheckpoint(
         value=checkpoint,
-        ref=CanonicalCheckpointRef(
-            checkpoint_id=checkpoint_id,
-            turn_id=turn_id,
-            producer_assistant_run_id=producer_id,
-        ),
+        checkpoint_id=checkpoint_id,
+        turn_id=turn_id,
+        producer_assistant_run_id=producer_id,
+        input_human_message_id=input_human_message_id,
         metadata=metadata,
         parent_checkpoint_id=parent_checkpoint_id,
     )

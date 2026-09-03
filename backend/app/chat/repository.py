@@ -1086,6 +1086,30 @@ class ChatRepository:
         self.session.add(message)
         return message
 
+    async def set_human_input_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        human_message_id: UUID,
+        turn_id: UUID,
+        checkpoint_id: str,
+    ) -> None:
+        """Select the native input boundary for a human turn's canonical branch."""
+
+        if not checkpoint_id.strip():
+            raise ValueError("Turn input checkpoint id must be nonblank.")
+        message = await self.get_message_by_role(
+            thread_id=thread_id,
+            message_id=human_message_id,
+            role=ChatMessageRole.human,
+        )
+        if message is None or message.turn_id != turn_id:
+            raise ChatMessagesMissingError(
+                thread_id=thread_id,
+                missing_message_ids=(human_message_id,),
+            )
+        message.input_checkpoint_id = checkpoint_id
+
     async def create_assistant_message(
         self,
         *,
@@ -1227,6 +1251,7 @@ def _forked_message(
         metadata_json=_forked_message_metadata(
             message,
         ),
+        input_checkpoint_id=message.input_checkpoint_id,
         turn_id=message.turn_id,
     )
 

@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
+import {
+  buildAssistantCitationProjection,
+  buildStreamingAssistantCitationProjection,
+} from "@/sections/chat/citations/projection";
 import {
   messageWithRagSources,
   multiChunkTargets,
@@ -68,6 +71,67 @@ test("external source markers resolve to message-scoped non-PDF targets", () => 
   assert.equal(projection.sourceRow, null);
 });
 
+test("completed projection recovers bare external refs without changing parts", () => {
+  const message = messageWithExternalCitation("Use [ext_001].");
+  const originalParts = structuredClone(message.parts);
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "Use [Synthetic Topic Alpha](citation:assistant-external%3Aexternal-source%3Aext_001).",
+  );
+  assert.deepEqual(message.parts, originalParts);
+});
+
+test("completed projection preserves same-part shortcut references", () => {
+  const text = "See [ext_001].\n\n[ext_001]: https://example.test/source";
+  const message = messageWithExternalCitation(text);
+  const originalParts = structuredClone(message.parts);
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(projection.annotations[1]?.markdown, text);
+  assert.deepEqual(message.parts, originalParts);
+});
+
+test("shortcut definitions do not protect references across text parts", () => {
+  const message = messageWithExternalCitation("See [ext_001].");
+  message.parts.push({
+    type: "text",
+    text: "[ext_001]: https://example.test/source",
+    state: "done",
+  });
+
+  const projection = buildAssistantCitationProjection(message);
+
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "See [Synthetic Topic Alpha](citation:assistant-external%3Aexternal-source%3Aext_001).",
+  );
+  assert.equal(
+    projection.annotations[2]?.markdown,
+    "[ext_001]: https://example.test/source",
+  );
+});
+
+test("streaming projection leaves bare external refs unannotated", () => {
+  const message = messageWithExternalCitation("Use [ext_001].");
+
+  const streaming = buildStreamingAssistantCitationProjection(message);
+  const completed = buildAssistantCitationProjection(message);
+
+  assert.deepEqual(streaming.annotations, []);
+  assert.equal(message.parts[1]?.type, "text");
+  if (message.parts[1]?.type === "text") {
+    assert.equal(message.parts[1].text, "Use [ext_001].");
+  }
+  assert.equal(
+    completed.annotations[1]?.markdown,
+    "Use [Synthetic Topic Alpha](citation:assistant-external%3Aexternal-source%3Aext_001).",
+  );
+});
+
 test("unknown and malformed external markers remain visible text", () => {
   const projection = buildAssistantCitationProjection(
     messageWithExternalCitation(
@@ -81,7 +145,9 @@ test("unknown and malformed external markers remain visible text", () => {
 });
 
 test("external source refs duplicated across tool results remain ambiguous", () => {
-  const message = messageWithExternalCitation("Use [source:ext_001].");
+  const message = messageWithExternalCitation(
+    "Use [source:ext_001] and [ext_001].",
+  );
   const firstResult = message.parts[0];
   assert.equal(firstResult?.type, "data-external-source-tool-result");
   if (firstResult?.type !== "data-external-source-tool-result") return;
@@ -103,7 +169,10 @@ test("external source refs duplicated across tool results remain ambiguous", () 
   const projection = buildAssistantCitationProjection(message);
 
   assert.deepEqual(projection.citationTargets, []);
-  assert.equal(projection.annotations[2]?.markdown, "Use [source:ext_001].");
+  assert.equal(
+    projection.annotations[2]?.markdown,
+    "Use [source:ext_001] and [ext_001].",
+  );
 });
 
 test("assistant citation projection exposes render-ready citation and highlight models", () => {

@@ -6,10 +6,15 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
+from app.chat.agent.checkpoint_ancestry import iter_checkpoint_ancestry
+from app.chat.agent.runtime_config import (
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+    pdf_chat_turn_input_config,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
@@ -214,6 +219,54 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         "private provider payload",
     ):
         assert internal_field not in public_payload
+
+
+async def test_initial_submit_seeds_from_clean_root_despite_orphan_checkpoint(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    agent = _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    thread = await _new_thread(client, "Residue-safe initial submission")
+    thread_id = UUID(thread["id"])
+    orphan_human_id = uuid4()
+    await agent.aseed_turn_input(
+        {
+            "messages": [
+                HumanMessage(content="abandoned prompt", id=str(orphan_human_id))
+            ]
+        },
+        pdf_chat_turn_input_config(
+            str(thread_id),
+            checkpoint_id=PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+            turn_id=str(uuid4()),
+            human_message_id=str(orphan_human_id),
+        ),
+    )
+
+    response = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/stream",
+        json=_submit_body("fresh prompt"),
+    )
+    assert response.status_code == 200, response.text
+
+    async with session_factory() as session:
+        human, _assistant = await list_persisted_chat_messages(session, thread_id)
+    assert human.input_checkpoint_id is not None
+    ancestry = [
+        checkpoint
+        async for checkpoint in iter_checkpoint_ancestry(
+            checkpointer=app.state.pdf_chat_checkpoint_history.checkpointer,
+            thread_id=thread_id,
+            head_checkpoint_id=human.input_checkpoint_id,
+        )
+    ]
+    assert len(ancestry) == 1
+    assert ancestry[0].parent_checkpoint_id is None
+    messages = ancestry[0].value.checkpoint["channel_values"]["messages"]
+    assert [
+        message.content for message in messages if isinstance(message, HumanMessage)
+    ] == ["fresh prompt"]
 
 
 async def test_retained_bad_external_source_fetch_recovers_and_stays_private(

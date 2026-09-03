@@ -156,6 +156,24 @@ test("MarkdownText renders unresolved citation links as visible inert text", asy
   assert.match(paperLink.className, /underline/);
 });
 
+test("MarkdownText sanitizes unsafe shortcut reference destinations", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const view = render(
+    <MarkdownText>
+      {
+        "Read [safe_ref] and [unsafe_ref].\n\n[safe_ref]: https://example.test/source\n[unsafe_ref]: javascript:alert(1)"
+      }
+    </MarkdownText>,
+  );
+
+  assert.equal(
+    (await view.findByRole("link", { name: "safe_ref" })).getAttribute("href"),
+    "https://example.test/source",
+  );
+  assert.equal(view.queryByRole("link", { name: "unsafe_ref" }), null);
+  assert.ok(view.getByText("unsafe_ref"));
+});
+
 test("MarkdownText treats duplicate citation targets as unresolved", async () => {
   const MarkdownText = await loadMarkdownText();
   const duplicateId = "doc-1:chunk:chunk_001";

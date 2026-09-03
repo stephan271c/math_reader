@@ -63,6 +63,12 @@ async def test_fork_copies_only_visible_prefix_and_explicit_workspace(
             turn_id=first_turn_id,
             metadata_json=HumanChatMessageMetadata(selections=(selection,)),
         )
+        await repository.set_human_input_checkpoint(
+            thread_id=source_thread_id,
+            human_message_id=first_human_id,
+            turn_id=first_turn_id,
+            checkpoint_id="checkpoint-input-1",
+        )
         await repository.create_assistant_message(
             thread_id=source_thread_id,
             message_id=first_assistant_id,
@@ -112,6 +118,7 @@ async def test_fork_copies_only_visible_prefix_and_explicit_workspace(
     assert later_human_id not in clone.message_id_map
     assert set(clone.message_id_map) == {first_human_id, first_assistant_id}
     assert fork_messages[1].metadata_json == {"checkpoint_id": "checkpoint-1"}
+    assert fork_messages[0].input_checkpoint_id == "checkpoint-input-1"
     assert [part.id for part in decoded_chat_message_parts(fork_messages[0]).parts] == [
         f"part-{first_human_id}-0"
     ]

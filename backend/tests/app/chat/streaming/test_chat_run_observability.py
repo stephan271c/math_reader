@@ -528,7 +528,7 @@ class _RecordingAgent:
 
     def astream(
         self,
-        agent_input: PdfTurnAgentInput,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,
@@ -786,6 +786,41 @@ async def test_stream_chat_run_hands_agent_detached_typed_prepared_messages(
     assert recorded_human.response_metadata == {"usage": {"input_tokens": 2}}
     assert getattr(recorded_system, "custom_extension") == {"labels": ["system"]}
     assert getattr(recorded_human, "custom_extension") == {"labels": ["human"]}
+
+
+async def test_stream_chat_run_resumes_native_input_checkpoint_with_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared = PreparedChatRun(
+        thread_id=uuid4(),
+        human_message_id=uuid4(),
+        turn_id=uuid4(),
+        agent_input={"messages": [HumanMessage(content="already checkpointed")]},
+        context=_prepared_pdf_chat_context(project_id=uuid4()),
+        canonical_base=CanonicalRunBase.clean_root(),
+        input_checkpoint_id="native-input-checkpoint",
+    )
+    agent = _RecordingAgent(_CompletedAgentStream())
+    persisted: dict[str, Any] = {}
+
+    async def persist_assistant(**kwargs: Any) -> None:
+        persisted.update(kwargs)
+
+    monkeypatch.setattr(response_module, "persist_assistant_message", persist_assistant)
+    _ = [
+        chunk
+        async for chunk in stream_chat_run(
+            agent=agent,
+            diagnostic_recorder=_TimingRecorder(),
+            request_id="req-native-input-resume",
+            prepared=prepared,
+            checkpoint_history=_CheckpointHistoryRecorder(),
+            execution=RetainedChatRunExecution(),
+        )
+    ]
+
+    assert agent.agent_input is None
+    assert persisted["input_checkpoint_id"] == "native-input-checkpoint"
 
 
 async def test_stream_emits_durable_application_annotations_before_finish(

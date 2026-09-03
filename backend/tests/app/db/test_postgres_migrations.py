@@ -145,6 +145,7 @@ def test_current_baseline_creates_final_columns_constraints_and_search_index(
             "role",
             "canonical_index",
             "metadata_json",
+            "input_checkpoint_id",
             "turn_id",
             "id",
             "parts_json",

@@ -44,6 +44,7 @@ async def persist_assistant_message(
     citation_context: AssistantCitationContext | None = None,
     replacement_plan: ChatReplacementPlan | None = None,
     canonical_checkpoint: CanonicalCheckpointRef,
+    input_checkpoint_id: str | None = None,
     context_snapshot_builder: Callable[[int], ChatContextSnapshot | None] | None = None,
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
@@ -63,6 +64,13 @@ async def persist_assistant_message(
             thread_id=thread_id,
             replacement_plan=replacement_plan,
         )
+        if input_checkpoint_id is not None:
+            await repository.set_human_input_checkpoint(
+                thread_id=thread_id,
+                human_message_id=human_message_id,
+                turn_id=turn_id,
+                checkpoint_id=input_checkpoint_id,
+            )
         finalized_ui_parts = tuple(persisted_ui_parts)
         if (
             "".join(

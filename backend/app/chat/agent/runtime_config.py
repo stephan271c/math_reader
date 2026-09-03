@@ -16,6 +16,9 @@ CHAT_THREAD_ID_METADATA_KEY = "chat_thread_id"
 PDF_CHAT_CHECKPOINT_NS_METADATA_KEY = "pdf_chat_checkpoint_ns"
 CHAT_TURN_ID_METADATA_KEY = "chat_turn_id"
 CHAT_ASSISTANT_RUN_ID_METADATA_KEY = "chat_assistant_run_id"
+CHAT_CHECKPOINT_KIND_METADATA_KEY = "chat_checkpoint_kind"
+CHAT_HUMAN_MESSAGE_ID_METADATA_KEY = "chat_human_message_id"
+PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND = "turn_input"
 
 
 def pdf_chat_agent_config(
@@ -55,3 +58,39 @@ def pdf_chat_agent_config(
         "configurable": configurable,
         "metadata": metadata,
     }
+
+
+def pdf_chat_turn_input_config(
+    thread_id: str,
+    *,
+    checkpoint_id: str | None,
+    turn_id: str,
+    human_message_id: str,
+) -> RunnableConfig:
+    """Build config for one durable, pre-model turn-input checkpoint."""
+
+    config = pdf_chat_agent_config(
+        thread_id,
+        checkpoint_id=checkpoint_id,
+        turn_id=turn_id,
+    )
+    metadata = dict(config.get("metadata") or {})
+    metadata[CHAT_CHECKPOINT_KIND_METADATA_KEY] = PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND
+    metadata[CHAT_HUMAN_MESSAGE_ID_METADATA_KEY] = human_message_id
+    config["metadata"] = metadata
+    return config
+
+
+__all__ = [
+    "CHAT_ASSISTANT_RUN_ID_METADATA_KEY",
+    "CHAT_CHECKPOINT_KIND_METADATA_KEY",
+    "CHAT_HUMAN_MESSAGE_ID_METADATA_KEY",
+    "CHAT_THREAD_ID_METADATA_KEY",
+    "CHAT_TURN_ID_METADATA_KEY",
+    "PDF_CHAT_CHECKPOINT_NS",
+    "PDF_CHAT_CHECKPOINT_NS_METADATA_KEY",
+    "PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID",
+    "PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND",
+    "pdf_chat_agent_config",
+    "pdf_chat_turn_input_config",
+]

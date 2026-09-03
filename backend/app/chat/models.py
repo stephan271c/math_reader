@@ -151,6 +151,8 @@ class ChatMessage(UUIDPrimaryKeyMixin, Base):
         NulStrippingJSON(),
         nullable=True,
     )
+    # Selects the input checkpoint for the human turn's current canonical branch.
+    input_checkpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     # turn_id groups the human prompt and assistant answer in one replayable turn.
     turn_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
 

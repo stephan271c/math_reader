@@ -43,9 +43,19 @@ class _RecordingFailingAgent:
     def __init__(self) -> None:
         self.assistant_message_id: str | None = None
 
-    async def astream(
+    async def aseed_turn_input(
         self,
         agent_input: PdfTurnAgentInput,
+        config: dict,
+    ) -> dict:
+        del agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = str(uuid4())
+        return stored
+
+    async def astream(
+        self,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,

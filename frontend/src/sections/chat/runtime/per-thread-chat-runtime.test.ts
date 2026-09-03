@@ -1062,6 +1062,11 @@ test(
       () => assert.equal(harness.postThreadIds.length, 2),
       boundedWait,
     );
+    assert.deepEqual(harness.streamBodies[1], {
+      command: "regenerate",
+      modelRoute: requestRunContext.modelRoute,
+      targetMessageId: humanId,
+    });
     await waitForStream(harness, threadA);
     await act(async () => {
       harness.stream(threadA).pushText("Completed retry");

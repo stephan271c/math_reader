@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from http import HTTPStatus
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
@@ -35,6 +35,7 @@ from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.chat.agent.model_history_lowering import lower_model_history
 from app.chat.repository import ChatRepository
 from app.chat.runs.service import (
+    CanonicalRunBaseKind,
     ChatCheckpointHistory,
     ChatRunService,
     PreparedChatRun,
@@ -55,6 +56,12 @@ from app.chat.agent.runtime import (
     get_pdf_chat_agent,
     get_pdf_chat_checkpoint_history,
 )
+from app.chat.agent.pdf_chat import PdfChatAgent
+from app.chat.agent.runtime_config import (
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+    pdf_chat_turn_input_config,
+)
+from app.chat.runs.replacement import UnansweredRegenerationReplacementPlan
 from app.chat.schemas import (
     ChatAssistantHistoryMessageRead,
     ChatForkRequest,
@@ -649,6 +656,7 @@ async def stream_chat_response(
         return await _prepare_stream_run(
             session=preparation_session,
             checkpoint_history=checkpoint_history,
+            agent=agent,
             thread_id=thread_id,
             payload=stream_request,
             settings=request.app.state.settings,
@@ -795,6 +803,7 @@ async def _prepare_stream_run(
     *,
     session: AsyncSession,
     checkpoint_history: ChatCheckpointHistory,
+    agent: PdfChatAgent,
     thread_id: UUID,
     payload: ChatStreamSubmitRequest
     | ChatStreamEditRequest
@@ -803,26 +812,67 @@ async def _prepare_stream_run(
 ) -> PreparedChatRun:
     service = ChatRunService(session, checkpoint_history, settings=settings)
     if payload.command == "regenerate":
-        return await service.prepare_regeneration_for_streaming_target(
+        prepared = await service.prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=payload.target_message_id,
             payload=ChatRegenerateCommand(
                 agent_runtime_override=payload.agent_runtime_override,
             ),
         )
-
-    if payload.command == "submit":
-        return await service.prepare_new_run_for_streaming(
+    elif payload.command == "submit":
+        prepared = await service.prepare_new_run_for_streaming(
             thread_id=thread_id,
             payload=_project_submit_stream_command(payload),
         )
+    else:
+        edit_request = _project_edit_stream_command(payload)
+        prepared = await service.prepare_edit_for_streaming(
+            thread_id=thread_id,
+            human_message_id=payload.target_message_id,
+            payload=edit_request,
+        )
 
-    edit_request = _project_edit_stream_command(payload)
-    return await service.prepare_edit_for_streaming(
-        thread_id=thread_id,
-        human_message_id=payload.target_message_id,
-        payload=edit_request,
+    if prepared.input_checkpoint_id is not None:
+        return prepared
+
+    base_checkpoint_id: str
+    if prepared.canonical_base.kind is CanonicalRunBaseKind.EMPTY_THREAD:
+        base_checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+    elif prepared.canonical_base.kind is CanonicalRunBaseKind.CLEAN_ROOT:
+        base_checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+    else:
+        checkpoint_ref = prepared.canonical_base.checkpoint_ref
+        if checkpoint_ref is None:
+            raise RuntimeError("Prepared canonical checkpoint reference is missing.")
+        base_checkpoint_id = checkpoint_ref.checkpoint_id
+
+    stored_config = await agent.aseed_turn_input(
+        prepared.agent_input,
+        pdf_chat_turn_input_config(
+            str(thread_id),
+            checkpoint_id=base_checkpoint_id,
+            turn_id=str(prepared.turn_id),
+            human_message_id=str(prepared.human_message_id),
+        ),
     )
+    configurable = stored_config.get("configurable")
+    if not isinstance(configurable, Mapping):
+        raise RuntimeError("Turn input checkpoint config is invalid.")
+    checkpoint_id = configurable.get("checkpoint_id")
+    if not isinstance(checkpoint_id, str) or not checkpoint_id.strip():
+        raise RuntimeError("Turn input checkpoint id is invalid.")
+
+    if payload.command == "submit" or isinstance(
+        prepared.replacement_plan,
+        UnansweredRegenerationReplacementPlan,
+    ):
+        await service.repository.set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=prepared.human_message_id,
+            turn_id=prepared.turn_id,
+            checkpoint_id=checkpoint_id,
+        )
+    return prepared.with_input_checkpoint(checkpoint_id)
 
 
 def _project_submit_stream_command(

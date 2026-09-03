@@ -168,7 +168,19 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         checkpoint_history=checkpoint_history,
         payload=chat_submit_command(message="Try once"),
         answer=False,
+        settings=chat_run_settings(
+            llm_model="failed-model",
+            llm_base_url="https://failed.example.test/v1",
+        ),
     )
+    async with session_factory() as session:
+        await ChatRepository(session).set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=admitted.prepared.human_message_id,
+            turn_id=admitted.prepared.turn_id,
+            checkpoint_id="canonical-input-checkpoint",
+        )
+        await session.commit()
 
     async def fail_redundant_latest_human_query(*_args, **_kwargs):
         raise AssertionError("eligibility already resolved the latest human turn")
@@ -183,7 +195,10 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
-            settings=chat_run_settings(),
+            settings=chat_run_settings(
+                llm_model="retry-model",
+                llm_base_url="https://retry.example.test/v1",
+            ),
         ).prepare_regeneration_for_streaming_target(
             thread_id=thread_id,
             target_message_id=admitted.prepared.human_message_id,
@@ -191,11 +206,23 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         )
 
     assert prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT
+    assert prepared.input_checkpoint_id == "canonical-input-checkpoint"
     assert isinstance(
         prepared.replacement_plan,
         UnansweredRegenerationReplacementPlan,
     )
     assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.input_checkpoint_calls == [
+        (
+            thread_id,
+            admitted.prepared.human_message_id,
+            "canonical-input-checkpoint",
+        )
+    ]
+    assert checkpoint_history.replay_allow_clean_root_calls == [True]
+    retry_route = prepared.context.agent_runtime_override.resolved_route
+    assert retry_route is not None
+    assert retry_route.remote_model_id == "retry-model"
     async with session_factory() as session:
         visible = [
             message
@@ -205,6 +232,101 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
     assert [(message.id, message.content) for message in visible] == [
         (admitted.prepared.human_message_id, "Try once")
     ]
+
+
+async def test_prepare_unanswered_regeneration_rejects_missing_input_checkpoint(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    checkpoint_history = _FakeCheckpointHistory()
+    admitted = await _admit_turn(
+        session_factory=session_factory,
+        thread_id=thread_id,
+        checkpoint_history=checkpoint_history,
+        payload=chat_submit_command(message="Pre-cutover unanswered question"),
+        answer=False,
+    )
+
+    async with session_factory() as session:
+        with pytest.raises(ChatCheckpointUnavailableError):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+                settings=chat_run_settings(),
+            ).prepare_regeneration_for_streaming_target(
+                thread_id=thread_id,
+                target_message_id=admitted.prepared.human_message_id,
+                payload=chat_regenerate_command(),
+            )
+
+    assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.input_checkpoint_calls == []
+    async with session_factory() as session:
+        [human] = await list_persisted_chat_messages(session, thread_id)
+    assert human.id == admitted.prepared.human_message_id
+    assert human.content == "Pre-cutover unanswered question"
+
+
+async def test_prepare_noninitial_unanswered_regeneration_uses_input_checkpoint_on_canonical_predecessor(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    admission_history = _FakeCheckpointHistory(
+        before_human_checkpoint_id="canonical-first-assistant"
+    )
+    first = await _admit_turn(
+        session_factory=session_factory,
+        thread_id=thread_id,
+        checkpoint_history=admission_history,
+        payload=chat_submit_command(message="First"),
+        answer=True,
+    )
+    assert first.assistant_id is not None
+    second = await _admit_turn(
+        session_factory=session_factory,
+        thread_id=thread_id,
+        checkpoint_history=admission_history,
+        payload=chat_submit_command(message="Second unanswered"),
+        answer=False,
+    )
+    assert second.prepared.canonical_base.kind is CanonicalRunBaseKind.CHECKPOINT
+    async with session_factory() as session:
+        await ChatRepository(session).set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=second.prepared.human_message_id,
+            turn_id=second.prepared.turn_id,
+            checkpoint_id="second-input-checkpoint",
+        )
+        await session.commit()
+
+    restarted_history = _FakeCheckpointHistory(
+        before_human_checkpoint_id="canonical-first-assistant"
+    )
+    async with session_factory() as session:
+        retried = await ChatRunService(
+            session,
+            checkpoint_history_dependency(checkpoint_history=restarted_history),
+            settings=chat_run_settings(),
+        ).prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=second.prepared.human_message_id,
+            payload=chat_regenerate_command(),
+        )
+
+    assert retried.human_message_id == second.prepared.human_message_id
+    assert retried.turn_id == second.prepared.turn_id
+    assert retried.canonical_base == second.prepared.canonical_base
+    assert retried.input_checkpoint_id == "second-input-checkpoint"
+    assert restarted_history.input_checkpoint_calls == [
+        (
+            thread_id,
+            second.prepared.human_message_id,
+            "second-input-checkpoint",
+        )
+    ]
+    assert restarted_history.replay_allow_clean_root_calls == [False]
 
 
 async def test_regeneration_duplicate_index_zero_is_not_treated_as_initial(

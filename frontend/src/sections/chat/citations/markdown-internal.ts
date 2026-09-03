@@ -39,6 +39,18 @@ function sourceTokenRegex(): RegExp {
   return /\[(?:source|citation):([^\]]+)\]/gi;
 }
 
+function bareExternalSourceRefRegex(): RegExp {
+  return /\[(ext(?:_|\\_)\d{3,})\]/g;
+}
+
+function externalSourceRefDefinitionRegex(): RegExp {
+  return /^((?: {0,3}>[ \t]?)* {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]{1,4})?)\[(ext(?:_|\\_)\d{3,})\]:/gm;
+}
+
+function normalizedExternalSourceRef(sourceRef: string): string {
+  return sourceRef.replace("\\_", "_");
+}
+
 function isEscaped(text: string, index: number): boolean {
   let slashCount = 0;
   for (
@@ -130,6 +142,41 @@ function protectedMarkdownSpans(text: string): ProtectedSpan[] {
   return spans;
 }
 
+function externalShortcutReferenceSpans(
+  text: string,
+  protectedSpans: readonly ProtectedSpan[],
+): ProtectedSpan[] {
+  const definedSourceRefs = new Set<string>();
+  const spans: ProtectedSpan[] = [];
+  const definitions = externalSourceRefDefinitionRegex();
+  let match: RegExpExecArray | null;
+  while ((match = definitions.exec(text)) !== null) {
+    const start = match.index + (match[1]?.length ?? 0);
+    const end = start + `[${match[2]}]`.length;
+    if (protectedSpans.some((span) => overlaps(start, end, span))) continue;
+
+    definedSourceRefs.add(normalizedExternalSourceRef(match[2] ?? ""));
+    spans.push({ start, end });
+  }
+  if (!definedSourceRefs.size) return spans;
+
+  const shortcuts = bareExternalSourceRefRegex();
+  while ((match = shortcuts.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (
+      isEscaped(text, start) ||
+      protectedSpans.some((span) => overlaps(start, end, span)) ||
+      spans.some((span) => overlaps(start, end, span)) ||
+      !definedSourceRefs.has(normalizedExternalSourceRef(match[1] ?? ""))
+    ) {
+      continue;
+    }
+    spans.push({ start, end });
+  }
+  return spans;
+}
+
 function overlaps(start: number, end: number, span: ProtectedSpan): boolean {
   return start < span.end && end > span.start;
 }
@@ -182,6 +229,45 @@ function explicitSourceOperations(
     });
   }
   return { operations, citedTargetIds, explicitChunkTargetIds };
+}
+
+function bareExternalSourceOperations(
+  text: string,
+  citationIndex: CitationIndex,
+  protectedSpans: readonly ProtectedSpan[],
+  claimedOperations: readonly TextOperation[],
+): TextOperation[] {
+  const operations: TextOperation[] = [];
+  const pattern = bareExternalSourceRefRegex();
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (
+      isEscaped(text, start) ||
+      protectedSpans.some((span) => overlaps(start, end, span)) ||
+      claimedOperations.some((operation) => overlaps(start, end, operation))
+    ) {
+      continue;
+    }
+
+    const sourceRef = normalizedExternalSourceRef(match[1] ?? "");
+    const target = citationIndex.uniqueSourceRefTarget(sourceRef ?? null);
+    const index = target ? citationIndex.targetIndex(target.id) : undefined;
+    if (target?.kind !== "external-source" || index === undefined) continue;
+
+    operations.push({
+      start,
+      end,
+      markdown: sourceTokenMarkdown(
+        target,
+        index,
+        citationIndex.documentLabels,
+      ),
+      sequence: operations.length,
+    });
+  }
+  return operations;
 }
 
 function assertValidMentionSpans(
@@ -329,19 +415,32 @@ export function annotateMarkdownWithCitationIndexForProjection(
     };
   }
 
-  const protectedSpans = protectedMarkdownSpans(markdown);
+  const markdownProtectedSpans = protectedMarkdownSpans(markdown);
+  const protectedSpans = [
+    ...markdownProtectedSpans,
+    ...externalShortcutReferenceSpans(markdown, markdownProtectedSpans),
+  ];
   const explicit = explicitSourceOperations(
     markdown,
     citationIndex,
-    protectedSpans,
+    markdownProtectedSpans,
   );
+  const citationOperations = [
+    ...explicit.operations,
+    ...bareExternalSourceOperations(
+      markdown,
+      citationIndex,
+      protectedSpans,
+      explicit.operations,
+    ),
+  ].map((operation, sequence) => ({ ...operation, sequence }));
   const statementOperations = statementMentionOperations(
     markdown,
     citationIndex,
     options.statementMentions ?? [],
     options.currentStatementDocumentId,
     protectedSpans,
-    explicit.operations,
+    citationOperations,
     explicit.citedTargetIds,
     options.excludedStatementTargetIds ?? new Set<string>(),
   );
@@ -349,7 +448,7 @@ export function annotateMarkdownWithCitationIndexForProjection(
   return {
     annotation: {
       markdown: applyTextOperations(markdown, [
-        ...explicit.operations,
+        ...citationOperations,
         ...statementOperations.operations,
       ]),
     },

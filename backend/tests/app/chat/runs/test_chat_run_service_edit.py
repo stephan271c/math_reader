@@ -14,6 +14,7 @@ from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
+    ChatCheckpointUnavailableError,
     ChatTurnReplayUnavailableError,
     ChatWorkspaceStateInvalidError,
     InvalidChatEditError,
@@ -503,7 +504,7 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     assert [message.content for message in messages] == ["old question", "old answer"]
 
 
-async def test_prepare_edit_retries_dangling_human_without_checkpoint(
+async def test_prepare_edit_rejects_unanswered_human_without_input_checkpoint(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
 ) -> None:
@@ -517,6 +518,48 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
     )
 
     async with session_factory() as session:
+        with pytest.raises(ChatCheckpointUnavailableError):
+            await ChatRunService(
+                session,
+                checkpoint_history_dependency(checkpoint_history=checkpoint_history),
+                settings=chat_run_settings(),
+            ).prepare_edit_for_streaming(
+                thread_id=thread_id,
+                human_message_id=human_id,
+                payload=chat_edit_command(message="edited after a crash"),
+            )
+
+    assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.input_checkpoint_calls == []
+    async with session_factory() as session:
+        [human] = await list_persisted_chat_messages(session, thread_id)
+    assert human.id == human_id
+    assert human.content == "question saved before a crash"
+
+
+async def test_prepare_edit_uses_native_input_checkpoint_for_unanswered_human(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    (human_id,) = await app_factory.seed_messages(
+        thread_id,
+        [(ChatMessageRole.human, "question saved before a crash")],
+    )
+    async with session_factory() as session:
+        human = await ChatRepository(session).get_message(thread_id, human_id)
+        assert human is not None and human.turn_id is not None
+        turn_id = human.turn_id
+        await ChatRepository(session).set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=human_id,
+            turn_id=turn_id,
+            checkpoint_id="native-input-checkpoint",
+        )
+        await session.commit()
+    checkpoint_history = _FakeCheckpointHistory(before_human_checkpoint_id=None)
+
+    async with session_factory() as session:
         prepared = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
@@ -524,16 +567,15 @@ async def test_prepare_edit_retries_dangling_human_without_checkpoint(
         ).prepare_edit_for_streaming(
             thread_id=thread_id,
             human_message_id=human_id,
-            payload=chat_edit_command(message="question saved before a crash"),
+            payload=chat_edit_command(message="edited after crash"),
         )
 
     assert prepared.canonical_base == CanonicalRunBase.clean_root()
-    assert prepared.replacement_plan is not None
-    assert prepared.replacement_plan.delete_message_ids == ()
-    assert prepared.replacement_plan.human_message_update.content == (
-        "question saved before a crash"
-    )
-    assert checkpoint_history.before_turn_calls == []
+    assert prepared.agent_input["messages"][-1].content == "edited after crash"
+    assert checkpoint_history.input_checkpoint_calls == [
+        (thread_id, human_id, "native-input-checkpoint")
+    ]
+    assert checkpoint_history.replay_allow_clean_root_calls == [True]
 
 
 async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(

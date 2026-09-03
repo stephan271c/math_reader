@@ -29,6 +29,8 @@ indexes are dependencies, not responsibilities of this package.
   repairs interrupted tool-call history, and stops repeated-call loops.
 - `runtime_config.py` defines the versioned checkpoint namespace and constructs
   LangGraph configuration with application thread, turn, and assistant IDs.
+- `checkpoint_retention.py` owns bounded PostgreSQL-table retention for expired
+  abandoned execution branches and delayed orphan-namespace reconciliation.
 - The `checkpoint_*` modules validate canonical chains, select replay bases,
   delete thread history, and copy a validated ancestry prefix into a fork while
   remapping message IDs.
@@ -40,12 +42,13 @@ indexes are dependencies, not responsibilities of this package.
 1. FastAPI startup calls `start_pdf_chat_agent()`, which opens the configured
    saver, compiles the graph, and stores the agent and checkpoint adapters on
    `app.state` for the same lifespan.
-2. `ChatRunService` prepares a normalized `PdfTurnAgentInput`. The initial turn
-   stores the base PDF prompt in checkpointed messages; later turns append only
-   generated context and the current human message.
-3. The streaming layer invokes `PdfChatAgent.astream()` with a namespaced
-   `pdf_chat_agent_config()` and required `PdfChatModelCallContext`. The adapter
-   resolves one model for that run before LangGraph begins model/tool rounds.
+2. `ChatRunService` prepares a normalized `PdfTurnAgentInput`. Admission applies
+   it at LangGraph `START` with `aupdate_state`; new and unanswered humans record
+   the returned checkpoint ID before provider work, while successful structural
+   replacements select their winning input checkpoint during settlement.
+3. The streaming layer invokes `PdfChatAgent.astream(None, ...)` from that exact
+   input checkpoint with a fresh assistant-run identity. The adapter resolves one
+   model for that run before LangGraph begins model/tool rounds.
 4. Middleware selects that model on every round, exposes only application
    tools, repairs recoverable tool history, applies run limits, and records
    correlated model-call observability. Tool implementations authorize and
@@ -60,8 +63,9 @@ indexes are dependencies, not responsibilities of this package.
 Production routes should obtain the lifespan-owned interfaces through
 `get_pdf_chat_agent()`, `get_pdf_chat_checkpoint_history()`, and
 `get_pdf_chat_checkpoint_forker()` in `runtime.py`. Run preparation uses
-`build_pdf_turn_agent_input()`; streaming uses `pdf_chat_agent_config()` to
-choose a clean root or an exact canonical base.
+   `build_pdf_turn_agent_input()`; admission uses
+   `pdf_chat_turn_input_config()` to create the pre-model boundary, and streaming
+   uses `pdf_chat_agent_config()` to invoke that exact checkpoint.
 
 `create_pdf_chat_agent()` is the explicit infrastructure-level builder used by
 the runtime and focused tests. Provider adapters, middleware helpers, ancestry
@@ -80,9 +84,22 @@ nothing.
 - Checkpoints are isolated by the versioned PDF-chat namespace. Canonical heads
   must match the SQL-selected checkpoint, turn, and producing assistant IDs and
   must end in an assistant message; malformed or cyclic ancestry fails closed.
+- Every attempt starts from an input checkpoint containing its exact
+  model-visible messages. The human row selects the current canonical input;
+  explicit retries reuse that checkpoint and become sibling branches rather
+  than descendants of a failed attempt. Historical unanswered humans without
+  this native pointer fail closed on Retry and Edit.
 - The all-zero checkpoint ID is a reserved clean-root selector, not a stored
   canonical checkpoint. Omitting a checkpoint ID means LangGraph's raw latest
   state and must not substitute for SQL-selected canonical history.
+- LangGraph persistence has no implicit TTL. Every SQL-selected assistant head
+  and its replay ancestry remain durable, as do all attempts descended from the
+  current unanswered human turn. Execution branches that become unreachable
+  after a successful retry, regeneration, or edit receive a configurable 30-day
+  investigation window before bounded best-effort cleanup.
+- Chat and project deletion still attempt immediate namespace removal. The daily
+  retention sweep reconciles old namespaces left when that cleanup failed, while
+  forked chats remain independent live histories and never expire their source.
 - Provider streams retry transient failures only before usable content,
   reasoning, or tool-call output is emitted. Once output begins, retrying could
   duplicate a logical model round and is therefore forbidden.

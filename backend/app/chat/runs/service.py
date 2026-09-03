@@ -107,11 +107,12 @@ class ChatCheckpointHistory(Protocol):
         allow_clean_root: bool = False,
     ) -> CheckpointTurnReplay: ...
 
-    async def replay_unanswered_turn_input(
+    async def replay_turn_input_checkpoint(
         self,
         *,
         thread_id: UUID,
         human_message: ChatMessage,
+        expected_base: CanonicalCheckpointRef | None,
         replacement_human_content: str | None = None,
         allow_clean_root: bool = False,
     ) -> CheckpointTurnReplay: ...
@@ -148,7 +149,7 @@ class CanonicalRunBase:
 
     @classmethod
     def initial(cls) -> CanonicalRunBase:
-        """Allow raw-latest omission only for a genuinely empty thread."""
+        """Represent a SQL-empty thread before its explicit input root is seeded."""
 
         return cls(kind=CanonicalRunBaseKind.EMPTY_THREAD, checkpoint_ref=None)
 
@@ -182,6 +183,7 @@ class PreparedChatRun:
     human_message_id: UUID
     turn_id: UUID
     canonical_base: CanonicalRunBase
+    input_checkpoint_id: str | None
     _agent_messages: tuple[BaseMessage, ...] = field(repr=False)
     _context: PreparedPdfChatContext = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
@@ -195,6 +197,7 @@ class PreparedChatRun:
         agent_input: PdfTurnAgentInput,
         context: PreparedPdfChatContext,
         canonical_base: CanonicalRunBase,
+        input_checkpoint_id: str | None = None,
         replacement_plan: ChatReplacementPlan | None = None,
     ) -> None:
         if replacement_plan is not None and (
@@ -208,6 +211,9 @@ class PreparedChatRun:
         object.__setattr__(self, "human_message_id", human_message_id)
         object.__setattr__(self, "turn_id", turn_id)
         object.__setattr__(self, "canonical_base", canonical_base)
+        if input_checkpoint_id is not None and not input_checkpoint_id.strip():
+            raise ValueError("Input checkpoint id must be nonblank.")
+        object.__setattr__(self, "input_checkpoint_id", input_checkpoint_id)
         object.__setattr__(
             self,
             "_agent_messages",
@@ -231,6 +237,20 @@ class PreparedChatRun:
     @property
     def replacement_plan(self) -> ChatReplacementPlan | None:
         return self._replacement_plan
+
+    def with_input_checkpoint(self, checkpoint_id: str) -> "PreparedChatRun":
+        """Return the same prepared turn rooted at its persisted input boundary."""
+
+        return PreparedChatRun(
+            thread_id=self.thread_id,
+            human_message_id=self.human_message_id,
+            turn_id=self.turn_id,
+            agent_input=self.agent_input,
+            context=self.context,
+            canonical_base=self.canonical_base,
+            input_checkpoint_id=checkpoint_id,
+            replacement_plan=self.replacement_plan,
+        )
 
 
 class ChatRunService:
@@ -374,29 +394,41 @@ class ChatRunService:
             )
         assistant_message = eligibility.assistant_message
         try:
-            checkpoint_replay = (
-                await self.checkpoint_history.replay_unanswered_turn_input(
+            if assistant_message is None:
+                canonical_base = await self._unanswered_regeneration_base(
                     thread_id=thread_id,
-                    human_message=eligibility.human_message,
-                    allow_clean_root=eligibility.is_initial_turn,
+                    eligibility=eligibility,
                 )
-                if assistant_message is None
-                else await self.checkpoint_history.replay_turn_input(
+                if eligibility.human_message.input_checkpoint_id is None:
+                    raise CanonicalCheckpointError(
+                        "Turn input checkpoint reference is missing."
+                    )
+                checkpoint_replay = (
+                    await self.checkpoint_history.replay_turn_input_checkpoint(
+                        thread_id=thread_id,
+                        human_message=eligibility.human_message,
+                        expected_base=canonical_base.checkpoint_ref,
+                        allow_clean_root=eligibility.is_initial_turn,
+                    )
+                )
+                input_checkpoint_id = eligibility.human_message.input_checkpoint_id
+            else:
+                checkpoint_replay = await self.checkpoint_history.replay_turn_input(
                     thread_id=thread_id,
                     canonical_final_assistant=assistant_message,
                     human_message_id=eligibility.target.human_message_id,
                     allow_clean_root=eligibility.is_initial_turn,
                 )
-            )
+                canonical_base = (
+                    CanonicalRunBase.clean_root()
+                    if checkpoint_replay.base is None
+                    else CanonicalRunBase.checkpoint(checkpoint_replay.base)
+                )
+                input_checkpoint_id = None
         except CanonicalCheckpointError as exc:
             raise ChatCheckpointUnavailableError(
                 "Cannot regenerate this response because its checkpoint history is unavailable."
             ) from exc
-        canonical_base = (
-            CanonicalRunBase.clean_root()
-            if checkpoint_replay.base is None
-            else CanonicalRunBase.checkpoint(checkpoint_replay.base)
-        )
         document_loader = CachedProjectDocumentLoader(
             session=self.session,
             project_id=thread.project_id,
@@ -421,6 +453,7 @@ class ChatRunService:
             agent_input={"messages": list(checkpoint_replay.messages)},
             context=resolved_context.chat_context,
             canonical_base=canonical_base,
+            input_checkpoint_id=input_checkpoint_id,
             replacement_plan=_regeneration_replacement_plan(eligibility=eligibility),
         )
 
@@ -482,22 +515,46 @@ class ChatRunService:
                 None,
             )
             try:
-                checkpoint_replay = (
-                    await self.checkpoint_history.replay_unanswered_turn_input(
-                        thread_id=thread_id,
-                        human_message=human_message,
-                        replacement_human_content=payload.message,
-                        allow_clean_root=preceding_message is None,
+                if canonical_assistant is None:
+                    if preceding_message is None:
+                        canonical_base = CanonicalRunBase.clean_root()
+                    elif preceding_message.role != ChatMessageRole.ai:
+                        raise CanonicalCheckpointError(
+                            "Edited human canonical predecessor is invalid."
+                        )
+                    else:
+                        canonical_base = CanonicalRunBase.checkpoint(
+                            await self.checkpoint_history.resolve_canonical_head(
+                                thread_id=thread_id,
+                                assistant_message=preceding_message,
+                            )
+                        )
+                    if human_message.input_checkpoint_id is None:
+                        raise CanonicalCheckpointError(
+                            "Turn input checkpoint reference is missing."
+                        )
+                    checkpoint_replay = (
+                        await self.checkpoint_history.replay_turn_input_checkpoint(
+                            thread_id=thread_id,
+                            human_message=human_message,
+                            expected_base=canonical_base.checkpoint_ref,
+                            replacement_human_content=payload.message,
+                            allow_clean_root=preceding_message is None,
+                        )
                     )
-                    if canonical_assistant is None
-                    else await self.checkpoint_history.replay_turn_input(
+                else:
+                    checkpoint_replay = await self.checkpoint_history.replay_turn_input(
                         thread_id=thread_id,
                         canonical_final_assistant=canonical_assistant,
                         human_message_id=human_message_id,
                         replacement_human_content=payload.message,
                         allow_clean_root=preceding_message is None,
                     )
-                )
+                    canonical_base = (
+                        CanonicalRunBase.clean_root()
+                        if checkpoint_replay.base is None
+                        else CanonicalRunBase.checkpoint(checkpoint_replay.base)
+                    )
             except CanonicalCheckpointError as exc:
                 raise ChatCheckpointUnavailableError(
                     "Cannot edit this message because its checkpoint history is unavailable."
@@ -511,12 +568,6 @@ class ChatRunService:
                 document_loader=document_loader,
                 workspace_state=workspace_state,
             )
-        canonical_base = (
-            CanonicalRunBase.clean_root()
-            if checkpoint_replay.base is None
-            else CanonicalRunBase.checkpoint(checkpoint_replay.base)
-        )
-
         following_message_ids = tuple(message.id for message in following_messages)
         prepared = PreparedChatRun(
             thread_id=thread_id,
@@ -559,6 +610,27 @@ class ChatRunService:
                 ),
             ),
         )
+
+    async def _unanswered_regeneration_base(
+        self,
+        *,
+        thread_id: UUID,
+        eligibility: RegenerationEligibility,
+    ) -> CanonicalRunBase:
+        """Select retry ancestry only from the canonical SQL transcript."""
+
+        if eligibility.is_initial_turn:
+            return CanonicalRunBase.clean_root()
+        preceding_message = eligibility.preceding_message
+        if preceding_message is None or preceding_message.role != ChatMessageRole.ai:
+            raise CanonicalCheckpointError(
+                "Unanswered canonical predecessor is invalid."
+            )
+        ref = await self.checkpoint_history.resolve_canonical_head(
+            thread_id=thread_id,
+            assistant_message=preceding_message,
+        )
+        return CanonicalRunBase.checkpoint(ref)
 
     async def _base_after_visible_message(
         self,

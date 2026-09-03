@@ -52,6 +52,7 @@ class _FakeCheckpointHistory:
         )
         self.before_turn_calls: list[tuple[UUID, UUID]] = []
         self.replay_allow_clean_root_calls: list[bool] = []
+        self.input_checkpoint_calls: list[tuple[UUID, UUID, str]] = []
         self.replay_human_content = replay_human_content
         self.resolved_head_ref: CanonicalCheckpointRef | None = None
         self.checkpoint_context = (
@@ -122,25 +123,25 @@ class _FakeCheckpointHistory:
             ),
         )
 
-    async def replay_unanswered_turn_input(
+    async def replay_turn_input_checkpoint(
         self,
         *,
         thread_id: UUID,
         human_message: ChatMessage,
+        expected_base: CanonicalCheckpointRef | None,
         replacement_human_content: str | None = None,
         allow_clean_root: bool = False,
     ) -> CheckpointTurnReplay:
-        turn_id = human_message.turn_id
-        assert turn_id is not None
+        checkpoint_id = human_message.input_checkpoint_id
+        assert checkpoint_id is not None
+        self.input_checkpoint_calls.append((thread_id, human_message.id, checkpoint_id))
         self.replay_allow_clean_root_calls.append(allow_clean_root)
-        if self.before_human_checkpoint_ref is None and not allow_clean_root:
-            raise CanonicalCheckpointError("Checkpoint ancestry is truncated.")
         return CheckpointTurnReplay(
-            base=None if allow_clean_root else self.before_human_checkpoint_ref,
+            base=expected_base,
             messages=(
                 SystemMessage(content="checkpoint context"),
                 HumanMessage(
-                    content=replacement_human_content or human_message.content,
+                    content=replacement_human_content or self.replay_human_content,
                     id=str(human_message.id),
                 ),
             ),

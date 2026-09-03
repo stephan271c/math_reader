@@ -15,6 +15,28 @@ import type { ExternalSourceCitationTarget } from "@/sections/chat/citations/tar
 
 const documentId = "doc-current";
 
+function externalSourceTarget(
+  overrides: Partial<ExternalSourceCitationTarget> = {},
+): ExternalSourceCitationTarget {
+  return {
+    id: "assistant-1:external-source:ext_001",
+    kind: "external-source",
+    label: "Synthetic Lemma: ZT01",
+    sourceRef: "ext_001",
+    entry: {
+      source: "stacks",
+      source_key: "synthetic-lemma.tex",
+      title: "Synthetic Lemma",
+      canonical_url: "https://stacks.math.columbia.edu/tag/ZT01",
+      section: "ZT01",
+      content: "Synthetic lemma fixture text.",
+      previewMarkdown: "Synthetic lemma fixture text.",
+      sourceRef: "ext_001",
+    },
+    ...overrides,
+  };
+}
+
 function statementTarget(statementIndex: number, name: string) {
   return statementCitationTarget({
     documentId,
@@ -273,26 +295,182 @@ test("chunk targets remain usable without statement annotations", () => {
 });
 
 test("external source markers resolve known refs and preserve unknown tokens", () => {
-  const target: ExternalSourceCitationTarget = {
-    id: "assistant-1:external-source:ext_001",
-    kind: "external-source",
-    label: "Synthetic Lemma: ZT01",
-    sourceRef: "ext_001",
-    entry: {
-      source: "stacks",
-      source_key: "synthetic-lemma.tex",
-      title: "Synthetic Lemma",
-      canonical_url: "https://stacks.math.columbia.edu/tag/ZT01",
-      section: "ZT01",
-      content: "Synthetic lemma fixture text.",
-      previewMarkdown: "Synthetic lemma fixture text.",
-      sourceRef: "ext_001",
-    },
-  };
+  const target = externalSourceTarget();
   assert.equal(
     annotateMarkdownWithCitations("[source:ext_001] [source:invented]", [
       target,
     ]).markdown,
     "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [source:invented]",
+  );
+});
+
+test("bare external refs reuse canonical source marker rendering", () => {
+  const target = externalSourceTarget();
+  assert.equal(
+    annotateMarkdownWithCitations(
+      "[ext_001] [ext\\_001] [ext_001] [source:ext_001] [citation:ext_001]",
+      [target],
+    ).markdown,
+    "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001) [Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001)",
+  );
+});
+
+test("unknown malformed and non-external bare refs remain literal", () => {
+  const nonExternal = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_001",
+    sourceRef: "ext_002",
+    pageIndices: [0],
+  });
+  const text =
+    "[ext_999] [ext_1] [ext_xyz] [EXT_001] [ ext_001 ] [ext_001, ext_002] [ext_002] \\[ext_001]";
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget(), nonExternal])
+      .markdown,
+    text,
+  );
+});
+
+test("bare external refs stay literal in protected Markdown spans", () => {
+  const text = [
+    "`[ext_001]`",
+    "```text\n[ext_001]\n```",
+    "$[ext_001]$",
+    "$$[ext_001]$$",
+    "[label [ext_001]](https://example.test)",
+    "![image [ext_001]](figure.png)",
+    "[label [ext_001]][source]",
+    "then [ext_001]",
+  ].join(" ");
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+    text.replace(
+      /\[ext_001\]$/,
+      "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001)",
+    ),
+  );
+});
+
+test("shortcut external references and definitions stay byte-for-byte Markdown", () => {
+  const text = [
+    "See [ext_001], then [ext\\_001], and recover [ext_002].",
+    "",
+    "[ext\\_001]: javascript:alert(1)",
+  ].join("\n");
+  const secondTarget = externalSourceTarget({
+    id: "assistant-1:external-source:ext_002",
+    label: "Second source",
+    sourceRef: "ext_002",
+    entry: {
+      ...externalSourceTarget().entry,
+      sourceRef: "ext_002",
+    },
+  });
+
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget(), secondTarget])
+      .markdown,
+    text.replace(
+      "[ext_002]",
+      "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_002)",
+    ),
+  );
+});
+
+test("a shortcut definition before its occurrence protects the occurrence", () => {
+  const text = [
+    "[ext_001]: https://example.test/source",
+    "",
+    "See [ext_001].",
+  ].join("\n");
+
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+    text,
+  );
+});
+
+test("shortcut references inside a block quote stay Markdown", () => {
+  const text = [
+    "> See [ext_001].",
+    ">",
+    "> [ext_001]: https://example.test/source",
+  ].join("\n");
+
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+    text,
+  );
+});
+
+test("list-contained shortcut definitions preserve their references", () => {
+  for (const marker of ["-", "1."]) {
+    const text = [
+      `${marker} [ext_001]: https://example.test/source`,
+      "",
+      "See [ext_001].",
+    ].join("\n");
+
+    assert.equal(
+      annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+      text,
+    );
+  }
+});
+
+test("malformed and code-fenced definitions do not protect bare refs", () => {
+  const text = [
+    "[EXT_001]: https://example.test/wrong-case",
+    "```text",
+    "[ext_001]: https://example.test/code",
+    "```",
+    "See [ext_001].",
+  ].join("\n");
+
+  assert.equal(
+    annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+    text.replace(
+      /\[ext_001\]\.$/,
+      "[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001).",
+    ),
+  );
+});
+
+test("ambiguous bare external refs remain literal", () => {
+  const text = "Use [ext_001].";
+  assert.equal(
+    annotateMarkdownWithCitations(text, [
+      externalSourceTarget(),
+      externalSourceTarget({
+        id: "assistant-1:external-source:ext_001-conflict",
+        label: "Conflicting source",
+      }),
+    ]).markdown,
+    text,
+  );
+});
+
+test("canonical source operations take precedence over nested bare candidates", () => {
+  const text = [
+    "[source:[ext_001]",
+    "",
+    "[ext_001]: https://example.test/source",
+  ].join("\n");
+  const canonicalTarget = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_001",
+    sourceRef: "[ext_001",
+    pageIndices: [0],
+  });
+  assert.equal(
+    annotateMarkdownWithCitations(text, [
+      canonicalTarget,
+      externalSourceTarget(),
+    ]).markdown,
+    [
+      "[D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001)",
+      "",
+      "[ext_001]: https://example.test/source",
+    ].join("\n"),
   );
 });

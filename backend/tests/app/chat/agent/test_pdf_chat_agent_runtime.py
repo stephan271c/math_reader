@@ -10,6 +10,7 @@ import pytest
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
     SystemMessage,
     ToolMessage,
@@ -18,10 +19,13 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain.tools import tool
+from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.runtime import Runtime
 from sqlalchemy import select
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpoint_ancestry import iter_checkpoint_ancestry
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
     ProviderRetryChatLiteLLM,
@@ -34,13 +38,22 @@ from app.chat.agent.pdf_chat import (
 )
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+    CHAT_CHECKPOINT_KIND_METADATA_KEY,
+    CHAT_HUMAN_MESSAGE_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     CHAT_TURN_ID_METADATA_KEY,
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     PDF_CHAT_CHECKPOINT_NS,
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
     pdf_chat_agent_config,
+    pdf_chat_turn_input_config,
 )
 from app.chat.agent.zai_chat_model import ZaiChatModel
+from app.chat.checkpoints import CanonicalCheckpointError
+from app.chat.enums import ChatMessageRole
+from app.chat.message_parts import human_message_parts, message_parts_to_storage
+from app.chat.models import ChatMessage
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.llm_registry.task_routing import ResolvedLlmRoute
@@ -126,6 +139,260 @@ def test_pdf_chat_agent_config_uses_current_checkpoint_namespace() -> None:
         CHAT_TURN_ID_METADATA_KEY: "turn-id",
         CHAT_ASSISTANT_RUN_ID_METADATA_KEY: "assistant-run-id",
     }
+
+
+def test_pdf_chat_turn_input_config_marks_the_human_owned_boundary() -> None:
+    config = pdf_chat_turn_input_config(
+        "thread-id",
+        checkpoint_id="parent-checkpoint-id",
+        turn_id="turn-id",
+        human_message_id="human-message-id",
+    )
+
+    assert config["configurable"] == {
+        "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:thread-id",
+        "checkpoint_ns": "",
+        "checkpoint_id": "parent-checkpoint-id",
+    }
+    assert config["metadata"] == {
+        CHAT_THREAD_ID_METADATA_KEY: "thread-id",
+        PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+        CHAT_TURN_ID_METADATA_KEY: "turn-id",
+        CHAT_CHECKPOINT_KIND_METADATA_KEY: PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
+        CHAT_HUMAN_MESSAGE_ID_METADATA_KEY: "human-message-id",
+    }
+
+
+@pytest.mark.parametrize(
+    "base_checkpoint_id", [None, PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID]
+)
+async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
+    monkeypatch: pytest.MonkeyPatch,
+    base_checkpoint_id: str | None,
+) -> None:
+    async def allow_registered_tools(tools, **_kwargs):
+        return list(tools)
+
+    monkeypatch.setattr(
+        "app.chat.agent.external_source_authorization.authorized_model_tools",
+        allow_registered_tools,
+    )
+    checkpointer = create_memory_checkpointer()
+    agent = create_pdf_chat_agent(
+        model=ScriptedToolChatModel(
+            responses=[AIMessage(content="first"), AIMessage(content="second")]
+        ),
+        checkpointer=checkpointer,
+    )
+    thread_id = uuid4()
+    turn_id = uuid4()
+    human_message_id = uuid4()
+    input_config = await agent.aseed_turn_input(
+        {"messages": [HumanMessage(content="question", id=str(human_message_id))]},
+        pdf_chat_turn_input_config(
+            str(thread_id),
+            checkpoint_id=base_checkpoint_id,
+            turn_id=str(turn_id),
+            human_message_id=str(human_message_id),
+        ),
+    )
+    input_checkpoint_id = input_config["configurable"]["checkpoint_id"]
+
+    snapshot = await agent.aget_state(input_config)
+    assert snapshot.next
+    assert [message.content for message in snapshot.values["messages"]] == ["question"]
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        parts_json=message_parts_to_storage(
+            human_message_parts(message_id=human_message_id, text="question")
+        ),
+        search_text="question",
+        canonical_index=0,
+        metadata_json=None,
+        input_checkpoint_id=input_checkpoint_id,
+        turn_id=turn_id,
+    )
+    replay = await PdfChatCheckpointHistory(
+        checkpointer=checkpointer
+    ).replay_turn_input_checkpoint(
+        thread_id=thread_id,
+        human_message=human_message,
+        expected_base=None,
+        allow_clean_root=True,
+    )
+    assert [message.content for message in replay.messages] == ["question"]
+
+    outputs = []
+    assistant_run_ids = []
+    for expected in ("first", "second"):
+        assistant_run_id = uuid4()
+        assistant_run_ids.append(assistant_run_id)
+        output = await agent.ainvoke(
+            None,
+            config=pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=input_checkpoint_id,
+                turn_id=str(turn_id),
+                assistant_run_id=str(assistant_run_id),
+            ),
+            context=_pdf_chat_model_call_context(
+                project_id=str(uuid4()),
+                correlation_thread_id=str(thread_id),
+                correlation_chat_message_id=str(assistant_run_id),
+                correlation_chat_turn_id=str(turn_id),
+            ),
+        )
+        assert output["messages"][-1].content == expected
+        outputs.append(output)
+
+    checkpoints = [
+        checkpoint
+        async for checkpoint in checkpointer.alist(
+            pdf_chat_agent_config(str(thread_id))
+        )
+    ]
+    child_count = sum(
+        1
+        for checkpoint in checkpoints
+        if checkpoint.parent_config is not None
+        and checkpoint.parent_config["configurable"].get("checkpoint_id")
+        == input_checkpoint_id
+    )
+    assert child_count == 2
+    assert len(outputs) == 2
+
+    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    for assistant_run_id in assistant_run_ids:
+        ref = await history.canonical_ref_for_completed_assistant(
+            thread_id=thread_id,
+            turn_id=turn_id,
+            assistant_run_id=assistant_run_id,
+        )
+        ancestry = [
+            checkpoint
+            async for checkpoint in iter_checkpoint_ancestry(
+                checkpointer=checkpointer,
+                thread_id=thread_id,
+                head_checkpoint_id=ref.checkpoint_id,
+            )
+        ]
+        assert ancestry[0].assistant_ref() == ref
+        assert ancestry[-1].checkpoint_id == input_checkpoint_id
+        assert ancestry[-1].is_turn_input
+
+
+@pytest.mark.parametrize(
+    "suffix_messages",
+    [
+        pytest.param((AIMessage(content="assistant output"),), id="assistant"),
+        pytest.param(
+            (
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "read_file",
+                            "args": {"document_id": "doc-1"},
+                            "id": "call-1",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+            ),
+            id="tool-call",
+        ),
+        pytest.param(
+            (ToolMessage(content="tool output", tool_call_id="call-1"),),
+            id="tool-result",
+        ),
+        pytest.param(
+            (
+                AIMessage(
+                    content=[{"type": "reasoning", "reasoning": "private reasoning"}]
+                ),
+            ),
+            id="reasoning",
+        ),
+        pytest.param((SystemMessage(content="late system context"),), id="system"),
+        pytest.param((HumanMessage(content="unrelated human"),), id="human"),
+        pytest.param(
+            (
+                AIMessage(content="hidden assistant output"),
+                HumanMessage(content="question", id="OWNING_HUMAN_ID"),
+            ),
+            id="duplicate-owning-human-after-output",
+        ),
+    ],
+)
+async def test_turn_input_checkpoint_rejects_state_after_owning_human(
+    suffix_messages: tuple[BaseMessage, ...],
+) -> None:
+    thread_id = uuid4()
+    turn_id = uuid4()
+    human_message_id = uuid4()
+    checkpoint_id = "contaminated-input"
+    suffix_messages = tuple(
+        message.model_copy(update={"id": str(human_message_id)}, deep=True)
+        if message.id == "OWNING_HUMAN_ID"
+        else message
+        for message in suffix_messages
+    )
+    checkpoint = CheckpointTuple(
+        config={
+            "configurable": {
+                "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
+                "checkpoint_ns": "",
+                "checkpoint_id": checkpoint_id,
+            }
+        },
+        checkpoint={
+            "channel_values": {
+                "messages": [
+                    HumanMessage(content="question", id=str(human_message_id)),
+                    *suffix_messages,
+                ]
+            }
+        },  # type: ignore[arg-type]
+        metadata={
+            CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
+            PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
+            CHAT_TURN_ID_METADATA_KEY: str(turn_id),
+            CHAT_CHECKPOINT_KIND_METADATA_KEY: PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
+            CHAT_HUMAN_MESSAGE_ID_METADATA_KEY: str(human_message_id),
+        },
+    )
+
+    class _Checkpointer:
+        async def aget_tuple(self, config: object) -> CheckpointTuple:
+            del config
+            return checkpoint
+
+    human_message = ChatMessage(
+        id=human_message_id,
+        thread_id=thread_id,
+        role=ChatMessageRole.human,
+        parts_json=message_parts_to_storage(
+            human_message_parts(message_id=human_message_id, text="question")
+        ),
+        search_text="question",
+        canonical_index=0,
+        metadata_json=None,
+        input_checkpoint_id=checkpoint_id,
+        turn_id=turn_id,
+    )
+
+    with pytest.raises(CanonicalCheckpointError, match="state is invalid"):
+        await PdfChatCheckpointHistory(
+            checkpointer=_Checkpointer()  # type: ignore[arg-type]
+        ).replay_turn_input_checkpoint(
+            thread_id=thread_id,
+            human_message=human_message,
+            expected_base=None,
+            replacement_human_content="edited question",
+            allow_clean_root=True,
+        )
 
 
 @pytest.mark.parametrize("checkpoint_id", ("", "   ", 1, object()))

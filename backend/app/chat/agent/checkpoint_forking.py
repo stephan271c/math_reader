@@ -23,6 +23,7 @@ from app.chat.agent.checkpoint_ancestry import (
 )
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
+    CHAT_HUMAN_MESSAGE_ID_METADATA_KEY,
     CHAT_THREAD_ID_METADATA_KEY,
     PDF_CHAT_CHECKPOINT_NS,
 )
@@ -69,19 +70,30 @@ class PdfChatCheckpointForker:
 
         parent_checkpoint_id: str | None = None
         for checkpoint in reversed(newest_first):
-            checkpoint_ref = checkpoint.ref
-            mapped_producer_id = message_id_map.get(
-                checkpoint_ref.producer_assistant_run_id
-            )
-            if mapped_producer_id is None:
-                raise CanonicalCheckpointError(
-                    "Checkpoint ancestry producer is absent from the fork prefix."
-                )
             metadata_values = deepcopy(dict(checkpoint.metadata))
             metadata_values[CHAT_THREAD_ID_METADATA_KEY] = str(target_thread_id)
-            metadata_values[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] = str(
-                mapped_producer_id
-            )
+            if checkpoint.is_turn_input:
+                source_human_id = checkpoint.input_human_message_id
+                assert source_human_id is not None
+                mapped_human_id = message_id_map.get(source_human_id)
+                if mapped_human_id is None:
+                    raise CanonicalCheckpointError(
+                        "Turn input checkpoint human is absent from the fork prefix."
+                    )
+                metadata_values[CHAT_HUMAN_MESSAGE_ID_METADATA_KEY] = str(
+                    mapped_human_id
+                )
+            else:
+                producer_id = checkpoint.producer_assistant_run_id
+                assert producer_id is not None
+                mapped_producer_id = message_id_map.get(producer_id)
+                if mapped_producer_id is None:
+                    raise CanonicalCheckpointError(
+                        "Checkpoint ancestry producer is absent from the fork prefix."
+                    )
+                metadata_values[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] = str(
+                    mapped_producer_id
+                )
             copied_checkpoint = cast(
                 Checkpoint,
                 _copy_with_remapped_message_ids(
@@ -100,7 +112,7 @@ class PdfChatCheckpointForker:
             )
             stored_configurable = stored_config.get("configurable")
             if not isinstance(stored_configurable, Mapping) or (
-                stored_configurable.get("checkpoint_id") != checkpoint_ref.checkpoint_id
+                stored_configurable.get("checkpoint_id") != checkpoint.checkpoint_id
             ):
                 raise CanonicalCheckpointError(
                     "Copied checkpoint identity changed during storage."
@@ -111,7 +123,7 @@ class PdfChatCheckpointForker:
                 pending_writes=checkpoint.value.pending_writes,
                 message_id_map=message_id_map,
             )
-            parent_checkpoint_id = checkpoint_ref.checkpoint_id
+            parent_checkpoint_id = checkpoint.checkpoint_id
 
         return CanonicalCheckpointRef(
             checkpoint_id=canonical_ref.checkpoint_id,
@@ -125,7 +137,7 @@ def _validate_selected_head(
     checkpoint: ParsedCheckpoint,
     canonical_ref: CanonicalCheckpointRef,
 ) -> None:
-    if checkpoint.ref != canonical_ref:
+    if checkpoint.assistant_ref() != canonical_ref:
         raise CanonicalCheckpointError(
             "Selected fork checkpoint identity is not canonical."
         )

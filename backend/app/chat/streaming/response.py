@@ -237,10 +237,15 @@ async def stream_chat_run(
         # Updates carry tool lifecycle messages; messages carry token-level
         # content deltas. Each owning boundary records the same first failure.
         try:
-            if prepared.canonical_base.kind == CanonicalRunBaseKind.EMPTY_THREAD:
+            if prepared.input_checkpoint_id is not None:
+                checkpoint_id = prepared.input_checkpoint_id
+                agent_input = None
+            elif prepared.canonical_base.kind == CanonicalRunBaseKind.EMPTY_THREAD:
                 checkpoint_id = None
+                agent_input = prepared.agent_input
             elif prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT:
                 checkpoint_id = PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
+                agent_input = prepared.agent_input
             else:
                 checkpoint_ref = prepared.canonical_base.checkpoint_ref
                 if checkpoint_ref is None:
@@ -248,17 +253,22 @@ async def stream_chat_run(
                         "Prepared canonical checkpoint reference is missing."
                     )
                 checkpoint_id = checkpoint_ref.checkpoint_id
+                agent_input = prepared.agent_input
             execution_ref = prepared.context.agent_runtime_override.execution_ref
             anchor_reader = getattr(agent, "context_anchor_for_checkpoint", None)
+            canonical_base_ref = prepared.canonical_base.checkpoint_ref
+            anchor_checkpoint_id = (
+                None if canonical_base_ref is None else canonical_base_ref.checkpoint_id
+            )
             if (
-                checkpoint_id is not None
+                anchor_checkpoint_id is not None
                 and execution_ref is not None
                 and prepared.replacement_plan is None
                 and callable(anchor_reader)
             ):
                 prior_anchor = anchor_reader(
                     thread_id=thread_id,
-                    checkpoint_id=checkpoint_id,
+                    checkpoint_id=anchor_checkpoint_id,
                     execution_ref=execution_ref,
                 )
                 if isinstance(prior_anchor, ChatContextProviderAnchor):
@@ -278,7 +288,7 @@ async def stream_chat_run(
             agent_context["contextAccumulator"] = context_accumulator
             agent_context["contextRetrySafety"] = context_retry_safety
             stream = agent.astream(
-                prepared.agent_input,
+                agent_input,
                 config=pdf_chat_agent_config(
                     str(thread_id),
                     checkpoint_id=checkpoint_id,
@@ -409,6 +419,7 @@ async def stream_chat_run(
                     citation_context=citation_context,
                     replacement_plan=prepared.replacement_plan,
                     canonical_checkpoint=canonical_checkpoint,
+                    input_checkpoint_id=prepared.input_checkpoint_id,
                     context_snapshot_builder=build_context_snapshot,
                 )
             except Exception as exc:

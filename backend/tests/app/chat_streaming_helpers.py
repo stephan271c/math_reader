@@ -271,9 +271,19 @@ class _FailingAgent:
     def __init__(self, message: str = "bad llm configuration") -> None:
         self._message = message
 
-    async def astream(
+    async def aseed_turn_input(
         self,
         agent_input: PdfTurnAgentInput,
+        config: dict,
+    ) -> dict:
+        del agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = str(uuid4())
+        return stored
+
+    async def astream(
+        self,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,
@@ -286,9 +296,19 @@ class _FailingAgent:
 
 
 class _EmptyAgent:
-    async def astream(
+    async def aseed_turn_input(
         self,
         agent_input: PdfTurnAgentInput,
+        config: dict,
+    ) -> dict:
+        del agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = str(uuid4())
+        return stored
+
+    async def astream(
+        self,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,

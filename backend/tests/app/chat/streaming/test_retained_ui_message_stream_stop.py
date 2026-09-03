@@ -4,7 +4,7 @@ import asyncio
 from collections import defaultdict
 from collections.abc import AsyncIterator
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -57,9 +57,19 @@ class _ControlledGateAgent:
             asyncio.Event
         )
 
-    async def astream(
+    async def aseed_turn_input(
         self,
         agent_input: PdfTurnAgentInput,
+        config: dict,
+    ) -> dict:
+        del agent_input
+        stored = {**config, "configurable": dict(config["configurable"])}
+        stored["configurable"]["checkpoint_id"] = str(uuid4())
+        return stored
+
+    async def astream(
+        self,
+        agent_input: PdfTurnAgentInput | None,
         *,
         config: dict,
         context: dict,
