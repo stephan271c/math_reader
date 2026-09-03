@@ -79,10 +79,10 @@ function ThreadActionMenu({
 
 export function ThreadList(props: ThreadListProps) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col">
       {props.loading &&
         Array.from({ length: 10 }).map((_, index) => (
-          <Skeleton key={index} className="h-12 w-full rounded-2xl" />
+          <Skeleton key={index} className="h-8 w-full rounded-xl" />
         ))}
 
       {!props.loading && props.threads.length === 0 && (
@@ -95,7 +95,7 @@ export function ThreadList(props: ThreadListProps) {
         <div
           key={thread.id}
           className={cn(
-            "group flex items-center gap-2 rounded-2xl px-4 py-2 text-left transition-colors",
+            "group flex min-h-8 items-center gap-2 rounded-xl px-3 text-left transition-colors",
             thread.id === props.activeThreadId
               ? "bg-brand/12 dark:bg-brand/8"
               : "bg-transparent hover:bg-brand/10 dark:hover:bg-accent",

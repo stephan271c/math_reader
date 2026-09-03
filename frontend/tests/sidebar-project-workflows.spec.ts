@@ -157,6 +157,29 @@ test("selected project history loads fifty rows and appends ten on scroll", asyn
     name: "Thread actions for Second thread",
   });
 
+  await expect
+    .poll(() =>
+      firstThread.evaluate(
+        (element) => element.parentElement?.getBoundingClientRect().height,
+      ),
+    )
+    .toBe(32);
+  await expect
+    .poll(async () => {
+      const [firstTop, secondTop] = await Promise.all([
+        firstThread.evaluate(
+          (element) => element.parentElement?.getBoundingClientRect().top,
+        ),
+        secondThread.evaluate(
+          (element) => element.parentElement?.getBoundingClientRect().top,
+        ),
+      ]);
+      return firstTop === undefined || secondTop === undefined
+        ? undefined
+        : secondTop - firstTop;
+    })
+    .toBe(32);
+
   await firstThread.click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await page.mouse.move(1240, 720);
