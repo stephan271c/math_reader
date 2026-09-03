@@ -966,7 +966,6 @@ async def test_adapter_output_failure_is_not_retried_by_extraction(
     ("response", "expected_response"),
     [
         pytest.param([], [], id="bare-empty-array"),
-        pytest.param({"response": []}, [], id="empty-response-envelope"),
         pytest.param(
             [_statement_payload(statement="Valid first-attempt statement.")],
             [_statement_payload(statement="Valid first-attempt statement.")],
@@ -1024,10 +1023,26 @@ async def test_valid_output_caches_without_retry(
     assert parts[0].payload["response"] == expected_response
 
 
-async def test_singleton_output_fails_without_retry_cache_or_progress(
+@pytest.mark.parametrize(
+    ("provider_output", "expected_reason"),
+    [
+        pytest.param(
+            _statement_payload(statement="Only the visible prefix."),
+            ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL,
+            id="singleton",
+        ),
+        pytest.param(
+            {"response": [_statement_payload(statement="Wrapped provider statement.")]},
+            ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE,
+            id="response-envelope",
+        ),
+    ],
+)
+async def test_non_array_output_fails_without_retry_cache_or_progress(
     monkeypatch: pytest.MonkeyPatch,
+    provider_output: object,
+    expected_reason: ExtractionOutputFailureReason,
 ) -> None:
-    singleton = _statement_payload(statement="Only the visible prefix.")
     call_ids: list[str] = []
     checkpoint = _RecordingExtractionCheckpoint()
     progress: list[tuple[int, int]] = []
@@ -1035,7 +1050,7 @@ async def test_singleton_output_fails_without_retry_cache_or_progress(
     async def fake_send(*args, **kwargs):  # type: ignore[no-untyped-def]
         del args
         call_ids.append(kwargs["llm_call_id"])
-        return _provider_completion(singleton)
+        return _provider_completion(provider_output)
 
     monkeypatch.setattr(
         extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
@@ -1059,7 +1074,7 @@ async def test_singleton_output_fails_without_retry_cache_or_progress(
         )
 
     assert len(call_ids) == 1
-    assert exc_info.value.reason is ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL
+    assert exc_info.value.reason is expected_reason
     assert checkpoint.writes == []
     assert progress == []
 

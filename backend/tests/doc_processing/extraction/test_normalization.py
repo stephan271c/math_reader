@@ -154,26 +154,25 @@ def test_protocol_neutral_text_result_preserves_extraction_contract() -> None:
     }
 
 
-def test_normalized_extraction_completion_accepts_response_object() -> None:
-    normalized = normalize_extraction_completion(
-        Path("chunk.md"),
-        _completion({"response": [_statement()]}),
+def test_normalized_extraction_completion_rejects_response_envelope() -> None:
+    with pytest.raises(ExtractionOutputContractError) as exc_info:
+        normalize_extraction_completion(
+            Path("chunk.md"),
+            _completion({"response": [_statement()]}),
+        )
+
+    assert (
+        exc_info.value.reason
+        is ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE
     )
+    assert exc_info.value.raw_candidate_count == 1
+    assert exc_info.value.admitted_candidate_count == 1
 
-    assert normalized["response"] == [_statement()]
 
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        pytest.param([], id="bare-array"),
-        pytest.param({"response": []}, id="response-envelope"),
-    ],
-)
-def test_valid_empty_response_is_successful(response: object) -> None:
+def test_valid_empty_response_is_successful() -> None:
     normalized = normalize_extraction_completion(
         Path("chunk.md"),
-        _completion(response),
+        _completion([]),
     )
 
     assert normalized["response"] == []

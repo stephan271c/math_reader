@@ -278,20 +278,10 @@ def as_extracted_statement_payload(
     return cast(ExtractedStatementPayload, item)
 
 
-def _normalize_response_data(
-    response: Any, *, allow_response_object: bool = False
-) -> list[Any]:
+def _normalize_response_data(response: Any) -> list[Any]:
     if isinstance(response, list):
         return response
     if isinstance(response, dict):
-        if allow_response_object and set(response) == {"response"}:
-            raw_response = response.get("response")
-            if isinstance(raw_response, list):
-                return raw_response
-            raise ValueError(
-                "Normalized extraction response field 'response' "
-                "is not a list; expected a list response"
-            )
         raise ValueError(
             "Normalized extraction response must be a statement list; "
             f"got object keys: {sorted(response)}"
@@ -477,26 +467,21 @@ def classify_extraction_completion(
     if isinstance(parsed_value, list):
         raw_items = parsed_value
     elif isinstance(parsed_value, dict):
-        if set(parsed_value) == {"response"} and isinstance(
-            parsed_value.get("response"), list
-        ):
-            raw_items = parsed_value["response"]
-        else:
-            admitted_singleton = _admit_provider_statement(
-                parsed_value,
-                statement_index=0,
+        admitted_singleton = _admit_provider_statement(
+            parsed_value,
+            statement_index=0,
+        )
+        if admitted_singleton is None:
+            raise _output_contract_error(
+                "Statement extraction returned an unsupported response object",
+                reason=ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE,
+                parsed_json=parsed_json,
+                finish_reason=finish_reason,
+                raw_candidate_count=raw_candidate_count,
+                admitted_candidate_count=admitted_candidate_count,
             )
-            if admitted_singleton is None:
-                raise _output_contract_error(
-                    "Statement extraction returned an unsupported response object",
-                    reason=ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE,
-                    parsed_json=parsed_json,
-                    finish_reason=finish_reason,
-                    raw_candidate_count=1,
-                    admitted_candidate_count=0,
-                )
-            bare_singleton = True
-            raw_items = [parsed_value]
+        bare_singleton = True
+        raw_items = [parsed_value]
     else:
         raise _output_contract_error(
             "Statement extraction returned an unsupported top-level JSON value",
