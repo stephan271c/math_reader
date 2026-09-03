@@ -7,7 +7,9 @@ from langchain_core.messages import ToolMessage
 
 from app.chat.assistant_payloads import (
     AssistantDocumentMarkdownRead,
+    AssistantNoToolInput,
     AssistantProjectDocumentsResult,
+    AssistantReadFileInput,
     AssistantRetrievalResult,
     AssistantStatementSearchResult,
 )
@@ -23,32 +25,83 @@ from app.chat.streaming.tool_parts import (
 
 
 def _statement_output(*, current: bool) -> dict[str, object]:
-    location = {
-        "start_line": 20,
-        "end_line": 22,
-        "start_offset": None,
-        "end_offset": None,
-    }
-    output: dict[str, object] = {
+    legacy: dict[str, object] = {
         "document_id": "doc-1",
         "document_title": "Paper",
         "name": "Lemma 4.4",
         "statement": "A lemma.",
         "proof": None,
-        "markdown_location": location,
-        "proof_markdown_location": location,
+        "markdown_location": {
+            "start_line": 20,
+            "end_line": 22,
+            "start_offset": None,
+            "end_offset": None,
+        },
+        "proof_markdown_location": {
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
         "equations": [],
         "references": [],
         "used_by": [],
-    }
-    if current:
-        output["name_resolution"] = {
+        "name_resolution": {
             "method": "exact",
             "type_match_method": None,
             "ambiguous": False,
             "candidate_count": 1,
-        }
-    return output
+        },
+    }
+    if not current:
+        return legacy
+    return {
+        "matches": [
+            {
+                "name": "Lemma 4.4",
+                "statement": "A lemma.",
+                "proof": None,
+                "references": [],
+                "used_by": [],
+                "source_ref": "doc-1:statement:4",
+            }
+        ]
+    }
+
+
+def _statement_artifact() -> dict[str, object]:
+    location = {
+        "start_line": None,
+        "end_line": None,
+        "start_offset": 20,
+        "end_offset": 22,
+    }
+    return {
+        "sources": [
+            {
+                "citationId": "doc-1:statement:4",
+                "sourceRef": "doc-1:statement:4",
+                "documentId": "doc-1",
+                "title": "Paper",
+                "statementIndex": 4,
+                "name": "Lemma 4.4",
+                "rank": 1,
+                "markdownLocation": location,
+                "proofMarkdownLocation": {
+                    **location,
+                    "start_offset": None,
+                    "end_offset": None,
+                },
+                "nameResolution": {
+                    "method": "exact",
+                    "type_match_method": None,
+                    "ambiguous": False,
+                    "candidate_count": 1,
+                },
+                "target": None,
+            }
+        ]
+    }
 
 
 def _retrieval_output(*, current: bool) -> dict[str, object]:
@@ -77,14 +130,10 @@ def _retrieval_output(*, current: bool) -> dict[str, object]:
     return {
         "document_id": "doc-1",
         "document_title": "Paper",
-        "document_ref": "D1",
-        "chunk_id": "chunk-1",
         "source_ref": "chunk-1",
-        "citation_id": "doc-1:chunk:chunk-1",
-        "score": 0.9,
         "text": "Retrieved text",
-        "markdown_location": location,
         "statements": [statement],
+        "additional_statement_parts": [],
     }
 
 
@@ -95,10 +144,12 @@ def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
     started = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
+        tool_input=AssistantNoToolInput(),
     )
     duplicate = ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
+        tool_input=AssistantNoToolInput(),
     )
     completed = ledger.complete_tool_call(
         "call-list",
@@ -144,6 +195,7 @@ def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None
     ledger.start_tool_call(
         tool_call_id="call-list",
         tool_name="list_project_documents",
+        tool_input=AssistantNoToolInput(),
     )
 
     with pytest.raises(ChatStreamArtifactContractError) as exc_info:
@@ -164,7 +216,13 @@ def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None
 
 def test_tool_step_ledger_rejects_mismatched_known_output_before_completion() -> None:
     ledger = ToolStepLedger()
-    ledger.start_tool_call(tool_call_id="call-read", tool_name="read_file")
+    ledger.start_tool_call(
+        tool_call_id="call-read",
+        tool_name="read_file",
+        tool_input=AssistantReadFileInput(
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+        ),
+    )
 
     with pytest.raises(
         ChatStreamArtifactContractError,
@@ -184,34 +242,7 @@ def test_tool_step_ledger_rejects_mismatched_known_output_before_completion() ->
 
 def test_statement_tool_output_sse_emits_only_compact_completion_marker() -> None:
     output = AssistantStatementSearchResult.model_validate(
-        {
-            "document_id": "doc-1",
-            "document_title": "Paper",
-            "name": "Lemma 4.4",
-            "statement": "A lemma.",
-            "proof": None,
-            "markdown_location": {
-                "start_line": 20,
-                "end_line": 22,
-                "start_offset": None,
-                "end_offset": None,
-            },
-            "proof_markdown_location": {
-                "start_line": None,
-                "end_line": None,
-                "start_offset": None,
-                "end_offset": None,
-            },
-            "equations": [],
-            "references": [],
-            "used_by": [],
-            "name_resolution": {
-                "method": "exact",
-                "type_match_method": None,
-                "ambiguous": False,
-                "candidate_count": 1,
-            },
-        }
+        _statement_output(current=True)
     )
     chunk = stream_tool_output_chunk(
         "call-statement",
@@ -228,48 +259,19 @@ def test_statement_tool_output_sse_emits_only_compact_completion_marker() -> Non
     )
 
 
-def test_live_statement_output_requires_name_resolution() -> None:
-    output = {
-        "document_id": "doc-1",
-        "document_title": "Paper",
-        "name": "Lemma 4.4",
-        "statement": "A lemma.",
-        "proof": None,
-        "markdown_location": {
-            "start_line": 20,
-            "end_line": 22,
-            "start_offset": None,
-            "end_offset": None,
-        },
-        "proof_markdown_location": {
-            "start_line": None,
-            "end_line": None,
-            "start_offset": None,
-            "end_offset": None,
-        },
-        "equations": [],
-        "references": [],
-        "used_by": [],
-    }
-    artifact = {
-        "citationId": "doc-1:statement:4",
-        "documentId": "doc-1",
-        "title": "Paper",
-        "statementIndex": 4,
-        "name": "Lemma 4.4",
-        "target": None,
-    }
+def test_live_statement_output_rejects_removed_model_fields() -> None:
+    output = _statement_output(current=False)
 
     with pytest.raises(
         ChatStreamArtifactContractError,
-        match=r"output\.name_resolution is required",
+        match="output is malformed",
     ):
         tool_output_result(
             ToolMessage(
                 content=json.dumps(output),
                 name="statement_search",
                 tool_call_id="call-statement",
-                artifact=artifact,
+                artifact=_statement_artifact(),
             )
         )
 
@@ -285,13 +287,9 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
         {
             "document_id": "doc-1",
             "document_title": "Paper",
-            "document_ref": "D1",
-            "chunk_id": "chunk-1",
             "source_ref": "chunk-1",
-            "citation_id": "doc-1:chunk:chunk-1",
-            "score": 0.9,
             "text": "Retrieved text",
-            "markdown_location": location,
+            "additional_statement_parts": [],
             "statements": [
                 {
                     "name": "Theorem 1",
@@ -351,31 +349,15 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
             AssistantStatementSearchResult.model_validate(
                 _statement_output(current=True)
             ),
-            {
-                "citationId": "doc-1:statement:4",
-                "documentId": "doc-1",
-                "title": "Paper",
-                "statementIndex": 4,
-                "name": "Lemma 4.4",
-                "target": None,
-            },
+            _statement_artifact(),
             True,
             id="current-statement",
         ),
         pytest.param(
             "statement_search",
             _statement_output(current=False),
-            AssistantStatementSearchResult.model_validate(
-                _statement_output(current=False)
-            ),
-            {
-                "citationId": "doc-1:statement:4",
-                "documentId": "doc-1",
-                "title": "Paper",
-                "statementIndex": 4,
-                "name": "Lemma 4.4",
-                "target": None,
-            },
+            _statement_output(current=False),
+            _statement_artifact(),
             False,
             id="historical-statement",
         ),
@@ -383,7 +365,28 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
             "retrieve_project_context",
             [_retrieval_output(current=True)],
             (AssistantRetrievalResult.model_validate(_retrieval_output(current=True)),),
-            {"sources": []},
+            {
+                "sources": [
+                    {
+                        "citationId": "doc-1:chunk:chunk-1",
+                        "sourceRef": "chunk-1",
+                        "documentId": "doc-1",
+                        "title": "Paper",
+                        "chunkId": "chunk-1",
+                        "rank": 1,
+                        "score": 0.9,
+                        "markdownLocation": {
+                            "start_line": 20,
+                            "end_line": 22,
+                            "start_offset": None,
+                            "end_offset": None,
+                        },
+                        "target": None,
+                        "companions": [],
+                        "snippet": "Retrieved text",
+                    }
+                ]
+            },
             True,
             id="current-retrieval",
         ),
@@ -423,18 +426,7 @@ def test_raw_and_canonical_known_tool_checks_share_current_output_policy(
 def test_read_file_tool_output_sse_emits_only_compact_completion_marker() -> None:
     output = AssistantDocumentMarkdownRead.model_validate(
         {
-            "document_id": "doc-1",
-            "title": "Paper",
-            "content_type": "ocr_markdown",
-            "line_numbering": "1-indexed",
-            "offset": 1,
-            "limit": 10,
-            "total_lines": 5,
-            "start_line": 1,
-            "end_line": 5,
-            "has_more": False,
             "next_offset": None,
-            "truncated_by": None,
             "text": "00001 | First line",
         }
     )
@@ -480,7 +472,7 @@ def test_tool_output_result_rejects_missing_or_empty_tool_message_name(
     ("tool_name", "expected_title"),
     [
         ("read_file", "Reading PDF text"),
-        ("invalid_tool", "Tool error"),
+        ("invented_lookup", "Unavailable tool"),
     ],
 )
 def test_tool_step_title_describes_known_tools(

@@ -13,19 +13,26 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import Runnable
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.runtime import Runtime
+from pydantic import ValidationError
 
+import app.chat.agent.external_source_authorization as authorization_module
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.external_source_authorization import (
+    ExternalSourceAuthorizationSnapshot,
     ExternalSourceToolAuthorizationMiddleware,
 )
+from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 from app.core.config import get_settings
+from app.external_sources.contracts import ExternalSourceReadReference
 from app.external_sources.errors import (
     ExternalSourceHandleError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
 )
 from app.external_sources.models import ExternalSourcePreferenceSource
+from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.settings.external_sources import ExternalSourceSettingsService
 from tests.app.chat_agent_helpers import (
     EchoChatModel,
@@ -67,6 +74,16 @@ def _tools(session_factory, *, arxiv_research_service=None):
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
         arxiv_research_service=arxiv_research_service,
+    )
+
+
+def _read_ref(source: str = "nlab") -> str:
+    return ExternalSourceReadRefCodec(get_settings().llm_secret_encryption_key).seal(
+        ExternalSourceReadReference(
+            source=source,  # type: ignore[arg-type]
+            document_id=uuid4(),
+            content_hash="a" * 64,
+        )
     )
 
 
@@ -169,13 +186,16 @@ async def test_model_request_tools_follow_current_preferences(
         pytest.param(("nlab", "stacks", "wikipedia"), id="all"),
     ],
 )
-async def test_model_tool_schemas_expose_only_enabled_local_sources(
+async def test_model_tool_schemas_match_static_local_source_contract(
     session_factory,
     enabled: tuple[str, ...],
 ) -> None:
     await _set_enabled(session_factory, *enabled)
 
     visible = await _visible_tools(session_factory)
+    for visible_tool in visible:
+        parameters = convert_to_openai_tool(visible_tool)["function"]["parameters"]
+        assert parameters["additionalProperties"] is False
     local_tools = {
         tool.name: tool
         for tool in visible
@@ -193,87 +213,44 @@ async def test_model_tool_schemas_expose_only_enabled_local_sources(
     fetch_parameters = convert_to_openai_tool(local_tools["external_source_fetch"])[
         "function"
     ]["parameters"]
-    assert search_parameters["properties"]["sources"]["items"]["enum"] == list(enabled)
-    assert fetch_parameters["properties"]["source"]["enum"] == list(enabled)
+    expected_search_parameters = convert_to_openai_tool(
+        PDF_CHAT_TOOL_INPUT_TYPES["external_source_search"]
+    )["function"]["parameters"]
+    expected_fetch_parameters = convert_to_openai_tool(
+        PDF_CHAT_TOOL_INPUT_TYPES["external_source_fetch"]
+    )["function"]["parameters"]
+    assert search_parameters == expected_search_parameters
+    assert fetch_parameters == expected_fetch_parameters
 
 
-async def test_provider_native_dict_tools_are_filtered_and_rewritten(
-    session_factory,
+async def test_provider_native_dict_tools_are_rejected_before_projection(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _set_enabled(session_factory, "nlab")
+    async def load_authorization(_session_factory):
+        return ExternalSourceAuthorizationSnapshot(
+            enabled_sources=frozenset({ExternalSourcePreferenceSource.NLAB})
+        )
+
+    monkeypatch.setattr(
+        authorization_module,
+        "load_external_source_authorization",
+        load_authorization,
+    )
     middleware = ExternalSourceToolAuthorizationMiddleware(
-        session_factory=session_factory
+        session_factory=object(),  # type: ignore[arg-type]
     )
     request = ModelRequest(
         model=EchoChatModel(),
         messages=[],
         runtime=Runtime(context=None),
-        tools=[
-            {
-                "type": "function",
-                "function": {
-                    "name": "external_source_search",
-                    "description": "Search nLab, Stacks Project, and Wikipedia.",
-                    "parameters": {
-                        "type": "object",
-                        "properties": {
-                            "query": {"type": "string"},
-                            "sources": {
-                                "type": "array",
-                                "items": {
-                                    "type": "string",
-                                    "enum": ["nlab", "stacks", "wikipedia"],
-                                },
-                            },
-                        },
-                        "required": ["query"],
-                    },
-                },
-            },
-            {
-                "name": "external_source_fetch",
-                "description": "Read nLab, Stacks Project, or Wikipedia.",
-                "input_schema": {
-                    "type": "object",
-                    "properties": {
-                        "source": {
-                            "type": "string",
-                            "enum": ["nlab", "stacks", "wikipedia"],
-                        },
-                        "article": {"type": "string"},
-                    },
-                    "required": ["source", "article"],
-                },
-            },
-            {
-                "type": "function",
-                "function": {"name": "arxiv_search", "description": "Search arXiv."},
-            },
-            {"name": "read_file", "description": "Read a project file."},
-        ],
+        tools=[{"name": "external_source_search"}],
     )
-    captured: list[dict[str, Any]] = []
 
-    async def handle(filtered: ModelRequest) -> ModelResponse:
-        captured.extend(filtered.tools)  # type: ignore[arg-type]
+    async def handle(_filtered: ModelRequest) -> ModelResponse:
         return ModelResponse(result=[AIMessage(content="ok")])
 
-    await middleware.awrap_model_call(request, handle)
-
-    assert [
-        tool.get("name") or tool.get("function", {}).get("name") for tool in captured
-    ] == ["external_source_search", "external_source_fetch", "read_file"]
-    function = captured[0]["function"]
-    assert isinstance(function, dict)
-    assert "nLab" in function["description"]
-    assert "Stacks Project" not in function["description"]
-    assert "Wikipedia" not in function["description"]
-    assert function["parameters"]["properties"]["sources"]["items"]["enum"] == ["nlab"]
-    fetch = captured[1]
-    assert "nLab" in fetch["description"]
-    assert "Stacks Project" not in fetch["description"]
-    assert "Wikipedia" not in fetch["description"]
-    assert fetch["input_schema"]["properties"]["source"]["enum"] == ["nlab"]
+    with pytest.raises(TypeError, match="model tools must be BaseTool instances"):
+        await middleware.awrap_model_call(request, handle)
 
 
 async def test_same_agent_reloads_preferences_without_losing_checkpoint(
@@ -369,13 +346,10 @@ async def test_execution_guard_rejects_stale_arxiv_call(session_factory) -> None
     }
     await _set_enabled(session_factory)
 
-    result = await arxiv_search.ainvoke(
-        _tool_call("arxiv_search", query="derived categories")
-    )
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "disabled" in result.content
+    with pytest.raises(ModelToolUnavailableError, match="disabled"):
+        await arxiv_search.ainvoke(
+            _tool_call("arxiv_search", query="derived categories")
+        )
     assert service.called is False
 
 
@@ -410,15 +384,13 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
     await _set_enabled(session_factory)
     service.release.set()
     completed = await running
-    denied = await arxiv_search.ainvoke(
-        _tool_call("arxiv_search", query="derived categories")
-    )
+    with pytest.raises(ModelToolUnavailableError, match="disabled"):
+        await arxiv_search.ainvoke(
+            _tool_call("arxiv_search", query="derived categories")
+        )
 
     assert isinstance(completed, ToolMessage)
     assert completed.status == "success"
-    assert isinstance(denied, ToolMessage)
-    assert denied.status == "error"
-    assert "disabled" in denied.content
     assert service.calls == 1
 
 
@@ -449,17 +421,14 @@ async def test_execution_guards_reject_explicit_search_and_stale_fetch(
     search = next(tool for tool in tools if tool.name == "external_source_search")
     fetch = next(tool for tool in tools if tool.name == "external_source_fetch")
 
-    search_result = await search.ainvoke(
-        _tool_call("external_source_search", query="descent", sources=[source])
-    )
-    fetch_result = await fetch.ainvoke(
-        _tool_call("external_source_fetch", source=source, article="article-key")
-    )
-
-    for result in (search_result, fetch_result):
-        assert isinstance(result, ToolMessage)
-        assert result.status == "error"
-        assert "disabled" in result.content
+    with pytest.raises(ModelToolUnavailableError, match="disabled"):
+        await search.ainvoke(
+            _tool_call("external_source_search", query="descent", sources=[source])
+        )
+    with pytest.raises(ModelToolUnavailableError, match="disabled"):
+        await fetch.ainvoke(
+            _tool_call("external_source_fetch", read_ref=_read_ref(source))
+        )
 
 
 async def test_broad_search_passes_only_currently_enabled_sources(
@@ -530,21 +499,20 @@ async def test_registered_fetch_contains_invalid_and_stale_references(
         tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
     )
 
-    result = await fetch.ainvoke(
-        _tool_call(
-            "external_source_fetch",
-            source="nlab",
-            article="fabricated page title / private key",
+    with pytest.raises(ModelToolInputError) as exc_info:
+        await fetch.ainvoke(
+            _tool_call(
+                "external_source_fetch",
+                read_ref=_read_ref(),
+            )
         )
-    )
 
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "external_source_search" in result.content
-    assert "unchanged" in result.content
-    assert "fabricated" not in result.content
-    assert "private" not in result.content
-    assert len(result.content) <= 200
+    message = str(exc_info.value)
+    assert "external_source_search" in message
+    assert "unchanged" in message
+    assert "fabricated" not in message
+    assert "private" not in message
+    assert len(message) <= 200
 
 
 async def test_registered_fetch_contains_temporary_unavailability(
@@ -566,24 +534,23 @@ async def test_registered_fetch_contains_temporary_unavailability(
         tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
     )
 
-    result = await fetch.ainvoke(
-        _tool_call(
-            "external_source_fetch",
-            source="nlab",
-            article="pages/example.md",
+    with pytest.raises(ModelToolUnavailableError) as exc_info:
+        await fetch.ainvoke(
+            _tool_call(
+                "external_source_fetch",
+                read_ref=_read_ref(),
+            )
         )
-    )
 
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "temporarily unavailable" in result.content
-    assert "source-unavailable caveat" in result.content
-    assert "postgres" not in result.content
-    assert "/tmp" not in result.content
-    assert len(result.content) <= 200
+    message = str(exc_info.value)
+    assert "temporarily unavailable" in message
+    assert "source-unavailable caveat" in message
+    assert "postgres" not in message
+    assert "/tmp" not in message
+    assert len(message) <= 200
 
 
-async def test_registered_fetch_contains_invalid_offset_validation(
+async def test_registered_fetch_contains_invalid_read_ref_validation(
     session_factory,
 ) -> None:
     await _set_enabled(session_factory, "nlab")
@@ -592,17 +559,11 @@ async def test_registered_fetch_contains_invalid_offset_validation(
     )
     tool_call = _tool_call(
         "external_source_fetch",
-        source="nlab",
-        article="pages/example.md",
-        offset=0,
+        read_ref="not-a-read-ref",
     )
 
-    result = await fetch.ainvoke(tool_call)
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "line offset is invalid" in result.content
-    assert "external_source_search" in result.content
+    with pytest.raises(ModelToolInputError, match="read_ref is invalid"):
+        await fetch.ainvoke(tool_call)
 
 
 async def test_registered_search_contains_invalid_input_validation(
@@ -615,15 +576,11 @@ async def test_registered_search_contains_invalid_input_validation(
         if tool.name == "external_source_search"
     )
 
-    result = await search.ainvoke(
-        _tool_call(
-            "external_source_search",
-            query="   ",
-            sources=["nlab"],
+    with pytest.raises(ValidationError):
+        await search.ainvoke(
+            _tool_call(
+                "external_source_search",
+                query="   ",
+                sources=["nlab"],
+            )
         )
-    )
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert "arguments are invalid" in result.content
-    assert "external_source_search" in result.content

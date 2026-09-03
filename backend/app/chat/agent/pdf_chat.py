@@ -38,7 +38,7 @@ from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.tool_call_safety import (
     ChatAgentMiddleware,
     build_tool_call_safety_middleware,
-    build_tool_call_safety_tools,
+    canonicalize_pdf_chat_tool_calls,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
@@ -109,7 +109,7 @@ class PdfChatAgent(Protocol):
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
 
-    async def context_tools(self) -> Sequence[BaseTool | dict[str, Any]]:
+    async def context_tools(self) -> Sequence[BaseTool]:
         """Return the exact currently authorized model-facing tool contracts."""
         ...
 
@@ -316,7 +316,7 @@ class _PdfChatAgentAdapter:
     ) -> StateSnapshot:
         return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
 
-    async def context_tools(self) -> Sequence[BaseTool | dict[str, Any]]:
+    async def context_tools(self) -> Sequence[BaseTool]:
         return await authorized_model_tools(
             self._registered_tools,
             session_factory=self._session_factory,
@@ -418,21 +418,12 @@ def _compile_pdf_chat_agent(
     """Compile a graph from explicit infrastructure and extension inputs."""
     extra_middleware = list(middleware)
     application_tools = list(tools)
-    visible_tool_names = _registered_tool_names(
+    _registered_tool_names(
         tools=application_tools,
         middleware=extra_middleware,
     )
-    safety_tools = build_tool_call_safety_tools(
-        available_tool_names=visible_tool_names,
-    )
-    registered_tools = [*application_tools, *safety_tools]
-    registered_tool_names = visible_tool_names | _registered_tool_names(
-        tools=safety_tools,
-        middleware=(),
-    )
-    safety_middleware = build_tool_call_safety_middleware(
-        registered_tool_names=registered_tool_names,
-    )
+    registered_tools = application_tools
+    safety_middleware = build_tool_call_safety_middleware()
     agent = create_agent(
         model=model_resolver.initial_model,
         tools=registered_tools,
@@ -518,6 +509,8 @@ class SelectPdfChatModelMiddleware(
                 )
             except ValueError:
                 raise mismatch_error.provider_error from mismatch_error
+            context["runModel"] = corrected_model
+            context["runModelExecutionRef"] = corrected_ref
             try:
                 response = await handler(
                     request.override(
@@ -528,14 +521,18 @@ class SelectPdfChatModelMiddleware(
                         ),
                     )
                 )
-            except ProviderProtocolMismatchError as alternate_mismatch:
-                raise alternate_mismatch.provider_error from alternate_mismatch
-            context["runModel"] = corrected_model
-            context["runModelExecutionRef"] = corrected_ref
+            except BaseException as exc:
+                context["runModel"] = model
+                context["runModelExecutionRef"] = execution_ref
+                if isinstance(exc, ProviderProtocolMismatchError):
+                    raise exc.provider_error from exc
+                raise
             execution_ref = corrected_ref
         return ModelResponse(
             result=[
-                annotate_model_response_message(message, execution_ref)
+                canonicalize_pdf_chat_tool_calls(
+                    annotate_model_response_message(message, execution_ref)
+                )
                 for message in response.result
             ],
             structured_response=response.structured_response,

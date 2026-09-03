@@ -56,6 +56,7 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     readFileSources: NotRequired[ReadFileSourceRegistry]
     contextAccumulator: NotRequired[ChatContextRunAccumulator]
     contextRetrySafety: NotRequired[ChatContextRetrySafety]
+    authorizedModelToolNames: NotRequired[tuple[str, ...]]
 
 
 @dataclass(frozen=True, slots=True)

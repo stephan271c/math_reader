@@ -3,16 +3,34 @@ import test from "node:test";
 
 import { withMockFetch, jsonResponse } from "@/test/fetch";
 import {
-  DEFAULT_CHAT_MODEL_KEY,
+  chatModelRouteKey,
   loadChatModelCatalog,
 } from "./chat-model-selection";
 
-test("environment task default remains a null-route backend default", async () => {
+test("saved chat selection chooses its concrete option without duplication", async () => {
   const catalog = await withMockFetch(
     async (input) => {
       const request = input instanceof Request ? input : new Request(input);
-      if (request.url.endsWith("/llm/route-options"))
-        return jsonResponse({ models: [] });
+      if (request.url.endsWith("/llm/route-options")) {
+        return jsonResponse({
+          models: [
+            {
+              provider_slug: "openai",
+              provider_display_name: "OpenAI",
+              remote_model_id: "environment-model",
+              model_display_name: "Environment model",
+              api_protocol: "chat_completions",
+              supported_protocols: ["chat_completions"],
+              preferred_protocol: "chat_completions",
+              reasoning_control: {
+                kind: "effort",
+                options: ["low", "high"],
+                default: "low",
+              },
+            },
+          ],
+        });
+      }
       if (request.url.endsWith("/llm/task-selections")) {
         return jsonResponse([
           {
@@ -32,10 +50,19 @@ test("environment task default remains a null-route backend default", async () =
     () => loadChatModelCatalog("http://api.test"),
   );
 
-  assert.equal(catalog.defaultOptionKey, DEFAULT_CHAT_MODEL_KEY);
   assert.equal(catalog.options.length, 1);
-  assert.equal(catalog.options[0]?.key, DEFAULT_CHAT_MODEL_KEY);
-  assert.equal(catalog.options[0]?.route, null);
+  assert.equal(
+    catalog.persistedOptionKey,
+    chatModelRouteKey({
+      providerSlug: "openai",
+      remoteModelId: "environment-model",
+    }),
+  );
+  assert.equal(catalog.persistedReasoningEffort, "high");
+  assert.deepEqual(catalog.options[0]?.route, {
+    providerSlug: "openai",
+    remoteModelId: "environment-model",
+  });
   assert.equal(catalog.options[0]?.available, true);
 });
 

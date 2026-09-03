@@ -1,14 +1,13 @@
 """Safety middleware for model-issued PDF chat tool calls.
 
-The model sees only domain tools. Hidden safety middleware repairs unavailable
-tool names, patches interrupted tool-call history, and stops repeated call loops.
+The model sees only domain tools. Safety middleware converts classified recoverable
+failures, patches interrupted tool-call history, and stops repeated call loops.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
@@ -17,26 +16,30 @@ from langchain.agents.middleware import (
     AgentState,
     AgentMiddleware,
     ModelCallLimitMiddleware,
-    ModelRequest,
-    ModelResponse,
     ToolCallLimitMiddleware,
     hook_config,
 )
-from langchain.tools import tool
-from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.tools import BaseTool
+from langchain.tools.tool_node import ToolCallRequest
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.config import get_config
 from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
+
+from pydantic import ValidationError
+
+from app.chat.agent.tool.errors import (
+    MAX_MODEL_TOOL_ERROR_CHARS,
+    RecoverableToolError,
+    bounded_model_tool_error,
+)
+from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 
 logger = logging.getLogger(__name__)
 
 ChatAgentMiddleware = AgentMiddleware[Any, Any, Any]
 
-INVALID_TOOL_NAME = "invalid_tool"
-SAFETY_TOOL_NAMES: set[str] = {INVALID_TOOL_NAME}
-PDF_CHAT_MODEL_CALL_RUN_LIMIT = 12
-PDF_CHAT_TOOL_CALL_RUN_LIMIT = 20
+PDF_CHAT_MODEL_CALL_RUN_LIMIT = 20
+PDF_CHAT_TOOL_CALL_RUN_LIMIT = 100
 REPEATED_TOOL_CALL_THRESHOLD = 3
 REPEATED_TOOL_CALL_STOP_MESSAGE = (
     "I appear to be repeating the same tool call and cannot make further "
@@ -44,31 +47,14 @@ REPEATED_TOOL_CALL_STOP_MESSAGE = (
 )
 
 
-def build_tool_call_safety_tools(*, available_tool_names: set[str]) -> list[BaseTool]:
-    """Build hidden recovery tools for invalid model-issued tool names."""
-    available_tools = tuple(sorted(available_tool_names - SAFETY_TOOL_NAMES))
-
-    @tool
-    def invalid_tool(tool: str, error: str) -> str:
-        """Internal fallback for unavailable tool names."""
-        available = ", ".join(available_tools)
-        return (
-            f"The tool `{tool}` is not available: {error} Use one of: {available}. "
-            "Read the tool descriptions and try again with valid arguments."
-        )
-
-    return [invalid_tool]
-
-
 def build_tool_call_safety_middleware(
     *,
-    registered_tool_names: set[str],
     model_call_run_limit: int = PDF_CHAT_MODEL_CALL_RUN_LIMIT,
     tool_call_run_limit: int = PDF_CHAT_TOOL_CALL_RUN_LIMIT,
     repeated_tool_call_threshold: int = REPEATED_TOOL_CALL_THRESHOLD,
 ) -> list[ChatAgentMiddleware]:
     """Return the ordered safety middleware applied around PDF chat tools."""
-    middleware: list[ChatAgentMiddleware] = [HideSafetyToolsMiddleware()]
+    middleware: list[ChatAgentMiddleware] = [RecoverableToolErrorMiddleware()]
 
     _validate_run_limit("model_call_run_limit", model_call_run_limit)
     _validate_run_limit("tool_call_run_limit", tool_call_run_limit)
@@ -95,133 +81,234 @@ def build_tool_call_safety_middleware(
     middleware.append(
         RepeatedToolCallMiddleware(threshold=repeated_tool_call_threshold)
     )
-    middleware.append(
-        ToolCallNameRepairMiddleware(registered_tool_names=registered_tool_names)
-    )
     return middleware
+
+
+def canonicalize_pdf_chat_tool_calls(message: BaseMessage) -> BaseMessage:
+    """Retain only effective arguments for valid application tool calls."""
+
+    if not isinstance(message, AIMessage) or not message.tool_calls:
+        return message
+
+    canonical_calls: list[dict[str, Any]] = []
+    canonical_args_by_id: dict[str, dict[str, Any]] = {}
+    changed = False
+    for raw_call in message.tool_calls:
+        call = _coerce_tool_call(raw_call)
+        tool_name = call.get("name")
+        args = call.get("args")
+        input_schema = (
+            PDF_CHAT_TOOL_INPUT_TYPES.get(tool_name)
+            if isinstance(tool_name, str)
+            else None
+        )
+        if input_schema is None or not isinstance(args, dict):
+            canonical_calls.append(call)
+            continue
+        try:
+            admitted = input_schema.model_validate(args)
+        except ValidationError:
+            # Preserve invalid calls verbatim so the corrective tool-error path
+            # can describe the provider's actual mistake on the next model turn.
+            canonical_calls.append(call)
+            continue
+        canonical_args = admitted.model_dump(mode="json", exclude_defaults=True)
+        canonical_call = {**call, "args": canonical_args}
+        canonical_calls.append(canonical_call)
+        call_id = canonical_call.get("id")
+        if isinstance(call_id, str) and call_id:
+            canonical_args_by_id[call_id] = canonical_args
+        changed = changed or canonical_call != call
+
+    content, content_changed = _canonicalize_native_tool_call_payload(
+        message.content,
+        canonical_args_by_id=canonical_args_by_id,
+    )
+    additional_kwargs, kwargs_changed = _canonicalize_native_tool_call_payload(
+        message.additional_kwargs,
+        canonical_args_by_id=canonical_args_by_id,
+    )
+    if not (changed or content_changed or kwargs_changed):
+        return message
+    return message.model_copy(
+        deep=True,
+        update={
+            "tool_calls": canonical_calls,
+            "content": content,
+            "additional_kwargs": additional_kwargs,
+        },
+    )
+
+
+def _canonicalize_native_tool_call_payload(
+    value: Any,
+    *,
+    canonical_args_by_id: Mapping[str, dict[str, Any]],
+) -> tuple[Any, bool]:
+    if not canonical_args_by_id:
+        return value, False
+    if isinstance(value, list):
+        normalized_items: list[Any] = []
+        changed = False
+        for item in value:
+            normalized_item, item_changed = _canonicalize_native_tool_call_payload(
+                item,
+                canonical_args_by_id=canonical_args_by_id,
+            )
+            normalized_items.append(normalized_item)
+            changed = changed or item_changed
+        return normalized_items, changed
+    if not isinstance(value, dict):
+        return value, False
+
+    normalized: dict[str, Any] = {}
+    changed = False
+    for key, item in value.items():
+        normalized_item, item_changed = _canonicalize_native_tool_call_payload(
+            item,
+            canonical_args_by_id=canonical_args_by_id,
+        )
+        normalized[key] = normalized_item
+        changed = changed or item_changed
+
+    call_id = normalized.get("call_id") or normalized.get("id")
+    canonical_args = (
+        canonical_args_by_id.get(call_id) if isinstance(call_id, str) else None
+    )
+    if canonical_args is None:
+        return normalized, changed
+
+    canonical_json = json.dumps(
+        canonical_args,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    for key, canonical_value in (
+        ("arguments", canonical_json),
+        ("args", canonical_args),
+        ("input", canonical_args),
+    ):
+        if key in normalized and normalized[key] != canonical_value:
+            normalized[key] = canonical_value
+            changed = True
+    function = normalized.get("function")
+    if isinstance(function, dict) and "arguments" in function:
+        if function["arguments"] != canonical_json:
+            normalized["function"] = {**function, "arguments": canonical_json}
+            changed = True
+    return normalized, changed
+
+
+class RecoverableToolErrorMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
+    """Validate PDF-tool calls and return only classified failures to the model."""
+
+    def wrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], ToolMessage],
+    ) -> ToolMessage:
+        if request.tool is None:
+            return _unknown_tool_error_message(request)
+        validation_error = _pdf_tool_validation_error(request)
+        if validation_error is not None:
+            return validation_error
+        try:
+            return handler(request)
+        except RecoverableToolError as exc:
+            return _recoverable_error_message(request, exc)
+
+    async def awrap_tool_call(
+        self,
+        request: ToolCallRequest,
+        handler: Callable[[ToolCallRequest], Awaitable[ToolMessage]],
+    ) -> ToolMessage:
+        if request.tool is None:
+            return _unknown_tool_error_message(request)
+        validation_error = _pdf_tool_validation_error(request)
+        if validation_error is not None:
+            return validation_error
+        try:
+            return await handler(request)
+        except RecoverableToolError as exc:
+            return _recoverable_error_message(request, exc)
+
+
+def _pdf_tool_validation_error(request: ToolCallRequest) -> ToolMessage | None:
+    tool_name = request.tool_call["name"]
+    input_schema = PDF_CHAT_TOOL_INPUT_TYPES.get(tool_name)
+    if input_schema is None:
+        return None
+    try:
+        input_schema.model_validate(request.tool_call.get("args", {}))
+    except ValidationError as exc:
+        logger.info(
+            "Rejected invalid PDF chat tool arguments for %s (%d validation errors)",
+            tool_name,
+            exc.error_count(),
+        )
+        return _error_tool_message(
+            request,
+            (
+                f"Invalid arguments for {tool_name}. Check its schema, remove unknown "
+                "fields, and retry with all required fields and valid values."
+            ),
+        )
+    return None
+
+
+def _recoverable_error_message(
+    request: ToolCallRequest,
+    error: RecoverableToolError,
+) -> ToolMessage:
+    logger.info(
+        "PDF chat tool %s returned a recoverable %s",
+        request.tool_call["name"],
+        type(error).__name__,
+    )
+    return _error_tool_message(request, str(error))
+
+
+def _unknown_tool_error_message(request: ToolCallRequest) -> ToolMessage:
+    context: object = request.runtime.context
+    raw_names: object = (
+        context.get("authorizedModelToolNames")
+        if isinstance(context, Mapping)
+        else None
+    )
+    if not isinstance(raw_names, tuple) or not all(
+        isinstance(name, str) and name for name in raw_names
+    ):
+        raise RuntimeError(
+            "Unknown-tool recovery requires the authorized model-tool snapshot."
+        )
+    prefix = "Unknown tool. Use: "
+    suffix = "."
+    listed_names: list[str] = []
+    for name in raw_names:
+        candidate = ", ".join((*listed_names, name))
+        if len(prefix) + len(candidate) + len(suffix) > MAX_MODEL_TOOL_ERROR_CHARS:
+            break
+        listed_names.append(name)
+    guidance = (
+        f"{prefix}{', '.join(listed_names)}{suffix}"
+        if listed_names
+        else "Unknown tool. Use a currently available tool."
+    )
+    return _error_tool_message(request, guidance)
+
+
+def _error_tool_message(request: ToolCallRequest, message: str) -> ToolMessage:
+    return ToolMessage(
+        content=bounded_model_tool_error(message),
+        name=request.tool_call["name"],
+        tool_call_id=request.tool_call["id"],
+        status="error",
+    )
 
 
 def _validate_run_limit(name: str, value: int) -> None:
     if value < 1:
         raise ValueError(f"{name} must be at least 1.")
-
-
-class ToolCallNameRepairMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
-    """Route misspelled tool names before LangGraph tries to execute them.
-
-    Exact, case-insensitive, and separator-normalized matches are allowed.
-    """
-
-    def __init__(
-        self,
-        *,
-        registered_tool_names: set[str],
-        invalid_tool_name: str = INVALID_TOOL_NAME,
-    ) -> None:
-        super().__init__()
-        self._registered = set(registered_tool_names)
-        self._invalid_tool_name = invalid_tool_name
-        self._registered_lower = {name.lower(): name for name in self._registered}
-        self._registered_normalized = {
-            _normalize_tool_name(name): name for name in self._registered
-        }
-
-    def after_model(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        del runtime
-        messages = state.get("messages") or []
-        if not messages:
-            return None
-        latest = messages[-1]
-        if not isinstance(latest, AIMessage) or not latest.tool_calls:
-            return None
-
-        repaired_calls: list[dict[str, Any]] = []
-        changed = False
-        for raw_call in latest.tool_calls:
-            call = _coerce_tool_call(raw_call)
-            original_name = call.get("name")
-            repaired_name = (
-                self._repair_tool_name(original_name)
-                if isinstance(original_name, str)
-                else None
-            )
-            if repaired_name is not None:
-                if repaired_name != original_name:
-                    logger.debug(
-                        "Repaired tool call name %r to %r",
-                        original_name,
-                        repaired_name,
-                    )
-                    call["name"] = repaired_name
-                    changed = True
-                repaired_calls.append(call)
-                continue
-
-            if self._invalid_tool_name in self._registered:
-                logger.debug(
-                    "Routing unknown tool call %r to %s",
-                    original_name,
-                    self._invalid_tool_name,
-                )
-                call["name"] = self._invalid_tool_name
-                call["args"] = _invalid_tool_args(
-                    original_name=original_name,
-                    registered_tool_names=self._registered,
-                )
-                changed = True
-            else:
-                logger.warning(
-                    "Could not route unknown tool call %r because %s is not registered",
-                    original_name,
-                    self._invalid_tool_name,
-                )
-            repaired_calls.append(call)
-
-        if not changed:
-            return None
-        return {"messages": [latest.model_copy(update={"tool_calls": repaired_calls})]}
-
-    async def aafter_model(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        return self.after_model(state, runtime)
-
-    def _repair_tool_name(self, name: str) -> str | None:
-        if name in self._registered:
-            return name
-        lowered = name.lower()
-        if lowered in self._registered_lower:
-            return self._registered_lower[lowered]
-        normalized = _normalize_tool_name(name)
-        if normalized in self._registered_normalized:
-            return self._registered_normalized[normalized]
-        return None
-
-
-class HideSafetyToolsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
-    """Hide recovery-only tools from the model-facing tool list."""
-
-    def wrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
-    ) -> ModelResponse[Any]:
-        return handler(request.override(tools=_visible_model_tools(request.tools)))
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
-    ) -> ModelResponse[Any]:
-        return await handler(
-            request.override(tools=_visible_model_tools(request.tools))
-        )
 
 
 class PatchToolCallsMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
@@ -401,59 +488,6 @@ def _coerce_tool_call(call: Any) -> dict[str, Any]:
     return coerced
 
 
-def _visible_model_tools(
-    tools: list[BaseTool | dict[str, Any]],
-) -> list[BaseTool | dict[str, Any]]:
-    # LangChain's ModelRequest may contain provider-native dict tools. This app
-    # registers only BaseTool instances; dict handling stays at this boundary.
-    return [
-        tool_like
-        for tool_like in tools
-        if _model_tool_name(tool_like) not in SAFETY_TOOL_NAMES
-    ]
-
-
-def _model_tool_name(tool_like: BaseTool | dict[str, Any]) -> str | None:
-    if isinstance(tool_like, BaseTool):
-        return tool_like.name
-
-    # Provider-native dict schemas are possible only on ModelRequest.tools.
-    name = tool_like.get("name")
-    if isinstance(name, str) and name:
-        return name
-
-    function = tool_like.get("function")
-    if isinstance(function, dict):
-        name = function.get("name")
-        if isinstance(name, str) and name:
-            return name
-
-    return None
-
-
-def _normalize_tool_name(name: str) -> str:
-    normalized = re.sub(r"[\s-]+", "_", name.strip().lower())
-    normalized = re.sub(r"_+", "_", normalized)
-    return normalized.strip("_")
-
-
-def _invalid_tool_args(
-    *,
-    original_name: Any,
-    registered_tool_names: set[str],
-) -> dict[str, str]:
-    tool = original_name if isinstance(original_name, str) else str(original_name)
-    available = ", ".join(
-        sorted(name for name in registered_tool_names if name not in SAFETY_TOOL_NAMES)
-    )
-    return {
-        "tool": tool,
-        "error": (
-            f"Tool name '{tool}' is not registered. Available tools: {available}."
-        ),
-    }
-
-
 def _tool_call_signature(*, name: str, args: Any) -> str:
     try:
         canonical_args = json.dumps(args, sort_keys=True, separators=(",", ":"))
@@ -482,11 +516,9 @@ def _thread_id() -> str:
 
 __all__ = [
     "ChatAgentMiddleware",
-    "SAFETY_TOOL_NAMES",
-    "HideSafetyToolsMiddleware",
     "PatchToolCallsMiddleware",
+    "RecoverableToolErrorMiddleware",
     "RepeatedToolCallMiddleware",
-    "ToolCallNameRepairMiddleware",
     "build_tool_call_safety_middleware",
-    "build_tool_call_safety_tools",
+    "canonicalize_pdf_chat_tool_calls",
 ]

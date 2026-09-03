@@ -22,7 +22,6 @@ from app.chat.context.turn_context_snapshot import (
     TurnContextMessage,
     build_turn_context_messages,
 )
-from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
     ChatSelectionPage,
     ChatSelectionRect,
@@ -84,7 +83,7 @@ def _selection_snapshot(**overrides: object) -> ChatSelection:
     return admitted_chat_selection(payload)
 
 
-def test_pdf_chat_prompt_describes_current_evidence_tools() -> None:
+def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
@@ -92,9 +91,23 @@ def test_pdf_chat_prompt_describes_current_evidence_tools() -> None:
         )
     )
 
-    assert "scope='current_pdf'" in prompt
-    assert "statement_search" in prompt
-    assert "reference graph" in prompt
+    assert "Answer from available evidence" in prompt
+    assert "[source:<source_ref>]" in prompt
+    assert "When evidence supplies source_ref" in prompt
+    assert "does not supply source_ref, do not invent a marker" in prompt
+    assert "never alter, combine, or reconstruct refs" in prompt
+    assert "Do not expose document UUIDs, citation IDs" in prompt
+    assert "statement indexes, opaque read refs, or internal provenance" in prompt
+    for tool_local_term in (
+        "scope='current_pdf'",
+        "scope='document'",
+        "statement_search",
+        "read_file(",
+        "list_project_documents",
+        "next_offset",
+        "next_read_ref",
+    ):
+        assert tool_local_term not in prompt
 
 
 def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
@@ -129,11 +142,13 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
 
     assert '<project_documents count="1" rendered="1" truncated="false">' in prompt
     assert 'document_id="doc-1"' in prompt
-    assert 'status="ocr_markdown_no_rag_chunks"' in prompt
+    assert "status=" not in prompt
     assert 'current="true"' in prompt
     assert "<initial_reading_position>" in prompt
     assert "Initial visible page: 7" in prompt
-    assert 'read_file(document_id="doc-1", offset=201, limit=46)' in prompt
+    assert "Document id: doc-1" in prompt
+    assert "OCR markdown line window for this page: 201-246 (high)" in prompt
+    assert "read_file(" not in prompt
 
 
 def test_generated_context_messages_precede_human_message() -> None:
@@ -235,8 +250,10 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     assert len(drafts) == 2
     assert drafts[0].content.count("<project_document_added>") == 1
     assert all(document_id in drafts[0].content for document_id in added_ids)
+    assert "status=" not in drafts[0].content
     assert drafts[1].content.count("<project_document_changed>") == 1
     assert all(document_id in drafts[1].content for document_id in changed_ids)
+    assert "status=" not in drafts[1].content
 
 
 def test_initial_turn_agent_input_combines_base_prompt_and_generated_context() -> None:
@@ -461,7 +478,7 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
     assert '<project_documents count="3" rendered="3" truncated="false">' in rendered
     assert 'current="true"' in rendered
     assert "&lt;bad &quot;title&quot;&gt;" in rendered
-    assert 'status="ocr_markdown_no_rag_chunks"' in rendered
+    assert "status=" not in rendered
 
 
 def test_project_document_manifest_exact_format() -> None:
@@ -474,13 +491,11 @@ def test_project_document_manifest_exact_format() -> None:
                 {
                     "id": 'doc-1&"',
                     "title": "Current <Paper>.pdf",
-                    "status": "fully_indexed",
                     "is_current": True,
                 },
                 {
                     "id": "doc-2",
                     "title": "Pending.pdf",
-                    "status": "no_ocr_markdown",
                     "is_current": False,
                 },
             ],
@@ -489,14 +504,10 @@ def test_project_document_manifest_exact_format() -> None:
 
     assert rendered == (
         '<project_documents count="3" rendered="2" truncated="true">\n'
-        "Each entry is a project PDF available to the tools. Use document_id "
-        "with retrieve_project_context(scope='document') or "
-        "read_file(document_id=...).\n"
         '1. title="Current &lt;Paper&gt;.pdf" '
-        'document_id="doc-1&amp;&quot;" status="fully_indexed" current="true"\n'
-        '2. title="Pending.pdf" document_id="doc-2" status="no_ocr_markdown"\n'
-        "... 1 more documents omitted. Use list_project_documents for "
-        "a larger bounded list.\n"
+        'document_id="doc-1&amp;&quot;" current="true"\n'
+        '2. title="Pending.pdf" document_id="doc-2"\n'
+        "... 1 more documents omitted from initial context.\n"
         "</project_documents>"
     )
 
@@ -549,30 +560,18 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             {
                 "id": "current",
                 "title": "Current.pdf",
-                "status": "fully_indexed",
                 "is_current": True,
             },
             {
                 "id": "ocr-ready",
                 "title": "OCR ready.pdf",
-                "status": "ocr_markdown_no_rag_chunks",
                 "is_current": False,
             },
         ],
     }
 
 
-@pytest.mark.parametrize(
-    "status",
-    [
-        "no_ocr_markdown",
-        "ocr_markdown_no_rag_chunks",
-        "fully_indexed",
-    ],
-)
-def test_project_document_manifest_renders_typed_status_directly(
-    status: ModelDocumentStatus,
-) -> None:
+def test_project_document_manifest_omits_processing_status() -> None:
     rendered = render_project_documents_context(
         {
             "total_count": 1,
@@ -582,7 +581,6 @@ def test_project_document_manifest_renders_typed_status_directly(
                 {
                     "id": "doc-1",
                     "title": "Paper.pdf",
-                    "status": status,
                     "is_current": False,
                 }
             ],
@@ -590,7 +588,7 @@ def test_project_document_manifest_renders_typed_status_directly(
     )
 
     assert rendered is not None
-    assert f'status="{status}"' in rendered
+    assert "status=" not in rendered
 
 
 def test_model_document_status_maps_internal_document_state() -> None:
@@ -617,7 +615,7 @@ def test_model_document_status_maps_internal_document_state() -> None:
     )
 
 
-def test_project_document_manifest_derives_current_model_status() -> None:
+def test_project_document_manifest_does_not_render_current_model_status() -> None:
     document = ProjectDocumentSnapshot(
         id=str(uuid4()),
         title="OCR Ready.pdf",
@@ -633,7 +631,7 @@ def test_project_document_manifest_derives_current_model_status() -> None:
     rendered = render_project_documents_context(context)
 
     assert rendered is not None
-    assert 'status="ocr_markdown_no_rag_chunks"' in rendered
+    assert "status=" not in rendered
 
 
 def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:

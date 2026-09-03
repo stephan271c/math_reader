@@ -143,7 +143,7 @@ def test_timing_stream_chunks_use_stable_reasoning_id_and_message_metadata() -> 
     )
     activity_end = MessageMetadataChunk(messageMetadata={"activity_duration_ms": 57})
 
-    assert reasoning_end.model_dump(mode="json", by_alias=True) == {
+    assert reasoning_end.model_dump(mode="json", by_alias=True, exclude_none=True) == {
         "type": "reasoning-end",
         "id": "reasoning-stable",
         "providerMetadata": {"mathReader": {"durationMs": 23}},

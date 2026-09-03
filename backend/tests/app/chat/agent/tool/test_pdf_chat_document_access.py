@@ -5,6 +5,7 @@ from uuid import UUID
 import pytest
 
 from app.chat.agent.tool.document_access import require_project_document
+from app.chat.agent.tool.errors import ModelToolInputError
 
 
 async def test_require_project_document_returns_uuid_for_linked_document(
@@ -33,7 +34,10 @@ async def test_require_project_document_rejects_unlinked_document(
     other_project_id = await app_factory.create_project(name="Other")
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="not linked to the configured project"):
+        with pytest.raises(
+            ModelToolInputError,
+            match="not linked to the configured project",
+        ):
             await require_project_document(
                 session,
                 project_id=other_project_id,
@@ -50,7 +54,7 @@ async def test_require_project_document_rejects_invalid_uuid(
     ).json()
 
     async with session_factory() as session:
-        with pytest.raises(ValueError):
+        with pytest.raises(ModelToolInputError, match="valid UUID"):
             await require_project_document(
                 session,
                 project_id=UUID(project["id"]),

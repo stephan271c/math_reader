@@ -11,7 +11,12 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.messages.tool import ToolCall
 from pydantic import ValidationError
 
-from app.chat.assistant_payloads import AssistantToolInput, safe_tool_error_text
+from app.chat.assistant_payloads import (
+    AssistantToolInput,
+    AssistantToolInputSummary,
+    PDF_CHAT_TOOL_INPUT_TYPES,
+    safe_tool_error_text,
+)
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
 from app.chat.context.assistant_metadata import (
     MAX_ASSISTANT_ACTIVITY_DURATION_MS,
@@ -213,7 +218,7 @@ class AssistantStreamState:
         *,
         tool_call_id: str,
         tool_name: str,
-        tool_input: AssistantToolInput,
+        tool_input: AssistantToolInput | AssistantToolInputSummary,
         title: str,
     ) -> bool:
         """Register one tool call for transport and final semantic persistence."""
@@ -222,6 +227,7 @@ class AssistantStreamState:
         started = self.tool_steps.start_tool_call(
             tool_call_id=tool_call_id,
             tool_name=tool_name,
+            tool_input=tool_input,
         )
         if not started:
             return False
@@ -275,7 +281,9 @@ class AssistantStreamState:
         updated = assistant_tool_output_part(
             current,
             error_text=(
-                safe_tool_error_text() if output_result.status == "error" else None
+                safe_tool_error_text(output_result.error_text)
+                if output_result.status == "error"
+                else None
             ),
         )
         self._ordered_ui_parts[index] = updated
@@ -499,7 +507,11 @@ class StreamEventMapper:
             events.append(
                 stream_tool_input_chunk(
                     tool_call_id=tool_call_id,
-                    tool_name=tool_name,
+                    tool_name=(
+                        tool_name
+                        if tool_name in PDF_CHAT_TOOL_INPUT_TYPES
+                        else "unavailable"
+                    ),
                     tool_input=tool_input,
                     title=title,
                     part_id=_part_id(
@@ -588,7 +600,7 @@ def _required_tool_call_input(
     tool_call: ToolCall,
     *,
     tool_call_id: str,
-) -> tuple[str, AssistantToolInput]:
+) -> tuple[str, AssistantToolInput | AssistantToolInputSummary]:
     tool_name = required_tool_name(
         tool_call.get("name"),
         context=f"Tool input for {tool_call_id!r}",
@@ -603,8 +615,10 @@ def _required_tool_call_input(
             tool_name=tool_name,
             tool_input=tool_input,
         )
-    except (ValidationError, ValueError) as exc:
-        raise ChatStreamArtifactContractError(
-            f"Tool input for {tool_call_id!r} is malformed: {exc}"
-        ) from exc
+    except (ValidationError, ValueError):
+        if tool_name in PDF_CHAT_TOOL_INPUT_TYPES:
+            return tool_name, AssistantToolInputSummary(
+                summary=f"Invalid arguments for {tool_name.replace('_', ' ')}"
+            )
+        return tool_name, AssistantToolInputSummary(summary="Unavailable tool")
     return tool_name, canonical_input

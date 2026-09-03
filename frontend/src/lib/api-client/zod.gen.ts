@@ -41,7 +41,8 @@ export const zAssistantToolPartType = z.enum([
     'tool-external_source_search',
     'tool-external_source_fetch',
     'tool-arxiv_search',
-    'tool-arxiv_read'
+    'tool-arxiv_read',
+    'tool-unavailable'
 ]);
 
 /**
@@ -1164,6 +1165,7 @@ export const zPublicStatementSearchSourceData = z.strictObject({
     name: z.string().max(160),
     regions: z.array(zCitationRegionRead),
     snippet: z.string().nullish(),
+    sourceRef: z.string().min(1).optional(),
     statementIndex: z.int().gte(0),
     title: z.string().max(160),
     toolCallId: z.string().min(1).optional()

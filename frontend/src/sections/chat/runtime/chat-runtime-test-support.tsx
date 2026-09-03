@@ -722,6 +722,11 @@ export function renderRuntimeHarness(
   const workspaceStateForRegistration = options.workspaceStateForRegistration;
   let initializationSettled = !options.delayInitialization;
   let initializationFailuresRemaining = options.failInitialization ? 1 : 0;
+  let persistedAgentChatSelection = {
+    providerSlug: "provider-test",
+    remoteModelId: "model-test-remote",
+    reasoningEffort: options.defaultReasoningEffort ?? null,
+  };
   let projectThreadRefetchFailuresAfterDelete =
     options.projectThreadRefetchFailuresAfterDelete ?? 0;
   let resolveInitializationGate: (() => void) | undefined;
@@ -998,14 +1003,34 @@ export function renderRuntimeHarness(
         {
           available: true,
           configured: true,
-          modelDisplayName: "Test Model",
+          modelDisplayName:
+            persistedAgentChatSelection.remoteModelId === "model-test-remote"
+              ? "Test Model"
+              : "Alternate Test Model",
           providerDisplayName: "Test Provider",
-          providerSlug: "provider-test",
-          reasoningEffort: options.defaultReasoningEffort ?? null,
-          remoteModelId: "model-test-remote",
+          ...persistedAgentChatSelection,
           taskKind: "agent_chat",
         },
       ]);
+    }
+    if (
+      request.method === "PUT" &&
+      url.pathname === "/api/v1/llm/task-selections/agent_chat"
+    ) {
+      const payload =
+        (await request.json()) as typeof persistedAgentChatSelection;
+      persistedAgentChatSelection = payload;
+      return Response.json({
+        available: true,
+        configured: true,
+        modelDisplayName:
+          payload.remoteModelId === "model-test-remote"
+            ? "Test Model"
+            : "Alternate Test Model",
+        providerDisplayName: "Test Provider",
+        ...persistedAgentChatSelection,
+        taskKind: "agent_chat",
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/api/v1/projects") {

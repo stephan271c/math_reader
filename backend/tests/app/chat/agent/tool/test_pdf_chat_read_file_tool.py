@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.agent.tool.errors import ModelToolInputError
 from app.chat.agent.tool.read_file import (
     DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
     DocumentTextUnavailableError,
@@ -16,7 +17,9 @@ from app.chat.agent.tool.read_file import (
     read_file_with_sources_impl,
 )
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
+from app.documents.alignment.reader import AlignmentInvariantError
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
+from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.regions import AppLineRegion, MAX_CITATION_TARGET_REGIONS
 from app.rag.models import DocumentChunk
 from doc_processing.layout.artifacts.pdf_line_index import (
@@ -508,17 +511,8 @@ async def test_read_file_reads_default_window(
         document_id=str(document_id),
     )
 
-    assert result["title"] == "paper.pdf"
-    assert "content_type" not in result
-    assert result["line_numbering"] == "1-indexed"
-    assert result["offset"] == 1
-    assert result["limit"] == 200
-    assert result["total_lines"] == 601
-    assert result["start_line"] == 1
-    assert result["end_line"] == 200
-    assert result["has_more"] is True
+    assert set(result) == {"text", "next_offset"}
     assert result["next_offset"] == 201
-    assert result["truncated_by"] == "line_limit"
     assert result["text"].splitlines()[0] == "00001 | Line 1"
     assert result["text"].splitlines()[-1] == "00200 | Line 200"
 
@@ -543,7 +537,7 @@ async def test_read_file_allows_project_document(
         document_id=str(second_document_id),
     )
 
-    assert result["document_id"] == str(second_document_id)
+    assert set(result) == {"text", "next_offset"}
     assert result["text"] == "00001 | Second document markdown."
 
 
@@ -593,8 +587,9 @@ async def test_read_file_exposes_one_exact_range_citation_source(
         limit=5,
     )
 
-    assert result["start_line"] == 4
-    assert result["end_line"] == 8
+    assert set(result) == {"text", "next_offset"}
+    assert artifact["startLine"] == 4
+    assert artifact["endLine"] == 8
     assert observed_spans == [expected_span]
     assert artifact["source"] == {
         "citationId": f"{document_id}:read:4-8",
@@ -684,6 +679,127 @@ async def test_read_file_omits_source_when_alignment_is_unavailable(
     assert artifact["source"] is None
 
 
+@pytest.mark.parametrize("alignment_state", ["stale", "undrawable"])
+async def test_read_file_omits_source_for_optional_alignment_state(
+    app_factory,
+    session_factory,
+    alignment_state: str,
+) -> None:
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document(
+        title=f"{alignment_state}-alignment.pdf",
+        markdown_text="Mapped markdown.",
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=1,
+                pipeline_generation_id=document.pipeline_generation_id,
+                ocr_revision=(
+                    artifact.ocr_revision + 1
+                    if alignment_state == "stale"
+                    else artifact.ocr_revision
+                ),
+                alignment_json=(
+                    {
+                        "mappings": [
+                            {
+                                "markdown_start": 0,
+                                "markdown_end": 16,
+                                "global_pdf_line_index": 0,
+                            }
+                        ]
+                    }
+                    if alignment_state == "stale"
+                    else {"mappings": []}
+                ),
+            )
+        )
+        await session.commit()
+
+    result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+
+    assert result["text"] == "00001 | Mapped markdown."
+    assert artifact["source"] is None
+
+
+async def test_read_file_propagates_malformed_current_alignment(
+    app_factory,
+    session_factory,
+) -> None:
+    (
+        project_id,
+        document_id,
+    ) = await app_factory.create_project_with_alignment_ready_document(
+        title="malformed-alignment.pdf",
+        markdown_text="Mapped markdown.",
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert document is not None
+        assert artifact is not None
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document_id,
+                page_index=0,
+                alignment_version=1,
+                pipeline_generation_id=document.pipeline_generation_id,
+                ocr_revision=artifact.ocr_revision,
+                alignment_json={"mappings": [{"markdown_start": "malformed"}]},
+            )
+        )
+        await session.commit()
+
+    with pytest.raises(AlignmentInvariantError):
+        await read_file_with_sources_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+        )
+
+
+async def test_read_file_propagates_unexpected_geometry_failure(
+    app_factory,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="geometry-defect.pdf",
+        ocr_markdown="Mapped markdown.",
+    )
+    defect = RuntimeError("unexpected geometry repository failure")
+
+    async def fail(*_args, **_kwargs):
+        raise defect
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.resolve_geometry_for_markdown_spans",
+        fail,
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await read_file_with_sources_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+        )
+
+    assert exc_info.value is defect
+
+
 async def test_read_file_honors_source_line_limit_and_splits_long_lines(
     app_factory,
     session_factory,
@@ -704,11 +820,7 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
     )
 
     lines = result["text"].splitlines()
-    assert result["start_line"] == 3
-    assert result["end_line"] == 3
-    assert result["has_more"] is True
     assert result["next_offset"] == 4
-    assert result["truncated_by"] == "line_limit"
     assert lines[0].startswith("00003 | ")
     assert len(lines[0].removeprefix("00003 | ")) == MAX_READ_FILE_LINE_CHARS
     assert lines[1] == "00003.1 | x"
@@ -729,10 +841,7 @@ async def test_read_file_reports_line_limit_truncation(
         limit=2,
     )
 
-    assert result["end_line"] == 2
-    assert result["has_more"] is True
     assert result["next_offset"] == 3
-    assert result["truncated_by"] == "line_limit"
     assert result["text"].splitlines() == ["00001 | Alpha", "00002 | Beta"]
 
 
@@ -754,10 +863,7 @@ async def test_read_file_reports_total_char_truncation(
 
     text = result["text"]
     assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
-    assert result["end_line"] == 24
-    assert result["has_more"] is True
     assert result["next_offset"] == 25
-    assert result["truncated_by"] == "total_chars"
     assert len(text.splitlines()) == 24
 
 
@@ -779,11 +885,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
 
     text = result["text"]
     assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
-    assert result["start_line"] == 1
-    assert result["end_line"] == 1
-    assert result["has_more"] is True
     assert result["next_offset"] == 2
-    assert result["truncated_by"] == "total_chars"
     assert text.startswith("00001 | ")
     assert text.endswith("[line truncated to fit total character limit]")
 
@@ -804,11 +906,8 @@ async def test_read_file_clamps_limit(
         limit=9999,
     )
 
-    assert result["limit"] == 2000
-    assert result["end_line"] == 2000
-    assert result["has_more"] is True
     assert result["next_offset"] == 2001
-    assert result["truncated_by"] == "line_limit"
+    assert len(result["text"].splitlines()) == 2000
 
 
 @pytest.mark.parametrize(
@@ -861,7 +960,10 @@ async def test_read_file_rejects_unlinked_document(
         reject_pdf_read,
     )
 
-    with pytest.raises(ValueError, match="not linked to the configured project"):
+    with pytest.raises(
+        ModelToolInputError,
+        match="not linked to the configured project",
+    ):
         await read_file_impl(
             session_factory=session_factory,
             project_id=second_project_id,
@@ -879,7 +981,7 @@ async def test_read_file_reports_document_text_unavailable_without_any_source(
 
     with pytest.raises(
         DocumentTextUnavailableError,
-        match="^could not read this file$",
+        match="text-unavailable caveat",
     ):
         await read_file_impl(
             session_factory=session_factory,
@@ -932,10 +1034,18 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
         "00002 | Page one B",
         "00003 | Page two",
     ]
-    assert result["total_lines"] == 3
-    assert result["has_more"] is False
     assert result["next_offset"] is None
-    assert artifact == {"source": None}
+    assert artifact == {
+        "documentId": str(document_id),
+        "title": "paper.pdf",
+        "requestedOffset": 2,
+        "requestedLimit": 2,
+        "totalLines": 3,
+        "startLine": 2,
+        "endLine": 3,
+        "truncatedBy": None,
+        "source": None,
+    }
 
 
 async def test_raw_pdf_source_is_pinned_within_one_run(
@@ -1005,7 +1115,10 @@ async def test_raw_pdf_fallback_skips_chunk_overlap_query_and_creates_no_chunks(
         project_id=project_id,
         document_id=str(document_id),
     )
-    assert artifact == {"source": None}
+    assert artifact["documentId"] == str(document_id)
+    assert artifact["startLine"] == 1
+    assert artifact["endLine"] == 1
+    assert artifact["source"] is None
 
     async with session_factory() as session:
         chunk_count = await session.scalar(
@@ -1071,7 +1184,7 @@ async def test_read_file_bounds_page_extraction_failure_as_unavailable(
             document_id=str(document_id),
         )
 
-    assert str(exc_info.value) == "could not read this file"
+    assert str(exc_info.value) == DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
     assert "cyclic" not in str(exc_info.value)
 
 
@@ -1083,7 +1196,7 @@ async def test_read_file_rejects_offset_beyond_document(
         title="paper.pdf", ocr_markdown="Alpha\nBeta"
     )
 
-    with pytest.raises(ValueError, match="2 lines total"):
+    with pytest.raises(ModelToolInputError, match="2 lines total"):
         await read_file_impl(
             session_factory=session_factory,
             project_id=project_id,

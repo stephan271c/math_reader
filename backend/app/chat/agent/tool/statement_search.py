@@ -14,7 +14,7 @@ from app.chat.agent.tool.document_access import require_project_document
 from app.statement_index.name_search import StatementNameSearch
 from app.statement_index.types import (
     StatementSearchResult,
-    StatementSearchSourceArtifact,
+    StatementSearchSourcesArtifact,
 )
 
 
@@ -24,7 +24,7 @@ async def statement_search_impl(
     project_id: UUID,
     query: str,
     document_id: str,
-) -> tuple[StatementSearchResult, StatementSearchSourceArtifact] | None:
+) -> tuple[StatementSearchResult, StatementSearchSourcesArtifact]:
     """Search one project-authorized document for a named statement."""
 
     async with session_factory() as session:

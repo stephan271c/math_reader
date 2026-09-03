@@ -6,7 +6,10 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.tool.types import ProjectDocumentsToolResult
+from app.chat.agent.tool.types import (
+    ProjectDocumentsSourceArtifact,
+    ProjectDocumentsToolResult,
+)
 from app.chat.context.model_document_status import model_document_status
 from app.projects.repository import ProjectDocumentToolRow, ProjectsRepository
 
@@ -28,14 +31,24 @@ async def list_project_documents_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
-) -> ProjectDocumentsToolResult:
+) -> tuple[ProjectDocumentsToolResult, ProjectDocumentsSourceArtifact]:
     """Return summaries the model can use to choose explicit document ids."""
 
     async with session_factory() as session:
         documents, truncated = await load_project_documents(
             session=session, project_id=project_id
         )
-    return {
+    model_result: ProjectDocumentsToolResult = {
+        "documents": [
+            {
+                "id": str(document.id),
+                "title": document.title,
+            }
+            for document in documents
+        ],
+        "truncated": truncated,
+    }
+    artifact: ProjectDocumentsSourceArtifact = {
         "documents": [
             {
                 "id": str(document.id),
@@ -49,3 +62,4 @@ async def list_project_documents_impl(
         ],
         "truncated": truncated,
     }
+    return model_result, artifact

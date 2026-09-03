@@ -206,21 +206,35 @@ def test_reasoning_without_duration_preserves_state() -> None:
     }
 
 
-def test_external_source_fetch_summary_omits_untrusted_article() -> None:
-    article = "postgres://user:credential@host/db /tmp/private-corpus password=secret"
+def test_external_source_fetch_summary_omits_untrusted_read_ref() -> None:
+    read_ref = "postgres://user:credential@host/db /tmp/private-corpus password=secret"
 
     summary = compact_tool_input_summary(
-        AssistantExternalSourceFetchInput(
-            source="nlab",
-            article=article,
-            offset=73,
+        AssistantExternalSourceFetchInput(read_ref=read_ref)
+    )
+
+    assert summary.summary == "Reading an external-source article"
+    assert read_ref not in summary.summary
+    for secret in ("credential", "/tmp", "password", "private-corpus"):
+        assert secret not in summary.summary
+
+
+def test_arxiv_read_summary_distinguishes_continuation_windows() -> None:
+    first = compact_tool_input_summary(
+        AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1")
+    )
+    continued = compact_tool_input_summary(
+        AssistantArxivReadInput(
+            versioned_arxiv_id="2012.40071v1",
+            offset=201,
+            limit=50,
         )
     )
 
-    assert summary.summary == "Source: nlab, starting at line 73"
-    assert article not in summary.summary
-    for secret in ("credential", "/tmp", "password", "private-corpus"):
-        assert secret not in summary.summary
+    assert first.summary == ("arXiv: 2012.40071v1, starting at line 1, up to 200 lines")
+    assert continued.summary == (
+        "arXiv: 2012.40071v1, starting at line 201, up to 50 lines"
+    )
 
 
 def _located_external_entry(
@@ -467,7 +481,10 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
     pending = assistant_tool_input_part(
         tool_name="statement_search",
         tool_call_id="statement-current",
-        tool_input=AssistantStatementSearchInput(query="Theorem 4.5"),
+        tool_input=AssistantStatementSearchInput(
+            query="Theorem 4.5",
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        ),
         title="Using statement search",
     )
     completed = assistant_tool_output_part(pending, error_text=None)
@@ -498,7 +515,10 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
     pending = assistant_tool_input_part(
         tool_name="statement_search",
         tool_call_id="statement-failed",
-        tool_input=AssistantStatementSearchInput(query="Theorem 4.5"),
+        tool_input=AssistantStatementSearchInput(
+            query="Theorem 4.5",
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        ),
         title="Using statement search",
     )
     completed = assistant_tool_output_part(
@@ -531,14 +551,21 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
 def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> None:
     samples: dict[str, AssistantToolInput] = {
         "list_project_documents": AssistantNoToolInput(),
-        "retrieve_project_context": AssistantRetrieveProjectContextInput(query="q"),
-        "read_file": AssistantReadFileInput(),
-        "statement_search": AssistantStatementSearchInput(query="Theorem 1"),
+        "retrieve_project_context": AssistantRetrieveProjectContextInput(
+            query="q", scope="project"
+        ),
+        "read_file": AssistantReadFileInput(
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+        ),
+        "statement_search": AssistantStatementSearchInput(
+            query="Theorem 1",
+            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        ),
         "external_source_search": AssistantExternalSourceSearchInput(
             query="compactness"
         ),
         "external_source_fetch": AssistantExternalSourceFetchInput(
-            source="nlab", article="compactness"
+            read_ref="external-read:v1:opaque"
         ),
         "arxiv_search": AssistantArxivSearchInput(query="compactness"),
         "arxiv_read": AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1"),
@@ -949,7 +976,7 @@ def test_public_ui_part_schema_has_one_closed_tool_lifecycle() -> None:
     definitions = schema["$defs"]
     expected_discriminators = {
         f"tool-{tool_name}" for tool_name in PDF_CHAT_TOOL_INPUT_TYPES
-    }
+    } | {"tool-unavailable"}
     assert set(definitions["AssistantToolPartType"]["enum"]) == expected_discriminators
     tool_state_refs = {
         candidate["$ref"].rsplit("/", 1)[-1]

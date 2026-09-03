@@ -1178,8 +1178,9 @@ test("manual connections keep manual model management during automatic refresh",
   const client = createQueryClient();
   const composerCatalogKey = queryKeys.llmChatModelCatalog();
   client.setQueryData(composerCatalogKey, {
-    defaultOptionKey: null,
     options: [],
+    persistedOptionKey: null,
+    persistedReasoningEffort: null,
   });
   const originalFetch = globalThis.fetch;
   const requests: Array<{ method: string; url: string; body?: unknown }> = [];
@@ -1444,8 +1445,9 @@ test("manual connections keep manual model management during automatic refresh",
   });
 
   client.setQueryData(composerCatalogKey, {
-    defaultOptionKey: null,
     options: [],
+    persistedOptionKey: null,
+    persistedReasoningEffort: null,
   });
   const existingFriendlyName = view.getByLabelText(
     "Friendly name for local/model-v1",

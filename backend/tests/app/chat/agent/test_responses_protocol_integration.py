@@ -239,6 +239,7 @@ def _ordered_product_storage(tool_chunks: list[AIMessageChunk]) -> dict[str, obj
                             content='{"documents": [], "truncated": false}',
                             name="list_project_documents",
                             tool_call_id="call-list",
+                            artifact={"documents": [], "truncated": False},
                         )
                     ]
                 }
@@ -404,6 +405,7 @@ def test_checkpointed_tool_call_and_result_are_converted_on_next_request() -> No
         content='{"documents": [], "truncated": false}',
         name="list_project_documents",
         tool_call_id="call-list",
+        artifact={"private_provenance": "must-not-reach-provider"},
     )
 
     second_chunks = list(
@@ -428,3 +430,4 @@ def test_checkpointed_tool_call_and_result_are_converted_on_next_request() -> No
             "call_id": "call-list",
         },
     ]
+    assert "private_provenance" not in repr(requests[1])

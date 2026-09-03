@@ -20,6 +20,7 @@ from app.chat.assistant_payloads import (
     AssistantArxivSearchOutput,
     AssistantDocumentMarkdownRead,
     AssistantProjectDocumentDisplay,
+    AssistantProjectDocumentsArtifact,
     AssistantProjectDocumentsDisplayData,
     AssistantProjectDocumentsResult,
     AssistantRagSourcesPayload,
@@ -30,12 +31,16 @@ from app.chat.assistant_payloads import (
     AssistantExternalSourceToolArtifact,
     AssistantExternalSourceToolDisplayData,
     AssistantReadFileCitationSource,
+    AssistantReadFileArtifact,
     AssistantReadFileDisplayData,
     AssistantRetrievalResult,
     AssistantStatementSearchSourceData,
-    AssistantStatementSearchSourcePayload,
+    AssistantStatementSearchArtifact,
+    AssistantStatementSearchArtifactSource,
+    AssistantStatementSearchMatch,
     AssistantStatementSearchResult,
     AssistantToolInput,
+    AssistantToolInputSummary,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
     TOOL_RESULT_PREVIEW_MAX_CHARS,
@@ -43,6 +48,7 @@ from app.chat.assistant_payloads import (
     safe_tool_error_text,
 )
 from app.chat.agent.tool.types import ToolArtifact
+from app.chat.agent.tool.artifacts import retrieval_citation_refs_from_identities
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
     DataRagSourcesChunk,
@@ -67,20 +73,23 @@ _TOOL_STEP_TITLES = {
     "external_source_fetch": "Reading external source",
     "arxiv_search": "Searching arXiv",
     "arxiv_read": "Reading arXiv paper",
-    "invalid_tool": "Tool error",
 }
-_STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(
+_STATEMENT_SEARCH_ARTIFACT_KEYS = frozenset(("sources",))
+_RAG_SOURCES_ARTIFACT_KEYS = frozenset(("sources",))
+_READ_FILE_ARTIFACT_KEYS = frozenset(
     (
-        "citationId",
         "documentId",
         "title",
-        "statementIndex",
-        "name",
-        "target",
+        "requestedOffset",
+        "requestedLimit",
+        "totalLines",
+        "startLine",
+        "endLine",
+        "truncatedBy",
+        "source",
     )
 )
-_RAG_SOURCES_ARTIFACT_KEYS = frozenset(("sources",))
-_READ_FILE_ARTIFACT_KEYS = frozenset(("source",))
+_PROJECT_DOCUMENT_ARTIFACT_KEYS = frozenset(("documents", "truncated"))
 _PROJECT_DOCUMENT_OUTPUT: TypeAdapter[AssistantProjectDocumentsResult] = TypeAdapter(
     AssistantProjectDocumentsResult
 )
@@ -90,8 +99,8 @@ _RETRIEVAL_OUTPUT: TypeAdapter[tuple[AssistantRetrievalResult, ...]] = TypeAdapt
 _READ_FILE_OUTPUT: TypeAdapter[AssistantDocumentMarkdownRead] = TypeAdapter(
     AssistantDocumentMarkdownRead
 )
-_STATEMENT_OUTPUT: TypeAdapter[AssistantStatementSearchResult | None] = TypeAdapter(
-    AssistantStatementSearchResult | None
+_STATEMENT_OUTPUT: TypeAdapter[AssistantStatementSearchResult] = TypeAdapter(
+    AssistantStatementSearchResult
 )
 _EXTERNAL_SOURCE_SEARCH_OUTPUT: TypeAdapter[AssistantExternalSourceSearchOutput] = (
     TypeAdapter(AssistantExternalSourceSearchOutput)
@@ -108,6 +117,7 @@ _ARXIV_READ_OUTPUT: TypeAdapter[AssistantArxivReadOutput] = TypeAdapter(
 __all__ = [
     "ChatStreamArtifactContractError",
     "RagSourcesArtifact",
+    "ProjectDocumentsArtifact",
     "ReadFileCitationArtifact",
     "ExternalSourcesArtifact",
     "StatementSearchSourcesArtifact",
@@ -128,16 +138,14 @@ class ChatStreamArtifactContractError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class StatementSearchSourcesArtifact:
-    """One admitted compact statement citation value."""
+    """Bounded admitted statement candidate source values."""
 
-    data: AssistantStatementSearchSourcePayload
+    sources: tuple[AssistantStatementSearchArtifactSource, ...]
 
     @classmethod
     def from_artifact(cls, artifact: Any) -> StatementSearchSourcesArtifact:
         if not isinstance(artifact, dict):
-            _raise_artifact_contract(
-                "statement_search artifact must be a mapping when output is not null."
-            )
+            _raise_artifact_contract("statement_search artifact must be a mapping.")
         artifact_mapping = cast(dict[str, Any], artifact)
         _validate_artifact_keys(
             tool_name="statement_search",
@@ -146,15 +154,14 @@ class StatementSearchSourcesArtifact:
             required_keys=_STATEMENT_SEARCH_ARTIFACT_KEYS,
         )
         try:
-            bounded_mapping = dict(artifact_mapping)
-            for field_name in ("title", "name"):
-                field_value = bounded_mapping.get(field_name)
-                if isinstance(field_value, str):
-                    bounded_mapping[field_name] = _bounded_display_text(
-                        field_value,
-                        max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
-                    )
-            data = AssistantStatementSearchSourcePayload.model_validate(bounded_mapping)
+            raw_sources = artifact_mapping["sources"]
+            if not isinstance(raw_sources, list):
+                _raise_artifact_contract(
+                    "statement_search artifact.sources must be a list."
+                )
+            data = AssistantStatementSearchArtifact.model_validate(
+                {"sources": raw_sources}
+            )
         except (
             KeyError,
             TypeError,
@@ -165,18 +172,31 @@ class StatementSearchSourcesArtifact:
                 f"statement_search artifact is malformed: {exc}"
             ) from exc
 
-        return cls(data=data)
+        return cls(sources=data.sources)
 
     def data_chunk(
         self,
         tool_call_id: str,
         *,
-        output: AssistantStatementSearchResult,
+        source: AssistantStatementSearchArtifactSource,
+        output: AssistantStatementSearchMatch,
     ) -> DataStatementSearchSourceChunk:
         values = {
-            **self.data.__dict__,
+            "citation_id": source.citation_id,
+            "document_id": source.document_id,
+            "title": _bounded_display_text(
+                source.title,
+                max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+            ),
+            "statement_index": source.statement_index,
+            "name": _bounded_display_text(
+                source.name,
+                max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+            ),
+            "source_ref": source.source_ref,
+            "target": source.target,
             "snippet": output.statement,
-            "name_resolution": output.name_resolution,
+            "name_resolution": source.name_resolution,
         }
         data = AssistantStatementSearchSourceData.model_construct(
             _fields_set=set(values),
@@ -212,6 +232,10 @@ class RagSourcesArtifact:
         )
         if not isinstance(artifact_mapping["sources"], list):
             _raise_artifact_contract(f"{tool_name} artifact.sources must be a list.")
+        _require_live_rag_provenance(
+            artifact_mapping["sources"],
+            tool_name=tool_name,
+        )
 
         try:
             data = AssistantRagSourcesPayload.model_validate(
@@ -244,11 +268,83 @@ class RagSourcesArtifact:
         )
 
 
+def _require_live_rag_provenance(
+    sources: list[object],
+    *,
+    tool_name: str,
+) -> None:
+    for source_index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            continue
+        for key in ("rank", "score", "markdownLocation"):
+            if key not in source or source[key] is None:
+                _raise_artifact_contract(
+                    f"{tool_name} artifact.sources[{source_index}] requires {key}."
+                )
+        if not isinstance(source["markdownLocation"], dict):
+            _raise_artifact_contract(
+                f"{tool_name} artifact.sources[{source_index}].markdownLocation "
+                "must be a mapping."
+            )
+        companions = source.get("companions", ())
+        if not isinstance(companions, (list, tuple)):
+            continue
+        for companion_index, companion in enumerate(companions):
+            if not isinstance(companion, dict):
+                continue
+            if (
+                "markdownLocation" not in companion
+                or companion["markdownLocation"] is None
+            ):
+                _raise_artifact_contract(
+                    f"{tool_name} artifact.sources[{source_index}]"
+                    f".companions[{companion_index}] requires markdownLocation."
+                )
+            if not isinstance(companion["markdownLocation"], dict):
+                _raise_artifact_contract(
+                    f"{tool_name} artifact.sources[{source_index}]"
+                    f".companions[{companion_index}].markdownLocation must be a mapping."
+                )
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectDocumentsArtifact:
+    """Internal status-bearing discovery rows used only for UI projection."""
+
+    data: AssistantProjectDocumentsArtifact
+
+    @classmethod
+    def from_artifact(cls, artifact: Any) -> ProjectDocumentsArtifact:
+        if not isinstance(artifact, dict):
+            _raise_artifact_contract(
+                "list_project_documents artifact must be a mapping."
+            )
+        artifact_mapping = cast(dict[str, Any], artifact)
+        _validate_artifact_keys(
+            tool_name="list_project_documents",
+            artifact=artifact_mapping,
+            allowed_keys=_PROJECT_DOCUMENT_ARTIFACT_KEYS,
+            required_keys=_PROJECT_DOCUMENT_ARTIFACT_KEYS,
+        )
+        try:
+            return cls(
+                data=AssistantProjectDocumentsArtifact.model_validate(artifact_mapping)
+            )
+        except ValidationError as exc:
+            raise ChatStreamArtifactContractError(
+                f"list_project_documents artifact is malformed: {exc}"
+            ) from exc
+
+
 @dataclass(frozen=True, slots=True)
 class ReadFileCitationArtifact:
-    """Optional exact-range citation paired with one successful file read."""
+    """Internal metadata paired with one successful file read."""
 
-    source: AssistantReadFileCitationSource | None
+    data: AssistantReadFileArtifact
+
+    @property
+    def source(self) -> AssistantReadFileCitationSource | None:
+        return self.data.source
 
     @classmethod
     def from_artifact(cls, artifact: Any) -> ReadFileCitationArtifact:
@@ -261,24 +357,29 @@ class ReadFileCitationArtifact:
             allowed_keys=_READ_FILE_ARTIFACT_KEYS,
             required_keys=_READ_FILE_ARTIFACT_KEYS,
         )
-        source = artifact_mapping["source"]
-        if source is None:
-            return cls(source=None)
-        if not isinstance(source, dict):
+        bounded_artifact = dict(artifact_mapping)
+        source = bounded_artifact["source"]
+        if source is not None and not isinstance(source, dict):
             _raise_artifact_contract(
                 "read_file artifact.source must be a mapping or null."
             )
-        bounded_source = dict(source)
-        title = bounded_source.get("title")
+        title = bounded_artifact.get("title")
         if isinstance(title, str):
-            bounded_source["title"] = _bounded_display_text(
+            bounded_artifact["title"] = _bounded_display_text(
                 title,
                 max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
             )
+        if isinstance(source, dict):
+            bounded_source = dict(source)
+            source_title = bounded_source.get("title")
+            if isinstance(source_title, str):
+                bounded_source["title"] = _bounded_display_text(
+                    source_title,
+                    max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
+                )
+            bounded_artifact["source"] = bounded_source
         try:
-            return cls(
-                source=AssistantReadFileCitationSource.model_validate(bounded_source)
-            )
+            return cls(data=AssistantReadFileArtifact.model_validate(bounded_artifact))
         except (TypeError, ValidationError, RegionGeometryContractError) as exc:
             raise ChatStreamArtifactContractError(
                 f"read_file artifact is malformed: {exc}"
@@ -352,6 +453,7 @@ class ExternalSourcesArtifact:
 ParsedToolArtifact = (
     StatementSearchSourcesArtifact
     | RagSourcesArtifact
+    | ProjectDocumentsArtifact
     | ReadFileCitationArtifact
     | ExternalSourcesArtifact
     | ToolArtifact
@@ -397,6 +499,7 @@ class ToolOutputResult:
 @dataclass(frozen=True, slots=True)
 class _ToolStep:
     tool_name: str
+    tool_input: AssistantToolInput | AssistantToolInputSummary
 
 
 @dataclass(slots=True)
@@ -411,12 +514,16 @@ class ToolStepLedger:
         *,
         tool_call_id: str,
         tool_name: str,
+        tool_input: AssistantToolInput | AssistantToolInputSummary,
     ) -> bool:
         """Register a validated tool input exactly once."""
 
         if tool_call_id in self._steps:
             return False
-        self._steps[tool_call_id] = _ToolStep(tool_name=tool_name)
+        self._steps[tool_call_id] = _ToolStep(
+            tool_name=tool_name,
+            tool_input=tool_input,
+        )
         return True
 
     def owns_tool_call(self, tool_call_id: str) -> bool:
@@ -436,6 +543,17 @@ class ToolStepLedger:
 
         if tool_call_id in self._completed_call_ids:
             return False
+        self.validate_tool_output(tool_call_id, output_result)
+        self._completed_call_ids.add(tool_call_id)
+        return True
+
+    def validate_tool_output(
+        self,
+        tool_call_id: str,
+        output_result: ToolOutputResult,
+    ) -> None:
+        """Validate identity before an artifact can become a public data part."""
+
         step = self._steps.get(tool_call_id)
         if step is None:
             raise ChatStreamArtifactContractError(
@@ -447,8 +565,6 @@ class ToolStepLedger:
                 f"{step.tool_name!r}, but observed {output_result.tool_name!r}."
             )
         output_result.require_known_tool_pairing(step.tool_name)
-        self._completed_call_ids.add(tool_call_id)
-        return True
 
 
 def required_tool_name(value: object, *, context: str) -> str:
@@ -463,14 +579,18 @@ def stream_tool_input_chunk(
     *,
     tool_call_id: str,
     tool_name: str,
-    tool_input: AssistantToolInput,
+    tool_input: AssistantToolInput | AssistantToolInputSummary,
     title: str,
     part_id: str | None = None,
 ) -> ToolInputAvailableChunk:
     return ToolInputAvailableChunk(
         toolCallId=tool_call_id,
         toolName=tool_name,
-        input=compact_tool_input_summary(tool_input),
+        input=(
+            tool_input
+            if isinstance(tool_input, AssistantToolInputSummary)
+            else compact_tool_input_summary(tool_input)
+        ),
         title=title,
         providerMetadata=(
             None
@@ -491,7 +611,7 @@ def stream_tool_output_chunk(
     if output_result.status == "error":
         return ToolOutputErrorChunk(
             toolCallId=tool_call_id,
-            errorText=safe_tool_error_text(),
+            errorText=safe_tool_error_text(output_result.error_text),
         )
     return ToolOutputAvailableChunk(
         toolCallId=tool_call_id,
@@ -525,13 +645,19 @@ def tool_data_chunks(
                 tool_call_id,
                 output_result,
                 current_pdf_document_id=current_pdf_document_id,
-                source=artifact.source,
+                artifact=artifact,
             ),
         )
     if output_result.tool_name == "retrieve_project_context":
         return (_required_rag_sources_artifact(output_result).data_chunk(tool_call_id),)
     if output_result.tool_name == "list_project_documents":
-        return (_project_documents_result_chunk(tool_call_id, output_result),)
+        return (
+            _project_documents_result_chunk(
+                tool_call_id,
+                output_result,
+                artifact=_required_project_documents_artifact(output_result),
+            ),
+        )
     if output_result.tool_name in {"external_source_search", "external_source_fetch"}:
         output = output_result.output
         if not isinstance(
@@ -571,19 +697,21 @@ def _statement_search_source_chunks(
     tool_call_id: str,
     output_result: ToolOutputResult,
 ) -> tuple[DataStatementSearchSourceChunk, ...]:
-    artifact = output_result.artifact
-    if artifact is None and output_result.output is None:
-        return ()
     parsed_artifact = _required_statement_search_sources_artifact(output_result)
     if not isinstance(output_result.output, AssistantStatementSearchResult):
         _raise_artifact_contract(
             "Successful statement_search source projection requires its admitted output."
         )
-    return (
+    return tuple(
         parsed_artifact.data_chunk(
             tool_call_id,
-            output=output_result.output,
-        ),
+            source=source,
+            output=match,
+        )
+        for source, match in zip(
+            parsed_artifact.sources,
+            output_result.output.matches,
+        )
     )
 
 
@@ -592,7 +720,7 @@ def _read_file_result_chunk(
     output_result: ToolOutputResult,
     *,
     current_pdf_document_id: str | None,
-    source: AssistantReadFileCitationSource | None,
+    artifact: ReadFileCitationArtifact,
 ) -> DataReadFileResultChunk:
     output = output_result.output
     if not isinstance(output, AssistantDocumentMarkdownRead):
@@ -601,20 +729,20 @@ def _read_file_result_chunk(
         )
     data = AssistantReadFileDisplayData(
         document_title=_bounded_display_text(
-            output.title,
+            artifact.data.title,
             max_chars=TOOL_DOCUMENT_TITLE_MAX_CHARS,
         ),
         show_document_label=(
             current_pdf_document_id is not None
-            and output.document_id != current_pdf_document_id
+            and artifact.data.document_id != current_pdf_document_id
         ),
-        requested_offset=output.offset,
-        requested_limit=output.limit,
-        start_line=output.start_line,
-        end_line=output.end_line,
-        total_lines=output.total_lines,
+        requested_offset=artifact.data.requested_offset,
+        requested_limit=artifact.data.requested_limit,
+        start_line=artifact.data.start_line,
+        end_line=artifact.data.end_line,
+        total_lines=artifact.data.total_lines,
         preview=_bounded_preview(output.text),
-        source=source,
+        source=artifact.source,
     )
     return DataReadFileResultChunk(id=tool_call_id, data=data)
 
@@ -622,15 +750,17 @@ def _read_file_result_chunk(
 def _project_documents_result_chunk(
     tool_call_id: str,
     output_result: ToolOutputResult,
+    *,
+    artifact: ProjectDocumentsArtifact,
 ) -> DataProjectDocumentsResultChunk:
     output = output_result.output
     if not isinstance(output, AssistantProjectDocumentsResult):
         _raise_artifact_contract(
             "Successful list_project_documents display projection requires its admitted output."
         )
-    displayed = output.documents[:TOOL_DOCUMENT_DISPLAY_MAX_COUNT]
+    displayed = artifact.data.documents[:TOOL_DOCUMENT_DISPLAY_MAX_COUNT]
     data = AssistantProjectDocumentsDisplayData(
-        document_count=len(output.documents),
+        document_count=len(artifact.data.documents),
         documents=tuple(
             AssistantProjectDocumentDisplay(
                 title=_bounded_display_text(
@@ -641,8 +771,8 @@ def _project_documents_result_chunk(
             )
             for document in displayed
         ),
-        omitted_count=len(output.documents) - len(displayed),
-        truncated=output.truncated,
+        omitted_count=len(artifact.data.documents) - len(displayed),
+        truncated=artifact.data.truncated,
     )
     return DataProjectDocumentsResultChunk(id=tool_call_id, data=data)
 
@@ -684,7 +814,7 @@ def _required_statement_search_sources_artifact(
     if isinstance(artifact, StatementSearchSourcesArtifact):
         return artifact
     _raise_artifact_contract(
-        "Successful statement_search output with non-null output requires a "
+        "Successful statement_search output requires a "
         "parsed statement-search source artifact."
     )
 
@@ -709,6 +839,17 @@ def _required_read_file_artifact(
         return artifact
     _raise_artifact_contract(
         "Successful read_file output requires a parsed read citation artifact."
+    )
+
+
+def _required_project_documents_artifact(
+    output_result: ToolOutputResult,
+) -> ProjectDocumentsArtifact:
+    artifact = output_result.artifact
+    if isinstance(artifact, ProjectDocumentsArtifact):
+        return artifact
+    _raise_artifact_contract(
+        "Successful list_project_documents output requires a parsed document artifact."
     )
 
 
@@ -745,12 +886,33 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
             error_text=error_text,
             artifact=raw_artifact,
         )
+    output = _validated_success_tool_output(tool_name=tool_name, output=output)
     parsed_artifact = _validated_success_tool_artifact(
         tool_name=tool_name,
-        output=output,
         artifact=getattr(message, "artifact", None),
     )
-    output = _validated_success_tool_output(tool_name=tool_name, output=output)
+    if tool_name == "retrieve_project_context":
+        assert isinstance(output, tuple)
+        assert isinstance(parsed_artifact, RagSourcesArtifact)
+        sources = parsed_artifact.data.sources
+        expected_refs = retrieval_citation_refs_from_identities(
+            [(source.document_id, source.chunk_id) for source in sources]
+        )
+        if len(output) != len(sources) or any(
+            source.rank != rank
+            or source.document_id != result.document_id
+            or source.source_ref != result.source_ref
+            or source.source_ref != expected_ref.source_ref
+            or source.citation_id != f"{source.document_id}:chunk:{source.chunk_id}"
+            for rank, (result, source, expected_ref) in enumerate(
+                zip(output, sources, expected_refs, strict=True),
+                start=1,
+            )
+        ):
+            _raise_artifact_contract(
+                "retrieve_project_context artifact source order or identity "
+                "does not match model output."
+            )
     return ToolOutputResult(
         status="success",
         output=output,
@@ -783,11 +945,6 @@ def _validated_success_tool_output(*, tool_name: str, output: Any) -> Any:
         ) from exc
     if _known_success_output_matches(tool_name, admitted):
         return admitted
-    if tool_name == "statement_search":
-        raise ChatStreamArtifactContractError(
-            "statement_search output.name_resolution is required for current "
-            "successful tool results."
-        )
     if tool_name == "retrieve_project_context":
         raise ChatStreamArtifactContractError(
             "retrieve_project_context output statements must use the current "
@@ -808,10 +965,7 @@ def _known_success_output_matches(tool_name: str, output: object) -> bool:
     if tool_name == "read_file":
         return isinstance(output, AssistantDocumentMarkdownRead)
     if tool_name == "statement_search":
-        return output is None or (
-            isinstance(output, AssistantStatementSearchResult)
-            and output.name_resolution is not None
-        )
+        return isinstance(output, AssistantStatementSearchResult)
     if tool_name == "external_source_search":
         return isinstance(output, AssistantExternalSourceSearchOutput)
     if tool_name == "external_source_fetch":
@@ -833,39 +987,29 @@ def _tool_artifact_from_message(message: ToolMessage) -> ToolArtifact | None:
 def _validated_success_tool_artifact(
     *,
     tool_name: str,
-    output: Any,
     artifact: Any,
 ) -> ParsedToolArtifact | None:
     if tool_name == "statement_search":
-        return _validated_statement_search_artifact(output=output, artifact=artifact)
+        return StatementSearchSourcesArtifact.from_artifact(artifact)
     if tool_name == "read_file":
         return ReadFileCitationArtifact.from_artifact(artifact)
     if tool_name == "retrieve_project_context":
         return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
+    if tool_name == "list_project_documents":
+        return ProjectDocumentsArtifact.from_artifact(artifact)
     if tool_name in {
         "external_source_search",
         "external_source_fetch",
         "arxiv_search",
         "arxiv_read",
     }:
-        return ExternalSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
+        return ExternalSourcesArtifact.from_artifact(
+            artifact,
+            tool_name=tool_name,
+        )
     if not isinstance(artifact, dict):
         return None
     return cast(ToolArtifact, artifact)
-
-
-def _validated_statement_search_artifact(
-    *,
-    output: Any,
-    artifact: Any,
-) -> StatementSearchSourcesArtifact | None:
-    if artifact is None and output is None:
-        return None
-    if output is None:
-        _raise_artifact_contract(
-            "statement_search artifact must be null when output is null."
-        )
-    return StatementSearchSourcesArtifact.from_artifact(artifact)
 
 
 def _validate_artifact_keys(
@@ -904,4 +1048,4 @@ def _owned_tool_output(content: object) -> Any:
 
 
 def tool_step_title(tool_name: str) -> str:
-    return _TOOL_STEP_TITLES.get(tool_name, f"Using {tool_name.replace('_', ' ')}")
+    return _TOOL_STEP_TITLES.get(tool_name, "Unavailable tool")

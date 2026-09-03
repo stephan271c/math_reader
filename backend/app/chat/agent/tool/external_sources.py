@@ -20,7 +20,9 @@ from app.external_sources.service import (
     search_external_sources,
 )
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
-from app.core.config import Settings
+from app.external_sources.read_refs import ExternalSourceReadRefCodec
+from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
+from app.core.config import Settings, get_settings
 from app.rag.embeddings import EmbeddingRuntime
 
 
@@ -32,24 +34,28 @@ async def external_source_search_impl(
     session_factory: async_sessionmaker[AsyncSession],
     query: str,
     sources: tuple[ExternalSourceSearchSourceName, ...],
-    limit_per_source: int,
     settings: Settings | None = None,
     embedding_runtime: EmbeddingRuntime | None = None,
     diagnostic_context: ExternalSourceDiagnosticContext | None = None,
     source_ref_allocator: ExternalSourceCitationRefAllocator | None = None,
 ) -> tuple[ExternalSourceSearchModelContent, ExternalSourceToolArtifact]:
+    resolved_settings = settings or get_settings()
+    read_refs = ExternalSourceReadRefCodec(resolved_settings.llm_secret_encryption_key)
     response = await search_external_sources(
         session_factory=session_factory,
         query=query,
         sources=sources,
-        limit_per_source=limit_per_source,
+        limit_per_source=5,
         settings=settings,
         embedding_runtime=embedding_runtime,
         diagnostic_context=diagnostic_context,
         source_ref_allocator=source_ref_allocator,
     )
     model_content: ExternalSourceSearchModelContent = {
-        "sources": [_search_group_model_source(group) for group in response.groups]
+        "sources": [
+            _search_group_model_source(group, read_refs=read_refs)
+            for group in response.groups
+        ]
     }
     return model_content, {
         "entries": [external_source_artifact_entry(item) for item in response.evidence]
@@ -59,37 +65,29 @@ async def external_source_search_impl(
 async def external_source_fetch_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
-    source: ExternalSourceSearchSourceName,
-    article: str,
-    offset: int = 1,
-    limit: int = 200,
+    read_ref: str,
+    settings: Settings | None = None,
+    limit: int = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     diagnostic_context: ExternalSourceDiagnosticContext | None = None,
     source_ref_allocator: ExternalSourceCitationRefAllocator | None = None,
 ) -> tuple[ExternalSourceFetchModelContent, ExternalSourceToolArtifact]:
+    resolved_settings = settings or get_settings()
+    read_refs = ExternalSourceReadRefCodec(resolved_settings.llm_secret_encryption_key)
     response = await fetch_external_source(
         session_factory=session_factory,
-        source=source,
-        article=article,
-        offset=offset,
+        reference=read_refs.open(read_ref),
         limit=limit,
         diagnostic_context=diagnostic_context,
         source_ref_allocator=source_ref_allocator,
     )
     model_content: ExternalSourceFetchModelContent = {
-        "source": response.source,
-        "article": response.article,
         "title": response.title,
-        "content_type": "external_source_markdown",
-        "line_numbering": "1-indexed",
-        "offset": response.offset,
-        "limit": response.limit,
-        "total_lines": response.total_lines,
-        "start_line": response.start_line,
-        "end_line": response.end_line,
-        "has_more": response.has_more,
-        "next_offset": response.next_offset,
-        "truncated_by": response.truncated_by,
         "text": response.text,
+        "next_read_ref": (
+            read_refs.seal(response.next_reference)
+            if response.next_reference is not None
+            else None
+        ),
     }
     if response.source_ref is not None:
         model_content["source_ref"] = response.source_ref
@@ -99,26 +97,25 @@ async def external_source_fetch_impl(
 
 def _search_group_model_source(
     group: ExternalSourceSearchGroup,
+    *,
+    read_refs: ExternalSourceReadRefCodec,
 ) -> ExternalSourceSearchModelSource:
-    model_source = ExternalSourceSearchModelSource(
+    return ExternalSourceSearchModelSource(
         source=group.source,
         status=group.status,
         results=[
             ExternalSourceSearchModelResult(
-                reference={
-                    "source": item.reference.source,
-                    "article": item.reference.article,
-                    "offset": item.reference.offset,
-                },
                 title=item.title,
-                chunk=item.chunk,
-                references=[
+                text=item.text,
+                read_ref=read_refs.seal(item.reference),
+                linked_articles=[
                     {
-                        "source": reference.source,
-                        "article": reference.article,
-                        "offset": reference.offset,
+                        "title": linked.title,
+                        "read_ref": read_refs.seal(linked.reference),
                     }
-                    for reference in item.references[:_MAX_MODEL_REFERENCES_PER_RESULT]
+                    for linked in item.linked_articles[
+                        :_MAX_MODEL_REFERENCES_PER_RESULT
+                    ]
                 ],
                 **(
                     {"source_ref": item.source_ref}
@@ -129,13 +126,6 @@ def _search_group_model_source(
             for item in group.results
         ],
     )
-    if (
-        getattr(group, "error_code", None) == "source_temporarily_unavailable"
-        and getattr(group, "retryable", None) is True
-    ):
-        model_source["error_code"] = "source_temporarily_unavailable"
-        model_source["retryable"] = True
-    return model_source
 
 
 __all__ = ["external_source_fetch_impl", "external_source_search_impl"]

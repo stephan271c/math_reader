@@ -52,7 +52,6 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
         "external_source_fetch",
         "arxiv_search",
         "arxiv_read",
-        "invalid_tool",
     }
 
 

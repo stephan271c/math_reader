@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 
 import pytest
 from langchain.tools import ToolRuntime
-from langchain_core.messages import ToolMessage
+from pydantic import ValidationError
 
 from app.arxiv.research import (
     ArxivHtmlResponseError,
@@ -16,14 +16,15 @@ from app.arxiv.research import (
     ArxivResearchRateLimitedError,
     ArxivResearchServiceError,
     ArxivResponseTooLargeError,
+    ArxivReadWindow,
 )
 from app.chat.agent.tool.arxiv import arxiv_read_impl, arxiv_search_impl
+from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.core.config import get_settings
 from doc_processing.arxiv.research import (
     ArxivHtmlConversionError,
     ArxivMetadataResult,
-    ArxivReadWindow,
     ArxivRenderer,
     ArxivResearchContractError,
     ArxivSearchQuery,
@@ -55,21 +56,20 @@ class _Service:
         self,
         versioned_arxiv_id: str,
         *,
-        section_id: str | None,
-        cursor: str | None,
-        max_chars: int,
+        offset: int,
+        limit: int,
     ) -> ArxivReadWindow:
-        self.read_args = (versioned_arxiv_id, section_id, cursor, max_chars)
+        self.read_args = (versioned_arxiv_id, offset, limit)
         return ArxivReadWindow(
             versioned_arxiv_id="2012.40076v2",
             title="Exact Paper",
-            canonical_abstract_url="https://arxiv.org/abs/2012.40076v2",
             renderer=ArxivRenderer.ar5iv,
-            section_id="section-2",
-            section_title="Main theorem",
-            content="## Main theorem\n\nExact $x+y$ window.",
-            next_cursor="opaque-next",
-            sections=(("section-1", "Introduction"), ("section-2", "Main theorem")),
+            content_hash="a" * 64,
+            converter_fingerprint="test-converter-v1",
+            fetched_at=datetime(2024, 2, 3, tzinfo=UTC),
+            text="00002 | ## Main theorem\n00003 | Exact $x+y$ window.",
+            canonical_text="## Main theorem\nExact $x+y$ window.",
+            next_offset=4,
         )
 
 
@@ -85,11 +85,10 @@ class _FailingService:
         self,
         versioned_arxiv_id: str,
         *,
-        section_id: str | None,
-        cursor: str | None,
-        max_chars: int,
+        offset: int,
+        limit: int,
     ) -> ArxivReadWindow:
-        del versioned_arxiv_id, section_id, cursor, max_chars
+        del versioned_arxiv_id, offset, limit
         raise self.error
 
 
@@ -124,7 +123,6 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
         categories=("math.CT",),
         submitted_from=date(2024, 1, 1),
         submitted_until=date(2024, 12, 31),
-        limit=4,
     )
 
     assert service.search_query == ArxivSearchQuery(
@@ -133,7 +131,7 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
         categories=("math.CT",),
         submitted_from=date(2024, 1, 1),
         submitted_until=date(2024, 12, 31),
-        limit=4,
+        limit=5,
     )
     assert content == {
         "results": [
@@ -145,8 +143,6 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
                 "categories": ["math.CT"],
                 "published": "2024-01-02T00:00:00+00:00",
                 "updated": "2024-02-03T00:00:00+00:00",
-                "canonical_abstract_url": "https://arxiv.org/abs/2012.40076v2",
-                "html_availability": "unknown",
             }
         ]
     }
@@ -183,30 +179,24 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
     content, artifact = await arxiv_read_impl(
         service=service,  # type: ignore[arg-type]
         versioned_arxiv_id="2012.40076v2",
-        section_id="section-2",
-        cursor=None,
-        max_chars=900,
+        offset=2,
+        limit=900,
     )
 
-    assert service.read_args == ("2012.40076v2", "section-2", None, 900)
+    assert service.read_args == ("2012.40076v2", 2, 900)
     assert content == {
-        "versioned_arxiv_id": "2012.40076v2",
         "title": "Exact Paper",
-        "content": "## Main theorem\n\nExact $x+y$ window.",
-        "section_id": "section-2",
-        "section_title": "Main theorem",
-        "renderer": "ar5iv",
-        "canonical_abstract_url": "https://arxiv.org/abs/2012.40076v2",
-        "next_cursor": "opaque-next",
-        "sections": [
-            {"section_id": "section-1", "title": "Introduction"},
-            {"section_id": "section-2", "title": "Main theorem"},
-        ],
+        "text": "00002 | ## Main theorem\n00003 | Exact $x+y$ window.",
+        "next_offset": 4,
     }
-    assert artifact["entries"][0]["exact_model_visible_text"] == content["content"]
-    assert artifact["entries"][0]["display_markdown"] == content["content"]
+    assert artifact["entries"][0]["exact_model_visible_text"] == content["text"]
+    assert artifact["entries"][0]["display_markdown"] == (
+        "## Main theorem\nExact $x+y$ window."
+    )
     assert artifact["entries"][0]["source"] == "arxiv"
-    assert artifact["entries"][0]["canonical_url"] == content["canonical_abstract_url"]
+    assert artifact["entries"][0]["canonical_url"] == (
+        "https://arxiv.org/abs/2012.40076v2"
+    )
 
 
 @pytest.mark.parametrize(
@@ -261,7 +251,7 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
         ),
         (
             "arxiv_read",
-            ArxivResearchContractError("secret cursor payload"),
+            ArxivResearchContractError("secret line-window payload"),
             "request is invalid",
         ),
     ),
@@ -280,18 +270,21 @@ async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
     )
     arxiv_tool = next(tool for tool in tools if tool.name == tool_name)
 
-    result = await arxiv_tool.ainvoke(_tool_call(tool_name))  # type: ignore[arg-type]
+    expected_error = (
+        ModelToolInputError
+        if isinstance(error, ArxivResearchContractError)
+        else ModelToolUnavailableError
+    )
+    with pytest.raises(expected_error) as exc_info:
+        await arxiv_tool.ainvoke(_tool_call(tool_name))  # type: ignore[arg-type]
 
-    assert arxiv_tool.handle_tool_error is True
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert result.tool_call_id == f"call-{tool_name}"
-    assert guidance in result.content
-    assert "secret" not in result.content
-    assert len(result.content) <= 180
+    message = str(exc_info.value)
+    assert guidance in message
+    assert "secret" not in message
+    assert len(message) <= 180
 
 
-async def test_registered_arxiv_read_returns_sanitized_validation_error(
+async def test_registered_arxiv_read_rejects_schema_invalid_input(
     session_factory,
 ) -> None:
     tools = build_pdf_chat_tools(
@@ -306,15 +299,8 @@ async def test_registered_arxiv_read_returns_sanitized_validation_error(
     assert isinstance(args, dict)
     args["versioned_arxiv_id"] = "https://arxiv.org/abs/2012.40076"
 
-    result = await arxiv_read.ainvoke(tool_call)  # type: ignore[arg-type]
-
-    assert isinstance(result, ToolMessage)
-    assert result.status == "error"
-    assert result.tool_call_id == "call-arxiv_read"
-    assert "exact versioned ID" in result.content
-    assert "https://" not in result.content
-    assert "2012.40076" not in result.content
-    assert len(result.content) <= 180
+    with pytest.raises(ValidationError):
+        await arxiv_read.ainvoke(tool_call)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("error", (RuntimeError("defect"), asyncio.CancelledError()))

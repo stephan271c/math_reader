@@ -9,6 +9,7 @@ import type {
   ToolPresentation,
   ToolSourcePreview,
 } from "@/sections/chat/thread/messages/tool-presentation";
+import { MarkdownText } from "@/sections/chat/thread/markdown-text";
 
 type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
 type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
@@ -123,7 +124,12 @@ function ToolPresentationDetails({
 }) {
   if (presentation.kind === "retrieve") {
     return (
-      <div className="space-y-2 border-t border-border px-3 py-2">
+      <div
+        role="region"
+        aria-label="Retrieved context sources"
+        tabIndex={0}
+        className="max-h-[min(32rem,60dvh)] space-y-2 overflow-y-auto overscroll-contain border-t border-border px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/35 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar]:w-1.5"
+      >
         {presentation.sources.length ? (
           presentation.sources.map((source, index) => (
             <SourcePreviewRow
@@ -184,33 +190,34 @@ function ToolPresentationDetails({
   }
 
   if (presentation.kind === "statement") {
-    const { source } = presentation;
     return (
       <div className="space-y-2 border-t border-border px-3 py-2">
-        {source ? (
-          <>
-            <div className="flex min-w-0 items-center gap-2">
-              <p className="min-w-0 flex-1 font-medium">{source.name}</p>
-              {presentation.target ? (
-                <SourceMarker
-                  index={0}
-                  target={presentation.target}
-                  selected={selectedCitationId === presentation.target.id}
-                  onCitationClick={onCitationClick}
-                />
-              ) : null}
-            </div>
-            {presentation.documentLabel ? (
-              <p className="text-xs text-muted-foreground">
-                {presentation.documentLabel}
-              </p>
-            ) : null}
-            {source.snippet ? (
-              <p className="whitespace-pre-wrap break-words text-xs">
-                {source.snippet}
-              </p>
-            ) : null}
-          </>
+        {presentation.sources.length ? (
+          presentation.sources.map(
+            ({ source, target, documentLabel }, index) => (
+              <div className="space-y-2" key={target.id}>
+                <div className="flex min-w-0 items-center gap-2">
+                  <p className="min-w-0 flex-1 font-medium">{source.name}</p>
+                  <SourceMarker
+                    index={index}
+                    target={target}
+                    selected={selectedCitationId === target.id}
+                    onCitationClick={onCitationClick}
+                  />
+                </div>
+                {documentLabel ? (
+                  <p className="text-xs text-muted-foreground">
+                    {documentLabel}
+                  </p>
+                ) : null}
+                {source.snippet ? (
+                  <p className="whitespace-pre-wrap break-words text-xs">
+                    {source.snippet}
+                  </p>
+                ) : null}
+              </div>
+            ),
+          )
         ) : (
           <p className="text-xs text-muted-foreground">
             No matching statement found.
@@ -268,9 +275,14 @@ function ToolPresentationDetails({
                   ) : null}
                 </div>
               </div>
-              <p className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words text-foreground/80">
-                {entry.content}
-              </p>
+              <div className="mt-2 max-h-48 overflow-auto break-words text-foreground/80">
+                <MarkdownText
+                  presentation="citation-preview"
+                  suppressLinksAndImages
+                >
+                  {entry.previewMarkdown}
+                </MarkdownText>
+              </div>
             </div>
           ))
         ) : result.source_statuses.every(

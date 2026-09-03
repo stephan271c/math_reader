@@ -44,7 +44,6 @@ def project_documents_context_from_snapshots(
         ProjectDocumentContextItem(
             id=document.id,
             title=document.title,
-            status=_model_status_from_snapshot(document),
             is_current=bool(current_document_id and document.id == current_document_id),
         )
         for document in _ordered_documents(

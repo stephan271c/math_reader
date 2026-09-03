@@ -39,9 +39,11 @@ export class CitationIndex {
       const sourceRef =
         target.kind === "chunk"
           ? target.sourceRef
-          : target.kind === "external-source"
+          : target.kind === "statement"
             ? target.sourceRef
-            : undefined;
+            : target.kind === "external-source"
+              ? target.sourceRef
+              : undefined;
       if (!sourceRef) continue;
       const existing = this.targetsBySourceRef.get(sourceRef) ?? [];
       existing.push(target);

@@ -7,11 +7,10 @@ from sqlalchemy import event, select
 
 import app.statement_index.context as statement_context_module
 import app.statement_index.name_search as statement_name_search_module
-from app.chat.agent.tool.document_target import resolve_statement_search_document_id
+from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
-from app.chat.context.current_pdf import CurrentPdfContext
 from app.core.config import get_settings
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
@@ -24,7 +23,6 @@ from app.rag.retrieval_results import retrieval_result_from_persisted_chunk
 from app.statement_index.models import DocumentStatement, DocumentStatementEdge
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import AppResolvedStatements
-from tests.app.chat_agent_helpers import _pdf_chat_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
@@ -83,7 +81,7 @@ async def test_list_project_documents_returns_project_documents(
         document.status = DocumentStatus.ocr_ready
         await session.commit()
 
-    documents = await list_project_documents_impl(
+    documents, artifact = await list_project_documents_impl(
         session_factory=session_factory,
         project_id=UUID(project["id"]),
     )
@@ -98,20 +96,54 @@ async def test_list_project_documents_returns_project_documents(
     assert documents_by_id[first_document["id"]] == {
         "id": first_document["id"],
         "title": "first",
-        "status": "ocr_markdown_no_rag_chunks",
     }
     assert documents_by_id[second_document["id"]] == {
         "id": second_document["id"],
         "title": "second",
-        "status": "no_ocr_markdown",
+    }
+    assert {item["status"] for item in artifact["documents"]} == {
+        "ocr_markdown_no_rag_chunks",
+        "no_ocr_markdown",
     }
 
 
-async def test_list_project_documents_caps_sql_and_reports_truncation(
+async def test_list_project_documents_returns_empty_compact_result(
     app_factory, session_factory
 ) -> None:
-    project_id, _ = await app_factory.create_project_with_document(title="document-0")
-    for index in range(1, 52):
+    project_id = await app_factory.create_project(name="Empty")
+
+    result, artifact = await list_project_documents_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+    )
+
+    assert result == {"documents": [], "truncated": False}
+    assert artifact == {"documents": [], "truncated": False}
+
+
+@pytest.mark.parametrize(
+    ("document_count", "expected_count", "expected_truncated"),
+    [
+        (0, 0, False),
+        (1, 1, False),
+        (500, 500, False),
+        (501, 500, True),
+    ],
+)
+async def test_list_project_documents_cap_boundaries(
+    app_factory,
+    session_factory,
+    document_count: int,
+    expected_count: int,
+    expected_truncated: bool,
+) -> None:
+    if document_count:
+        project_id, _ = await app_factory.create_project_with_document(
+            title="document-0"
+        )
+    else:
+        project_id = await app_factory.create_project(name="Empty boundary project")
+    for index in range(1, document_count):
         await app_factory.add_project_document(
             project_id,
             title=f"document-{index}",
@@ -119,30 +151,30 @@ async def test_list_project_documents_caps_sql_and_reports_truncation(
             with_ocr=False,
         )
 
-    statements: list[str] = []
+    source_query_parameters: list[object] = []
     engine = session_factory.kw["bind"]
 
     def capture_sql(conn, cursor, statement, parameters, context, executemany):
-        del conn, cursor, parameters, context, executemany
-        statements.append(" ".join(statement.lower().split()))
+        del conn, cursor, context, executemany
+        if "from documents join project_documents" in statement.lower():
+            source_query_parameters.extend(
+                parameters.values() if isinstance(parameters, dict) else parameters
+            )
 
     event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
     try:
-        result = await list_project_documents_impl(
+        result, artifact = await list_project_documents_impl(
             session_factory=session_factory,
             project_id=project_id,
         )
     finally:
         event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
 
-    assert len(result["documents"]) == 50
-    assert result["truncated"] is True
-    source_select = next(
-        statement
-        for statement in statements
-        if "from documents join project_documents" in statement
-    )
-    assert " limit " in source_select
+    assert len(result["documents"]) == expected_count
+    assert result["truncated"] is expected_truncated
+    assert len(artifact["documents"]) == expected_count
+    assert artifact["truncated"] is expected_truncated
+    assert 501 in source_query_parameters
 
 
 async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(
@@ -167,10 +199,10 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         resolve_companion_geometry,
     )
     project_id, first_document_id = await app_factory.create_project_with_document(
-        title="first"
+        title="first", status=DocumentStatus.indexed
     )
     second_document_id = await app_factory.add_project_document(
-        project_id, title="second", status=DocumentStatus.uploaded, with_ocr=False
+        project_id, title="second", status=DocumentStatus.indexed, with_ocr=False
     )
     _, other_document_id = await app_factory.create_project_with_document(title="other")
     project = {"id": str(project_id)}
@@ -284,17 +316,10 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         limit=2,
     )
 
-    assert [item["chunk_id"] for item in project_results] == [
-        "second-chunk",
-        "first-chunk",
-    ]
-    assert [item["chunk_id"] for item in document_results] == ["second-chunk"]
-    assert [item["document_ref"] for item in project_results] == ["D1", "D2"]
     assert [item["source_ref"] for item in project_results] == [
         "D1:second-chunk",
         "D2:first-chunk",
     ]
-    assert document_results[0]["document_ref"] == "D1"
     assert document_results[0]["source_ref"] == "second-chunk"
     assert set(project_artifact) == {"sources"}
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
@@ -309,12 +334,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "second-chunk"
     ]
     assert document_artifact["sources"][0]["sourceRef"] == "second-chunk"
-    assert (
-        project_results[0]["citation_id"]
-        == f"{second_document['id']}:chunk:second-chunk"
-    )
     assert project_results[0]["document_title"] == "second"
-    assert project_results[0]["markdown_location"] == {
+    assert project_artifact["sources"][0]["markdownLocation"] == {
         "start_line": None,
         "end_line": None,
         "start_offset": 5,
@@ -325,6 +346,14 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert "line_regions" not in project_results[0]
     assert "statement_indices" not in project_results[0]
     assert "math_spans" not in project_results[0]
+    assert set(project_results[0]) == {
+        "document_id",
+        "document_title",
+        "source_ref",
+        "text",
+        "statements",
+        "additional_statement_parts",
+    }
     assert project_artifact["sources"][0]["documentId"] == second_document["id"]
     assert project_artifact["sources"][0]["citationId"] == (
         f"{second_document['id']}:chunk:second-chunk"
@@ -353,6 +382,111 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         )
 
 
+@pytest.mark.parametrize(
+    ("with_ocr", "expected_message"),
+    [
+        (False, "no searchable text yet"),
+        (True, "not indexed for retrieval yet"),
+    ],
+)
+async def test_document_retrieval_explains_unavailable_text_or_index(
+    app_factory,
+    session_factory,
+    with_ocr: bool,
+    expected_message: str,
+) -> None:
+    if with_ocr:
+        project_id, document_id = await app_factory.create_project_with_ocr_document()
+    else:
+        project_id, document_id = await app_factory.create_project_with_document()
+
+    with pytest.raises(ModelToolUnavailableError, match=expected_message) as exc_info:
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+            project_id=project_id,
+            query="context",
+            document_id=str(document_id),
+        )
+    if with_ocr:
+        assert "read_file" in str(exc_info.value)
+
+
+async def test_source_pdf_without_ocr_recommends_read_file(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document()
+    await app_factory.add_artifact(document_id, source_pdf=b"%PDF-test-source")
+
+    with pytest.raises(ModelToolUnavailableError, match="Use read_file"):
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+            project_id=project_id,
+            query="context",
+            document_id=str(document_id),
+        )
+
+
+async def test_project_retrieval_explains_when_no_document_is_searchable(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, _ = await app_factory.create_project_with_ocr_document()
+
+    with pytest.raises(ModelToolUnavailableError, match="No project documents"):
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+            project_id=project_id,
+            query="context",
+        )
+
+
+async def test_searchable_document_with_no_matches_returns_empty_success(
+    app_factory,
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_document(
+        status=DocumentStatus.indexed
+    )
+    async with session_factory() as session:
+        session.add(
+            DocumentChunk(
+                document_id=document_id,
+                chunk_id="searchable",
+                text="Searchable text.",
+                search_text="searchable text",
+                markdown_start_offset=0,
+                markdown_end_offset=1,
+                statement_part_memberships_json=[],
+                embedding=_embedding(1.0),
+            )
+        )
+        await session.commit()
+
+    async def no_matches(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(RetrievalService, "retrieve", no_matches)
+    result, artifact = await retrieve_project_context_impl(
+        session_factory=session_factory,
+        settings=get_settings(),
+        embedding_runtime=StubEmbeddingRuntime(),
+        project_id=project_id,
+        query="absent concept",
+        document_id=str(document_id),
+    )
+
+    assert result == []
+    assert artifact == {"sources": []}
+
+
 async def test_retrieve_project_context_statement_relationships_use_names_only(
     app_factory,
     session_factory,
@@ -375,7 +509,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         resolve_companion_geometry,
     )
     project_id, document_id = await app_factory.create_project_with_document(
-        title="relationships.pdf"
+        title="relationships.pdf", status=DocumentStatus.indexed
     )
     project = {"id": str(project_id)}
     document = {"id": str(document_id)}
@@ -493,7 +627,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
     monkeypatch,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document(
-        title="delayed-proof.pdf"
+        title="delayed-proof.pdf", status=DocumentStatus.indexed
     )
     monkeypatch.setattr(RetrievalService, "retrieve", _retrieve_seeded_tool_chunks)
     full_record_requests: list[list[int]] = []
@@ -614,22 +748,22 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
         limit=2,
     )
 
-    assert [item["chunk_id"] for item in results] == [
+    assert [source["chunkId"] for source in artifact["sources"]] == [
         "statement-chunk",
         "proof-chunk",
     ]
-    assert [item["score"] for item in results] == [1 / 61, 1 / 62]
+    assert [source["score"] for source in artifact["sources"]] == [1 / 61, 1 / 62]
     assert [item["text"] for item in results] == [
         "Theorem 4.5. Canonical selected statement.",
         "Proof. Canonical selected delayed proof.",
     ]
     assert [
-        (companion["part_kind"], companion["text"])
-        for companion in results[0]["companions"]
+        (companion["kind"], companion["text"])
+        for companion in results[0]["additional_statement_parts"]
     ] == [("proof", "Proof. Canonical selected delayed proof.")]
     assert [
-        (companion["part_kind"], companion["text"])
-        for companion in results[1]["companions"]
+        (companion["kind"], companion["text"])
+        for companion in results[1]["additional_statement_parts"]
     ] == [("statement", "Theorem 4.5. Canonical selected statement.")]
     assert full_record_requests == [[7]]
     assert [source["chunkId"] for source in artifact["sources"]] == [
@@ -648,7 +782,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
     )
 
 
-async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload_with_source(
+async def test_statement_search_requires_document_and_returns_slim_payload_with_source(
     app_factory,
     session_factory,
     monkeypatch,
@@ -832,11 +966,7 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         await session.commit()
 
     project_id = UUID(project["id"])
-    context = _pdf_chat_context(
-        project_id=project["id"],
-        current_pdf=CurrentPdfContext(document_id=current_document["id"]),
-    )
-    current_document_id = resolve_statement_search_document_id(context, None)
+    current_document_id = current_document["id"]
     current_results = await statement_search_impl(
         session_factory=session_factory,
         project_id=project_id,
@@ -856,61 +986,47 @@ async def test_statement_search_defaults_to_current_pdf_and_returns_slim_payload
         document_id=current_document_id,
     )
 
-    assert current_results is not None
     result, artifact = current_results
-    assert set(result) == {
-        "document_id",
-        "document_title",
-        "name",
-        "statement",
-        "proof",
-        "markdown_location",
-        "proof_markdown_location",
-        "equations",
-        "references",
-        "used_by",
-        "name_resolution",
+    assert result == {
+        "matches": [
+            {
+                "name": "Theorem 4.5",
+                "statement": "Theorem 4.5. Main current result.",
+                "proof": "Proof uses the preparatory bound.",
+                "references": ["Lemma 4.4"],
+                "used_by": ["Corollary 4.6"],
+                "source_ref": f"{current_document['id']}:statement:1",
+            }
+        ]
     }
-    assert (result["document_title"], result["name"]) == ("current", "Theorem 4.5")
-    assert result["name"] == "Theorem 4.5"
-    assert result["statement"] == "Theorem 4.5. Main current result."
-    assert result["proof"] == "Proof uses the preparatory bound."
-    assert result["markdown_location"] == {
+    source = artifact["sources"][0]
+    assert source["documentId"] == current_document["id"]
+    assert source["title"] == "current"
+    assert source["statementIndex"] == 1
+    assert source["name"] == "Theorem 4.5"
+    assert source["rank"] == 1
+    assert source["sourceRef"] == result["matches"][0]["source_ref"]
+    assert source["markdownLocation"] == {
         "start_line": None,
         "end_line": None,
         "start_offset": 5,
         "end_offset": 35,
     }
-    assert result["proof_markdown_location"] == {
+    assert source["proofMarkdownLocation"] == {
         "start_line": None,
         "end_line": None,
         "start_offset": 36,
         "end_offset": 72,
     }
-    assert result["equations"] == []
-    assert result["references"] == ["Lemma 4.4"]
-    assert result["used_by"] == ["Corollary 4.6"]
-    assert "pdf_regions" not in result
-    assert artifact == {
-        "citationId": f"{current_document['id']}:statement:1",
-        "documentId": current_document["id"],
-        "title": "current",
-        "statementIndex": 1,
-        "name": "Theorem 4.5",
-        "target": {
-            "kind": "lines",
-            "regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
-        },
+    assert source["target"] == {
+        "kind": "lines",
+        "regions": [{"page_index": 2, "bbox_2d": [1.0, 2.0, 3.0, 4.0]}],
     }
-    assert document_results is not None
     document_model, document_artifact = document_results
-    assert (document_model["document_title"], document_model["name"]) == (
-        "other",
-        "Theorem 4.5",
-    )
-    assert document_artifact["title"] == "other"
-    assert document_artifact["statementIndex"] == 0
-    assert missing_result is None
+    assert document_model["matches"][0]["name"] == "Theorem 4.5"
+    assert document_artifact["sources"][0]["title"] == "other"
+    assert document_artifact["sources"][0]["statementIndex"] == 0
+    assert missing_result == ({"matches": []}, {"sources": []})
 
     with pytest.raises(ValueError, match="not linked"):
         await statement_search_impl(

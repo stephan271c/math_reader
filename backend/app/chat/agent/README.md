@@ -19,13 +19,14 @@ indexes are dependencies, not responsibilities of this package.
   forker for the FastAPI lifespan. `checkpointer.py` owns the PostgreSQL-backed
   runtime saver and an explicit process-local memory saver used by focused tests.
 - `turn_input.py`, `input_types.py`, and `prompt.py` convert prepared chat
-  context into the message shape accepted by the graph and define the durable
-  PDF evidence and citation instructions.
+  context into the message shape accepted by the graph and define only the
+  cross-tool evidence and citation policy.
 - `chat_model.py`, `zai_chat_model.py`, and `provider_retry.py` resolve per-run
   provider settings, adapt LiteLLM/OpenRouter/Z.ai differences, preserve tool
   and reasoning messages, and bound transient retries.
-- `tool_call_safety.py` limits model and tool rounds, repairs unavailable tool
-  names and interrupted tool-call history, and stops repeated-call loops.
+- `tool_call_safety.py` limits model and tool rounds, returns bounded correction
+  messages for unavailable tool names, canonicalizes effective call arguments,
+  repairs interrupted tool-call history, and stops repeated-call loops.
 - `runtime_config.py` defines the versioned checkpoint namespace and constructs
   LangGraph configuration with application thread, turn, and assistant IDs.
 - The `checkpoint_*` modules validate canonical chains, select replay bases,

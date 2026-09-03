@@ -95,12 +95,12 @@ function presentation(
       selected: {
         available: true,
         concreteRoute: route,
-        key: "task-default",
+        key: "openai/gpt-context",
         modelName: "GPT Context",
         providerName: "OpenAI",
         providerSlug: "openai",
         reasoningControl: null,
-        route: null,
+        route,
       },
     },
     observationConnection: "connected",
@@ -118,7 +118,7 @@ function queryClient() {
   });
 }
 
-test("ring is absent until the first human message is accepted", () => {
+test("ring is absent until context usage is available", () => {
   const props = {
     modelLabel: "OpenAI / GPT Context",
     onOpen: () => undefined,
@@ -129,6 +129,11 @@ test("ring is absent until the first human message is accepted", () => {
 
   view.rerender(<ChatContextIndicator {...props} visible />);
   assert.equal(view.queryByRole("button"), null);
+
+  view.rerender(
+    <ChatContextIndicator {...props} query={contextQuery()} visible />,
+  );
+  assert.ok(view.getByRole("button", { name: /69,000 of 258,000/i }));
 });
 
 test("ring clamps only its arc and exposes exact facts in a three-line hover card", async () => {
@@ -171,18 +176,7 @@ test("ring clamps only its arc and exposes exact facts in a three-line hover car
   act(() => view.unmount());
 });
 
-test("ring is absent when context usage is loading, unavailable, or failed", () => {
-  const loading = render(
-    <ChatContextIndicator
-      modelLabel="OpenAI / GPT Context"
-      onOpen={() => undefined}
-      query={contextQuery(undefined, { loading: true })}
-      visible
-    />,
-  );
-  assert.equal(loading.queryByRole("button"), null);
-  loading.unmount();
-
+test("ring is absent when context usage is unavailable or failed", () => {
   const unavailable: ChatContextReadRoot = {
     canonical_revision: 2,
     provider_slug: "openai",

@@ -26,6 +26,7 @@ import {
   invalidateChatAnchorMutationScope,
   type ChatAnchorMutationScope,
 } from "@/lib/chat/threads/anchor-cache";
+import { invalidateLlmCatalogsBestEffort } from "@/lib/chat/model-catalog-cache";
 import type { CanonicalChatHistory } from "@/lib/chat/threads/history-cache";
 import {
   invalidateThreadSelectionHighlightMutationScope,
@@ -33,6 +34,7 @@ import {
 } from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
+import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
 import { queryKeys } from "@/lib/query-keys";
 import {
   supportedReasoningEffort,
@@ -202,6 +204,7 @@ export function usePerThreadChatRuntime(
   >(undefined);
   const [pendingReasoningEffort, setPendingReasoningEffort] =
     useState<ReasoningEffort | null>(null);
+  const selectionSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const hasLocalPendingRuntimeSelectionRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
@@ -246,8 +249,9 @@ export function usePerThreadChatRuntime(
         .map((option) => option.key),
     );
     const nextModelKey =
-      catalog.defaultOptionKey && availableKeys.has(catalog.defaultOptionKey)
-        ? catalog.defaultOptionKey
+      catalog.persistedOptionKey &&
+      availableKeys.has(catalog.persistedOptionKey)
+        ? catalog.persistedOptionKey
         : null;
     setPendingModelKey(nextModelKey);
     const option = catalog.options.find(
@@ -256,8 +260,8 @@ export function usePerThreadChatRuntime(
     setPendingReasoningEffort(
       supportedReasoningEffort(
         option?.reasoningControl ?? null,
-        nextModelKey === catalog.defaultOptionKey
-          ? catalog.defaultReasoningEffort
+        nextModelKey === catalog.persistedOptionKey
+          ? catalog.persistedReasoningEffort
           : null,
       ),
     );
@@ -503,6 +507,28 @@ export function usePerThreadChatRuntime(
     selectedModel?.reasoningControl ?? null,
     pendingReasoningEffort,
   );
+  const persistModelSelection = useCallback(
+    (
+      option: NonNullable<typeof selectedModel>,
+      reasoningEffort: ReasoningEffort | null,
+    ) => {
+      selectionSaveQueueRef.current = selectionSaveQueueRef.current
+        .then(async () => {
+          await updateLlmTaskSelection(initialApiUrl, "agent_chat", {
+            providerSlug: option.route.providerSlug,
+            remoteModelId: option.route.remoteModelId,
+            reasoningEffort,
+          });
+          await invalidateLlmCatalogsBestEffort(queryClient, [
+            queryKeys.llmTaskSelections(),
+          ]);
+        })
+        .catch(() => {
+          toast.error("Unable to save the chat model selection.");
+        });
+    },
+    [initialApiUrl, queryClient],
+  );
   const selectModel = useCallback(
     (key: string) => {
       if (modelPickerLocked) return;
@@ -510,14 +536,21 @@ export function usePerThreadChatRuntime(
         (candidate) => candidate.key === key,
       );
       if (option) {
+        const reasoningEffort = supportedReasoningEffort(
+          option.reasoningControl,
+          null,
+        );
         hasLocalPendingRuntimeSelectionRef.current = true;
         setPendingModelKey(option.key);
-        setPendingReasoningEffort(
-          supportedReasoningEffort(option.reasoningControl, null),
-        );
+        setPendingReasoningEffort(reasoningEffort);
+        persistModelSelection(option, reasoningEffort);
       }
     },
-    [chatModelCatalogQuery.data?.options, modelPickerLocked],
+    [
+      chatModelCatalogQuery.data?.options,
+      modelPickerLocked,
+      persistModelSelection,
+    ],
   );
   const selectReasoningEffort = useCallback(
     (effort: ReasoningEffort) => {
@@ -529,8 +562,9 @@ export function usePerThreadChatRuntime(
       }
       hasLocalPendingRuntimeSelectionRef.current = true;
       setPendingReasoningEffort(effort);
+      persistModelSelection(selectedModel, effort);
     },
-    [modelPickerLocked, selectedModel],
+    [modelPickerLocked, persistModelSelection, selectedModel],
   );
   const refetchModels = useCallback(async () => {
     if (modelPickerLocked) return;

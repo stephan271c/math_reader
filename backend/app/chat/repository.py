@@ -26,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, selectinload
 from sqlalchemy.sql.elements import ColumnElement
 
+from app.arxiv.models import ArxivReadSnapshotChatReference
+from app.arxiv.repository import ArxivReadSnapshotRepository
 from app.chat.checkpoints import (
     CanonicalCheckpointError,
     canonical_assistant_metadata,
@@ -55,6 +57,7 @@ from app.chat.context.message_metadata_types import (
     human_metadata_to_storage,
 )
 from app.chat.context.assistant_metadata import (
+    AssistantExternalSourceToolResultPart,
     AssistantMessageMetadata,
     assistant_metadata_to_storage,
 )
@@ -449,6 +452,8 @@ class ChatRepository:
         self.session.add_all(visible_clones)
         await self.session.flush()
 
+        await self._copy_arxiv_read_snapshot_references(message_id_map)
+
         await self._copy_message_anchors(
             source_thread_id=source_thread_id,
             target_thread_id=forked_thread_id,
@@ -561,6 +566,30 @@ class ChatRepository:
                 .values(stable_anchor_initialized=True)
             )
         await self.session.flush()
+
+    async def _copy_arxiv_read_snapshot_references(
+        self,
+        message_id_map: Mapping[UUID, UUID],
+    ) -> None:
+        if not message_id_map:
+            return
+        rows = await self.session.execute(
+            select(
+                ArxivReadSnapshotChatReference.message_id,
+                ArxivReadSnapshotChatReference.versioned_arxiv_id,
+            ).where(
+                ArxivReadSnapshotChatReference.message_id.in_(tuple(message_id_map))
+            )
+        )
+        repository = ArxivReadSnapshotRepository(self.session)
+        references_by_message: dict[UUID, set[str]] = {}
+        for message_id, versioned_arxiv_id in rows:
+            references_by_message.setdefault(message_id, set()).add(versioned_arxiv_id)
+        for source_message_id, versioned_ids in references_by_message.items():
+            await repository.retain_for_chat_message(
+                message_id=message_id_map[source_message_id],
+                versioned_arxiv_ids=versioned_ids,
+            )
 
     async def list_project_thread_previews(
         self,
@@ -1086,6 +1115,10 @@ class ChatRepository:
             turn_id=turn_id,
         )
         self.session.add(message)
+        await ArxivReadSnapshotRepository(self.session).retain_for_chat_message(
+            message_id=message_id,
+            versioned_arxiv_ids=_arxiv_read_snapshot_references(metadata_json.ui_parts),
+        )
         return message
 
     async def _next_canonical_message_index(self, thread_id: UUID) -> int:
@@ -1152,6 +1185,18 @@ def _visible_messages_select(thread_id: UUID):
         _sql_bool(ChatMessage.thread_id == thread_id),
         _sql_bool(ChatMessage.role.in_(VISIBLE_CHAT_ROLES)),
     )
+
+
+def _arxiv_read_snapshot_references(
+    ui_parts: Sequence[object],
+) -> set[str]:
+    return {
+        entry.article_id
+        for part in ui_parts
+        if isinstance(part, AssistantExternalSourceToolResultPart)
+        for entry in part.data.entries
+        if entry.source == "arxiv" and entry.result_kind == "fetch"
+    }
 
 
 def _fork_title(base_title: str, fork_index: int) -> str:

@@ -19,6 +19,12 @@ export type ToolSourcePreview = Readonly<{
   target: CitationTarget | null;
 }>;
 
+export type ToolStatementSourcePreview = Readonly<{
+  source: StatementSearchSourceData;
+  target: CitationTarget;
+  documentLabel: string | null;
+}>;
+
 export type ToolPresentation =
   | Readonly<{
       kind: "retrieve";
@@ -32,9 +38,7 @@ export type ToolPresentation =
     }>
   | Readonly<{
       kind: "statement";
-      source: StatementSearchSourceData | null;
-      target: CitationTarget | null;
-      documentLabel: string | null;
+      sources: readonly ToolStatementSourcePreview[];
     }>
   | Readonly<{
       kind: "documents";
@@ -86,30 +90,31 @@ export function buildToolPresentation(
   }
 
   if (part.type === "tool-statement_search") {
-    const sourcePart = message.parts.find(
-      (candidate) =>
+    const sourceParts = message.parts.filter(
+      (
+        candidate,
+      ): candidate is Extract<
+        AssistantChatMessage["parts"][number],
+        { type: "data-statement-search-source" }
+      > =>
         candidate.type === "data-statement-search-source" &&
         dataPartMatchesTool(candidate, part.toolCallId),
     );
-    if (!sourcePart || sourcePart.type !== "data-statement-search-source") {
-      return {
-        kind: "statement",
-        source: null,
-        target: null,
-        documentLabel: null,
-      };
-    }
-    const source = sourcePart.data;
     return {
       kind: "statement",
-      source,
-      target: citationTargetFromStatementSearchSource(source),
-      documentLabel: shouldLabelDocuments(
-        [{ documentId: source.documentId, title: source.title }],
-        currentDocumentId,
-      )
-        ? source.title
-        : null,
+      sources: sourceParts.map((sourcePart) => {
+        const source = sourcePart.data;
+        return {
+          source,
+          target: citationTargetFromStatementSearchSource(source),
+          documentLabel: shouldLabelDocuments(
+            [{ documentId: source.documentId, title: source.title }],
+            currentDocumentId,
+          )
+            ? source.title
+            : null,
+        };
+      }),
     };
   }
 

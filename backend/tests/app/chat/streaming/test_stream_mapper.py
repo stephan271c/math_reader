@@ -25,6 +25,7 @@ from app.chat.streaming.mapper import (
 from app.chat.streaming.protocol import ToolInputAvailableChunk, encode_ui_sse_chunk
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
+    RagSourcesArtifact,
     ToolOutputResult,
 )
 from app.rag.retrieval_results import RetrievalResult
@@ -343,8 +344,7 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
     tool_input: dict[str, Any] = {
         "query": "theorem",
         "scope": "document",
-        "document_id": "doc-1",
-        "limit": 2,
+        "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
     }
     state = AssistantStreamState()
     admitted_input = canonicalize_pdf_chat_tool_input(
@@ -364,6 +364,10 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
             status="success",
             output=(),
             tool_name="retrieve_project_context",
+            artifact=RagSourcesArtifact.from_artifact(
+                {"sources": []},
+                tool_name="retrieve_project_context",
+            ),
         ),
         data_chunks=(),
     )
@@ -459,6 +463,7 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
                             content='{"documents": [], "truncated": false}',
                             name="list_project_documents",
                             tool_call_id="call-list",
+                            artifact={"documents": [], "truncated": False},
                         )
                     ]
                 }
@@ -512,6 +517,7 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
                         content='{"documents": [], "truncated": false}',
                         name="list_project_documents",
                         tool_call_id="call-list",
+                        artifact={"documents": [], "truncated": False},
                     )
                 ]
             }
@@ -598,7 +604,7 @@ async def test_real_retrieval_projection_completes_statement_tool_update() -> No
     state = _state_with_started_tool_call(
         tool_call_id="call-retrieve",
         tool_name="retrieve_project_context",
-        tool_input={"query": "theorem 7"},
+        tool_input={"query": "theorem 7", "scope": "project"},
     )
 
     events = StreamEventMapper(state).events_from_agent_chunk(
@@ -675,6 +681,7 @@ def test_stream_event_mapper_settles_parallel_calls_by_id_without_step_events() 
                                     content=('{"documents": [], "truncated": false}'),
                                     name="list_project_documents",
                                     tool_call_id=tool_call_id,
+                                    artifact={"documents": [], "truncated": False},
                                 )
                             ]
                         }
@@ -742,6 +749,7 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
                                 content='{"documents": [], "truncated": false}',
                                 name="list_project_documents",
                                 tool_call_id="call-list",
+                                artifact={"documents": [], "truncated": False},
                             )
                         ]
                     }
@@ -867,19 +875,25 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
             {
                 "query": "compactness theorem",
                 "scope": "document",
-                "document_id": "doc-1",
-                "limit": 3,
+                "document_id": "E0A5A4A8-6F71-48C8-B91D-33AC8D004733",
             },
             {"summary": "Query: compactness theorem"},
         ),
         (
             "statement_search",
-            {"query": "Theorem 4.5"},
+            {
+                "query": "Theorem 4.5",
+                "document_id": "{e0a5a4a8-6f71-48c8-b91d-33ac8d004733}",
+            },
             {"summary": "Query: Theorem 4.5"},
         ),
         (
             "read_file",
-            {"document_id": "doc-3", "offset": 4, "limit": 20},
+            {
+                "document_id": "e0a5a4a86f7148c8b91d33ac8d004733",
+                "offset": 4,
+                "limit": 20,
+            },
             {"summary": "Starting at line 4, up to 20 lines"},
         ),
     ],
@@ -923,6 +937,176 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
 
 
 @pytest.mark.parametrize(
+    ("tool_call", "tool_message"),
+    [
+        (
+            {
+                "name": "statement_search",
+                "args": {
+                    "query": "Lemma 1",
+                    "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                },
+                "id": "call-statement-binding",
+                "type": "tool_call",
+            },
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "matches": [
+                            {
+                                "name": "Lemma 1",
+                                "statement": "A lemma.",
+                                "proof": None,
+                                "references": [],
+                                "used_by": [],
+                                "source_ref": "doc-other:statement:1",
+                            }
+                        ]
+                    }
+                ),
+                name="statement_search",
+                tool_call_id="call-statement-binding",
+                artifact={
+                    "sources": [
+                        {
+                            "citationId": "doc-other:statement:1",
+                            "sourceRef": "doc-other:statement:1",
+                            "documentId": "doc-other",
+                            "title": "Other",
+                            "statementIndex": 1,
+                            "name": "Lemma 1",
+                            "rank": 1,
+                            "markdownLocation": {
+                                "start_line": None,
+                                "end_line": None,
+                                "start_offset": 0,
+                                "end_offset": 8,
+                            },
+                            "proofMarkdownLocation": {
+                                "start_line": None,
+                                "end_line": None,
+                                "start_offset": None,
+                                "end_offset": None,
+                            },
+                            "nameResolution": {
+                                "method": "exact",
+                                "type_match_method": None,
+                                "ambiguous": False,
+                                "candidate_count": 1,
+                            },
+                            "target": None,
+                        }
+                    ]
+                },
+            ),
+        ),
+        # Distinct non-resolving, valid-shape arXiv fixtures exercise binding.
+        (
+            {
+                "name": "read_file",
+                "args": {
+                    "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                    "offset": 20,
+                    "limit": 10,
+                },
+                "id": "call-read-binding",
+                "type": "tool_call",
+            },
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "text": "\n".join(
+                            f"{line_number:05d} | Other text"
+                            for line_number in range(20, 30)
+                        ),
+                        "next_offset": 30,
+                    }
+                ),
+                name="read_file",
+                tool_call_id="call-read-binding",
+                artifact={
+                    "documentId": "doc-other",
+                    "title": "Other",
+                    "requestedOffset": 20,
+                    "requestedLimit": 10,
+                    "totalLines": 30,
+                    "startLine": 20,
+                    "endLine": 29,
+                    "truncatedBy": "line_limit",
+                    "source": None,
+                },
+            ),
+        ),
+        # Distinct non-resolving, valid-shape arXiv fixtures exercise binding.
+        (
+            {
+                "name": "arxiv_read",
+                "args": {
+                    "versioned_arxiv_id": "2012.40071v1",
+                    "offset": 2,
+                    "limit": 1,
+                },
+                "id": "call-arxiv-binding",
+                "type": "tool_call",
+            },
+            ToolMessage(
+                content=json.dumps(
+                    {
+                        "title": "Other paper",
+                        "text": "00002 | Other paper text.",
+                        "next_offset": None,
+                    }
+                ),
+                name="arxiv_read",
+                tool_call_id="call-arxiv-binding",
+                artifact={
+                    "entries": [
+                        {
+                            "source": "arxiv",
+                            "article_id": "2012.40072v1",
+                            "upstream_source_key": "2012.40072v1",
+                            "title": "Other paper",
+                            "canonical_url": "https://arxiv.org/abs/2012.40072v1",
+                            "section_label_or_tag": None,
+                            "exact_model_visible_text": "00002 | Other paper text.",
+                            "canonical_text": "Other paper text.",
+                            "display_markdown": "Other paper text.",
+                            "result_kind": "fetch",
+                            "renderer": "official",
+                        }
+                    ]
+                },
+            ),
+        ),
+    ],
+)
+def test_stream_event_mapper_trusts_app_owned_sibling_projections(
+    tool_call: dict[str, object],
+    tool_message: ToolMessage,
+) -> None:
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+    mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "agent": {"messages": [AIMessage(content="", tool_calls=[tool_call])]}
+            },
+        }
+    )
+
+    mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {"tools": {"messages": [tool_message]}},
+        }
+    )
+
+    persisted = state.completed().persisted_ui_parts
+    assert persisted[0].state == "output-available"
+
+
+@pytest.mark.parametrize(
     ("tool_name", "tool_input"),
     [
         ("list_project_documents", {"query": "wrong tool"}),
@@ -934,7 +1118,7 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
         ("read_file", {"limit": 0}),
     ],
 )
-def test_stream_event_mapper_rejects_invalid_tool_inputs_before_persistence(
+def test_stream_event_mapper_safely_summarizes_recoverable_invalid_tool_inputs(
     tool_name: str,
     tool_input: dict[str, object],
 ) -> None:
@@ -952,15 +1136,97 @@ def test_stream_event_mapper_rejects_invalid_tool_inputs_before_persistence(
         ],
     )
 
-    with pytest.raises(ChatStreamArtifactContractError, match="malformed"):
-        mapper.events_from_agent_chunk(
-            {
-                "type": "updates",
-                "data": {"agent": {"messages": [ai_message]}},
-            }
-        )
+    input_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {"agent": {"messages": [ai_message]}},
+        }
+    )
+    output_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content="Correct the invalid arguments and retry.",
+                            name=tool_name,
+                            tool_call_id="call-invalid",
+                            status="error",
+                        )
+                    ]
+                }
+            },
+        }
+    )
 
-    assert state.completed().persisted_ui_parts == ()
+    assert [event.type for event in input_events] == ["tool-input-available"]
+    assert input_events[0].input.model_dump(mode="json") == {
+        "summary": f"Invalid arguments for {tool_name.replace('_', ' ')}"
+    }
+    assert [event.type for event in output_events] == ["tool-output-error"]
+    persisted = state.completed().persisted_ui_parts
+    assert len(persisted) == 1
+    assert persisted[0].state == "output-error"
+    assert persisted[0].input == input_events[0].input
+
+
+def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -> None:
+    state = AssistantStreamState()
+    mapper = StreamEventMapper(state)
+    unknown_name = "invented_" + "x" * 500
+    private_input = "private-token-" + "y" * 500
+    ai_message = AIMessage.model_construct(
+        content="",
+        tool_calls=[
+            {
+                "name": unknown_name,
+                "args": {"query": private_input},
+                "id": "call-unknown",
+                "type": "tool_call",
+            }
+        ],
+    )
+
+    input_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {"agent": {"messages": [ai_message]}},
+        }
+    )
+    output_events = mapper.events_from_agent_chunk(
+        {
+            "type": "updates",
+            "data": {
+                "tools": {
+                    "messages": [
+                        ToolMessage(
+                            content="Unknown tool. Use: read_file, statement_search.",
+                            name=unknown_name,
+                            tool_call_id="call-unknown",
+                            status="error",
+                        )
+                    ]
+                }
+            },
+        }
+    )
+
+    assert [event.type for event in input_events] == ["tool-input-available"]
+    assert input_events[0].input.model_dump(mode="json") == {
+        "summary": "Unavailable tool"
+    }
+    assert input_events[0].title == "Unavailable tool"
+    assert unknown_name not in str(input_events[0].model_dump(mode="json"))
+    assert private_input not in str(input_events[0].model_dump(mode="json"))
+    assert [event.type for event in output_events] == ["tool-output-error"]
+    persisted = state.completed().persisted_ui_parts
+    assert len(persisted) == 1
+    assert persisted[0].state == "output-error"
+    assert persisted[0].title == "Unavailable tool"
+    assert persisted[0].input.model_dump(mode="json") == {"summary": "Unavailable tool"}
+    assert unknown_name not in str(persisted[0].model_dump(mode="json"))
+    assert private_input not in str(persisted[0].model_dump(mode="json"))
 
 
 @pytest.mark.parametrize(
@@ -1000,7 +1266,7 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
     state = _state_with_started_tool_call(
         tool_call_id="call-rag",
         tool_name="retrieve_project_context",
-        tool_input={"query": "compactness"},
+        tool_input={"query": "compactness", "scope": "project"},
     )
     state.tool_steps.complete_tool_call(
         "call-rag",
@@ -1037,7 +1303,10 @@ async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None
     state = _state_with_started_tool_call(
         tool_call_id="call-mixed",
         tool_name="statement_search",
-        tool_input={"query": "Lemma 4.4"},
+        tool_input={
+            "query": "Lemma 4.4",
+            "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        },
     )
 
     with pytest.raises(ChatStreamArtifactContractError):
@@ -1095,19 +1364,46 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
     state = _state_with_started_tool_call(
         tool_call_id=provider_tool_call_id,
         tool_name="statement_search",
-        tool_input={"query": "Lemma 4.4"},
+        tool_input={
+            "query": "Lemma 4.4",
+            "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        },
     )
     artifact = {
-        "citationId": "doc-1:statement:4",
-        "documentId": "doc-1",
-        "title": "Doc One",
-        "statementIndex": 4,
-        "name": "Lemma 4.4",
-        "target": {
-            "kind": "pdf",
-            "pageIndices": [2],
-            "regions": [{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
-        },
+        "sources": [
+            {
+                "citationId": "doc-1:statement:4",
+                "sourceRef": "doc-1:statement:4",
+                "documentId": "doc-1",
+                "title": "Doc One",
+                "statementIndex": 4,
+                "name": "Lemma 4.4",
+                "rank": 1,
+                "markdownLocation": {
+                    "start_line": 1,
+                    "end_line": 2,
+                    "start_offset": None,
+                    "end_offset": None,
+                },
+                "proofMarkdownLocation": {
+                    "start_line": None,
+                    "end_line": None,
+                    "start_offset": None,
+                    "end_offset": None,
+                },
+                "nameResolution": {
+                    "method": "exact",
+                    "type_match_method": None,
+                    "ambiguous": False,
+                    "candidate_count": 1,
+                },
+                "target": {
+                    "kind": "pdf",
+                    "pageIndices": [2],
+                    "regions": [{"page_index": 2, "bbox_2d": [1, 2, 3, 4]}],
+                },
+            }
+        ]
     }
     events = [
         event
@@ -1117,16 +1413,10 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                     "messages": [
                         ToolMessage(
                             content=(
-                                '{"document_id":"doc-1","document_title":"Doc One",'
-                                '"name":"Lemma 4.4","statement":"A lemma.",'
-                                '"proof":null,"markdown_location":{"start_line":1,'
-                                '"end_line":2,"start_offset":null,"end_offset":null},'
-                                '"proof_markdown_location":{"start_line":null,'
-                                '"end_line":null,"start_offset":null,"end_offset":null},'
-                                '"equations":[],"references":[],"used_by":[],'
-                                '"name_resolution":{"method":"exact",'
-                                '"type_match_method":null,"ambiguous":false,'
-                                '"candidate_count":1}}'
+                                '{"matches":[{"name":"Lemma 4.4",'
+                                '"statement":"A lemma.","proof":null,'
+                                '"references":[],"used_by":[],'
+                                '"source_ref":"doc-1:statement:4"}]}'
                             ),
                             name="statement_search",
                             tool_call_id=provider_tool_call_id,
@@ -1156,6 +1446,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
         "title": "Doc One",
         "statementIndex": 4,
         "name": "Lemma 4.4",
+        "sourceRef": "doc-1:statement:4",
         "regions": [
             {
                 "page_index": 2,

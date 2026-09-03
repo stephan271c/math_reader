@@ -13,10 +13,12 @@ from langchain.agents.middleware import (
     ModelRequest,
     ModelResponse,
 )
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import ExternalSourceSearchSourceName
+from app.chat.agent.tool.errors import ModelToolUnavailableError
+from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 from app.external_sources.models import ExternalSourcePreferenceSource
 from app.settings.external_sources import ExternalSourceSettingsService
 
@@ -98,36 +100,65 @@ class ExternalSourceToolAuthorizationMiddleware(
             request.tools,
             session_factory=self._session_factory,
         )
-        return await handler(request.override(tools=tools))
+        context = request.runtime.context
+        if isinstance(context, dict):
+            context["authorizedModelToolNames"] = tuple(
+                sorted(tool.name for tool in tools)
+            )
+        framework_tools: list[BaseTool | dict[str, Any]] = [*tools]
+        return await handler(request.override(tools=framework_tools))
 
 
 async def authorized_model_tools(
     tools: Sequence[BaseTool | dict[str, Any]],
     *,
     session_factory: async_sessionmaker[AsyncSession],
-) -> list[BaseTool | dict[str, Any]]:
+) -> list[BaseTool]:
     """Project registered tools through the same durable request authorization."""
 
     authorization = await load_external_source_authorization(session_factory)
-    return _authorized_model_tools(tools, authorization)
+    canonical_tools: list[BaseTool] = []
+    for tool in tools:
+        if not isinstance(tool, BaseTool):
+            raise TypeError("PDF chat model tools must be BaseTool instances.")
+        canonical_tools.append(tool)
+    return _authorized_model_tools(canonical_tools, authorization)
 
 
 def _authorized_model_tools(
-    tools: Sequence[BaseTool | dict[str, Any]],
+    tools: Sequence[BaseTool],
     authorization: ExternalSourceAuthorizationSnapshot,
-) -> list[BaseTool | dict[str, Any]]:
-    visible: list[BaseTool | dict[str, Any]] = []
+) -> list[BaseTool]:
+    visible: list[BaseTool] = []
     enabled_local_sources = authorization.enabled_local_sources
     for tool in tools:
-        name = _tool_name(tool)
+        name = tool.name
         if name in ARXIV_TOOL_NAMES and not authorization.arxiv_enabled:
             continue
         if name in LOCAL_EXTERNAL_SOURCE_TOOL_NAMES:
             if not enabled_local_sources:
                 continue
             tool = _with_local_model_contract(tool, name, enabled_local_sources)
+        tool = _with_closed_model_contract(tool)
         visible.append(tool)
     return visible
+
+
+def _with_closed_model_contract(
+    tool: BaseTool,
+) -> BaseTool:
+    """Close the exact object schema advertised to the provider."""
+
+    input_type = PDF_CHAT_TOOL_INPUT_TYPES.get(tool.name)
+    if input_type is not None:
+        schema = input_type.model_json_schema()
+    else:
+        schema = tool.tool_call_schema
+        if not isinstance(schema, dict):
+            schema = getattr(schema, "model_json_schema")()
+    closed_schema = deepcopy(schema)
+    closed_schema["additionalProperties"] = False
+    return tool.model_copy(update={"args_schema": closed_schema})
 
 
 async def require_arxiv_authorized(
@@ -135,7 +166,10 @@ async def require_arxiv_authorized(
 ) -> None:
     authorization = await load_external_source_authorization(session_factory)
     if not authorization.arxiv_enabled:
-        raise ToolException("arXiv access is disabled in External sources settings.")
+        raise ModelToolUnavailableError(
+            "arXiv access is disabled. Enable it in External sources settings or "
+            "use another available source."
+        )
 
 
 async def authorize_local_search_sources(
@@ -146,8 +180,9 @@ async def authorize_local_search_sources(
     enabled_sources = authorization.enabled_local_sources
     if not requested_sources:
         if not enabled_sources:
-            raise ToolException(
-                "Local external-source access is disabled in External sources settings."
+            raise ModelToolUnavailableError(
+                "Local external-source access is disabled. Enable a source in External "
+                "sources settings or use another available tool."
             )
         return enabled_sources
 
@@ -158,124 +193,40 @@ async def authorize_local_search_sources(
     )
     if disabled:
         labels = _format_source_labels(disabled)
-        raise ToolException(
-            f"{labels} access is disabled in External sources settings."
+        raise ModelToolUnavailableError(
+            f"{labels} access is disabled. Choose an enabled source or update External "
+            "sources settings."
         )
     return requested_sources
 
 
-def _tool_name(tool: BaseTool | dict[str, Any]) -> str | None:
-    if isinstance(tool, BaseTool):
-        return tool.name
-    name = tool.get("name")
-    if isinstance(name, str) and name:
-        return name
-    function = tool.get("function")
-    if isinstance(function, dict):
-        name = function.get("name")
-        if isinstance(name, str) and name:
-            return name
-    return None
-
-
 def _with_local_model_contract(
-    tool: BaseTool | dict[str, Any],
-    name: str | None,
+    tool: BaseTool,
+    name: str,
     enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
-) -> BaseTool | dict[str, Any]:
-    description = _local_tool_description(name, enabled_sources)
-    if isinstance(tool, BaseTool):
-        schema = tool.tool_call_schema
-        if not isinstance(schema, dict):
-            schema = getattr(schema, "model_json_schema")()
-        return tool.model_copy(
-            update={
-                "args_schema": _local_tool_input_schema(
-                    name,
-                    schema,
-                    enabled_sources,
-                ),
-                "description": description,
-            }
-        )
-    function = tool.get("function")
-    if isinstance(function, dict):
-        return {
-            **tool,
-            "function": _with_provider_local_contract(
-                function,
-                name,
-                description,
-                enabled_sources,
-            ),
-        }
-    return _with_provider_local_contract(
-        tool,
-        name,
-        description,
-        enabled_sources,
-    )
+) -> BaseTool:
+    description = local_external_source_tool_description(name, enabled_sources)
+    return tool.model_copy(update={"description": description})
 
 
-def _with_provider_local_contract(
-    tool: dict[str, Any],
-    name: str | None,
-    description: str,
-    enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
-) -> dict[str, Any]:
-    updated = {**tool, "description": description}
-    for schema_key in ("parameters", "input_schema"):
-        schema = tool.get(schema_key)
-        if isinstance(schema, dict):
-            updated[schema_key] = _local_tool_input_schema(
-                name,
-                schema,
-                enabled_sources,
-            )
-    return updated
-
-
-def _local_tool_input_schema(
-    tool_name: str | None,
-    schema: dict[str, Any],
-    enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
-) -> dict[str, Any]:
-    narrowed = deepcopy(schema)
-    properties = narrowed.get("properties")
-    if not isinstance(properties, dict):
-        raise TypeError(f"{tool_name} input schema must define object properties.")
-
-    source_schema = properties.get("source")
-    if tool_name == "external_source_search":
-        sources_schema = properties.get("sources")
-        if not isinstance(sources_schema, dict):
-            raise TypeError("external_source_search input schema must define sources.")
-        source_schema = sources_schema.get("items")
-    if not isinstance(source_schema, dict):
-        raise TypeError(f"{tool_name} input schema must define a source enum.")
-
-    source_schema.pop("const", None)
-    source_schema["enum"] = list(enabled_sources)
-    return narrowed
-
-
-def _local_tool_description(
+def local_external_source_tool_description(
     tool_name: str | None,
     enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
 ) -> str:
     labels = _format_source_labels(enabled_sources)
     if tool_name == "external_source_search":
         return (
-            f"Search indexed passages in the enabled local sources: {labels}. "
-            "Omit sources to search every enabled source, or pass an enabled subset. "
-            "Results include source/article/offset references accepted directly by "
-            "external_source_fetch. If a source reports an error, retry only when "
-            "retryable is true and never guess a missing article key."
+            f"Search enabled sources: {labels}. Pass a non-empty query. Omit sources "
+            "(default []) to search all, or pass an enabled subset. Each reports "
+            "success, no_results, or error independently, with up to five results "
+            "per source. Pass returned read_ref values unchanged to "
+            "external_source_fetch."
         )
     return (
-        f"Read numbered Markdown lines from the enabled local sources: {labels}. "
-        "Pass source, article, and offset unchanged from a returned reference. If it "
-        "is rejected, run external_source_search again; never substitute a title."
+        f"Read one passage from enabled sources: {labels}. Pass read_ref unchanged "
+        "from search, linked_articles, or a prior next_read_ref. Continue with "
+        "next_read_ref; null means end. Invalid or stale refs require a new search; "
+        "arbitrary URLs are rejected."
     )
 
 
@@ -296,5 +247,6 @@ __all__ = [
     "authorized_model_tools",
     "authorize_local_search_sources",
     "load_external_source_authorization",
+    "local_external_source_tool_description",
     "require_arxiv_authorized",
 ]

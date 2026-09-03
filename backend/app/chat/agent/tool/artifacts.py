@@ -13,7 +13,7 @@ from uuid import UUID
 from app.chat.agent.tool.types import (
     RetrievalArtifactCompanionTarget,
     RetrievalArtifactSource,
-    RetrievalModelCompanionResult,
+    RetrievalModelAdditionalStatementPart,
     RetrievalModelResult,
     RetrievalModelStatementContextResult,
     RetrievalSourceArtifact,
@@ -43,23 +43,37 @@ def retrieval_citation_refs(
 ) -> dict[tuple[UUID, str], RetrievalCitationRef]:
     """Assign compact refs while keeping chunk ids unambiguous across documents."""
 
-    document_ids = list(dict.fromkeys(item.document_id for item in results))
+    refs = retrieval_citation_refs_from_identities(
+        [(str(item.document_id), item.chunk_id) for item in results]
+    )
+    return {
+        (item.document_id, item.chunk_id): citation_ref
+        for item, citation_ref in zip(results, refs, strict=True)
+    }
+
+
+def retrieval_citation_refs_from_identities(
+    identities: list[tuple[str, str]],
+) -> tuple[RetrievalCitationRef, ...]:
+    """Derive ordered refs from document and chunk identities alone."""
+
+    document_ids = list(dict.fromkeys(document_id for document_id, _ in identities))
     document_refs = {
         document_id: f"D{index}"
         for index, document_id in enumerate(document_ids, start=1)
     }
     needs_document_ref = len(document_ids) > 1
-    return {
-        (item.document_id, item.chunk_id): RetrievalCitationRef(
-            document_ref=document_refs[item.document_id],
+    return tuple(
+        RetrievalCitationRef(
+            document_ref=document_refs[document_id],
             source_ref=(
-                f"{document_refs[item.document_id]}:{item.chunk_id}"
+                f"{document_refs[document_id]}:{chunk_id}"
                 if needs_document_ref
-                else item.chunk_id
+                else chunk_id
             ),
         )
-        for item in results
-    }
+        for document_id, chunk_id in identities
+    )
 
 
 def retrieval_model_result(
@@ -72,26 +86,15 @@ def retrieval_model_result(
 ) -> RetrievalModelResult:
     """Serialize one source-text hit, graph keys, and missing-part companions."""
 
-    document_id = str(item.document_id)
     return {
-        "document_id": document_id,
+        "document_id": str(item.document_id),
         "document_title": document_title,
-        "document_ref": citation_ref.document_ref,
-        "chunk_id": item.chunk_id,
         "source_ref": citation_ref.source_ref,
-        "citation_id": _citation_id(document_id, item.chunk_id),
-        "score": item.score,
         "text": item.text,
-        "markdown_location": {
-            "start_line": item.markdown_start_line,
-            "end_line": item.markdown_end_line,
-            "start_offset": item.markdown_start_offset,
-            "end_offset": item.markdown_end_offset,
-        },
         "statements": [
             retrieval_model_statement_context(statement) for statement in statements
         ],
-        "companions": [
+        "additional_statement_parts": [
             retrieval_model_companion(companion) for companion in companions
         ],
     }
@@ -111,15 +114,13 @@ def retrieval_model_statement_context(
 
 def retrieval_model_companion(
     companion: StatementRetrievalCompanion,
-) -> RetrievalModelCompanionResult:
+) -> RetrievalModelAdditionalStatementPart:
     """Expose canonical companion text and its independent Markdown span."""
 
     return {
-        "statement_index": companion.statement_index,
         "name": companion.name,
-        "part_kind": companion.part_kind,
+        "kind": companion.part_kind,
         "text": companion.text,
-        "markdown_location": companion.markdown_location,
     }
 
 
@@ -138,6 +139,7 @@ def retrieval_source_artifact(
     sources = [
         retrieval_artifact_source(
             item,
+            rank=rank,
             document_title=document_titles.get(item.document_id, "Untitled"),
             citation_ref=citation_refs[(item.document_id, item.chunk_id)],
             companions=(companions_by_result or {}).get(
@@ -145,7 +147,7 @@ def retrieval_source_artifact(
                 [],
             ),
         )
-        for item in results
+        for rank, item in enumerate(results, start=1)
     ]
     if max_sources is not None:
         sources = sources[:max_sources]
@@ -160,6 +162,7 @@ def retrieval_source_artifact(
 def retrieval_artifact_source(
     item: RetrievalResult,
     *,
+    rank: int,
     document_title: str,
     citation_ref: RetrievalCitationRef,
     companions: list[StatementRetrievalCompanion] | None = None,
@@ -173,6 +176,14 @@ def retrieval_artifact_source(
         "documentId": document_id,
         "title": document_title,
         "chunkId": item.chunk_id,
+        "rank": rank,
+        "score": item.score,
+        "markdownLocation": {
+            "start_line": item.markdown_start_line,
+            "end_line": item.markdown_end_line,
+            "start_offset": item.markdown_start_offset,
+            "end_offset": item.markdown_end_offset,
+        },
         "target": preferred_citation_target(
             page_indices=item.page_indices,
             line_regions=item.line_regions,
@@ -198,6 +209,7 @@ def retrieval_artifact_companion_targets(
             "statementIndex": companion.statement_index,
             "name": companion.name,
             "partKind": companion.part_kind,
+            "markdownLocation": companion.markdown_location,
             "target": target,
         }
         for target in targets

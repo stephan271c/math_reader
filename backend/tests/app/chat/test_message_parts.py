@@ -601,6 +601,63 @@ def test_positive_area_geometry_survives_complete_history_chain() -> None:
     }
 
 
+def test_complete_rag_provenance_survives_full_history_chain() -> None:
+    location = {
+        "start_line": None,
+        "end_line": None,
+        "start_offset": None,
+        "end_offset": None,
+    }
+    source = AssistantRagCitationSource.model_validate(
+        {
+            "citationId": "document-1:chunk:chunk-1",
+            "sourceRef": "chunk-1",
+            "documentId": "document-1",
+            "title": "Topology",
+            "chunkId": "chunk-1",
+            "rank": 1,
+            "score": 0.75,
+            "markdownLocation": location,
+            "target": None,
+            "companions": [
+                {
+                    "statementIndex": 3,
+                    "name": "Theorem 3",
+                    "partKind": "proof",
+                    "markdownLocation": location,
+                    "target": None,
+                }
+            ],
+            "snippet": "Useful source text",
+        }
+    )
+    document = assistant_message_parts(
+        message_id=ASSISTANT_MESSAGE_ID,
+        ui_parts=(
+            AssistantRagSourcesPart(
+                id="rag-source",
+                type="data-rag-sources",
+                data=AssistantRagSourcesData(sources=(source,)),
+            ),
+        ),
+    )
+    stored = message_parts_to_storage(document)
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+    cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
+    [ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+
+    assert message_parts_to_storage(hydrated) == stored
+    assert cloned == stored
+    replayed_source = ui_source.data.sources[0]
+    assert replayed_source.rank == 1
+    assert replayed_source.score == 0.75
+    assert replayed_source.markdown_location is not None
+    assert replayed_source.markdown_location.model_dump() == location
+    assert replayed_source.companions[0].statement_index == 3
+    assert replayed_source.companions[0].markdown_location is not None
+    assert replayed_source.companions[0].markdown_location.model_dump() == location
+
+
 def test_citation_target_omits_typed_degenerate_region() -> None:
     target = AssistantCitationPdfTarget(
         kind="pdf",

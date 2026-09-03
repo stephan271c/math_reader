@@ -123,7 +123,8 @@
           "tool-external_source_search",
           "tool-external_source_fetch",
           "tool-arxiv_search",
-          "tool-arxiv_read"
+          "tool-arxiv_read",
+          "tool-unavailable"
         ],
         "type": "string"
       },
@@ -3335,6 +3336,11 @@
               }
             ],
             "title": "Snippet"
+          },
+          "sourceRef": {
+            "minLength": 1,
+            "title": "Sourceref",
+            "type": "string"
           },
           "statementIndex": {
             "minimum": 0.0,

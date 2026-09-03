@@ -14,6 +14,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.document_access import require_project_document
+from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.read_file_source import (
     ReadFileSource,
     ReadFileSourceRegistry,
@@ -23,10 +24,7 @@ from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
 )
-from app.documents.alignment.reader import (
-    AlignmentInvariantError,
-    AlignmentUnavailableError,
-)
+from app.documents.alignment.reader import AlignmentUnavailableError
 from app.documents.alignment.resolver import (
     MarkdownGeometrySpan,
     resolve_geometry_for_markdown_spans,
@@ -45,10 +43,13 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 
 MAX_READ_FILE_LINE_CHARS = MAX_LINE_WINDOW_LINE_CHARS
 MAX_READ_FILE_TOTAL_CHARS = MAX_LINE_WINDOW_TOTAL_CHARS
-DOCUMENT_TEXT_UNAVAILABLE_MESSAGE = "could not read this file"
+DOCUMENT_TEXT_UNAVAILABLE_MESSAGE = (
+    "Document text is unavailable. Choose another project document or answer with "
+    "a text-unavailable caveat."
+)
 
 
-class DocumentTextUnavailableError(ValueError):
+class DocumentTextUnavailableError(ModelToolUnavailableError):
     """The authorized document has no currently readable text representation."""
 
 
@@ -63,7 +64,7 @@ async def read_file_impl(
 ) -> ReadFileResult:
     """Return a project-authorized document-text slice with bounded text size."""
 
-    result, _source = await _read_file_impl(
+    result, _source, _artifact = await _read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=document_id,
@@ -82,7 +83,7 @@ async def _read_file_impl(
     offset: int,
     limit: int,
     source_registry: ReadFileSourceRegistry | None,
-) -> tuple[ReadFileResult, ReadFileSource]:
+) -> tuple[ReadFileResult, ReadFileSource, ReadFileSourceArtifact]:
     if offset < 1:
         raise ValueError("Document read offset must be greater than or equal to 1.")
     if limit < 1:
@@ -98,7 +99,7 @@ async def _read_file_impl(
     )
     total_lines = len(source.lines)
     if offset > total_lines:
-        raise ValueError(
+        raise ModelToolInputError(
             f"Document read offset {offset} is beyond end of document "
             f"({total_lines} lines total)."
         )
@@ -108,20 +109,21 @@ async def _read_file_impl(
     )
     return (
         {
-            "document_id": str(resolved_document_id),
-            "title": title,
-            "line_numbering": "1-indexed",
-            "offset": offset,
-            "limit": effective_limit,
-            "total_lines": total_lines,
-            "start_line": offset,
-            "end_line": window.end_line,
-            "has_more": window.has_more,
             "next_offset": window.next_offset,
-            "truncated_by": window.truncated_by,
             "text": window.text,
         },
         source,
+        {
+            "documentId": str(resolved_document_id),
+            "title": title,
+            "requestedOffset": offset,
+            "requestedLimit": effective_limit,
+            "totalLines": total_lines,
+            "startLine": offset,
+            "endLine": window.end_line,
+            "truncatedBy": window.truncated_by,
+            "source": None,
+        },
     )
 
 
@@ -216,7 +218,7 @@ async def read_file_with_sources_impl(
 ) -> tuple[ReadFileResult, ReadFileSourceArtifact]:
     """Read document text and resolve its exact OCR-backed navigation range."""
 
-    result, source = await _read_file_impl(
+    result, source, artifact = await _read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=document_id,
@@ -225,19 +227,19 @@ async def read_file_with_sources_impl(
         source_registry=source_registry,
     )
     if source.kind == "raw_pdf_text":
-        return result, {"source": None}
+        return result, artifact
 
     markdown = source.markdown
     if markdown is None:
         raise RuntimeError("Pinned OCR read source is missing canonical Markdown.")
     if source.ocr_revision is None:
         raise RuntimeError("Pinned OCR read source is missing revision provenance.")
-    resolved_document_id = UUID(result["document_id"])
+    resolved_document_id = UUID(artifact["documentId"])
     async with session_factory() as session:
         window_start, window_end = _markdown_line_window_offsets(
             markdown,
-            start_line=result["start_line"],
-            end_line=result["end_line"],
+            start_line=artifact["startLine"],
+            end_line=artifact["endLine"],
         )
         try:
             resolved = (
@@ -248,8 +250,8 @@ async def read_file_with_sources_impl(
                     expected_ocr_revision=source.ocr_revision,
                 )
             )[0]
-        except (AlignmentInvariantError, AlignmentUnavailableError):
-            return result, {"source": None}
+        except AlignmentUnavailableError:
+            return result, artifact
 
     target = preferred_citation_target(
         page_indices=sorted(
@@ -262,19 +264,18 @@ async def read_file_with_sources_impl(
         pdf_regions=resolved.pdf_regions,
     )
     if target is None or target["kind"] != "lines":
-        return result, {"source": None}
-    return result, {
-        "source": {
-            "citationId": (
-                f"{resolved_document_id}:read:{result['start_line']}-{result['end_line']}"
-            ),
-            "documentId": str(resolved_document_id),
-            "title": result["title"],
-            "startLine": result["start_line"],
-            "endLine": result["end_line"],
-            "target": target,
-        }
+        return result, artifact
+    artifact["source"] = {
+        "citationId": (
+            f"{resolved_document_id}:read:{artifact['startLine']}-{artifact['endLine']}"
+        ),
+        "documentId": str(resolved_document_id),
+        "title": artifact["title"],
+        "startLine": artifact["startLine"],
+        "endLine": artifact["endLine"],
+        "target": target,
     }
+    return result, artifact
 
 
 def _markdown_line_window_offsets(

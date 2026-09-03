@@ -221,7 +221,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    private_article = (
+    private_read_ref = (
         "postgres://user:credential@private-host/db /tmp/private-corpus password=secret"
     )
 
@@ -237,7 +237,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
                 assert len(tool_errors) == 1
                 assert tool_errors[0].status == "error"
                 assert "external_source_search" in str(tool_errors[0].content)
-                assert private_article not in str(tool_errors[0].content)
+                assert private_read_ref not in str(tool_errors[0].content)
                 assert "credential" not in str(tool_errors[0].content)
             return super()._generate(
                 messages,
@@ -259,11 +259,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
                 tool_calls=[
                     {
                         "name": "external_source_fetch",
-                        "args": {
-                            "source": "nlab",
-                            "article": private_article,
-                            "offset": 1,
-                        },
+                        "args": {"read_ref": private_read_ref},
                         "id": "call-private-external-source",
                         "type": "tool_call",
                     }
@@ -303,7 +299,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
         "type": "tool-external_source_fetch",
         "toolCallId": "call-private-external-source",
         "state": "output-error",
-        "input": {"summary": "Source: nlab, starting at line 1"},
+        "input": {"summary": "Reading an external-source article"},
         "title": "Reading external source",
         "errorText": "Unable to complete this tool call.",
     }
@@ -330,7 +326,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
     public_surfaces = (
         response.text + repr(public_messages) + repr(persisted_assistant.metadata_json)
     )
-    assert private_article not in public_surfaces
+    assert private_read_ref not in public_surfaces
     for secret in ("credential", "/tmp", "password=secret", "private-corpus"):
         assert secret not in public_surfaces
 

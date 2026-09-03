@@ -12,16 +12,13 @@ import {
   explicitCitationTargetIds,
 } from "@/sections/chat/citations/markdown-internal";
 import {
-  highlightsFromSearchSource,
   citationTargetFromStatementMention,
   citationTargetsFromMessageParts,
-  type CitationHighlightTarget,
   type CitationTarget,
 } from "@/sections/chat/citations/targets";
 import type {
   AssistantChatMessage,
   StatementMentionOccurrence,
-  StatementSearchSourceData,
 } from "@/lib/chat/types";
 import type { RenderSourceRow } from "@/sections/chat/citations/labels";
 
@@ -29,7 +26,6 @@ export type AssistantCitationProjection = {
   annotations: (AnnotatedCitationMarkdown | null)[];
   citationTargets: CitationTarget[];
   sourceRow: RenderSourceRow | null;
-  searchHighlightsByToolCallId: Record<string, CitationHighlightTarget[]>;
 };
 
 export function buildAssistantCitationProjection(
@@ -97,13 +93,10 @@ export function buildAssistantCitationProjection(
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds,
   });
-  const searchSources = searchSourcesByToolCallId(message.parts);
-
   return {
     annotations,
     citationTargets: citationIndex.targets,
     sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
-    searchHighlightsByToolCallId: searchHighlightsByToolCallId(searchSources),
   };
 }
 
@@ -172,34 +165,9 @@ export function buildStreamingAssistantCitationProjection(
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds: [],
   });
-  const searchSources = searchSourcesByToolCallId(message.parts);
-
   return {
     annotations: [],
     citationTargets: citationIndex.targets,
     sourceRow: sourceRow ? renderSourceRow(sourceRow, citationIndex) : null,
-    searchHighlightsByToolCallId: searchHighlightsByToolCallId(searchSources),
   };
-}
-
-function searchSourcesByToolCallId(
-  parts: AssistantChatMessage["parts"],
-): Record<string, StatementSearchSourceData> {
-  const output: Record<string, StatementSearchSourceData> = {};
-  for (const part of parts) {
-    if (part.type === "data-statement-search-source" && part.id) {
-      output[part.id] = part.data;
-    }
-  }
-  return output;
-}
-
-function searchHighlightsByToolCallId(
-  sourcesByToolCallId: Record<string, StatementSearchSourceData>,
-): Record<string, CitationHighlightTarget[]> {
-  const output: Record<string, CitationHighlightTarget[]> = {};
-  for (const [toolCallId, source] of Object.entries(sourcesByToolCallId)) {
-    output[toolCallId] = highlightsFromSearchSource(source);
-  }
-  return output;
 }

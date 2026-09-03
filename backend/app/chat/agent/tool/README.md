@@ -18,9 +18,9 @@ live in the surrounding `agent`, `chat.streaming`, `rag`, `documents`, and
   validation of tool inputs replayed by the stream mapper.
 - `runtime.py` admits LangChain runtime context and exposes the active project,
   database session factory, and tool-call ID as `PdfChatToolRuntime`.
-- `document_target.py` resolves project, current-PDF, and explicit-document
-  targeting. `document_access.py` enforces project membership before a tool
-  reads data for a concrete document ID.
+- `document_target.py` validates retrieval scope and its optional document ID.
+  `document_access.py` enforces project membership before a tool reads data for
+  a concrete document ID.
 - `project_documents.py`, `retrieval.py`, `statement_search.py`, and
   `read_file.py` implement the four tool operations against project, document,
   retrieval, and statement-index services.
@@ -32,10 +32,10 @@ live in the surrounding `agent`, `chat.streaming`, `rag`, `documents`, and
 
 1. `create_pdf_chat_agent()` calls `build_pdf_chat_tools()` and registers the
    resulting tools with the LangGraph agent.
-2. A registered wrapper validates model arguments, converts runtime context to
-   `PdfChatToolRuntime`, and resolves any implicit current-PDF target.
+2. A registered wrapper validates model arguments and converts runtime context
+   to `PdfChatToolRuntime`; document-specific tools require explicit IDs.
 3. The implementation authorizes each concrete document target against the
-   active project, whether it was selected implicitly or explicitly, then
+   active project, then
    delegates to repositories, retrieval, or statement-index services.
 4. Retrieval, statement search, and file reads pair model-facing results with
    source artifacts. The streaming layer validates these outputs and emits
@@ -65,8 +65,8 @@ with the registered tool set.
 
 - All document-specific operations are bounded by `project_id`; an arbitrary
   document UUID is never sufficient authorization.
-- Retrieval defaults to project scope. Statement search and file reads default
-  to the current PDF, but require an explicit document ID when none is open.
+- Retrieval requires an explicit project/document scope. Statement search and
+  file reads always require an explicit document ID from the context or list tool.
 - Model-facing document-text line numbers and `read_file` offsets are one-indexed.
   Pagination advances by source line even when a long line is split for display,
   and both line-count and total-character limits bound each response.
@@ -77,4 +77,5 @@ with the registered tool set.
 - Multi-document retrieval prefixes chunk references with a compact document
   alias; single-document retrieval keeps the chunk ID as the source reference.
 - Statement search is document-local name lookup, not a semantic fallback for
-  arbitrary prose queries.
+  arbitrary prose queries. It returns up to five candidates with distinct
+  source references when display names collide.

@@ -22,8 +22,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -46,10 +48,8 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
-from app.external_sources.read_limits import (
-    EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
-    EXTERNAL_SOURCE_READ_MAX_LIMIT,
-)
+from app.external_sources.read_refs import EXTERNAL_SOURCE_READ_REF_MAX_CHARS
+from app.line_window import DEFAULT_LINE_WINDOW_LIMIT, MAX_LINE_WINDOW_LIMIT
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
 )
@@ -58,9 +58,8 @@ from doc_processing.arxiv.research import admit_versioned_arxiv_id
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
-RetrievalLimit = Annotated[StrictInt, Field(ge=1, le=20)]
 ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
-RetrievalTarget = Literal["project", "current_pdf", "document"]
+RetrievalTarget = Literal["project", "document"]
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 
@@ -70,14 +69,23 @@ EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES = max(
     20,
     EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE * EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
 )
-ExternalSourceSearchLimit = Annotated[
-    StrictInt, Field(ge=1, le=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE)
+ExternalSourceReadRef = Annotated[
+    StrictStr, Field(min_length=1, max_length=EXTERNAL_SOURCE_READ_REF_MAX_CHARS)
 ]
-ExternalSourceReadLimit = Annotated[
-    StrictInt, Field(ge=1, le=EXTERNAL_SOURCE_READ_MAX_LIMIT)
+ArxivReadLimit = Annotated[StrictInt, Field(ge=1, le=MAX_LINE_WINDOW_LIMIT)]
+
+
+def _canonicalize_document_id(value: str) -> str:
+    try:
+        return str(UUID(value))
+    except ValueError as exc:
+        raise ValueError("document_id must be a valid UUID") from exc
+
+
+CanonicalDocumentId = Annotated[
+    StrictStr,
+    AfterValidator(_canonicalize_document_id),
 ]
-ArxivSearchLimit = Annotated[StrictInt, Field(ge=1, le=20)]
-ArxivReadMaxChars = Annotated[StrictInt, Field(ge=1, le=20_000)]
 
 TOOL_INPUT_SUMMARY_MAX_CHARS = 200
 TOOL_ERROR_TEXT_MAX_CHARS = 200
@@ -89,7 +97,7 @@ TOOL_DOCUMENT_DISPLAY_MAX_COUNT = 5
 
 
 class AssistantPayload(BaseModel):
-    """Closed immutable application value with exact input spelling."""
+    """Closed immutable application value with canonical field spelling."""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -104,20 +112,29 @@ class AssistantNoToolInput(AssistantPayload):
 
 class AssistantRetrieveProjectContextInput(AssistantPayload):
     query: StrictStr
-    scope: RetrievalTarget | None = None
+    scope: RetrievalTarget
     document_id: StrictStr | None = None
-    limit: RetrievalLimit = 5
+
+    @model_validator(mode="after")
+    def normalize_document_id(self) -> AssistantRetrieveProjectContextInput:
+        if self.scope == "project" and self.document_id is not None:
+            return self.model_copy(update={"document_id": None})
+        if self.scope == "document" and self.document_id is not None:
+            return self.model_copy(
+                update={"document_id": _canonicalize_document_id(self.document_id)}
+            )
+        return self
 
 
 class AssistantReadFileInput(AssistantPayload):
-    document_id: StrictStr | None = None
+    document_id: CanonicalDocumentId
     offset: PositiveStrictInt = 1
     limit: ReadFileLimit = DEFAULT_READ_FILE_LIMIT
 
 
 class AssistantStatementSearchInput(AssistantPayload):
     query: StrictStr
-    document_id: StrictStr | None = None
+    document_id: CanonicalDocumentId
 
 
 class AssistantExternalSourceSearchInput(AssistantPayload):
@@ -125,9 +142,7 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
     sources: tuple[ExternalSourceSearchSourceName, ...] = Field(
         default=(),
         max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
-    )
-    limit_per_source: ExternalSourceSearchLimit = (
-        EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
+        json_schema_extra={"uniqueItems": True},
     )
 
     @field_validator("query")
@@ -148,10 +163,7 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
 
 
 class AssistantExternalSourceFetchInput(AssistantPayload):
-    source: ExternalSourceSearchSourceName
-    article: Annotated[StrictStr, Field(min_length=1, max_length=2048)]
-    offset: PositiveStrictInt = 1
-    limit: ExternalSourceReadLimit = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
+    read_ref: ExternalSourceReadRef
 
 
 class AssistantArxivSearchInput(AssistantPayload):
@@ -164,7 +176,6 @@ class AssistantArxivSearchInput(AssistantPayload):
     )
     submitted_from: date | None = None
     submitted_until: date | None = None
-    limit: ArxivSearchLimit = 5
 
     @model_validator(mode="after")
     def require_ordered_date_range(self) -> AssistantArxivSearchInput:
@@ -179,15 +190,12 @@ class AssistantArxivSearchInput(AssistantPayload):
 
 class AssistantArxivReadInput(AssistantPayload):
     versioned_arxiv_id: Annotated[StrictStr, Field(min_length=1, max_length=72)]
-    section_id: Annotated[StrictStr, Field(min_length=1, max_length=64)] | None = None
-    cursor: Annotated[StrictStr, Field(min_length=1, max_length=512)] | None = None
-    max_chars: ArxivReadMaxChars = 8_000
+    offset: PositiveStrictInt = 1
+    limit: ArxivReadLimit = DEFAULT_LINE_WINDOW_LIMIT
 
     @model_validator(mode="after")
-    def require_one_navigation_mode(self) -> AssistantArxivReadInput:
+    def require_exact_version(self) -> AssistantArxivReadInput:
         admit_versioned_arxiv_id(self.versioned_arxiv_id)
-        if self.section_id is not None and self.cursor is not None:
-            raise ValueError("arXiv section_id and cursor are mutually exclusive")
         return self
 
 
@@ -243,11 +251,14 @@ def compact_tool_input_summary(
         )
         text = f"Query: {tool_input.query} ({source_text})"
     elif isinstance(tool_input, AssistantExternalSourceFetchInput):
-        text = f"Source: {tool_input.source}, starting at line {tool_input.offset}"
+        text = "Reading an external-source article"
     elif isinstance(tool_input, AssistantArxivSearchInput):
         text = f"Query: {tool_input.query}"
     else:
-        text = f"arXiv: {tool_input.versioned_arxiv_id}"
+        text = (
+            f"arXiv: {tool_input.versioned_arxiv_id}, starting at line "
+            f"{tool_input.offset}, up to {tool_input.limit} lines"
+        )
     normalized = (
         text
         if isinstance(
@@ -266,20 +277,35 @@ def compact_tool_input_summary(
     return AssistantToolInputSummary(summary=normalized)
 
 
-def safe_tool_error_text() -> str:
-    """Return a bounded error safe for persistence and browser display."""
+def safe_tool_error_text(error_text: str | None = None) -> str:
+    """Bound already model-safe tool error text for persistence and display."""
 
-    return "Unable to complete this tool call."
+    normalized = " ".join((error_text or "").split())
+    if not normalized:
+        return "Unable to complete this tool call."
+    if len(normalized) > TOOL_ERROR_TEXT_MAX_CHARS:
+        return normalized[: TOOL_ERROR_TEXT_MAX_CHARS - 1].rstrip() + "…"
+    return normalized
 
 
 class AssistantProjectDocumentSummary(AssistantPayload):
     id: StrictStr
     title: StrictStr
-    status: ModelDocumentStatus
 
 
 class AssistantProjectDocumentsResult(AssistantPayload):
     documents: tuple[AssistantProjectDocumentSummary, ...]
+    truncated: StrictBool
+
+
+class AssistantProjectDocumentArtifact(AssistantProjectDocumentSummary):
+    """Internal discovery row retaining status for the tool-result UI."""
+
+    status: ModelDocumentStatus
+
+
+class AssistantProjectDocumentsArtifact(AssistantPayload):
+    documents: tuple[AssistantProjectDocumentArtifact, ...]
     truncated: StrictBool
 
 
@@ -326,43 +352,25 @@ class AssistantRetrievalStatementContext(AssistantPayload):
     used_by: tuple[StrictStr, ...]
 
 
-class AssistantRetrievalCompanion(AssistantPayload):
-    statement_index: NonNegativeStrictInt
+class AssistantRetrievalAdditionalStatementPart(AssistantPayload):
     name: StrictStr
-    part_kind: Literal["statement", "proof"]
+    kind: Literal["statement", "proof"]
     text: StrictStr
-    markdown_location: AssistantMarkdownLocation
 
 
 class AssistantRetrievalResult(AssistantPayload):
     document_id: StrictStr
     document_title: StrictStr
-    document_ref: StrictStr
-    chunk_id: StrictStr
     source_ref: StrictStr
-    citation_id: StrictStr
-    score: StrictFloat
     text: StrictStr
-    markdown_location: AssistantMarkdownLocation
     statements: tuple[AssistantRetrievalStatementContext, ...]
-    companions: tuple[AssistantRetrievalCompanion, ...] = ()
+    additional_statement_parts: tuple[
+        AssistantRetrievalAdditionalStatementPart, ...
+    ] = ()
 
 
 class AssistantDocumentMarkdownRead(AssistantPayload):
-    document_id: StrictStr
-    title: StrictStr
-    # Accepted only so durable historical tool messages remain replayable.
-    # Fresh read_file results omit this source-specific implementation detail.
-    content_type: Literal["ocr_markdown"] | None = Field(default=None, exclude=True)
-    line_numbering: Literal["1-indexed"]
-    offset: PositiveStrictInt
-    limit: PositiveStrictInt
-    total_lines: PositiveStrictInt
-    start_line: PositiveStrictInt
-    end_line: PositiveStrictInt
-    has_more: StrictBool
     next_offset: PositiveStrictInt | None
-    truncated_by: Literal["total_chars", "line_limit"] | None
     text: StrictStr
 
 
@@ -410,42 +418,29 @@ class AssistantStatementMentionAnnotationsData(AssistantPayload):
     occurrences: tuple[AssistantStatementMentionOccurrence, ...]
 
 
-class AssistantStatementSearchResult(AssistantPayload):
-    document_id: StrictStr
-    document_title: StrictStr
+class AssistantStatementSearchMatch(AssistantPayload):
     name: StrictStr
     statement: StrictStr
     proof: StrictStr | None
-    markdown_location: AssistantMarkdownLocation
-    proof_markdown_location: AssistantMarkdownLocation
-    equations: tuple[StrictStr, ...]
     references: tuple[StrictStr, ...]
     used_by: tuple[StrictStr, ...]
-    name_resolution: AssistantStatementSearchNameResolution | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def reject_explicit_null_name_resolution(cls, value: Any) -> Any:
-        if (
-            isinstance(value, Mapping)
-            and "name_resolution" in value
-            and value["name_resolution"] is None
-        ):
-            raise ValueError("name_resolution must be omitted or an object")
-        return value
+    source_ref: Annotated[StrictStr, Field(min_length=1)]
 
 
-class AssistantExternalSourceReadReference(AssistantPayload):
-    source: ExternalSourceSearchSourceName
-    article: StrictStr
-    offset: PositiveStrictInt
+class AssistantStatementSearchResult(AssistantPayload):
+    matches: tuple[AssistantStatementSearchMatch, ...] = Field(max_length=5)
+
+
+class AssistantExternalSourceLinkedArticle(AssistantPayload):
+    title: StrictStr
+    read_ref: ExternalSourceReadRef
 
 
 class AssistantExternalSourceSearchResult(AssistantPayload):
-    reference: AssistantExternalSourceReadReference
     title: StrictStr
-    chunk: StrictStr
-    references: tuple[AssistantExternalSourceReadReference, ...] = ()
+    text: StrictStr
+    read_ref: ExternalSourceReadRef
+    linked_articles: tuple[AssistantExternalSourceLinkedArticle, ...] = ()
     source_ref: StrictStr | None = None
 
 
@@ -455,8 +450,6 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
     results: tuple[AssistantExternalSourceSearchResult, ...] = Field(
         max_length=EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
     )
-    error_code: Literal["source_temporarily_unavailable"] | None = None
-    retryable: StrictBool | None = None
 
     @model_validator(mode="after")
     def require_status_result_consistency(
@@ -466,27 +459,6 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
             raise ValueError("successful external source requires results")
         if self.status != "success" and self.results:
             raise ValueError("empty or failed external source cannot contain results")
-        if self.status == "error" and (self.error_code is None) != (
-            self.retryable is None
-        ):
-            raise ValueError(
-                "failed external source error fields must be provided together"
-            )
-        if (
-            self.status == "error"
-            and self.error_code is not None
-            and (
-                self.error_code != "source_temporarily_unavailable"
-                or self.retryable is not True
-            )
-        ):
-            raise ValueError("external source unavailability must be retryable")
-        if self.status != "error" and (
-            self.error_code is not None or self.retryable is not None
-        ):
-            raise ValueError(
-                "successful or empty external source cannot contain an error"
-            )
         if self.source in {"nlab", "stacks"} and any(
             result.source_ref is None or not result.source_ref.strip()
             for result in self.results
@@ -507,30 +479,10 @@ class AssistantExternalSourceSearchOutput(AssistantPayload):
 
 
 class AssistantExternalSourceFetchOutput(AssistantPayload):
-    source: ExternalSourceSearchSourceName
-    article: StrictStr
     title: StrictStr
-    content_type: Literal["external_source_markdown"]
-    line_numbering: Literal["1-indexed"]
-    offset: PositiveStrictInt
-    limit: ExternalSourceReadLimit
-    total_lines: NonNegativeStrictInt
-    start_line: PositiveStrictInt
-    end_line: NonNegativeStrictInt
-    has_more: StrictBool
-    next_offset: PositiveStrictInt | None
-    truncated_by: Literal["line_limit", "total_chars"] | None
     text: StrictStr
+    next_read_ref: ExternalSourceReadRef | None
     source_ref: StrictStr | None = None
-
-    @model_validator(mode="after")
-    def require_local_source_ref(self) -> AssistantExternalSourceFetchOutput:
-        if self.source in {"nlab", "stacks"}:
-            if self.source_ref is None or not self.source_ref.strip():
-                raise ValueError("local external-source fetch requires source_ref")
-        elif self.source_ref is not None:
-            raise ValueError("Wikipedia fetch cannot contain local source_ref")
-        return self
 
 
 class AssistantExternalSourceArtifactEntry(AssistantPayload):
@@ -627,29 +579,16 @@ class AssistantArxivSearchResult(AssistantPayload):
     categories: tuple[StrictStr, ...]
     published: StrictStr
     updated: StrictStr
-    canonical_abstract_url: StrictStr
-    html_availability: Literal["unknown", "available", "unavailable"]
 
 
 class AssistantArxivSearchOutput(AssistantPayload):
     results: tuple[AssistantArxivSearchResult, ...] = Field(max_length=20)
 
 
-class AssistantArxivReadSection(AssistantPayload):
-    section_id: StrictStr
-    title: StrictStr
-
-
 class AssistantArxivReadOutput(AssistantPayload):
-    versioned_arxiv_id: StrictStr
     title: StrictStr
-    content: StrictStr
-    section_id: StrictStr
-    section_title: StrictStr
-    renderer: Literal["official", "ar5iv"]
-    canonical_abstract_url: StrictStr
-    next_cursor: StrictStr | None
-    sections: tuple[AssistantArxivReadSection, ...] | None = None
+    text: StrictStr
+    next_offset: PositiveStrictInt | None
 
 
 class AssistantPdfRegion(AssistantPayload):
@@ -812,6 +751,35 @@ class AssistantReadFileCitationSource(AssistantPayload):
         return self
 
 
+class AssistantReadFileArtifact(AssistantPayload):
+    """Internal source and display metadata for one successful file read."""
+
+    document_id: StrictStr = Field(alias="documentId")
+    title: StrictStr
+    requested_offset: PositiveStrictInt = Field(alias="requestedOffset")
+    requested_limit: PositiveStrictInt = Field(alias="requestedLimit")
+    total_lines: PositiveStrictInt = Field(alias="totalLines")
+    start_line: PositiveStrictInt = Field(alias="startLine")
+    end_line: PositiveStrictInt = Field(alias="endLine")
+    truncated_by: Literal["total_chars", "line_limit"] | None = Field(
+        alias="truncatedBy"
+    )
+    source: AssistantReadFileCitationSource | None
+
+    @model_validator(mode="after")
+    def require_valid_actual_range(self) -> AssistantReadFileArtifact:
+        if self.end_line < self.start_line or self.end_line > self.total_lines:
+            raise ValueError("read artifact line range must be ordered and in bounds")
+        if self.source is not None and (
+            self.source.document_id != self.document_id
+            or self.source.title != self.title
+            or self.source.start_line != self.start_line
+            or self.source.end_line != self.end_line
+        ):
+            raise ValueError("read citation source must match read artifact metadata")
+        return self
+
+
 class AssistantReadFileDisplayData(AssistantPayload):
     """Bounded actual-result projection for ``read_file``."""
 
@@ -855,27 +823,72 @@ class AssistantStatementSearchSourcePayload(AssistantPayload):
     target: AssistantCitationPreferredTarget | None
 
 
+class AssistantStatementSearchArtifactSource(AssistantStatementSearchSourcePayload):
+    """Internal exact source and resolution data for one statement candidate."""
+
+    source_ref: Annotated[StrictStr, Field(min_length=1)] = Field(alias="sourceRef")
+    rank: PositiveStrictInt
+    markdown_location: AssistantMarkdownLocation = Field(alias="markdownLocation")
+    proof_markdown_location: AssistantMarkdownLocation = Field(
+        alias="proofMarkdownLocation"
+    )
+    name_resolution: AssistantStatementSearchNameResolution = Field(
+        alias="nameResolution"
+    )
+
+    @model_validator(mode="after")
+    def require_canonical_citation_identity(
+        self,
+    ) -> AssistantStatementSearchArtifactSource:
+        expected = f"{self.document_id}:statement:{self.statement_index}"
+        if self.citation_id != expected or self.source_ref != expected:
+            raise ValueError(
+                "statement citationId and sourceRef must match document identity"
+            )
+        return self
+
+
+class AssistantStatementSearchArtifact(AssistantPayload):
+    sources: tuple[AssistantStatementSearchArtifactSource, ...] = Field(max_length=5)
+
+
 class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
     """Statement target plus its complete stored Markdown source."""
 
+    source_ref: Annotated[StrictStr, Field(min_length=1)] | None = Field(
+        default=None,
+        alias="sourceRef",
+    )
     tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     snippet: StrictStr | None = None
     name_resolution: AssistantStatementSearchNameResolution | None = None
 
 
 class AssistantRagCompanionTarget(AssistantPayload):
+    """Live data shape; nullable location remains for retained replay compatibility."""
+
     statement_index: NonNegativeStrictInt = Field(alias="statementIndex")
     name: StrictStr
     part_kind: Literal["statement", "proof"] = Field(alias="partKind")
+    markdown_location: AssistantMarkdownLocation | None = Field(
+        default=None, alias="markdownLocation"
+    )
     target: AssistantCitationPreferredTarget | None
 
 
 class AssistantRagCitationSource(AssistantPayload):
+    """Shared stream value whose optional provenance supports retained older history."""
+
     citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
     chunk_id: StrictStr = Field(alias="chunkId")
+    rank: PositiveStrictInt | None = None
+    score: StrictFloat | None = None
+    markdown_location: AssistantMarkdownLocation | None = Field(
+        default=None, alias="markdownLocation"
+    )
     target: AssistantCitationPreferredTarget | None
     companions: tuple[AssistantRagCompanionTarget, ...] = ()
     snippet: StrictStr | None = None

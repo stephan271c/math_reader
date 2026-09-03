@@ -10,6 +10,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.chat.agent.tool.errors import ModelToolInputError
 from app.projects.repository import ProjectsRepository
 
 PROJECT_DOCUMENT_ACCESS_ERROR = (
@@ -25,10 +26,15 @@ async def require_project_document(
 ) -> UUID:
     """Validate that a requested document belongs to the active project."""
 
-    requested_document_id = UUID(document_id)
+    try:
+        requested_document_id = UUID(document_id)
+    except ValueError as exc:
+        raise ModelToolInputError(
+            "document_id must be a valid UUID from the project document list."
+        ) from exc
     if not await ProjectsRepository(session).has_document(
         project_id,
         requested_document_id,
     ):
-        raise ValueError(PROJECT_DOCUMENT_ACCESS_ERROR)
+        raise ModelToolInputError(PROJECT_DOCUMENT_ACCESS_ERROR)
     return requested_document_id

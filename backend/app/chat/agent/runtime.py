@@ -52,6 +52,7 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent | None:
             arxiv_research_service = ArxivResearchService(
                 app.state.arxiv_http_client,
                 request_gate=app.state.arxiv_request_gate,
+                session_factory=app.state.session_factory,
                 metadata_max_bytes=settings.arxiv_metadata_max_bytes,
             )
             agent = create_pdf_chat_agent(

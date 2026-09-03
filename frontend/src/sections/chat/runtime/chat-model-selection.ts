@@ -5,28 +5,23 @@ import {
   type ModelRead,
   type RouteOptionsRead,
 } from "@/lib/api/llm-registry";
-import {
-  listLlmTaskSelections,
-  type TaskSelectionRead,
-} from "@/lib/api/llm-task-selections";
-
-export const DEFAULT_CHAT_MODEL_KEY = "task-default";
+import { listLlmTaskSelections } from "@/lib/api/llm-task-selections";
 
 export type ChatModelOption = Readonly<{
   available: boolean;
-  concreteRoute: ProviderModelRefSchema | null;
+  concreteRoute: ProviderModelRefSchema;
   key: string;
   modelName: string;
   providerName: string;
-  providerSlug: string | null;
+  providerSlug: string;
   reasoningControl: ModelRead["reasoning_control"];
-  route: ProviderModelRefSchema | null;
+  route: ProviderModelRefSchema;
 }>;
 
 export type ChatModelCatalog = Readonly<{
-  defaultOptionKey: string | null;
-  defaultReasoningEffort: ReasoningEffort | null;
   options: readonly ChatModelOption[];
+  persistedOptionKey: string | null;
+  persistedReasoningEffort: ReasoningEffort | null;
 }>;
 
 export type ChatModelSelection = Readonly<{
@@ -46,12 +41,8 @@ export type AgentRuntimeSelection = Readonly<{
   reasoningEffort: ReasoningEffort | null;
 }>;
 
-export function chatModelRouteKey(
-  route: ProviderModelRefSchema | null,
-): string {
-  return route
-    ? JSON.stringify([route.providerSlug, route.remoteModelId])
-    : DEFAULT_CHAT_MODEL_KEY;
+export function chatModelRouteKey(route: ProviderModelRefSchema): string {
+  return JSON.stringify([route.providerSlug, route.remoteModelId]);
 }
 
 function enabledModelOption(
@@ -73,40 +64,6 @@ function enabledModelOption(
     providerSlug: model.provider_slug,
     reasoningControl: model.reasoning_control,
     route,
-  };
-}
-
-function taskDefaultOption(
-  task: TaskSelectionRead,
-  connectedOptions: readonly ChatModelOption[],
-): ChatModelOption {
-  const matchingConnectedModel = connectedOptions.find(
-    (option) =>
-      option.providerSlug === task.providerSlug &&
-      option.route?.remoteModelId === task.remoteModelId,
-  );
-  return {
-    available: task.available && task.configured,
-    concreteRoute:
-      task.providerSlug && task.remoteModelId
-        ? {
-            providerSlug: task.providerSlug,
-            remoteModelId: task.remoteModelId,
-          }
-        : null,
-    key: DEFAULT_CHAT_MODEL_KEY,
-    modelName:
-      matchingConnectedModel?.modelName ??
-      task.modelDisplayName ??
-      "Default model",
-    providerName: task.providerDisplayName ?? "No configured default",
-    providerSlug: task.providerSlug,
-    reasoningControl: matchingConnectedModel?.reasoningControl ?? null,
-    // Omission is semantically important: the backend resolves the current task
-    // default at admission. Sending its displayed pair would turn it into a
-    // stale explicit override and breaks environment-only defaults without a
-    // catalog row.
-    route: null,
   };
 }
 
@@ -135,25 +92,19 @@ export async function loadChatModelCatalog(
       )?.size ?? 0) > 1,
     ),
   );
-  const agentDefault = taskSelections.find(
+  const persistedSelection = taskSelections.find(
     (selection) => selection.taskKind === "agent_chat",
   );
-  if (!agentDefault) {
-    return {
-      defaultOptionKey: null,
-      defaultReasoningEffort: null,
-      options: connectedOptions,
-    };
-  }
-
-  const defaultKey = DEFAULT_CHAT_MODEL_KEY;
-  const options = [
-    taskDefaultOption(agentDefault, connectedOptions),
-    ...connectedOptions,
-  ];
+  const persistedOption = connectedOptions.find(
+    (option) =>
+      option.providerSlug === persistedSelection?.providerSlug &&
+      option.route.remoteModelId === persistedSelection.remoteModelId,
+  );
   return {
-    defaultOptionKey: defaultKey,
-    defaultReasoningEffort: agentDefault.reasoningEffort,
-    options,
+    options: connectedOptions,
+    persistedOptionKey: persistedOption?.key ?? null,
+    persistedReasoningEffort: persistedOption
+      ? (persistedSelection?.reasoningEffort ?? null)
+      : null,
   };
 }

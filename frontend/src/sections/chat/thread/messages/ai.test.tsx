@@ -34,7 +34,7 @@ test("assistant loading indicator exposes an accessible status", () => {
   );
 });
 
-test("restored Wikipedia evidence visibly retains contributor attribution", () => {
+test("restored Wikipedia evidence renders artifact Markdown safely", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-wikipedia",
     role: "assistant",
@@ -54,13 +54,14 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
           entries: [
             {
               source: "wikipedia",
-              source_key: "A/Zeta_widget_(fixture)",
-              title: "Zeta widget (fixture)",
+              source_key: "A/Synthetic_fixture_article",
+              title: "Synthetic Fixture Article",
               canonical_url:
-                "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                "https://en.wikipedia.org/wiki/Synthetic_fixture_article",
               section: "Definition",
-              content: "A model has an identity $e$.",
-              previewMarkdown: "A model has an identity $e$.",
+              content: "Model-visible numbered text.",
+              previewMarkdown:
+                "Rendered **display Markdown** with [unsafe link](https://example.com) and ![unsafe image](https://example.com/x.png).",
             },
           ],
         },
@@ -79,14 +80,18 @@ test("restored Wikipedia evidence visibly retains contributor attribution", () =
   assert.ok(view.getByText("Wikipedia contributors · CC BY-SA"));
   assert.equal(
     view
-      .getByRole("link", { name: "Zeta widget (fixture)" })
+      .getByRole("link", { name: "Synthetic Fixture Article" })
       .getAttribute("href"),
-    "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+    "https://en.wikipedia.org/wiki/Synthetic_fixture_article",
   );
-  assert.ok(view.getByText("A model has an identity $e$."));
+  const formatted = await view.findByText("display Markdown");
+  assert.equal(formatted.tagName, "STRONG");
+  assert.equal(view.queryByText("Model-visible numbered text."), null);
+  assert.equal(view.queryByRole("link", { name: "unsafe link" }), null);
+  assert.equal(view.queryByRole("img", { name: "unsafe image" }), null);
 });
 
-test("restored arXiv evidence shows exact text and canonical link", () => {
+test("restored arXiv evidence shows exact text and canonical link", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-arxiv",
     role: "assistant",
@@ -131,7 +136,13 @@ test("restored arXiv evidence shows exact text and canonical link", () => {
     view.getByRole("link", { name: "Exact Paper" }).getAttribute("href"),
     "https://arxiv.org/abs/2012.40076v2",
   );
-  assert.ok(view.getByText("Exact $x+y$ source window."));
+  const preview = await view.findByText(
+    (_text, element) =>
+      element?.tagName === "P" &&
+      element.textContent?.includes("Exact") === true &&
+      element.textContent.includes("source window."),
+  );
+  assert.ok(preview.textContent?.includes("x+y"));
 });
 
 function deferred<T>() {
@@ -657,6 +668,13 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
     status.textContent ?? "",
     /A category is locally small when each hom-class is a set\./,
   );
+  const sourceList = view.getByRole("region", {
+    name: "Retrieved context sources",
+  });
+  assert.ok(sourceList.classList.contains("overflow-y-auto"));
+  assert.ok(sourceList.classList.contains("overscroll-contain"));
+  assert.ok(sourceList.classList.contains("max-h-[min(32rem,60dvh)]"));
+  assert.equal(sourceList.tabIndex, 0);
   await user.click(view.getByRole("button", { name: "Source 1" }));
 
   await waitFor(() =>

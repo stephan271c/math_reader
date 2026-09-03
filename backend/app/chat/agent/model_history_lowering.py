@@ -71,7 +71,7 @@ def lower_model_history(
         if isinstance(message, ToolMessage):
             origin = tool_result_origins[index]
             if origin is not None and model_routes_are_compatible(origin, target):
-                lowered.append(message.model_copy(deep=True))
+                lowered.append(message.model_copy(deep=True, update={"artifact": None}))
             else:
                 lowered.append(_portable_tool_message(message))
             continue
@@ -129,6 +129,7 @@ def _portable_tool_message(message: ToolMessage) -> ToolMessage:
         deep=True,
         update={
             "additional_kwargs": {},
+            "artifact": None,
             "response_metadata": {},
         },
     )

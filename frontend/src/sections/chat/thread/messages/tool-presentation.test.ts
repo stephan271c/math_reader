@@ -217,15 +217,32 @@ test("statement projection retains its preview and hydratable target", () => {
       },
       {
         type: "data-statement-search-source",
-        id: "statement-1",
+        id: "part-statement-1",
         data: {
           citationId: "doc-1:statement:4",
           documentId: "doc-1",
           title: "Notes",
           statementIndex: 4,
           name: "Theorem 4.5",
+          sourceRef: "doc-1:statement:4",
+          toolCallId: "statement-1",
           regions: [],
           snippet: "Every compact object is finite.",
+        },
+      },
+      {
+        type: "data-statement-search-source",
+        id: "part-statement-2",
+        data: {
+          citationId: "doc-1:statement:7",
+          documentId: "doc-1",
+          title: "Notes",
+          statementIndex: 7,
+          name: "Theorem 4.5",
+          sourceRef: "doc-1:statement:7",
+          toolCallId: "statement-1",
+          regions: [],
+          snippet: "A second exact-name candidate.",
         },
       },
     ],
@@ -237,15 +254,24 @@ test("statement projection retains its preview and hydratable target", () => {
 
   assert.equal(presentation?.kind, "statement");
   if (presentation?.kind === "statement") {
-    assert.equal(
-      presentation.source?.snippet,
-      "Every compact object is finite.",
-    );
-    assert.equal(presentation.target?.id, "doc-1:statement:4");
-    assert.deepEqual(presentation.target?.pageIndices, []);
-    assert.equal(
-      presentation.target?.snippet,
-      "Every compact object is finite.",
+    assert.deepEqual(
+      presentation.sources.map(({ source, target }) => ({
+        snippet: source.snippet,
+        id: target.id,
+        sourceRef: target.kind === "statement" ? target.sourceRef : undefined,
+      })),
+      [
+        {
+          snippet: "Every compact object is finite.",
+          id: "doc-1:statement:4",
+          sourceRef: "doc-1:statement:4",
+        },
+        {
+          snippet: "A second exact-name candidate.",
+          id: "doc-1:statement:7",
+          sourceRef: "doc-1:statement:7",
+        },
+      ],
     );
   }
 });

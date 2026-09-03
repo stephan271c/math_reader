@@ -99,6 +99,7 @@ type AssistantToolPartType = Literal[
     "tool-external_source_fetch",
     "tool-arxiv_search",
     "tool-arxiv_read",
+    "tool-unavailable",
 ]
 
 
@@ -385,18 +386,24 @@ def assistant_tool_input_part(
     *,
     tool_name: str,
     tool_call_id: str,
-    tool_input: AssistantToolInput,
+    tool_input: AssistantToolInput | AssistantToolInputSummary,
     title: str,
 ) -> AssistantToolInputPart:
-    """Embed one already admitted application tool input without reparsing it."""
+    """Embed one admitted or safely summarized tool input without retaining args."""
 
-    if tool_name not in PDF_CHAT_TOOL_INPUT_TYPES:
+    known_tool = tool_name in PDF_CHAT_TOOL_INPUT_TYPES
+    if not known_tool and not isinstance(tool_input, AssistantToolInputSummary):
         raise ValueError(f"Unsupported canonical assistant tool {tool_name!r}.")
+    part_type = f"tool-{tool_name}" if known_tool else "tool-unavailable"
     values: dict[str, object] = {
-        "type": cast(AssistantToolPartType, f"tool-{tool_name}"),
+        "type": cast(AssistantToolPartType, part_type),
         "tool_call_id": tool_call_id,
         "state": "input-available",
-        "input": compact_tool_input_summary(tool_input),
+        "input": (
+            tool_input
+            if isinstance(tool_input, AssistantToolInputSummary)
+            else compact_tool_input_summary(tool_input)
+        ),
         "title": title,
     }
     return AssistantToolInputPart.model_construct(_fields_set=set(values), **values)

@@ -43,6 +43,7 @@ export type StatementCitationTarget = DocumentCitationTargetBase &
     kind: "statement";
     statementIndex: number;
     name?: string;
+    sourceRef?: string;
   }>;
 
 export type ReadCitationTarget = DocumentCitationTargetBase &
@@ -210,6 +211,7 @@ export function citationTargetFromStatementSearchSource(
     documentTitle: source.title,
     statementIndex: source.statementIndex,
     name: stringValue(source.name),
+    sourceRef: source.sourceRef,
     ...targetGeometry(source.regions),
     snippet: source.snippet ?? null,
   };
@@ -299,20 +301,6 @@ export function pageIndicesForCitationTarget(
 ): readonly number[] {
   if (target.kind === "external-source") return [];
   return uniquePageIndicesFromRegions(target.regions);
-}
-
-export function highlightsFromSearchSource(
-  source: StatementSearchSourceData,
-): CitationHighlightTarget[] {
-  const geometry = targetGeometry(source.regions);
-  if (!geometry.regions.length && !geometry.pageIndices.length) return [];
-  return [
-    {
-      documentId: source.documentId,
-      label: source.name ? `Highlight ${source.name}` : "Highlight statement",
-      ...geometry,
-    },
-  ];
 }
 
 export function citationTargetFromStatementMention(options: {

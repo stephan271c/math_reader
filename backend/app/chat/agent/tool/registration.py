@@ -7,13 +7,12 @@ import json
 from typing import Any
 
 from langchain.tools import ToolRuntime, tool
-from langchain_core.tools import BaseTool, ToolException
+from langchain_core.tools import BaseTool
 from pydantic import ConfigDict, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.assistant_payloads import (
-    ArxivReadMaxChars,
-    ArxivSearchLimit,
+    ArxivReadLimit,
     AssistantArxivReadInput,
     AssistantArxivSearchInput,
     AssistantNoToolInput,
@@ -25,54 +24,46 @@ from app.chat.assistant_payloads import (
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     PositiveStrictInt,
-    EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE,
-    ExternalSourceReadLimit,
     ExternalSourceSearchSourceName,
-    ExternalSourceSearchLimit,
-    RetrievalLimit,
     RetrievalTarget,
 )
 from app.arxiv.research import ArxivResearchService
 from app.chat.agent.tool.arxiv import (
-    ARXIV_READ_VALIDATION_ERROR_MESSAGE,
-    ARXIV_RECOVERABLE_TOOL_ERRORS,
-    ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE,
     arxiv_read_impl,
     arxiv_search_impl,
     arxiv_tool_error_message,
 )
+from app.arxiv.research import ArxivResearchServiceError
 from app.chat.agent.external_source_authorization import (
     authorize_local_search_sources,
+    local_external_source_tool_description,
     require_arxiv_authorized,
 )
 from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
 from app.chat.agent.tool.document_target import (
-    resolve_read_file_document_id,
     resolve_retrieval_document_id,
-    resolve_statement_search_document_id,
 )
+from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.read_file import (
-    DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
-    DocumentTextUnavailableError,
     read_file_with_sources_impl,
 )
 from app.chat.agent.tool.external_sources import (
     external_source_fetch_impl,
     external_source_search_impl,
 )
-from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
 from app.external_sources.errors import (
     ExternalSourceHandleError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
 )
+from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.external_sources.service import ExternalSourceDiagnosticContext
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
 from app.chat.agent.tool.types import (
-    ProjectDocumentsToolResult,
+    ProjectDocumentsSourceArtifact,
     ReadFileResult,
     ReadFileSourceArtifact,
     RetrievalSourceArtifact,
@@ -80,22 +71,19 @@ from app.chat.agent.tool.types import (
 )
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
+from app.line_window import DEFAULT_LINE_WINDOW_LIMIT
 from app.rag.embeddings import EmbeddingRuntime
-from app.statement_index.types import StatementSearchSourceArtifact
+from app.statement_index.types import StatementSearchSourcesArtifact
+from doc_processing.arxiv.research import ArxivResearchContractError
 
 
 EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE = (
-    "The external-source reference or line offset is invalid or stale. Rerun "
-    "external_source_search, then pass its returned source, article, and offset "
-    "unchanged."
-)
-EXTERNAL_SOURCE_SEARCH_VALIDATION_ERROR_MESSAGE = (
-    "The external-source search arguments are invalid. Use a non-empty query and "
-    "only enabled sources, then retry external_source_search."
+    "The external-source read_ref is invalid, expired, or stale. Rerun "
+    "external_source_search, then pass one returned read_ref unchanged."
 )
 EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE = (
     "This external source is temporarily unavailable. Retry external_source_search "
-    "later, or answer with a source-unavailable caveat; never guess an article key."
+    "later, or answer with a source-unavailable caveat; never guess a read_ref."
 )
 
 
@@ -167,19 +155,27 @@ def build_pdf_chat_tools(
 ) -> list[BaseTool]:
     """Build fresh LangChain tools whose docstrings are model instructions."""
 
-    @tool(args_schema=_ListProjectDocumentsRuntimeInput)
+    @tool(
+        args_schema=_ListProjectDocumentsRuntimeInput,
+        response_format="content_and_artifact",
+    )
     async def list_project_documents(
         runtime: ToolRuntime[PdfChatModelCallContext],
-    ) -> ProjectDocumentsToolResult:
-        """List a bounded set of documents available in the current project."""
+    ) -> tuple[str, ProjectDocumentsSourceArtifact]:
+        """List up to 500 project PDFs; this tool has no arguments.
+
+        `truncated` means more exist; an empty list means the project has none. Use a
+        returned id wherever a document_id is required.
+        """
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
-        return await list_project_documents_impl(
+        model_result, artifact = await list_project_documents_impl(
             session_factory=tool_runtime.session_factory,
             project_id=tool_runtime.project_id,
         )
+        return json.dumps(model_result), artifact
 
     @tool(
         args_schema=_RetrieveProjectContextRuntimeInput,
@@ -188,24 +184,22 @@ def build_pdf_chat_tools(
     async def retrieve_project_context(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        scope: RetrievalTarget | None = None,
+        scope: RetrievalTarget,
         document_id: StrictStr | None = None,
-        limit: RetrievalLimit = 5,
     ) -> tuple[str, RetrievalSourceArtifact]:
-        """Retrieve project chunks using scope='project', 'current_pdf', or 'document'.
+        """Retrieve evidence chunks from project PDFs.
 
-        Write the query for document retrieval, not conversation. Preserve the
-        user's intent, improve retrieval with concrete entities, acronyms,
-        project names, tools, people, theorem names, and document-specific terms
-        when helpful, keep it concise and retrieval-focused, and do not include
-        markdown, prose, or explanations in the query.
+        `scope` is required: `project` searches searchable PDFs and ignores
+        document_id; `document` requires it. Empty output means no match; unavailable
+        means the scope has no searchable PDF. Preserve the user's intent and concrete
+        entities in a concise and retrieval-focused query; do not include Markdown,
+        prose, or explanations.
         """
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
         resolved_document_id = resolve_retrieval_document_id(
-            tool_runtime.context,
             scope,
             document_id,
         )
@@ -216,7 +210,6 @@ def build_pdf_chat_tools(
             project_id=tool_runtime.project_id,
             query=query,
             document_id=resolved_document_id,
-            limit=limit,
         )
         return json.dumps(model_result), artifact
 
@@ -227,84 +220,66 @@ def build_pdf_chat_tools(
     async def statement_search(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        document_id: StrictStr | None = None,
-    ) -> tuple[str, StatementSearchSourceArtifact | None]:
-        """Look up one indexed statement by theorem/lemma/proposition name.
+        document_id: StrictStr,
+    ) -> tuple[str, StatementSearchSourcesArtifact]:
+        """Find a named statement in an explicit document_id.
 
-        Pass a statement name from retrieved metadata or references, such as
-        'theorem 4.5'. Searches the current PDF by default; pass document_id
-        after choosing another project document. Returns full statement/proof
-        text and compact relationship names for the close/exact name match, or
-        null when no matching statement name exists.
+        Pass its display name, such as `Theorem 4.5`. Returns up to five ranked,
+        separately citeable matches; an empty list means no indexed name matched.
+        Invalid or inaccessible documents return a corrective error.
         """
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
-        resolved_document_id = resolve_statement_search_document_id(
-            tool_runtime.context,
-            document_id,
-        )
-        result = await statement_search_impl(
+        model_result, artifact = await statement_search_impl(
             session_factory=tool_runtime.session_factory,
             project_id=tool_runtime.project_id,
             query=query,
-            document_id=resolved_document_id,
+            document_id=document_id,
         )
-        if result is None:
-            return json.dumps(None), None
-        model_result, artifact = result
         return json.dumps(model_result), artifact
 
     @tool(args_schema=_ReadFileRuntimeInput, response_format="content_and_artifact")
     async def read_file(
         runtime: ToolRuntime[PdfChatModelCallContext],
-        document_id: StrictStr | None = None,
+        document_id: StrictStr,
         offset: PositiveStrictInt = 1,
         limit: PositiveStrictInt = DEFAULT_READ_FILE_LIMIT,
     ) -> tuple[ReadFileResult, ReadFileSourceArtifact]:
-        """Read document text lines for a project PDF using 1-indexed pagination."""
+        """Read numbered lines from an explicit document_id.
+
+        `offset` is 1-indexed (default 1); `limit` defaults to 200, maximum 2000.
+        Continue by passing `next_offset` as offset; null means end of file. Invalid
+        ranges or unavailable text return a corrective error.
+        """
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
-        resolved_document_id = resolve_read_file_document_id(
-            tool_runtime.context,
-            document_id,
+        return await read_file_with_sources_impl(
+            session_factory=tool_runtime.session_factory,
+            project_id=tool_runtime.project_id,
+            document_id=document_id,
+            offset=offset,
+            limit=limit,
+            source_registry=tool_runtime.read_file_sources,
         )
-        try:
-            return await read_file_with_sources_impl(
-                session_factory=tool_runtime.session_factory,
-                project_id=tool_runtime.project_id,
-                document_id=resolved_document_id,
-                offset=offset,
-                limit=limit,
-                source_registry=tool_runtime.read_file_sources,
-            )
-        except DocumentTextUnavailableError as exc:
-            raise ToolException(DOCUMENT_TEXT_UNAVAILABLE_MESSAGE) from exc
 
     @tool(
         args_schema=_ExternalSourceSearchRuntimeInput,
         response_format="content_and_artifact",
+        description=local_external_source_tool_description(
+            "external_source_search",
+            ("nlab", "stacks", "wikipedia"),
+        ),
     )
     async def external_source_search(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         sources: tuple[ExternalSourceSearchSourceName, ...] = (),
-        limit_per_source: ExternalSourceSearchLimit = (
-            EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE
-        ),
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Search exact passages in the currently enabled local sources.
-
-        Omit sources to search every enabled source, or choose an enabled subset.
-        Results are grouped by source and include a reference accepted directly
-        by external_source_fetch. An error group says whether a retry is appropriate;
-        never invent an article key when a source returns no valid reference.
-        Cite nLab and Stacks chunks with their exact source_ref. Never combine,
-        alter, infer, or invent source refs, and never cite internal offsets.
-        """
+        """Execute the authorized external-source search contract."""
         sources = await authorize_local_search_sources(session_factory, sources)
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
@@ -314,7 +289,6 @@ def build_pdf_chat_tools(
             session_factory=tool_runtime.session_factory,
             query=query,
             sources=sources,
-            limit_per_source=limit_per_source,
             settings=settings,
             embedding_runtime=embedding_runtime,
             diagnostic_context=_external_source_diagnostic_context(tool_runtime),
@@ -325,42 +299,38 @@ def build_pdf_chat_tools(
     @tool(
         args_schema=_ExternalSourceFetchRuntimeInput,
         response_format="content_and_artifact",
+        description=local_external_source_tool_description(
+            "external_source_fetch",
+            ("nlab", "stacks", "wikipedia"),
+        ),
     )
     async def external_source_fetch(
         runtime: ToolRuntime[PdfChatModelCallContext],
-        source: ExternalSourceSearchSourceName,
-        article: StrictStr,
-        offset: PositiveStrictInt = 1,
-        limit: ExternalSourceReadLimit = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
+        read_ref: StrictStr,
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Read numbered Markdown lines from one stored external-source article.
-
-        Pass source, article, and offset unchanged from a search or link reference.
-        Use next_offset to continue reading the same article.
-        If the reference is rejected, search again; never substitute a title or URL.
-        This tool never fetches an arbitrary URL or a project PDF.
-        Cite an nLab or Stacks window with its exact source_ref. Never alter or
-        invent the ref, and do not print its internal offsets as citation prose.
-        """
-        await authorize_local_search_sources(session_factory, (source,))
+        """Execute the authorized external-source read contract."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
         )
         try:
+            reference = ExternalSourceReadRefCodec(
+                settings.llm_secret_encryption_key
+            ).open(read_ref)
+            await authorize_local_search_sources(session_factory, (reference.source,))
             model_result, artifact = await external_source_fetch_impl(
                 session_factory=tool_runtime.session_factory,
-                source=source,
-                article=article,
-                offset=offset,
-                limit=limit,
+                read_ref=read_ref,
+                settings=settings,
                 diagnostic_context=_external_source_diagnostic_context(tool_runtime),
                 source_ref_allocator=tool_runtime.external_source_citation_refs,
             )
         except (ExternalSourceHandleError, ExternalSourceNotFoundError) as exc:
-            raise ToolException(EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE) from exc
+            raise ModelToolInputError(EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE) from exc
         except ExternalSourceUnavailableError as exc:
-            raise ToolException(EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE) from exc
+            raise ModelToolUnavailableError(
+                EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE
+            ) from exc
         return json.dumps(model_result), artifact
 
     @tool(args_schema=_ArxivSearchRuntimeInput, response_format="content_and_artifact")
@@ -371,12 +341,13 @@ def build_pdf_chat_tools(
         categories: tuple[StrictStr, ...] = (),
         submitted_from: date | None = None,
         submitted_until: date | None = None,
-        limit: ArxivSearchLimit = 5,
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Search official arXiv metadata with bounded optional filters.
+        """Search official arXiv metadata for exact paper versions.
 
-        Results retain arXiv relevance order. Use a returned exact versioned
-        arXiv ID with arxiv_read; never pass a URL to the read tool.
+        Pass a non-empty query. Optional authors/categories accept up to eight values;
+        submitted date bounds are inclusive. Returns up to five papers or an empty
+        list. Pass a returned versioned_arxiv_id to arxiv_read. Invalid filters or
+        unavailable search return a corrective error.
         """
         del runtime
         await require_arxiv_authorized(session_factory)
@@ -390,24 +361,26 @@ def build_pdf_chat_tools(
                 categories=categories,
                 submitted_from=submitted_from,
                 submitted_until=submitted_until,
-                limit=limit,
             )
-        except ARXIV_RECOVERABLE_TOOL_ERRORS as exc:
-            raise ToolException(arxiv_tool_error_message(exc)) from exc
+        except ArxivResearchContractError as exc:
+            raise ModelToolInputError(arxiv_tool_error_message(exc)) from exc
+        except ArxivResearchServiceError as exc:
+            raise ModelToolUnavailableError(arxiv_tool_error_message(exc)) from exc
         return json.dumps(content), artifact
 
     @tool(args_schema=_ArxivReadRuntimeInput, response_format="content_and_artifact")
     async def arxiv_read(
         versioned_arxiv_id: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
-        section_id: StrictStr | None = None,
-        cursor: StrictStr | None = None,
-        max_chars: ArxivReadMaxChars = 8_000,
+        offset: PositiveStrictInt = 1,
+        limit: ArxivReadLimit = DEFAULT_LINE_WINDOW_LIMIT,
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Read bounded HTML-derived Markdown for one exact versioned arXiv ID.
+        """Read numbered Markdown from one exact arXiv version.
 
-        Pass only a bare versioned ID from arxiv_search. Use section_id to
-        navigate or the opaque cursor to continue; arbitrary URLs are rejected.
+        Pass a bare versioned_arxiv_id, not a URL. `offset` defaults to 1; `limit`
+        defaults to 200, maximum 2000. Continue by passing `next_offset` as offset;
+        null means end of the stable snapshot. Invalid ranges or unavailable text
+        return a corrective error.
         """
         del runtime
         await require_arxiv_authorized(session_factory)
@@ -417,27 +390,14 @@ def build_pdf_chat_tools(
             content, artifact = await arxiv_read_impl(
                 service=arxiv_research_service,
                 versioned_arxiv_id=versioned_arxiv_id,
-                section_id=section_id,
-                cursor=cursor,
-                max_chars=max_chars,
+                offset=offset,
+                limit=limit,
             )
-        except ARXIV_RECOVERABLE_TOOL_ERRORS as exc:
-            raise ToolException(arxiv_tool_error_message(exc)) from exc
+        except ArxivResearchContractError as exc:
+            raise ModelToolInputError(arxiv_tool_error_message(exc)) from exc
+        except ArxivResearchServiceError as exc:
+            raise ModelToolUnavailableError(arxiv_tool_error_message(exc)) from exc
         return json.dumps(content), artifact
-
-    arxiv_search.handle_tool_error = True
-    arxiv_search.handle_validation_error = ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE
-    arxiv_read.handle_tool_error = True
-    arxiv_read.handle_validation_error = ARXIV_READ_VALIDATION_ERROR_MESSAGE
-    external_source_search.handle_tool_error = True
-    external_source_search.handle_validation_error = (
-        EXTERNAL_SOURCE_SEARCH_VALIDATION_ERROR_MESSAGE
-    )
-    external_source_fetch.handle_tool_error = True
-    external_source_fetch.handle_validation_error = (
-        EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE
-    )
-    read_file.handle_tool_error = True
 
     return [
         list_project_documents,

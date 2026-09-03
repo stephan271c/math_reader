@@ -6,7 +6,6 @@ import {
   citationTargetFromStatementMention,
   citationTargetsFromMessageParts,
   highlightGeometryForCitationTarget,
-  highlightsFromSearchSource,
 } from "@/sections/chat/citations/targets";
 import type {
   AssistantChatMessage,
@@ -266,13 +265,14 @@ test("one RAG target keeps its identity and separate noncontiguous companion tar
   });
 });
 
-test("statement-search citation and highlight share the preferred target", () => {
+test("statement-search source produces its citeable target", () => {
   const source: StatementSearchSourceData = {
     citationId: "doc-1:statement:4",
     documentId: "doc-1",
     title: "Alpha Notes",
     statementIndex: 4,
     name: "Lemma 4.4",
+    sourceRef: "doc-1:statement:4",
     regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
     snippet: "**Lemma 4.4.** Every compact object is finite.",
   };
@@ -293,17 +293,10 @@ test("statement-search citation and highlight share the preferred target", () =>
       documentTitle: "Alpha Notes",
       statementIndex: 4,
       name: "Lemma 4.4",
+      sourceRef: "doc-1:statement:4",
       pageIndices: [2],
       regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
       snippet: "**Lemma 4.4.** Every compact object is finite.",
-    },
-  ]);
-  assert.deepEqual(highlightsFromSearchSource(source), [
-    {
-      documentId: "doc-1",
-      label: "Highlight Lemma 4.4",
-      pageIndices: [2],
-      regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
     },
   ]);
 });

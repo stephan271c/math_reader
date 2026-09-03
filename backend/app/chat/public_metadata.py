@@ -173,6 +173,7 @@ class PublicStatementSearchSourceData(_PublicMetadataModel):
     title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
+    source_ref: NonBlankStr | MISSING = Field(default=MISSING, alias="sourceRef")
     regions: list[CitationRegionRead]
     snippet: StrictStr | None | MISSING = MISSING
 
@@ -696,6 +697,8 @@ def _project_statement_source_data(
         if value.target is None
         else _project_citation_regions(value.target),
     }
+    if value.source_ref is not None:
+        values["source_ref"] = value.source_ref
     values.update(_tool_correlation(value))
     if "snippet" in value.model_fields_set:
         values["snippet"] = None if value.snippet is None else value.snippet

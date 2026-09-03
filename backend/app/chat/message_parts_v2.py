@@ -37,6 +37,7 @@ StoredToolPartType = Literal[
     "tool-external_source_fetch",
     "tool-arxiv_search",
     "tool-arxiv_read",
+    "tool-unavailable",
 ]
 StoredDocumentStatus = Literal[
     "no_ocr_markdown",
@@ -301,24 +302,44 @@ class StoredStatementSearchSourceData(StoredValue):
     title: StrictStr
     statement_index: StrictInt = Field(alias="statementIndex")
     name: StrictStr
+    source_ref: StrictStr | None = Field(default=None, alias="sourceRef")
     target: StoredCitationTarget | None
     snippet: StrictStr | None = None
     name_resolution: StoredStatementSearchNameResolution | None = None
 
 
+class StoredMarkdownLocation(StoredValue):
+    start_line: StrictInt | None
+    end_line: StrictInt | None
+    start_offset: StrictInt | None
+    end_offset: StrictInt | None
+
+
 class StoredRagCompanionTarget(StoredValue):
+    """Retained schema-v2 rows may predate companion Markdown locations."""
+
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr
     part_kind: Literal["statement", "proof"] = Field(alias="partKind")
+    markdown_location: StoredMarkdownLocation | None = Field(
+        default=None, alias="markdownLocation"
+    )
     target: StoredCitationTarget | None
 
 
 class StoredRagCitationSource(StoredValue):
+    """Retained schema-v2 rows may predate rank, score, and Markdown locations."""
+
     citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
     chunk_id: StrictStr = Field(alias="chunkId")
+    rank: PositiveInt | None = None
+    score: StrictFloat | None = None
+    markdown_location: StoredMarkdownLocation | None = Field(
+        default=None, alias="markdownLocation"
+    )
     target: StoredCitationTarget | None
     companions: tuple[StoredRagCompanionTarget, ...] = ()
     snippet: StrictStr | None = None

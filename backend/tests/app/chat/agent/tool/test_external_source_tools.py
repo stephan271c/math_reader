@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,6 +24,7 @@ from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
     ExternalSourceChunkingConfig,
     ExternalSourceEvidence,
+    ExternalSourceReadReference,
     ExternalSourceReference,
 )
 from app.external_sources.models import (
@@ -32,6 +34,7 @@ from app.external_sources.models import (
     ExternalSourceSection,
 )
 from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
+from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.display_markdown import (
     render_external_source_display_markdown,
@@ -114,6 +117,25 @@ def _result(*, source: ExternalSource, public_key: str) -> ExternalSourceSearchR
         start_offset=0,
         end_offset=len(canonical_text),
         canonical_source_length=len(canonical_text),
+        document_id=uuid4(),
+        content_hash="a" * 64,
+    )
+
+
+def _read_ref(
+    document: ExternalSourceDocument,
+    *,
+    first_line: int = 1,
+    source: str | None = None,
+    content_hash: str | None = None,
+) -> str:
+    return ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key).seal(
+        ExternalSourceReadReference(
+            source=source or document.source,  # type: ignore[arg-type]
+            document_id=document.id,
+            content_hash=content_hash or document.content_hash,
+            first_line=first_line,
+        )
     )
 
 
@@ -141,13 +163,28 @@ def _stored_search_chunk(
     )
 
 
-async def test_search_items_preserve_ordered_model_text() -> None:
+async def test_search_items_preserve_ordered_model_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     first = replace(
         _result(source=ExternalSource.NLAB, public_key="42"),
         source_key="pages/42/content.md",
         chunk_key="first",
     )
     duplicate = replace(first, chunk_key="duplicate")
+    location = ExternalSourceReadReference(
+        source="nlab",
+        document_id=uuid4(),
+        content_hash="a" * 64,
+        first_line=1,
+    )
+
+    async def locations(_session, references):
+        return dict.fromkeys(references, location)
+
+    monkeypatch.setattr(
+        "app.external_sources.service._read_reference_locations", locations
+    )
 
     items = await _search_items(
         AsyncMock(spec=AsyncSession),
@@ -155,7 +192,7 @@ async def test_search_items_preserve_ordered_model_text() -> None:
         ("source-1", "source-2"),
     )
 
-    assert [item.chunk for item in items] == [first.model_text, duplicate.model_text]
+    assert [item.text for item in items] == [first.model_text, duplicate.model_text]
 
 
 def test_fetch_line_window_span_preserves_crlf_and_truncated_prefixes() -> None:
@@ -513,7 +550,6 @@ async def test_search_propagates_missing_chunk_invariant_as_fatal(
                 session_factory=_unit_session_factory,  # type: ignore[arg-type]
                 query="synthetic query",
                 sources=("nlab", "stacks"),
-                limit_per_source=1,
             )
 
     failure_records = [
@@ -526,7 +562,7 @@ async def test_search_propagates_missing_chunk_invariant_as_fatal(
     assert "error_type=ExternalSourceRetrievalInvariantError" in caplog.text
 
 
-async def test_search_isolates_declared_unavailability_and_marks_retryable(
+async def test_search_isolates_declared_unavailability_with_minimal_status(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -574,7 +610,6 @@ async def test_search_isolates_declared_unavailability_and_marks_retryable(
             session_factory=_unit_session_factory,  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab", "stacks"),
-            limit_per_source=1,
             settings=settings,
             embedding_runtime=embedding_runtime,
             diagnostic_context=ExternalSourceDiagnosticContext(
@@ -586,32 +621,20 @@ async def test_search_isolates_declared_unavailability_and_marks_retryable(
             ),
         )
 
-    assert content["sources"] == [
-        {
-            "source": "nlab",
-            "status": "error",
-            "results": [],
-            "error_code": "source_temporarily_unavailable",
-            "retryable": True,
-        },
-        {
-            "source": "stacks",
-            "status": "success",
-            "results": [
-                {
-                    "reference": {
-                        "source": "stacks",
-                        "article": "internal/path.tex",
-                        "offset": 7,
-                    },
-                    "title": "Exact title",
-                    "chunk": "Exact source-derived passage.",
-                    "references": [],
-                    "source_ref": "ext_001",
-                }
-            ],
-        },
-    ]
+    assert content["sources"][0] == {
+        "source": "nlab",
+        "status": "error",
+        "results": [],
+    }
+    healthy_group = content["sources"][1]
+    assert healthy_group["source"] == "stacks"
+    assert healthy_group["status"] == "success"
+    result = healthy_group["results"][0]
+    assert result["title"] == "Exact title"
+    assert result["text"] == "Exact source-derived passage."
+    assert result["linked_articles"] == []
+    assert result["source_ref"] == "ext_001"
+    assert "internal/path.tex" not in str(result)
     assert len(artifact["entries"]) == 1
     failure_records = [
         record
@@ -650,14 +673,12 @@ async def test_local_search_refs_are_unique_across_tool_calls_and_match_artifact
         session_factory=_unit_session_factory,  # type: ignore[arg-type]
         query="sheaf",
         sources=("nlab",),
-        limit_per_source=1,
         source_ref_allocator=allocator,
     )
     second_content, second_artifact = await external_source_search_impl(
         session_factory=_unit_session_factory,  # type: ignore[arg-type]
         query="descent",
         sources=("stacks",),
-        limit_per_source=1,
         source_ref_allocator=allocator,
     )
 
@@ -707,7 +728,6 @@ async def test_search_keeps_non_transient_embedding_os_failures_fatal(
                 session_factory=_unit_session_factory,  # type: ignore[arg-type]
                 query="synthetic query",
                 sources=("nlab", "stacks"),
-                limit_per_source=1,
                 settings=settings,
                 embedding_runtime=embedding_runtime,
             )
@@ -743,25 +763,26 @@ async def test_search_diagnostics_follow_implicit_exception_context(
             session_factory=_unit_session_factory,  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab",),
-            limit_per_source=1,
         )
 
-    assert content["sources"][0]["error_code"] == "source_temporarily_unavailable"
+    assert content["sources"][0] == {
+        "source": "nlab",
+        "status": "error",
+        "results": [],
+    }
     assert "error_types=ExternalSourceUnavailableError>RuntimeError" in caplog.text
     assert "provider_context_lookup" in caplog.text
     assert "private provider context" not in caplog.text
 
 
-async def test_invalid_fetch_offset_is_recoverable_without_error_log(
+async def test_invalid_fetch_ref_is_recoverable_without_error_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(ExternalSourceHandleError):
             await external_source_fetch_impl(
                 session_factory=object(),  # type: ignore[arg-type]
-                source="nlab",
-                article="pages/example.md",
-                offset=0,
+                read_ref="not-a-read-ref",
             )
 
     assert not [
@@ -772,36 +793,53 @@ async def test_invalid_fetch_offset_is_recoverable_without_error_log(
     ]
 
 
-async def test_fetch_duplicate_exact_rows_are_fatal_and_observable(
+async def test_fetch_cross_source_ref_is_stale_without_error_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    document = ExternalSourceDocument(
+        id=uuid4(),
+        source="stacks",
+        source_key="duplicate.tex",
+        title="Duplicate",
+        canonical_url="https://stacks.math.columbia.edu/",
+        markdown="text",
+        content_hash="a" * 64,
+        sections=[],
+    )
     session = AsyncMock(spec=AsyncSession)
-    session.scalars.return_value = [object(), object()]
+    session.scalar.return_value = document
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        with pytest.raises(ExternalSourceInvariantError, match="duplicate"):
+        with pytest.raises(ExternalSourceNotFoundError, match="no longer matches"):
             await external_source_fetch_impl(
                 session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-                source="nlab",
-                article="pages/duplicate.md",
+                read_ref=_read_ref(document, source="nlab"),
             )
 
-    assert "error_type=ExternalSourceInvariantError" in caplog.text
-    assert "pages/duplicate.md" not in caplog.text
+    assert not caplog.records
 
 
 async def test_fetch_zero_exact_rows_remains_expected_not_found(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     session = AsyncMock(spec=AsyncSession)
-    session.scalars.return_value = []
+    document = ExternalSourceDocument(
+        id=uuid4(),
+        source="nlab",
+        source_key="pages/stale.md",
+        title="Stale",
+        canonical_url="https://ncatlab.org/nlab/show/Stale",
+        markdown="text",
+        content_hash="a" * 64,
+        sections=[],
+    )
+    session.scalar.return_value = None
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(ExternalSourceNotFoundError):
             await external_source_fetch_impl(
                 session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-                source="nlab",
-                article="pages/stale.md",
+                read_ref=_read_ref(document),
             )
 
     assert not [
@@ -857,11 +895,10 @@ async def test_search_omits_transitionally_stale_reference_projection(
             session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab",),
-            limit_per_source=1,
         )
 
     assert content["sources"][0]["status"] == "success"
-    assert content["sources"][0]["results"][0]["references"] == []
+    assert content["sources"][0]["results"][0]["linked_articles"] == []
     assert not [
         record
         for record in caplog.records
@@ -964,18 +1001,15 @@ async def test_external_source_search_serializes_direct_read_reference(
                             "Item",
                             (),
                             {
-                                "reference": type(
-                                    "Reference",
-                                    (),
-                                    {
-                                        "source": "stacks",
-                                        "article": "internal/path.tex",
-                                        "offset": 7,
-                                    },
-                                )(),
+                                "reference": ExternalSourceReadReference(
+                                    source="stacks",
+                                    document_id=stacks.document_id,
+                                    content_hash=stacks.content_hash,
+                                    first_line=7,
+                                ),
                                 "title": stacks.title,
-                                "chunk": stacks.model_text,
-                                "references": (),
+                                "text": stacks.model_text,
+                                "linked_articles": (),
                                 "source_ref": "ext_001",
                             },
                         )(),
@@ -1018,39 +1052,31 @@ async def test_external_source_search_serializes_direct_read_reference(
         session_factory=object(),  # type: ignore[arg-type]
         query="descent",
         sources=("stacks", "nlab"),
-        limit_per_source=5,
     )
 
-    assert content == {
-        "sources": [
-            {
-                "source": "stacks",
-                "status": "success",
-                "results": [
-                    {
-                        "reference": {
-                            "source": "stacks",
-                            "article": "internal/path.tex",
-                            "offset": 7,
-                        },
-                        "title": "Exact title",
-                        "chunk": "Exact source-derived passage.",
-                        "references": [],
-                        "source_ref": "ext_001",
-                    }
-                ],
-            },
-            {"source": "nlab", "status": "no_results", "results": []},
-        ]
+    result = content["sources"][0]["results"][0]
+    assert result["title"] == "Exact title"
+    assert result["text"] == "Exact source-derived passage."
+    assert result["linked_articles"] == []
+    assert result["source_ref"] == "ext_001"
+    assert content["sources"][1] == {
+        "source": "nlab",
+        "status": "no_results",
+        "results": [],
     }
-    assert "canonical_url" not in content["sources"][0]["results"][0]
-    assert "chunk_key" not in content["sources"][0]["results"][0]
+    assert "internal/path.tex" not in str(result)
+    assert (
+        ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key)
+        .open(result["read_ref"])
+        .first_line
+        == 7
+    )
     assert artifact["entries"][0]["canonical_url"] == stacks.canonical_url
     assert artifact["entries"][0]["exact_model_visible_text"] == stacks.model_text
     assert artifact["entries"][0]["canonical_text"] == stacks.canonical_text
 
 
-async def test_external_source_fetch_reads_numbered_line_windows(
+async def test_external_source_fetch_uses_complete_continuation_refs(
     session_factory: async_sessionmaker[AsyncSession],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -1072,28 +1098,21 @@ async def test_external_source_fetch_reads_numbered_line_windows(
     allocator = ExternalSourceCitationRefAllocator()
     first, first_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article="pages/fixture-sheaf.md",
-        offset=1,
+        read_ref=_read_ref(document),
         limit=2,
         source_ref_allocator=allocator,
     )
     second, second_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article="pages/fixture-sheaf.md",
-        offset=first["next_offset"] or 1,
+        read_ref=first["next_read_ref"] or "",
         limit=2,
         source_ref_allocator=allocator,
     )
 
-    assert first["text"] == (
-        "00001 | First [line](https://example.test/raw).\n00002 | Second line."
-    )
-    assert first["next_offset"] == 3
-    assert first["has_more"] is True
-    assert second["text"] == "00003 | Third line.\n00004 | Fourth line."
-    assert second["next_offset"] is None
+    assert first["text"] == ("First [line](https://example.test/raw).\nSecond line.")
+    assert first["next_read_ref"] is not None
+    assert second["text"] == "Third line.\nFourth line."
+    assert second["next_read_ref"] is None
     assert first_artifact["entries"][0]["exact_model_visible_text"] == first["text"]
     assert second_artifact["entries"][0]["exact_model_visible_text"] == second["text"]
     assert first_artifact["entries"][0]["canonical_text"] == (
@@ -1124,15 +1143,12 @@ async def test_external_source_fetch_reads_numbered_line_windows(
         with pytest.raises(ExternalSourceNotFoundError):
             await external_source_fetch_impl(
                 session_factory=session_factory,
-                source="nlab",
-                article="https://ncatlab.org/nlab/show/Fixture+sheaf",
+                read_ref=_read_ref(document, content_hash="b" * 64),
             )
         with pytest.raises(ExternalSourceHandleError, match="4 lines total"):
             await external_source_fetch_impl(
                 session_factory=session_factory,
-                source="nlab",
-                article="pages/fixture-sheaf.md",
-                offset=5,
+                read_ref=_read_ref(document, first_line=5),
             )
     assert not [
         record
@@ -1176,22 +1192,21 @@ Afterward.
         and "The proof ends" in chunk.canonical_text
     )
     async with session_factory() as session, session.begin():
-        await ExternalSourceRepository(session).replace_document(parsed, chunks)
+        stored = await ExternalSourceRepository(session).replace_document(
+            parsed, chunks
+        )
 
     offset = source.splitlines().index("x = y") + 1
     content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="stacks",
-        article=parsed.source_key,
-        offset=offset,
+        read_ref=_read_ref(stored, first_line=offset),
         limit=2,
     )
 
     entry = artifact["entries"][0]
     exact_canonical = "x = y\n$$"
-    assert content["text"] == f"{offset:05d} | x = y\n{offset + 1:05d} | $$"
-    assert content["next_offset"] == offset + 2
-    assert content["truncated_by"] == "line_limit"
+    assert content["text"] == exact_canonical
+    assert content["next_read_ref"] is not None
     assert entry["exact_model_visible_text"] == content["text"]
     assert entry["canonical_text"] == exact_canonical
     assert source[entry["start_offset"] : entry["end_offset"]] == exact_canonical
@@ -1239,9 +1254,7 @@ async def test_external_source_fetch_composes_overlapping_chunks_in_source_order
 
     content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article=document.source_key,
-        offset=1,
+        read_ref=_read_ref(document),
         limit=3,
     )
 
@@ -1285,9 +1298,7 @@ async def test_external_source_fetch_uses_stored_paginated_table_header(
 
     _content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article=document.source_key,
-        offset=2,
+        read_ref=_read_ref(document, first_line=2),
         limit=1,
     )
 
@@ -1299,11 +1310,13 @@ async def test_external_source_fetch_uses_stored_paginated_table_header(
 
 async def test_stacks_fetch_uses_persisted_tagged_proof_owner() -> None:
     document = ExternalSourceDocument(
+        id=uuid4(),
         source="stacks",
         source_key="proof.tex",
         title="Proof",
         canonical_url="https://stacks.math.columbia.edu/",
         markdown="statement\nproof",
+        content_hash="a" * 64,
         sections=[
             ExternalSourceSection(
                 section_key="tag:Z0AA",
@@ -1344,14 +1357,12 @@ async def test_stacks_fetch_uses_persisted_tagged_proof_owner() -> None:
         ],
     )
     session = AsyncMock(spec=AsyncSession)
-    session.scalars.return_value = [document]
+    session.scalar.return_value = document
     session.execute.return_value = SimpleNamespace(all=lambda: [])
 
     _content, artifact = await external_source_fetch_impl(
         session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-        source="stacks",
-        article="proof.tex",
-        offset=2,
+        read_ref=_read_ref(document, first_line=2),
         limit=1,
     )
 
@@ -1363,11 +1374,13 @@ async def test_stacks_fetch_uses_persisted_tagged_proof_owner() -> None:
 async def test_stacks_fetch_with_unrelated_tags_uses_document_fallback() -> None:
     document_url = "https://stacks.math.columbia.edu/"
     document = ExternalSourceDocument(
+        id=uuid4(),
         source="stacks",
         source_key="ambiguous.tex",
         title="Ambiguous",
         canonical_url=document_url,
         markdown="first\nsecond",
+        content_hash="a" * 64,
         sections=[
             ExternalSourceSection(
                 section_key="tag:Z0AA",
@@ -1396,14 +1409,12 @@ async def test_stacks_fetch_with_unrelated_tags_uses_document_fallback() -> None
         ],
     )
     session = AsyncMock(spec=AsyncSession)
-    session.scalars.return_value = [document]
+    session.scalar.return_value = document
     session.execute.return_value = SimpleNamespace(all=lambda: [])
 
     _content, artifact = await external_source_fetch_impl(
         session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-        source="stacks",
-        article="ambiguous.tex",
-        offset=1,
+        read_ref=_read_ref(document),
         limit=2,
     )
 
@@ -1430,14 +1441,12 @@ async def test_external_source_fetch_locator_preserves_crlf_source_span(
 
     content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="stacks",
-        article="crlf.tex",
-        offset=1,
+        read_ref=_read_ref(document),
         limit=2,
     )
 
     entry = artifact["entries"][0]
-    assert content["text"] == "00001 | first\n00002 | second"
+    assert content["text"] == "first\r\nsecond"
     assert entry["canonical_text"] == "first\r\nsecond"
     assert (
         markdown[entry["start_offset"] : entry["end_offset"]]
@@ -1470,20 +1479,18 @@ async def test_external_source_fetch_projects_resolved_display_markdown(
         catalog,
     )
     async with session_factory() as session, session.begin():
-        await ExternalSourceRepository(session).replace_document(
+        stored_source = await ExternalSourceRepository(session).replace_document(
             source, build_external_source_chunks(source)
         )
 
     content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article=source.source_key,
-        offset=1,
+        read_ref=_read_ref(stored_source),
         limit=1,
     )
 
     entry = artifact["entries"][0]
-    assert content["text"].startswith("00001 | See [[Target|the result]]")
+    assert content["text"].startswith("See [[Target|the result]]")
     assert (
         "[the result](https://ncatlab.org/nlab/show/Target)"
         in entry["display_markdown"]
@@ -1521,9 +1528,7 @@ async def test_external_source_fetch_bounds_composed_chunk_display_markdown(
 
     _content, artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article=document.source_key,
-        offset=1,
+        read_ref=_read_ref(document),
         limit=1,
     )
 
@@ -1571,16 +1576,12 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
 
     first, first_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article="pages/long.md",
-        offset=1,
+        read_ref=_read_ref(document),
         limit=2,
     )
     assert len(first["text"]) <= EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
-    assert first["text"].endswith("[line truncated to fit total character limit]")
-    assert first["end_line"] == 1
-    assert first["next_offset"] == 2
-    assert first["truncated_by"] == "total_chars"
+    assert set(first["text"]) == {"x"}
+    assert first["next_read_ref"] is not None
     canonical = first_artifact["entries"][0]["canonical_text"]
     assert canonical
     assert set(canonical) == {"x"}
@@ -1590,13 +1591,11 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
 
     second, _ = await external_source_fetch_impl(
         session_factory=session_factory,
-        source="nlab",
-        article="pages/long.md",
-        offset=first["next_offset"] or 1,
+        read_ref=first["next_read_ref"] or "",
         limit=1,
     )
-    assert second["text"] == "00002 | Beta"
-    assert second["next_offset"] is None
+    assert second["text"] == "Beta"
+    assert second["next_read_ref"] is None
 
 
 async def test_resolved_section_link_becomes_article_line_reference(
@@ -1677,21 +1676,17 @@ async def test_resolved_section_link_becomes_article_line_reference(
         session_factory=session_factory,
         query="reference",
         sources=("nlab",),
-        limit_per_source=1,
     )
 
-    reference = searched["sources"][0]["results"][0]["references"][0]
-    assert reference == {
-        "source": "nlab",
-        "article": target.source_key,
-        "offset": 4,
-    }
+    linked = searched["sources"][0]["results"][0]["linked_articles"][0]
+    assert linked["title"] == target.title
+    assert target.source_key not in linked["read_ref"]
     fetched, _ = await external_source_fetch_impl(
         session_factory=session_factory,
-        **reference,
+        read_ref=linked["read_ref"],
         limit=2,
     )
-    assert fetched["text"] == "00004 | ## Section B\n00005 | B."
+    assert fetched["text"] == "## Section B\nB."
 
 
 async def test_production_tagged_search_reference_fetches_complete_line_window(
@@ -1746,13 +1741,10 @@ Complete statement conclusion.
         session_factory=session_factory,
         query="Complete statement",
         sources=("stacks",),
-        limit_per_source=1,
     )
 
     result = searched["sources"][0]["results"][0]
-    assert result["reference"]["source"] == "stacks"
-    assert result["reference"]["article"] == "descent.tex"
-    assert result["reference"]["offset"] >= 1
+    assert "descent.tex" not in result["read_ref"]
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
@@ -1760,7 +1752,7 @@ Complete statement conclusion.
 
     fetched, fetch_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        **result["reference"],
+        read_ref=result["read_ref"],
         limit=20,
     )
     assert "Complete statement before the tagged item." in fetched["text"]
@@ -1827,23 +1819,18 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         session_factory=session_factory,
         query="fixture operation key",
         sources=("wikipedia",),
-        limit_per_source=2,
     )
 
     result = content["sources"][0]["results"][0]
-    assert result["reference"] == {
-        "source": "wikipedia",
-        "article": source_key,
-        "offset": 1,
-    }
+    assert source_key not in result["read_ref"]
+    assert "source_ref" not in result
     assert artifact["entries"][0]["article_id"] == article_id
 
     fetched, fetch_artifact = await external_source_fetch_impl(
         session_factory=session_factory,
-        **result["reference"],
+        read_ref=result["read_ref"],
         limit=10,
     )
-    assert fetched["text"] == (
-        "00001 | ## Definition\n00002 | \n00003 | A group has an identity $e$."
-    )
+    assert fetched["text"] == ("## Definition\n\nA zeta widget has a fixture key $e$.")
+    assert "source_ref" not in fetched
     assert fetch_artifact["entries"][0]["article_id"] == article_id

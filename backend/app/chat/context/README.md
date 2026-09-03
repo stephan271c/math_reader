@@ -19,7 +19,7 @@ statement resolution also remain in their owning document and index packages.
   runtime construction facts, and the compact product-attachment codec.
 - `project_documents.py`, `project_document_context_types.py`, and
   `model_document_status.py`: bounded document manifests, checkpoint-relative
-  diffs, generated context events, and model-facing availability states.
+  diffs, generated context events, and internal availability states.
 - `rendering.py` and `mentioned_statements_context.py`: escaped, bounded text
   blocks for baseline manifests, reading positions, selections, document
   changes, and statement mentions.
@@ -83,8 +83,10 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   offsets are one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed
   documents, reading position, mentioned statements, then active selections.
-- Model-facing manifests and selection auxiliaries are escaped and bounded;
-  truncation is explicit, while admitted selection text itself is preserved.
+- Model-facing manifests contain document IDs, titles, and the current-document
+  flag without lifecycle status or tool tutorials. Manifests and selection
+  auxiliaries are escaped and bounded; truncation is explicit, while admitted
+  selection text itself is preserved.
 - `PreparedPdfChatContext` contains an invocation-owned baseline, but
   `project_pdf_chat_context` exposes only project ID, current PDF metadata, and
   runtime override to LangGraph.

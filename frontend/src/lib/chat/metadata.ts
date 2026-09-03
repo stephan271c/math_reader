@@ -125,6 +125,7 @@ function toPdfChatPart(
     case "tool-external_source_fetch":
     case "tool-arxiv_search":
     case "tool-arxiv_read":
+    case "tool-unavailable":
       return compactToolPart(part);
     default:
       return impossiblePublicUiPart(part);

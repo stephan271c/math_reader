@@ -12,7 +12,7 @@ from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationLineTarget, CitationPreferredTarget
 from app.external_sources.contracts import ExternalSourceEvidence
 from app.statement_index.types import (
-    StatementSearchSourceArtifact as _StatementSearchSourceArtifact,
+    StatementSearchSourcesArtifact as _StatementSearchSourcesArtifact,
 )
 
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
@@ -24,7 +24,6 @@ class ProjectDocumentToolResult(TypedDict):
 
     id: str
     title: str
-    status: ModelDocumentStatus
 
 
 class ProjectDocumentsToolResult(TypedDict):
@@ -34,20 +33,21 @@ class ProjectDocumentsToolResult(TypedDict):
     truncated: bool
 
 
-class ReadFileResult(TypedDict):
-    """Bounded document-text window with one-indexed source-line pagination."""
+class ProjectDocumentArtifactResult(ProjectDocumentToolResult):
+    """Internal document row retaining processing state for UI display."""
 
-    document_id: str
-    title: str
-    line_numbering: Literal["1-indexed"]
-    offset: int
-    limit: int
-    total_lines: int
-    start_line: int
-    end_line: int
-    has_more: bool
+    status: ModelDocumentStatus
+
+
+class ProjectDocumentsSourceArtifact(TypedDict):
+    documents: list[ProjectDocumentArtifactResult]
+    truncated: bool
+
+
+class ReadFileResult(TypedDict):
+    """Minimal model-facing document-text window."""
+
     next_offset: int | None
-    truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
 
 
@@ -63,8 +63,16 @@ class ReadFileArtifactSource(TypedDict):
 
 
 class ReadFileSourceArtifact(TypedDict):
-    """Optional exact-range navigation source paired with a file read."""
+    """Internal read metadata and optional exact-range navigation source."""
 
+    documentId: str
+    title: str
+    requestedOffset: int
+    requestedLimit: int
+    totalLines: int
+    startLine: int
+    endLine: int
+    truncatedBy: Literal["line_limit", "total_chars"] | None
     source: ReadFileArtifactSource | None
 
 
@@ -85,14 +93,12 @@ class RetrievalModelStatementContextResult(TypedDict):
     used_by: list[str]
 
 
-class RetrievalModelCompanionResult(TypedDict):
+class RetrievalModelAdditionalStatementPart(TypedDict):
     """Canonical missing statement part attached to a selected raw chunk."""
 
-    statement_index: int
     name: str
-    part_kind: Literal["statement", "proof"]
+    kind: Literal["statement", "proof"]
     text: str
-    markdown_location: RetrievalMarkdownLocation
 
 
 class RetrievalModelResult(TypedDict):
@@ -100,15 +106,10 @@ class RetrievalModelResult(TypedDict):
 
     document_id: str
     document_title: str
-    document_ref: str
-    chunk_id: str
     source_ref: str
-    citation_id: str
-    score: float
     text: str
-    markdown_location: RetrievalMarkdownLocation
     statements: list[RetrievalModelStatementContextResult]
-    companions: list[RetrievalModelCompanionResult]
+    additional_statement_parts: list[RetrievalModelAdditionalStatementPart]
 
 
 class RetrievalArtifactCompanionTarget(TypedDict):
@@ -117,6 +118,7 @@ class RetrievalArtifactCompanionTarget(TypedDict):
     statementIndex: int
     name: str
     partKind: Literal["statement", "proof"]
+    markdownLocation: RetrievalMarkdownLocation
     target: CitationPreferredTarget | None
 
 
@@ -128,6 +130,9 @@ class RetrievalArtifactSource(TypedDict):
     documentId: str
     title: str
     chunkId: str
+    rank: int
+    score: float
+    markdownLocation: RetrievalMarkdownLocation
     target: CitationPreferredTarget | None
     companions: list[RetrievalArtifactCompanionTarget]
     snippet: str | None
@@ -142,17 +147,16 @@ class RetrievalSourceArtifact(TypedDict):
 class ExternalSourceSearchModelResult(TypedDict):
     """One exact discovery passage visible to the model."""
 
-    reference: "ExternalSourceReferenceModel"
     title: str
-    chunk: str
-    references: list["ExternalSourceReferenceModel"]
+    text: str
+    read_ref: str
+    linked_articles: list["ExternalSourceLinkedArticleModel"]
     source_ref: NotRequired[str]
 
 
-class ExternalSourceReferenceModel(TypedDict):
-    source: ExternalSourceSearchSourceName
-    article: str
-    offset: int
+class ExternalSourceLinkedArticleModel(TypedDict):
+    title: str
+    read_ref: str
 
 
 class ExternalSourceSearchModelSource(TypedDict):
@@ -161,8 +165,6 @@ class ExternalSourceSearchModelSource(TypedDict):
     source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
     results: list[ExternalSourceSearchModelResult]
-    error_code: NotRequired[Literal["source_temporarily_unavailable"]]
-    retryable: NotRequired[bool]
 
 
 class ExternalSourceSearchModelContent(TypedDict):
@@ -170,20 +172,9 @@ class ExternalSourceSearchModelContent(TypedDict):
 
 
 class ExternalSourceFetchModelContent(TypedDict):
-    source: ExternalSourceSearchSourceName
-    article: str
     title: str
-    content_type: Literal["external_source_markdown"]
-    line_numbering: Literal["1-indexed"]
-    offset: int
-    limit: int
-    total_lines: int
-    start_line: int
-    end_line: int
-    has_more: bool
-    next_offset: int | None
-    truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
+    next_read_ref: str | None
     source_ref: NotRequired[str]
 
 
@@ -241,16 +232,19 @@ def external_source_artifact_entry(
 
 # Keep this union aligned with registered tools that return UI artifacts.
 ToolArtifact = (
-    RetrievalSourceArtifact
+    ProjectDocumentsSourceArtifact
+    | RetrievalSourceArtifact
     | ReadFileSourceArtifact
-    | _StatementSearchSourceArtifact
+    | _StatementSearchSourcesArtifact
     | ExternalSourceToolArtifact
 )
 
 
 __all__ = [
     "ProjectDocumentToolResult",
+    "ProjectDocumentArtifactResult",
     "ProjectDocumentsToolResult",
+    "ProjectDocumentsSourceArtifact",
     "ReadFileArtifactSource",
     "ReadFileResult",
     "ReadFileSourceArtifact",
@@ -260,7 +254,7 @@ __all__ = [
     "ExternalSourceSearchModelContent",
     "ExternalSourceSearchModelResult",
     "ExternalSourceSearchModelSource",
-    "ExternalSourceReferenceModel",
+    "ExternalSourceLinkedArticleModel",
     "ExternalSourceName",
     "ExternalSourceToolArtifact",
     "external_source_artifact_entry",
@@ -268,7 +262,7 @@ __all__ = [
     "RetrievalArtifactSource",
     "RetrievalArtifactCompanionTarget",
     "RetrievalMarkdownLocation",
-    "RetrievalModelCompanionResult",
+    "RetrievalModelAdditionalStatementPart",
     "RetrievalModelResult",
     "RetrievalModelStatementContextResult",
     "RetrievalSourceArtifact",

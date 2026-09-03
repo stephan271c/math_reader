@@ -36,6 +36,7 @@ export function statementCitationTarget(options: {
   statementIndex: number;
   name: string;
   documentTitle?: string;
+  sourceRef?: string;
   pageIndices?: number[];
   snippet?: string | null;
 }): StatementCitationTarget {
@@ -48,6 +49,7 @@ export function statementCitationTarget(options: {
     documentTitle: options.documentTitle,
     statementIndex: options.statementIndex,
     name: options.name,
+    ...(options.sourceRef ? { sourceRef: options.sourceRef } : {}),
     pageIndices,
     regions: pageIndices.map((page_index) => ({
       page_index,

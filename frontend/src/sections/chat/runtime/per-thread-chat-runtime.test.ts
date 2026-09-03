@@ -128,7 +128,7 @@ const requestRunContext: MathReaderRunContext = {
 };
 
 test(
-  "mounted thread model choices stay isolated across navigation and refresh",
+  "saved chat model selection becomes the concrete choice for reopened threads",
   { timeout: 5_000 },
   async (t) => {
     const defaultRoute = {
@@ -148,7 +148,7 @@ test(
     await waitFor(() =>
       assert.equal(
         harness.snapshot().presentation.modelSelection.selected?.key,
-        chatModelRouteKey(null),
+        chatModelRouteKey(defaultRoute),
       ),
     );
     act(() =>
@@ -166,7 +166,7 @@ test(
     await waitFor(() =>
       assert.equal(
         harness.snapshot().presentation.modelSelection.selected?.key,
-        chatModelRouteKey(null),
+        chatModelRouteKey(alternateRoute),
       ),
     );
 
@@ -185,7 +185,7 @@ test(
     await waitForRemoteThread(harness, threadB);
     assert.equal(
       harness.snapshot().presentation.modelSelection.selected?.key,
-      chatModelRouteKey(null),
+      chatModelRouteKey(alternateRoute),
     );
   },
 );

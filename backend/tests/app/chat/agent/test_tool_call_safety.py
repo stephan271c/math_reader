@@ -1,111 +1,205 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
-from langchain_core.tools import BaseTool
+from langchain_core.messages import AIMessage, ToolMessage
+from langchain.tools.tool_node import ToolCallRequest
 
 import app.chat.agent.tool_call_safety as safety_module
+from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.agent.tool_call_safety import (
-    INVALID_TOOL_NAME,
     REPEATED_TOOL_CALL_STOP_MESSAGE,
     PatchToolCallsMiddleware,
+    RecoverableToolErrorMiddleware,
     RepeatedToolCallMiddleware,
-    ToolCallNameRepairMiddleware,
     build_tool_call_safety_middleware,
-    build_tool_call_safety_tools,
+    canonicalize_pdf_chat_tool_calls,
 )
 
 
-REGISTERED_TOOLS = {
-    "list_project_documents",
-    "retrieve_project_context",
-    "statement_search",
-    "read_file",
-    INVALID_TOOL_NAME,
-}
+@pytest.mark.parametrize(
+    "tool_name, invalid_args, sentinel",
+    [
+        (
+            "retrieve_project_context",
+            {"query": "descent", "scope": "project", "private": "extra-secret"},
+            "extra-secret",
+        ),
+        (
+            "retrieve_project_context",
+            {"query": {"private": "wrong-type-secret"}, "scope": "project"},
+            "wrong-type-secret",
+        ),
+        (
+            "arxiv_read",
+            {"versioned_arxiv_id": "https://private.example/malformed-ref-secret"},
+            "malformed-ref-secret",
+        ),
+    ],
+)
+def test_recoverable_validation_logs_only_input_free_structure(
+    caplog: pytest.LogCaptureFixture,
+    tool_name: str,
+    invalid_args: dict[str, object],
+    sentinel: str,
+) -> None:
+    request = _tool_call_request(tool_name, invalid_args)
+
+    with caplog.at_level("INFO", logger=safety_module.__name__):
+        result = RecoverableToolErrorMiddleware().wrap_tool_call(
+            request,
+            lambda _request: pytest.fail("invalid arguments reached the tool"),
+        )
+
+    assert result.status == "error"
+    assert f"Invalid arguments for {tool_name}" in str(result.content)
+    assert sentinel not in caplog.text
+    assert repr(invalid_args) not in caplog.text
+    assert "validation errors" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
-def test_tool_call_name_repair_leaves_valid_tool_name_unchanged() -> None:
-    middleware = ToolCallNameRepairMiddleware(registered_tool_names=REGISTERED_TOOLS)
-    message = _ai_tool_call("read_file", {"offset": 2}, "call-read")
-
-    result = middleware.after_model({"messages": [message]}, runtime=None)
-
-    assert result is None
-
-
-def test_tool_call_name_repair_repairs_uppercase_name() -> None:
-    middleware = ToolCallNameRepairMiddleware(registered_tool_names=REGISTERED_TOOLS)
-    message = _ai_tool_call("READ_FILE", {"offset": 2}, "call-read")
-
-    result = middleware.after_model({"messages": [message]}, runtime=None)
-
-    repaired = _single_repaired_message(result)
-    assert repaired.tool_calls[0]["name"] == "read_file"
-    assert repaired.tool_calls[0]["args"] == {"offset": 2}
-    assert repaired.tool_calls[0]["id"] == "call-read"
-
-
-def test_tool_call_name_repair_repairs_normalized_name() -> None:
-    middleware = ToolCallNameRepairMiddleware(registered_tool_names=REGISTERED_TOOLS)
-    message = _ai_tool_call(
-        "retrieve-project-context",
-        {"query": "theorem"},
-        "call-retrieve",
+def test_recoverable_exception_log_omits_private_chained_cause(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    private_cause = RuntimeError(
+        "credential-secret /private/path https://provider.example/private-body"
     )
 
-    result = middleware.after_model({"messages": [message]}, runtime=None)
+    def unavailable(_request: ToolCallRequest) -> ToolMessage:
+        raise ModelToolUnavailableError(
+            "Use another available source."
+        ) from private_cause
 
-    repaired = _single_repaired_message(result)
-    assert repaired.tool_calls[0]["name"] == "retrieve_project_context"
-    assert repaired.tool_calls[0]["args"] == {"query": "theorem"}
-    assert repaired.tool_calls[0]["id"] == "call-retrieve"
+    with caplog.at_level("INFO", logger=safety_module.__name__):
+        result = RecoverableToolErrorMiddleware().wrap_tool_call(
+            _tool_call_request(
+                "read_file",
+                {"document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"},
+            ),
+            unavailable,
+        )
+
+    assert result.status == "error"
+    assert result.content == "Use another available source."
+    assert "ModelToolUnavailableError" in caplog.text
+    assert "credential-secret" not in caplog.text
+    assert "/private/path" not in caplog.text
+    assert "provider.example" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
 
 
-def test_tool_call_name_repair_routes_unknown_tool_to_invalid_tool() -> None:
-    middleware = ToolCallNameRepairMiddleware(registered_tool_names=REGISTERED_TOOLS)
-    message = _ai_tool_call("bad_tool", {"x": 1}, "call-bad")
+def test_unexpected_tool_exception_still_propagates() -> None:
+    defect = RuntimeError("implementation defect")
 
-    result = middleware.after_model({"messages": [message]}, runtime=None)
+    def fail(_request: ToolCallRequest) -> ToolMessage:
+        raise defect
 
-    repaired = _single_repaired_message(result)
-    assert repaired.tool_calls[0]["name"] == INVALID_TOOL_NAME
-    assert repaired.tool_calls[0]["id"] == "call-bad"
-    assert repaired.tool_calls[0]["args"]["tool"] == "bad_tool"
-    assert "bad_tool" in repaired.tool_calls[0]["args"]["error"]
-    assert "read_file" in repaired.tool_calls[0]["args"]["error"]
+    with pytest.raises(RuntimeError) as exc_info:
+        RecoverableToolErrorMiddleware().wrap_tool_call(
+            _tool_call_request(
+                "read_file",
+                {"document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"},
+            ),
+            fail,
+        )
+
+    assert exc_info.value is defect
 
 
-def test_tool_call_name_repair_ignores_non_ai_latest_message() -> None:
-    middleware = ToolCallNameRepairMiddleware(registered_tool_names=REGISTERED_TOOLS)
-
-    result = middleware.after_model(
-        {"messages": [HumanMessage(content="hello")]},
-        runtime=None,
+def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
+    message = AIMessage(
+        content=[
+            {
+                "type": "function_call",
+                "id": "provider-item",
+                "call_id": "call-project",
+                "name": "retrieve_project_context",
+                "arguments": (
+                    '{"query":"descent","scope":"project",'
+                    '"document_id":"ignored-document"}'
+                ),
+            }
+        ],
+        additional_kwargs={
+            "tool_calls": [
+                {
+                    "id": "call-project",
+                    "type": "function",
+                    "function": {
+                        "name": "retrieve_project_context",
+                        "arguments": (
+                            '{"query":"descent","scope":"project",'
+                            '"document_id":"ignored-document"}'
+                        ),
+                    },
+                }
+            ]
+        },
+        tool_calls=[
+            {
+                "name": "retrieve_project_context",
+                "args": {
+                    "query": "descent",
+                    "scope": "project",
+                    "document_id": "ignored-document",
+                },
+                "id": "call-project",
+                "type": "tool_call",
+            },
+            {
+                "name": "read_file",
+                "args": {
+                    "document_id": "{E0A5A4A8-6F71-48C8-B91D-33AC8D004733}",
+                    "offset": 1,
+                    "limit": 200,
+                },
+                "id": "call-read",
+                "type": "tool_call",
+            },
+        ],
     )
 
-    assert result is None
+    canonical = canonicalize_pdf_chat_tool_calls(message)
+
+    assert canonical is not message
+    assert canonical.tool_calls[0]["args"] == {
+        "query": "descent",
+        "scope": "project",
+    }
+    assert canonical.tool_calls[1]["args"] == {
+        "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+    }
+    assert canonical.content[0]["arguments"] == '{"query":"descent","scope":"project"}'
+    assert canonical.additional_kwargs["tool_calls"][0]["function"]["arguments"] == (
+        '{"query":"descent","scope":"project"}'
+    )
+    assert message.tool_calls[0]["args"]["document_id"] == "ignored-document"
 
 
-def test_invalid_tool_returns_corrective_message() -> None:
-    invalid_tool = build_tool_call_safety_tools(
-        available_tool_names={
-            "custom_lookup",
-            "read_file",
-            INVALID_TOOL_NAME,
-        }
-    )[0]
+def test_invalid_and_unknown_tool_calls_remain_available_for_recovery() -> None:
+    calls = [
+        {
+            "name": "retrieve_project_context",
+            "args": {"query": "descent", "scope": "project", "limit": 3},
+            "id": "call-invalid",
+            "type": "tool_call",
+        },
+        {
+            "name": "missing_tool",
+            "args": {"private": "original"},
+            "id": "call-unknown",
+            "type": "tool_call",
+        },
+    ]
+    message = AIMessage(content="", tool_calls=calls)  # type: ignore[arg-type]
 
-    assert isinstance(invalid_tool, BaseTool)
-    result = invalid_tool.invoke({"tool": "bad_tool", "error": "nope"})
+    canonical = canonicalize_pdf_chat_tool_calls(message)
 
-    assert "bad_tool" in result
-    assert "nope" in result
-    assert "custom_lookup" in result
-    assert "read_file" in result
-    assert INVALID_TOOL_NAME not in result
+    assert canonical is message
+    assert canonical.tool_calls == calls
 
 
 def test_repeated_tool_call_requires_active_langgraph_config(monkeypatch) -> None:
@@ -345,7 +439,6 @@ def test_build_tool_call_safety_middleware_rejects_invalid_limits(
 ) -> None:
     with pytest.raises(ValueError, match="must be at least 1"):
         build_tool_call_safety_middleware(
-            registered_tool_names=REGISTERED_TOOLS,
             **kwargs,
         )
 
@@ -550,6 +643,30 @@ def _ai_tool_call(name: str, args: dict[str, object], call_id: str) -> AIMessage
                 "type": "tool_call",
             }
         ],
+    )
+
+
+def _tool_call_request(
+    name: str,
+    args: dict[str, object],
+    *,
+    authorized_names: tuple[str, ...] = (),
+) -> ToolCallRequest:
+    return ToolCallRequest(
+        tool_call={
+            "name": name,
+            "args": args,
+            "id": f"call-{name}",
+            "type": "tool_call",
+        },
+        tool=cast(Any, object()),
+        state={},
+        runtime=cast(
+            Any,
+            SimpleNamespace(
+                context={"authorizedModelToolNames": authorized_names},
+            ),
+        ),
     )
 
 

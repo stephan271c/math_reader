@@ -19,7 +19,6 @@ from app.projects.snapshots import (
 class ProjectDocumentContextItem(TypedDict):
     id: str
     title: str
-    status: ModelDocumentStatus
     is_current: bool
 
 

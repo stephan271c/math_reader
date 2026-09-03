@@ -280,7 +280,7 @@ def test_reasoning_only_and_hosted_metadata_lower_to_empty_portable_message() ->
     assert lowered[0].usage_metadata is None
 
 
-def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
+def test_multiple_local_tool_calls_keep_content_but_drop_private_artifacts() -> None:
     calls = _annotated(
         AIMessage(
             content="",
@@ -320,8 +320,7 @@ def test_multiple_local_tool_calls_results_and_errors_are_preserved() -> None:
     assert lowered_calls.tool_calls is not calls.tool_calls
     assert lowered_calls.additional_kwargs == {}
     assert isinstance(lowered[1], ToolMessage)
-    assert lowered[1].artifact == {"nested": [1, 2]}
-    assert lowered[1].artifact is not results[0].artifact
+    assert lowered[1].artifact is None
     assert lowered[1].additional_kwargs == {}
     assert lowered[1].response_metadata == {}
     assert isinstance(lowered[2], ToolMessage)
@@ -614,9 +613,10 @@ async def test_model_selector_retains_compatible_zai_tool_continuation_metadata(
 
     assert _serialized(source_messages) == before
     assert captured is not None
-    assert _serialized(captured.messages) == before
     assert captured.messages[0] is not tool_call
     assert captured.messages[1] is not tool_result
+    assert isinstance(captured.messages[1], ToolMessage)
+    assert captured.messages[1].artifact is None
     assert messages_to_zai_payload(captured.messages) == [
         {
             "role": "assistant",

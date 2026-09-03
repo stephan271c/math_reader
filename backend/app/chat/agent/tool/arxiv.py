@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal, NotRequired, TypedDict
+from typing import Final, TypedDict
 
 from app.arxiv.research import (
     ArxivHtmlResponseError,
@@ -12,6 +12,7 @@ from app.arxiv.research import (
     ArxivMetadataUnavailableError,
     ArxivRendererIdentityError,
     ArxivResearchRateLimitedError,
+    ArxivReadWindow,
     ArxivResearchService,
     ArxivResearchServiceError,
     ArxivResponseTooLargeError,
@@ -25,9 +26,11 @@ from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
     ArxivMetadataResult,
-    ArxivReadWindow,
     ArxivResearchContractError,
 )
+
+
+ARXIV_SEARCH_RESULT_LIMIT: Final = 5
 
 
 class ArxivSearchModelResult(TypedDict):
@@ -38,43 +41,16 @@ class ArxivSearchModelResult(TypedDict):
     categories: list[str]
     published: str
     updated: str
-    canonical_abstract_url: str
-    html_availability: Literal["unknown", "available", "unavailable"]
 
 
 class ArxivSearchModelContent(TypedDict):
     results: list[ArxivSearchModelResult]
 
 
-class ArxivReadModelSection(TypedDict):
-    section_id: str
-    title: str
-
-
 class ArxivReadModelContent(TypedDict):
-    versioned_arxiv_id: str
     title: str
-    content: str
-    section_id: str
-    section_title: str
-    renderer: Literal["official", "ar5iv"]
-    canonical_abstract_url: str
-    next_cursor: str | None
-    sections: NotRequired[list[ArxivReadModelSection]]
-
-
-ARXIV_RECOVERABLE_TOOL_ERRORS = (
-    ArxivResearchContractError,
-    ArxivResearchServiceError,
-)
-ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE = (
-    "The arXiv search arguments are invalid. Use a non-empty query and valid "
-    "bounded filters, dates, and limit."
-)
-ARXIV_READ_VALIDATION_ERROR_MESSAGE = (
-    "The arXiv read arguments are invalid. Reuse an exact versioned ID, section, "
-    "or cursor returned by the arXiv tools."
-)
+    text: str
+    next_offset: int | None
 
 
 def arxiv_tool_error_message(
@@ -105,21 +81,21 @@ def arxiv_tool_error_message(
         )
     if isinstance(error, ArxivRendererIdentityError):
         return (
-            "The arXiv renderer response could not be verified. Use the search "
-            "abstract or another source."
+            "The arXiv paper text could not be verified. Use the search abstract "
+            "or another source."
         )
     if isinstance(
         error,
         (ArxivHtmlUnavailableError, ArxivHtmlResponseError, ArxivHtmlConversionError),
     ):
         return (
-            "Readable arXiv HTML is unavailable for this paper. Use its search "
-            "abstract or another source."
+            "Readable arXiv paper text is unavailable. Use its search abstract or "
+            "another source."
         )
     if isinstance(error, ArxivResearchContractError):
         return (
-            "The arXiv request is invalid. Correct the search filters or reuse an "
-            "exact ID, section, or cursor returned by the arXiv tools."
+            "The arXiv request is invalid. Correct the search filters or reuse the "
+            "exact ID and next_offset returned by the arXiv tools."
         )
     return (
         "arXiv is temporarily unavailable. Try again later, or use a local or "
@@ -135,7 +111,6 @@ async def arxiv_search_impl(
     categories: tuple[str, ...],
     submitted_from: date | None,
     submitted_until: date | None,
-    limit: int,
 ) -> tuple[ArxivSearchModelContent, ExternalSourceToolArtifact]:
     """Search official metadata and separate model JSON from durable evidence."""
 
@@ -148,7 +123,7 @@ async def arxiv_search_impl(
             categories=categories,
             submitted_from=submitted_from,
             submitted_until=submitted_until,
-            limit=limit,
+            limit=ARXIV_SEARCH_RESULT_LIMIT,
         )
     )
     return (
@@ -180,17 +155,15 @@ async def arxiv_read_impl(
     *,
     service: ArxivResearchService,
     versioned_arxiv_id: str,
-    section_id: str | None,
-    cursor: str | None,
-    max_chars: int,
+    offset: int,
+    limit: int,
 ) -> tuple[ArxivReadModelContent, ExternalSourceToolArtifact]:
-    """Read one admitted renderer window and persist exactly what the model saw."""
+    """Read one stable local line window and retain its exact provenance."""
 
     result = await service.read(
         versioned_arxiv_id,
-        section_id=section_id,
-        cursor=cursor,
-        max_chars=max_chars,
+        offset=offset,
+        limit=limit,
     )
     return _read_model_content(result), {
         "entries": [
@@ -200,11 +173,13 @@ async def arxiv_read_impl(
                     article_id=result.versioned_arxiv_id,
                     upstream_source_key=result.versioned_arxiv_id,
                     title=result.title,
-                    canonical_url=result.canonical_abstract_url,
-                    section_label_or_tag=result.section_title,
-                    exact_model_visible_text=result.content,
-                    canonical_text=result.content,
-                    display_markdown=result.content,
+                    canonical_url=(
+                        f"https://arxiv.org/abs/{result.versioned_arxiv_id}"
+                    ),
+                    section_label_or_tag=None,
+                    exact_model_visible_text=result.text,
+                    canonical_text=result.canonical_text,
+                    display_markdown=result.canonical_text,
                     result_kind="fetch",
                     renderer=result.renderer.value,
                 )
@@ -222,34 +197,19 @@ def _search_model_result(result: ArxivMetadataResult) -> ArxivSearchModelResult:
         "categories": list(result.categories),
         "published": result.published.isoformat(),
         "updated": result.updated.isoformat(),
-        "canonical_abstract_url": result.canonical_abstract_url,
-        "html_availability": result.html_availability.value,
     }
 
 
 def _read_model_content(result: ArxivReadWindow) -> ArxivReadModelContent:
     return {
-        "versioned_arxiv_id": result.versioned_arxiv_id,
         "title": result.title,
-        "content": result.content,
-        "section_id": result.section_id,
-        "section_title": result.section_title,
-        "renderer": result.renderer.value,
-        "canonical_abstract_url": result.canonical_abstract_url,
-        "next_cursor": result.next_cursor,
-        "sections": [
-            ArxivReadModelSection(section_id=section_id, title=title)
-            for section_id, title in result.sections
-        ],
+        "text": result.text,
+        "next_offset": result.next_offset,
     }
 
 
 __all__ = [
-    "ARXIV_READ_VALIDATION_ERROR_MESSAGE",
-    "ARXIV_RECOVERABLE_TOOL_ERRORS",
-    "ARXIV_SEARCH_VALIDATION_ERROR_MESSAGE",
     "ArxivReadModelContent",
-    "ArxivReadModelSection",
     "ArxivSearchModelContent",
     "ArxivSearchModelResult",
     "arxiv_tool_error_message",

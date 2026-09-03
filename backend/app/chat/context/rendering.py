@@ -15,7 +15,6 @@ from app.chat.context.project_document_context_types import (
     ProjectDocumentContextItem,
     ProjectDocumentsContext,
 )
-from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.chat.context.selection_types import (
     MAX_SELECTION_PAGES_BODY_CHARS,
     ChatSelectionPage,
@@ -27,11 +26,6 @@ MAX_SELECTION_DOCUMENT_TITLE_CHARS = 255
 MAX_MENTION_DOCUMENT_TITLE_CHARS = 255
 _SELECTION_AUXILIARY_TRUNCATION_MARKER = "… [truncated]"
 _SELECTION_PROMPT_INDENT = "    "
-_PROJECT_DOCUMENTS_INSTRUCTIONS = (
-    "Each entry is a project PDF available to the tools. Use document_id "
-    "with retrieve_project_context(scope='document') or "
-    "read_file(document_id=...)."
-)
 
 
 class _BoundedSelectionBody:
@@ -92,7 +86,6 @@ def render_project_documents_context(
             rendered_count=context["rendered_count"],
             truncated=context["truncated"],
         ),
-        _PROJECT_DOCUMENTS_INSTRUCTIONS,
     ]
     for index, item in enumerate(context["items"], start=1):
         lines.append(render_project_document_item_line(index, item))
@@ -116,7 +109,6 @@ def render_project_document_item_line(
     attrs = [
         f'title="{_xml_attr(item["title"])}"',
         f'document_id="{_xml_attr(item["id"])}"',
-        f'status="{_xml_attr(item["status"])}"',
     ]
     if item["is_current"]:
         attrs.append('current="true"')
@@ -140,11 +132,10 @@ def project_documents_context_rendered_length(
                 truncated=truncated,
             )
         )
-        + len(_PROJECT_DOCUMENTS_INSTRUCTIONS)
         + item_lines_length
         + len("</project_documents>")
     )
-    line_count = rendered_count + 3
+    line_count = rendered_count + 2
     if truncated:
         lines_length += len(
             _render_project_documents_truncation_line(
@@ -175,10 +166,7 @@ def _render_project_documents_truncation_line(
     rendered_count: int,
 ) -> str:
     omitted = max(total_count - rendered_count, 0)
-    return (
-        f"... {omitted} more documents omitted. Use list_project_documents "
-        "for a larger bounded list."
-    )
+    return f"... {omitted} more documents omitted from initial context."
 
 
 def render_initial_reading_position_context(
@@ -230,8 +218,7 @@ def _render_project_document_event(
 ) -> str:
     return (
         f'- title="{_xml_attr(event.snapshot.title)}" '
-        f'document_id="{_xml_attr(event.snapshot.id)}" '
-        f'status="{_xml_attr(event.model_status)}"'
+        f'document_id="{_xml_attr(event.snapshot.id)}"'
     )
 
 
@@ -324,10 +311,6 @@ def _render_current_pdf_context(
             f"<{tag}>",
             f"Current open PDF: {_clean_text(current_pdf.name) or 'unknown'}",
             f"Document id: {document_id}",
-            (
-                "Use retrieve_project_context(scope='current_pdf') or read_file "
-                "to inspect this PDF before answering document-specific questions."
-            ),
         ]
         lines.append(f"</{tag}>")
         return "\n".join(lines)
@@ -348,20 +331,6 @@ def _render_current_pdf_context(
         f"Document id: {document_id}",
         f"OCR markdown line window for this page: {line_window}",
     ]
-    if isinstance(start_line, int) and isinstance(end_line, int):
-        limit = min(max(end_line - start_line + 1, 1), MAX_READ_FILE_LIMIT)
-        # read_file offsets are one-indexed markdown lines; current-page
-        # summaries are already in that domain.
-        lines.append(
-            f'Use read_file(document_id="{document_id}", '
-            f"offset={start_line}, limit={limit}) to inspect the page text "
-            "before answering page-specific questions."
-        )
-    else:
-        lines.append(
-            "Use retrieve_project_context(scope='current_pdf') or read_file with "
-            "a nearby known offset if needed."
-        )
     lines.append(f"</{tag}>")
     return "\n".join(lines)
 
