@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.reader import (
     AlignmentIndexReader,
-    AlignmentInvariantError,
     AlignmentUnavailableError,
 )
 from app.documents.regions import (
@@ -84,15 +83,11 @@ async def resolve_geometry_for_markdown_spans(
     resolved = index.resolve_markdown_spans(
         tuple((span.start, span.end) for span in normalized)
     )
-    unresolved = [
-        span
-        for span, item in zip(normalized, resolved, strict=True)
-        if not item.pdf_regions or not item.line_regions
-    ]
-    if unresolved:
-        raise AlignmentInvariantError(
-            "Current alignment does not provide drawable geometry for Markdown "
-            f"spans {[(span.start, span.end) for span in unresolved]!r}."
+    if any(not item.pdf_regions or not item.line_regions for item in resolved):
+        raise AlignmentUnavailableError(
+            requested_page_indices=[],
+            missing_page_indices=[],
+            stale_page_indices=[],
         )
     return tuple(
         ResolvedMarkdownGeometry(

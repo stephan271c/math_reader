@@ -123,6 +123,52 @@ async def test_resolver_rejects_geometry_from_a_different_pinned_ocr_revision(
             )
 
 
+async def test_resolver_reports_current_but_undrawable_span_as_unavailable(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    fixture = alignment_source_fixture("Unmapped")
+    line_index = build_pdf_line_index(fixture.source_pdf)
+    generation = uuid4()
+    async with session_factory() as session:
+        document = Document(
+            pipeline_generation_id=generation,
+            title="Undrawable alignment",
+            original_filename="undrawable.pdf",
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        session.add(
+            DocumentArtifact(
+                document_id=document.id,
+                ocr_markdown="Unmapped",
+                pdf_line_index_json=line_index.to_payload(),
+                pdf_line_index_version=PDF_LINE_INDEX_VERSION,
+                ocr_revision=2,
+            )
+        )
+        session.add(
+            DocumentAlignmentPage(
+                document_id=document.id,
+                page_index=0,
+                alignment_version=1,
+                pipeline_generation_id=generation,
+                ocr_revision=2,
+                alignment_json={"mappings": []},
+            )
+        )
+        document_id = document.id
+        await session.commit()
+
+    async with session_factory() as session:
+        with pytest.raises(AlignmentUnavailableError):
+            await resolve_geometry_for_markdown_spans(
+                document_id,
+                ((0, 8),),
+                session=session,
+            )
+
+
 @pytest.mark.parametrize(
     ("generation_is_current", "row_revision"), [(False, 2), (True, 1)]
 )
