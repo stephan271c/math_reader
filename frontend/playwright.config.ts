@@ -24,7 +24,7 @@ const ARTIFACT_SUFFIX = process.env.PLAYWRIGHT_ARTIFACT_SUFFIX
  */
 export default defineConfig({
   testDir: "./tests",
-  testIgnore: /production-full-stack\.spec\.ts/,
+  testIgnore: /(production-full-stack|live-model-tools)\.spec\.ts/,
   outputDir: `test-results${ARTIFACT_SUFFIX}`,
   /* Run tests in files in parallel */
   fullyParallel: true,

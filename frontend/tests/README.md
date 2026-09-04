@@ -36,6 +36,9 @@ independently.
   error guard used by every other spec.
 - `production-full-stack.spec.ts`: production Next.js SSR hydration and one
   project → PDF upload → real FastAPI chat-stream workflow.
+- `live-model-tools.spec.ts`: explicitly user-invoked diagnostic scenarios for
+  real Z.ai and OpenRouter tool calls, stream projection, persistence, and
+  reload. The ordinary Playwright configuration excludes it.
 - `workspace-workflows-test-support.ts`: UI helpers shared by the closely
   related workspace specs; broader environment setup belongs in `fixtures/`.
 - `fixtures/`: typed mock APIs, scenario state, synthetic PDFs, browser probes,
@@ -47,6 +50,8 @@ independently.
 1. `playwright.config.ts` starts the mocked suite with `NEXT_PUBLIC_E2E=1`.
    `playwright.production.config.ts` builds and starts production Next.js plus a
    disposable real FastAPI/PostgreSQL server without that shortcut.
+   `playwright.live-models.config.ts` is separately guarded and is launched only
+   by the bounded live-model wrapper against the normal development stack.
 2. A spec imports `test` and `expect` from `./fixtures/test`, then installs the
    smallest scenario fixture needed before navigating. Mocked browser requests
    use the application's single configured public API origin; scenarios do not
@@ -92,6 +97,25 @@ pnpm test:e2e:production:bounded
 
 It uses one Chromium worker and a 420-second aggregate timeout including the
 production build and both servers. It deliberately omits `NEXT_PUBLIC_E2E`.
+
+The real-provider lane is not part of any aggregate or automation and is not a
+deterministic quality gate. A request to
+run ordinary tests is insufficient authorization; a user must explicitly ask
+for live-model or provider tests. Its potentially chargeable command is:
+
+```bash
+MATH_READER_RUN_LIVE_MODEL_E2E=1 pnpm test:e2e:live-models:bounded
+```
+
+The wrapper prints the four exact scenarios before any provider request, starts and
+owns the real stack, verifies credentials/routes and local-source/arXiv
+readiness, and then uses one worker with no whole-scenario retries. Every scenario gets a new
+test-owned project and thread, selects the actual picker route without
+persisting it as the user's default, and proves canonical tool evidence and
+reload. Normal provider/tool recovery remains enabled; ordered sanitized
+evidence classifies a completed scenario as `clean` or `recovered`, while a
+scenario without the required durable path is `failed`. See the frontend README
+for credential, corpus, command, cost, and failure-artifact details.
 
 Tests tagged `@compat` form the enforced Firefox/WebKit subset: native
 disclosure keyboard activation, fullscreen portal placement, PDF pointer/text

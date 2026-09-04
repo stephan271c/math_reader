@@ -107,6 +107,51 @@ budget. The runner prints the active timeout, worker, project, configuration,
 and memory-bound mode before starting. Failed CI runs upload the corresponding
 trace, screenshot, and HTML-report directories.
 
+### User-invoked live-model diagnostic scenarios
+
+The live-model lane is deliberately excluded from `pnpm test`, every ordinary
+Playwright aggregate, CI, and scheduled automation. An ordinary request to
+"run the tests" does not authorize it. Run it only after a user specifically
+requests live-model or provider testing:
+
+```bash
+cd frontend
+MATH_READER_RUN_LIVE_MODEL_E2E=1 pnpm test:e2e:live-models:bounded
+```
+
+This command may incur provider cost. It starts the normal development stack,
+runs four sequential Chromium scenarios for Z.ai `glm-5.3` and the
+exact OpenRouter free route
+`nvidia/nemotron-3-ultra-550b-a55b:free`, then stops every process it started.
+Each model receives the Cech-cohomology nLab/Stacks prompt and the
+Attention-Is-All-You-Need arXiv prompt once. A whole scenario is never retried,
+but the application's normal provider retries and agent tool recovery remain
+enabled.
+
+Each scenario reports `clean` when the required path succeeds without an
+intermediate failure, `recovered` when a provider/tool attempt fails or is
+corrected before the durable answer succeeds, and `failed` when the required
+path and final answer do not complete within the bound. These are diagnostic
+outcomes, not a deterministic quality gate. Sanitized evidence retains every
+ordered model/tool attempt and its IDs so a recovered result does not hide an
+interoperability problem.
+
+Before the first model request, preflight requires Docker, `curl`, `pnpm`,
+`timeout`, `uv`, usable PostgreSQL and Redis services, and enabled server-side
+provider connections for both exact routes. Configure credentials through the
+existing encrypted provider settings UI/API; never place keys in this command
+or repository files. The `nlab` and `stacks` sources must be enabled, fully
+synchronized with the current index format, and searchable. The `arxiv` source
+must be enabled and its normal search/read boundary must have network access.
+The lane creates uniquely named projects and threads but does not change the
+saved `agent_chat` model selection.
+
+Failures retain a trace, screenshot, scenario metadata, classification, and
+server-side evidence under `test-results-live-models/`, an HTML report under
+`playwright-report-live-models/`, and redacted copies of server logs under the
+failure results directory. Provider credentials and authorization values are
+not included in browser state or artifacts.
+
 Run the full cross-browser Playwright suite:
 
 ```bash

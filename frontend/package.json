@@ -26,6 +26,7 @@
     "test:e2e:raw": "playwright test --project=chromium",
     "test:e2e:file:bounded": "bash scripts/run-e2e-file-bounded.sh",
     "test:e2e:production:bounded": "bash scripts/run-e2e-production-bounded.sh",
+    "test:e2e:live-models:bounded": "bash scripts/run-e2e-live-models-bounded.sh",
     "test:e2e:real-pdf:bounded": "bash scripts/run-e2e-real-pdf-bounded.sh",
     "test:e2e:all:raw": "playwright test",
     "test:e2e:ui:raw": "playwright test --ui",

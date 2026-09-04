@@ -14,7 +14,9 @@ export default defineConfig([
     "dist-ssr/**",
     "next-env.d.ts",
     "playwright-report/**",
+    "playwright-report-*/**",
     "test-results/**",
+    "test-results-*/**",
   ]),
   {
     files: ["**/*.{ts,tsx}"],
