@@ -23,8 +23,7 @@ from app.llm_registry.contracts import (
 from app.llm_registry.discovery_overlay import (
     DiscoveryObservation,
     authoritative_live_model_ids,
-    current_discovery_observation,
-    decode_discovery_overlay,
+    decode_discovery_observation,
 )
 from app.llm_registry.litellm_catalog import litellm_catalog_snapshot
 from app.llm_registry.model_context import (
@@ -126,10 +125,10 @@ class LlmTaskRouter:
                 ),
             )
             available = False
-            has_saved_connection, observation = await self._saved_environment_authority(
+            connection, observation = await self._connection_observation(
                 environment.model_ref
             )
-            if model is None or not has_saved_connection:
+            if model is None or connection is None:
                 protocol_available = (
                     self._environment_model_is_in_saved_membership(
                         environment.model_ref,
@@ -142,15 +141,19 @@ class LlmTaskRouter:
                     is not None
                 )
             else:
-                protocol_available = await self._model_is_available(
+                protocol_available = self._model_is_available(
                     environment.model_ref,
                     model,
+                    connection=connection,
+                    observation=observation,
                 )
                 if protocol_available:
                     try:
-                        await self._current_model_capabilities(
+                        self._current_model_capabilities(
                             environment.model_ref,
                             model,
+                            connection=connection,
+                            observation=observation,
                         )
                     except ConflictError:
                         protocol_available = False
@@ -190,7 +193,10 @@ class LlmTaskRouter:
         )
         available = False
         if provider is not None and model is not None:
-            available = await self._model_is_available(model_ref, model)
+            connection, observation = await self._connection_observation(model_ref)
+            available = self._model_is_available(
+                model_ref, model, connection=connection, observation=observation
+            )
             if available:
                 try:
                     await self._resolve_provider_state(
@@ -227,7 +233,12 @@ class LlmTaskRouter:
             provider_slug=payload.provider_slug,
             remote_model_id=payload.remote_model_id,
         )
-        model = await self._require_available_catalog_model(model_ref)
+        connection, observation = await self._connection_observation(model_ref)
+        model = await self._require_available_catalog_model(
+            model_ref,
+            connection=connection,
+            observation=observation,
+        )
         provider = await self._provider(model_ref.provider_slug)
         await self._resolve_provider_state(
             provider,
@@ -235,7 +246,9 @@ class LlmTaskRouter:
             settings=settings,
         )
         self._validate_reasoning_effort(
-            await self._current_model_capabilities(model_ref, model),
+            self._current_model_capabilities(
+                model_ref, model, connection=connection, observation=observation
+            ),
             payload.reasoning_effort,
         )
         selection = await self.session.get(LlmTaskSelection, task_kind.value)
@@ -272,8 +285,15 @@ class LlmTaskRouter:
             remote_model_id=selection.remote_model_id,
         )
         try:
-            model = await self._require_available_catalog_model(model_ref)
-            capabilities = await self._current_model_capabilities(model_ref, model)
+            connection, observation = await self._connection_observation(model_ref)
+            model = await self._require_available_catalog_model(
+                model_ref,
+                connection=connection,
+                observation=observation,
+            )
+            capabilities = self._current_model_capabilities(
+                model_ref, model, connection=connection, observation=observation
+            )
             return await self._build_route(
                 model_ref=model_ref,
                 model=model,
@@ -304,8 +324,15 @@ class LlmTaskRouter:
                     provider_slug=selection.provider_slug,
                     remote_model_id=selection.remote_model_id,
                 )
-                model = await self._require_available_catalog_model(route_ref)
-                capabilities = await self._current_model_capabilities(route_ref, model)
+                connection, observation = await self._connection_observation(route_ref)
+                model = await self._require_available_catalog_model(
+                    route_ref,
+                    connection=connection,
+                    observation=observation,
+                )
+                capabilities = self._current_model_capabilities(
+                    route_ref, model, connection=connection, observation=observation
+                )
                 if reasoning_effort is None:
                     reasoning_effort = validate_reasoning_effort(
                         selection.reasoning_effort
@@ -324,13 +351,17 @@ class LlmTaskRouter:
                     (route_ref.provider_slug, route_ref.remote_model_id),
                 )
                 (
-                    has_saved_connection,
+                    connection,
                     observation,
-                ) = await self._saved_environment_authority(route_ref)
-                if model is not None and has_saved_connection:
-                    model = await self._require_available_catalog_model(route_ref)
-                    capabilities = await self._current_model_capabilities(
-                        route_ref, model
+                ) = await self._connection_observation(route_ref)
+                if model is not None and connection is not None:
+                    model = await self._require_available_catalog_model(
+                        route_ref,
+                        connection=connection,
+                        observation=observation,
+                    )
+                    capabilities = self._current_model_capabilities(
+                        route_ref, model, connection=connection, observation=observation
                     )
                 else:
                     if not self._environment_model_is_in_saved_membership(
@@ -347,8 +378,15 @@ class LlmTaskRouter:
                 if reasoning_effort is None:
                     reasoning_effort = environment.reasoning_effort
         if explicit_route_ref:
-            model = await self._require_available_catalog_model(route_ref)
-            capabilities = await self._current_model_capabilities(route_ref, model)
+            connection, observation = await self._connection_observation(route_ref)
+            model = await self._require_available_catalog_model(
+                route_ref,
+                connection=connection,
+                observation=observation,
+            )
+            capabilities = self._current_model_capabilities(
+                route_ref, model, connection=connection, observation=observation
+            )
         if capabilities is None:
             raise RuntimeError("resolved route authority did not select capabilities")
         return await self._build_route(
@@ -413,11 +451,11 @@ class LlmTaskRouter:
             environment is None or environment.model_ref != model_ref
         ):
             raise NotFoundError("LLM model was not found in the admitted catalog.")
-        has_saved_connection, observation = await self._saved_environment_authority(
-            model_ref
-        )
-        if model is not None and has_saved_connection:
-            capabilities = await self._current_model_capabilities(model_ref, model)
+        connection, observation = await self._connection_observation(model_ref)
+        if model is not None and connection is not None:
+            capabilities = self._current_model_capabilities(
+                model_ref, model, connection=connection, observation=observation
+            )
         else:
             if not self._environment_model_is_in_saved_membership(
                 model_ref,
@@ -609,13 +647,13 @@ class LlmTaskRouter:
         return provider
 
     async def _connection_or_none(
-        self, provider_slug: str, *, with_secret: bool
+        self, provider_slug: str
     ) -> LlmProviderConnection | None:
-        query = select(LlmProviderConnection).where(
-            LlmProviderConnection.provider_slug == provider_slug
+        query = (
+            select(LlmProviderConnection)
+            .where(LlmProviderConnection.provider_slug == provider_slug)
+            .options(undefer(LlmProviderConnection.api_key_ciphertext))
         )
-        if with_secret:
-            query = query.options(undefer(LlmProviderConnection.api_key_ciphertext))
         return await self.session.scalar(query)
 
     async def _resolve_provider_state(
@@ -633,7 +671,7 @@ class LlmTaskRouter:
             if environment is not None and environment.provider_slug == provider.slug
             else None
         )
-        connection = await self._connection_or_none(provider.slug, with_secret=True)
+        connection = await self._connection_or_none(provider.slug)
         if connection is not None:
             if not connection.enabled:
                 raise ConflictError("Referenced LLM provider connection is disabled.")
@@ -687,7 +725,11 @@ class LlmTaskRouter:
         )
 
     async def _require_available_catalog_model(
-        self, model_ref: ProviderModelRef
+        self,
+        model_ref: ProviderModelRef,
+        *,
+        connection: LlmProviderConnection | None,
+        observation: DiscoveryObservation | None,
     ) -> LlmProviderModel:
         model = await self.session.get(
             LlmProviderModel,
@@ -697,16 +739,21 @@ class LlmTaskRouter:
             raise ConflictError(
                 "Selected LLM model is unavailable in the current catalog."
             )
-        if not await self._model_is_available(model_ref, model):
+        if not self._model_is_available(
+            model_ref, model, connection=connection, observation=observation
+        ):
             raise ConflictError(
                 "Selected LLM model is unavailable in the current catalog."
             )
         return model
 
-    async def _model_is_available(
+    def _model_is_available(
         self,
         model_ref: ProviderModelRef,
         model: LlmProviderModel,
+        *,
+        connection: LlmProviderConnection | None,
+        observation: DiscoveryObservation | None,
     ) -> bool:
         catalog_model = litellm_catalog_snapshot().find_model(
             model_ref.provider_slug,
@@ -717,19 +764,10 @@ class LlmTaskRouter:
             catalog_model is not None and catalog_model.deprecated
         ):
             return False
-        return await self._model_is_in_current_catalog(model_ref)
-
-    async def _model_is_in_current_catalog(self, model_ref: ProviderModelRef) -> bool:
         descriptor = provider_descriptor(model_ref.provider_slug)
-        connection = await self._connection_or_none(
-            model_ref.provider_slug,
-            with_secret=False,
-        )
         if connection is None or not connection.enabled:
             return False
-        live_model_ids = authoritative_live_model_ids(
-            descriptor, connection.discovery_overlay_json
-        )
+        live_model_ids = authoritative_live_model_ids(descriptor, observation)
         if live_model_ids is not None:
             return model_ref.remote_model_id in live_model_ids
         if descriptor.catalog_strategy == "manual":
@@ -743,19 +781,16 @@ class LlmTaskRouter:
             is not None
         )
 
-    async def _saved_environment_authority(
+    async def _connection_observation(
         self, model_ref: ProviderModelRef
-    ) -> tuple[bool, DiscoveryObservation | None]:
-        connection = await self._connection_or_none(
-            model_ref.provider_slug,
-            with_secret=False,
-        )
+    ) -> tuple[LlmProviderConnection | None, DiscoveryObservation | None]:
+        connection = await self._connection_or_none(model_ref.provider_slug)
         return (
-            connection is not None,
+            connection,
             (
                 None
                 if connection is None
-                else current_discovery_observation(connection.discovery_overlay_json)
+                else decode_discovery_observation(connection.discovery_overlay_json)
             ),
         )
 
@@ -773,37 +808,31 @@ class LlmTaskRouter:
             model.remote_model_id for model in observation.membership
         }
 
-    async def _current_model_capabilities(
+    def _current_model_capabilities(
         self,
         model_ref: ProviderModelRef,
         model: LlmProviderModel,
+        *,
+        connection: LlmProviderConnection | None,
+        observation: DiscoveryObservation | None,
     ) -> ModelCapabilities:
-        connection = await self._connection_or_none(
-            model_ref.provider_slug,
-            with_secret=True,
-        )
-        discovered = None
-        if connection is not None:
-            observation = current_discovery_observation(
-                connection.discovery_overlay_json
+        if (
+            observation is not None
+            and model_ref.remote_model_id in observation.unsupported_model_ids
+        ):
+            raise ConflictError(
+                "Current model capability metadata is unavailable; refresh the catalog."
             )
-            if (
-                observation is not None
-                and model_ref.remote_model_id in observation.unsupported_model_ids
-            ):
-                raise ConflictError(
-                    "Current model capability metadata is unavailable; refresh the catalog."
+        discovered = next(
+            (
+                admission
+                for admission in (
+                    () if observation is None else observation.capabilities
                 )
-            discovered = next(
-                (
-                    admission
-                    for admission in decode_discovery_overlay(
-                        connection.discovery_overlay_json
-                    )
-                    if admission.model.remote_model_id == model_ref.remote_model_id
-                ),
-                None,
-            )
+                if admission.model.remote_model_id == model_ref.remote_model_id
+            ),
+            None,
+        )
 
         if model.discovery_source == "manual":
             cached = cached_model_capabilities(

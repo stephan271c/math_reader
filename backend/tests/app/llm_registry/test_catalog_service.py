@@ -189,7 +189,7 @@ async def test_invalid_provider_catalog_is_isolated_from_summaries_and_routes(
     client,
     session_factory,
 ) -> None:
-    invalid_model_id = "legacy-cached-model"
+    invalid_model_id = "invalid-cached-model"
     valid_capabilities = build_model_capabilities(
         supported_protocols=("chat_completions",),
         preferred_protocol="chat_completions",
@@ -214,14 +214,17 @@ async def test_invalid_provider_catalog_is_isolated_from_summaries_and_routes(
         )
         connection = await service.get_connection("openai-compatible")
         connection.discovery_overlay_json = {
-            "schema_version": 4,
-            "models": [
+            "schema_version": 5,
+            "membership": [
+                {"remote_model_id": invalid_model_id, "display_name": "Invalid model"}
+            ],
+            "capabilities": [
                 {
                     "remote_model_id": invalid_model_id,
-                    "display_name": "Legacy cached model",
                     "capabilities": invalid_capabilities,
                 }
             ],
+            "unsupported_model_ids": [],
         }
         session.add(
             LlmProviderModel(
@@ -642,6 +645,15 @@ async def test_discovery_overlay_is_sparse_and_unknown_model_can_be_enabled(
             _OPENAI_MODEL,
             discovered_id,
         }
+        ordered_ids = [model.remote_model_id for model in catalog.models]
+        second_page = await service.list_models("openai", offset=1, limit=1)
+        filtered = await service.list_models("openai", query="PRIVATE")
+        assert [model.remote_model_id for model in second_page.models] == ordered_ids[
+            1:2
+        ]
+        assert second_page.total == 2
+        assert [model.remote_model_id for model in filtered.models] == [discovered_id]
+        assert filtered.total == 1
         bundled_match = next(
             model for model in catalog.models if model.remote_model_id == _OPENAI_MODEL
         )

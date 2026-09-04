@@ -33,8 +33,7 @@ from app.llm_registry.discovery_overlay import (
     DiscoveredModelAdmission as _DiscoveredModelAdmission,
     DiscoveryObservation as _DiscoveryObservation,
     authoritative_live_model_ids as _authoritative_live_model_ids,
-    current_discovery_observation as _current_discovery_observation,
-    decode_discovery_overlay as _decode_discovery_overlay,
+    decode_discovery_observation as _decode_discovery_observation,
     encode_discovery_overlay as _encode_discovery_overlay,
 )
 from app.llm_registry.models import (
@@ -205,8 +204,11 @@ class LlmRegistryService:
                         )
                         if item.deprecated
                     }
+                    observation = _decode_discovery_observation(
+                        connection.discovery_overlay_json
+                    )
                     live_model_ids = _authoritative_live_model_ids(
-                        descriptor, connection.discovery_overlay_json
+                        descriptor, observation
                     )
                     fallback_ids = frozenset(
                         item.remote_model_id for item in baseline_models
@@ -221,24 +223,17 @@ class LlmRegistryService:
                         )
                     )
                     observed_ids = {
-                        admission.model.remote_model_id
-                        for admission in _decode_discovery_overlay(
-                            connection.discovery_overlay_json
+                        model.remote_model_id
+                        for model in (
+                            () if observation is None else observation.membership
                         )
                     }
-                    observation = _current_discovery_observation(
-                        connection.discovery_overlay_json
-                    )
                     catalog_refresh_required = descriptor.supports_live_discovery and (
                         observation is None
                         or observation.refreshed_at is None
                         or observation.refreshed_at
                         <= datetime.now(timezone.utc) - timedelta(hours=24)
                     )
-                    if observation is not None:
-                        observed_ids.update(
-                            model.remote_model_id for model in observation.membership
-                        )
                     catalog_ids = (
                         {
                             *fallback_ids,
@@ -402,8 +397,8 @@ class LlmRegistryService:
         if not self._connection_status(provider, connection).configured:
             return CatalogRead(models=[], total=0, offset=offset, limit=limit)
 
-        observation = _current_discovery_observation(connection.discovery_overlay_json)
-        overlay = _decode_discovery_overlay(connection.discovery_overlay_json)
+        observation = _decode_discovery_observation(connection.discovery_overlay_json)
+        overlay = () if observation is None else observation.capabilities
         overlay_by_id = {
             admission.model.remote_model_id: admission for admission in overlay
         }
@@ -411,13 +406,8 @@ class LlmRegistryService:
             model.remote_model_id: model
             for model in (() if observation is None else observation.membership)
         }
-        observed_models_by_id.update(
-            {admission.model.remote_model_id: admission.model for admission in overlay}
-        )
         descriptor = provider_descriptor(provider_slug)
-        live_model_ids = _authoritative_live_model_ids(
-            descriptor, connection.discovery_overlay_json
-        )
+        live_model_ids = _authoritative_live_model_ids(descriptor, observation)
 
         rows = list(
             await self.session.scalars(
@@ -554,6 +544,7 @@ class LlmRegistryService:
                         persisted_model=entry.persisted_model,
                         discovered=entry.discovered,
                         connection=connection,
+                        observation=observation,
                     ),
                 )
                 for entry, model_id in zip(page, model_ids, strict=True)
@@ -651,17 +642,17 @@ class LlmRegistryService:
             provider_slug, admitted_id, include_deprecated=True
         )
         model = await self.session.get(LlmProviderModel, (provider_slug, admitted_id))
+        observation = _decode_discovery_observation(connection.discovery_overlay_json)
         discovered = next(
             (
                 observed
-                for observed in _decode_discovery_overlay(
-                    connection.discovery_overlay_json
+                for observed in (
+                    () if observation is None else observation.capabilities
                 )
                 if observed.model.remote_model_id == admitted_id
             ),
             None,
         )
-        observation = _current_discovery_observation(connection.discovery_overlay_json)
         observed_model = next(
             (
                 observed
@@ -671,9 +662,7 @@ class LlmRegistryService:
             None,
         )
         descriptor = provider_descriptor(provider_slug)
-        live_model_ids = _authoritative_live_model_ids(
-            descriptor, connection.discovery_overlay_json
-        )
+        live_model_ids = _authoritative_live_model_ids(descriptor, observation)
         if (live_model_ids is not None and admitted_id not in live_model_ids) or (
             descriptor.catalog_strategy != "manual"
             and live_model_ids is None
@@ -732,6 +721,7 @@ class LlmRegistryService:
                 persisted_model=model,
                 discovered=discovered,
                 connection=connection,
+                observation=observation,
             )
         if model is None:
             display_name = (
@@ -835,19 +825,24 @@ class LlmRegistryService:
         }
         discovered_by_provider: dict[str, dict[str, _DiscoveredModelAdmission]] = {}
         membership_by_provider: dict[str, frozenset[str] | None] = {}
+        observations_by_provider: dict[str, _DiscoveryObservation | None] = {}
         for provider_slug in routable_provider_slugs:
             connection = connections_by_slug[provider_slug]
             descriptor = provider_descriptor(provider_slug)
             try:
+                observation = _decode_discovery_observation(
+                    connection.discovery_overlay_json
+                )
+                observations_by_provider[provider_slug] = observation
                 discovered_by_provider[provider_slug] = {
                     admission.model.remote_model_id: admission
-                    for admission in _decode_discovery_overlay(
-                        connection.discovery_overlay_json
+                    for admission in (
+                        () if observation is None else observation.capabilities
                     )
                 }
                 live_model_ids = _authoritative_live_model_ids(
                     descriptor,
-                    connection.discovery_overlay_json,
+                    observation,
                 )
             except ConflictError:
                 continue
@@ -892,6 +887,7 @@ class LlmRegistryService:
                         model.remote_model_id
                     ),
                     connection=connections_by_slug[model.provider_slug],
+                    observation=observations_by_provider[model.provider_slug],
                 )
             except ConflictError:
                 continue
@@ -1310,12 +1306,8 @@ class LlmRegistryService:
         persisted_model: LlmProviderModel | None,
         discovered: _DiscoveredModelAdmission | None,
         connection: LlmProviderConnection | None,
+        observation: _DiscoveryObservation | None,
     ) -> ModelCapabilities:
-        observation = (
-            None
-            if connection is None
-            else _current_discovery_observation(connection.discovery_overlay_json)
-        )
         if (
             observation is not None
             and remote_model_id in observation.unsupported_model_ids
@@ -1397,6 +1389,7 @@ class LlmRegistryService:
         persisted_model: LlmProviderModel | None,
         discovered: _DiscoveredModelAdmission | None,
         connection: LlmProviderConnection | None,
+        observation: _DiscoveryObservation | None,
     ) -> ModelCapabilities | None:
         try:
             return LlmRegistryService._current_model_capabilities(
@@ -1407,6 +1400,7 @@ class LlmRegistryService:
                 persisted_model=persisted_model,
                 discovered=discovered,
                 connection=connection,
+                observation=observation,
             )
         except ConflictError:
             return None
@@ -1740,6 +1734,9 @@ class LlmRegistryService:
             persisted_model=model,
             discovered=None,
             connection=connection,
+            observation=_decode_discovery_observation(
+                connection.discovery_overlay_json
+            ),
         )
         return LlmRegistryService._catalog_model_read(
             None,

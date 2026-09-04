@@ -25,7 +25,6 @@ from doc_processing.llm_io.reasoning import (
     ReasoningControlKind,
     ReasoningEffort,
     normalize_reasoning_control,
-    validate_reasoning_effort,
 )
 
 
@@ -53,15 +52,10 @@ class ExtractionConfigReference:
             )
         object.__setattr__(
             self,
-            "reasoning_effort",
-            validate_reasoning_effort(self.reasoning_effort),
-        )
-        object.__setattr__(
-            self,
             "api_protocol",
             admit_api_protocol(self.api_protocol),
         )
-        if self.reasoning_control_kind not in {None, "effort", "toggle"}:
+        if self.reasoning_control_kind not in (None, "effort", "toggle"):
             raise ValueError("Extraction reasoning control kind is invalid.")
         normalize_reasoning_control(
             reasoning_effort=self.reasoning_effort,
@@ -111,23 +105,15 @@ def parse_extraction_config_reference(
         "chunk_limit",
     }
     _require_exact_keys(value, required_keys)
-    api_protocol = admit_api_protocol(value["api_protocol"])
-    chunk_limit = value.get("chunk_limit")
-    if (
-        not isinstance(chunk_limit, int)
-        or isinstance(chunk_limit, bool)
-        or chunk_limit <= 0
-    ):
-        raise ValueError("Extraction execution reference chunk_limit must be positive.")
     return ExtractionConfigReference(
         model_ref=ProviderModelRef(
             provider_slug=value["provider_slug"],
             remote_model_id=value["remote_model_id"],
         ),
-        chunk_limit=chunk_limit,
-        api_protocol=api_protocol,
-        reasoning_effort=validate_reasoning_effort(value.get("reasoning_effort")),
-        reasoning_control_kind=_reasoning_control_kind(value["reasoning_control_kind"]),
+        chunk_limit=value["chunk_limit"],
+        api_protocol=value["api_protocol"],
+        reasoning_effort=value["reasoning_effort"],
+        reasoning_control_kind=value["reasoning_control_kind"],
     )
 
 
@@ -183,15 +169,14 @@ def reference_from_admitted_config(
 ) -> ExtractionConfigReference:
     """Lower an admitted request selection to the sole safe queue identity."""
 
-    api_protocol = admit_api_protocol(config.api_protocol)
     return ExtractionConfigReference(
         model_ref=ProviderModelRef(
             provider_slug=config.provider_slug,
             remote_model_id=config.remote_model_id,
         ),
         chunk_limit=config.chunk_limit,
-        api_protocol=api_protocol,
-        reasoning_effort=validate_reasoning_effort(config.reasoning_effort),
+        api_protocol=config.api_protocol,
+        reasoning_effort=cast(ReasoningEffort | None, config.reasoning_effort),
         reasoning_control_kind=config.reasoning_control_kind,
     )
 
@@ -222,11 +207,3 @@ def _require_exact_keys(value: Mapping[str, Any], allowed: set[str]) -> None:
             "Extraction execution reference is missing required fields: "
             + ", ".join(sorted(missing))
         )
-
-
-def _reasoning_control_kind(value: object) -> ReasoningControlKind | None:
-    if value is None:
-        return None
-    if value not in {"effort", "toggle"}:
-        raise ValueError("Extraction reasoning control kind is invalid.")
-    return cast(ReasoningControlKind, value)

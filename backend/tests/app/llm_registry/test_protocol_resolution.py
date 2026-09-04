@@ -17,8 +17,7 @@ from app.llm_registry.discovery_overlay import (
     DiscoveredModelAdmission,
     DiscoveryObservation,
     authoritative_live_model_ids,
-    current_discovery_observation,
-    decode_discovery_overlay,
+    decode_discovery_observation,
     encode_discovery_overlay,
 )
 from app.llm_registry.model_capabilities import (
@@ -181,52 +180,6 @@ async def test_discovery_preserves_marker_filtered_model_as_unsupported_membersh
     assert prepared.unsupported_model_ids == {remote_model_id}
 
 
-def test_v1_discovery_overlay_is_ignored_until_safe_refresh() -> None:
-    assert (
-        decode_discovery_overlay(
-            {
-                "schema_version": 1,
-                "models": [
-                    {
-                        "remote_model_id": "legacy",
-                        "display_name": "Legacy",
-                        "execution_facts": {
-                            "schema_version": 1,
-                            "reasoning_control": None,
-                        },
-                    }
-                ],
-            }
-        )
-        == ()
-    )
-
-
-@pytest.mark.parametrize("schema_version", [2, 3])
-def test_legacy_complete_overlay_preserves_membership_only(
-    schema_version: int,
-) -> None:
-    model = {
-        "remote_model_id": "legacy-live",
-        "display_name": "Legacy Live",
-        "api_protocol": "stale-protocol",
-        "execution_facts": {"stale": True},
-    }
-    if schema_version == 3:
-        model["api_protocol_is_provisional"] = False
-    stored = {"schema_version": schema_version, "models": [model]}
-
-    observation = current_discovery_observation(stored)
-
-    assert observation is not None
-    assert [item.remote_model_id for item in observation.membership] == ["legacy-live"]
-    assert observation.capabilities == ()
-    assert decode_discovery_overlay(stored) == ()
-    assert authoritative_live_model_ids(
-        provider_descriptor("openai"), stored
-    ) == frozenset({"legacy-live"})
-
-
 def test_discovery_overlay_round_trips_provisional_protocol_authority() -> None:
     prepared = (
         DiscoveredModelAdmission(
@@ -249,8 +202,7 @@ def test_discovery_overlay_round_trips_provisional_protocol_authority() -> None:
     encoded = encode_discovery_overlay(observation)
 
     assert encoded["schema_version"] == 5
-    assert decode_discovery_overlay(encoded) == prepared
-    assert current_discovery_observation(encoded) == observation
+    assert decode_discovery_observation(encoded) == observation
 
 
 def test_discovery_overlay_round_trips_explicit_unsupported_membership() -> None:
@@ -276,39 +228,22 @@ def test_discovery_overlay_round_trips_explicit_unsupported_membership() -> None
 
     assert encoded["unsupported_model_ids"] == ["embedding-model"]
     assert encoded["refreshed_at"] == "2026-09-02T12:30:00+00:00"
-    assert current_discovery_observation(encoded) == observation
-
-
-def test_legacy_v5_observation_decodes_without_explicit_negatives() -> None:
-    observation = current_discovery_observation(
-        {
-            "schema_version": 5,
-            "membership": [{"remote_model_id": "known-model", "display_name": "Known"}],
-            "capabilities": [],
-        }
-    )
-
-    assert observation == DiscoveryObservation(
-        membership=(DiscoveredModel("known-model", "Known"),),
-        capabilities=(),
-    )
+    assert decode_discovery_observation(encoded) == observation
 
 
 def test_current_empty_overlay_is_authoritative_only_for_nonmanual_providers() -> None:
     empty = DiscoveryObservation((), ())
     empty_observation = encode_discovery_overlay(empty)
 
-    assert current_discovery_observation(None) is None
-    assert current_discovery_observation(empty_observation) == empty
+    assert decode_discovery_observation(None) is None
+    assert decode_discovery_observation(empty_observation) == empty
     assert authoritative_live_model_ids(provider_descriptor("openai"), None) is None
     assert (
-        authoritative_live_model_ids(provider_descriptor("openai"), empty_observation)
+        authoritative_live_model_ids(provider_descriptor("openai"), empty)
         == frozenset()
     )
     assert (
-        authoritative_live_model_ids(
-            provider_descriptor("openai-compatible"), empty_observation
-        )
+        authoritative_live_model_ids(provider_descriptor("openai-compatible"), empty)
         is None
     )
 

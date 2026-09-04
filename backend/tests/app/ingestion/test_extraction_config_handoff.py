@@ -114,6 +114,56 @@ def test_current_reference_fields_are_required(missing: str) -> None:
         parse_extraction_config_reference(payload)
 
 
+@pytest.mark.parametrize("chunk_limit", [0, -1, True, 1.5, "100", None])
+def test_task_reference_rejects_invalid_chunk_limits(chunk_limit: object) -> None:
+    with pytest.raises(ValueError, match="chunk_limit must be positive"):
+        parse_extraction_config_reference(
+            {
+                "provider_slug": "openai",
+                "remote_model_id": "model",
+                "api_protocol": "chat_completions",
+                "chunk_limit": chunk_limit,
+                "reasoning_effort": None,
+                "reasoning_control_kind": None,
+            }
+        )
+
+
+@pytest.mark.parametrize("reasoning_effort", ["future", True, [], 1])
+def test_task_reference_rejects_unknown_reasoning_effort(
+    reasoning_effort: object,
+) -> None:
+    with pytest.raises(ValueError, match="Unsupported reasoning effort"):
+        parse_extraction_config_reference(
+            {
+                "provider_slug": "openai",
+                "remote_model_id": "model",
+                "api_protocol": "chat_completions",
+                "chunk_limit": 100,
+                "reasoning_effort": reasoning_effort,
+                "reasoning_control_kind": "effort",
+            }
+        )
+
+
+@pytest.mark.parametrize("reasoning_effort", ["none", "default"])
+def test_toggle_reference_round_trip_preserves_captured_effort(
+    reasoning_effort: str,
+) -> None:
+    reference = reference_from_admitted_config(
+        AdmittedExtractionPipelineConfig(
+            provider_slug="openai",
+            remote_model_id="toggle-model",
+            api_protocol="responses",
+            chunk_limit=100,
+            reasoning_effort=reasoning_effort,
+            reasoning_control_kind="toggle",
+        )
+    )
+    assert reference.reasoning_effort == reasoning_effort
+    assert parse_extraction_config_reference(reference.to_task_arg()) == reference
+
+
 def test_new_reference_rejects_unknown_protocol() -> None:
     with pytest.raises(ValueError, match="API protocol must be"):
         parse_extraction_config_reference(

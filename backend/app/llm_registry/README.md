@@ -115,8 +115,8 @@ LangChain output through that same product-part boundary.
   sparse positive capability list, bounded explicitly unsupported model IDs, and the
   latest successful refresh time in one document and one publish transaction; `NULL`
   means no successful observation while an encoded empty membership is authoritative;
-  validated V2/V3 identity lists remain membership-only authority, and their stale
-  protocol and reasoning fields are ignored;
+  reads decode that observation once per operation and reuse its membership,
+  capabilities, and unsupported identities. Earlier observation versions are unsupported;
 - application provider descriptors are the sole configuration-policy authority:
   they own catalog strategy, live-discovery and manual-model admission,
   credential fields, default URL, adapter family, and presentation order;
@@ -180,3 +180,17 @@ once and reused for every enabled model under that provider.
 Catalog reads never create context-preference rows. Context lookup and explicit
 context overrides remain a separate sparse runtime concern. Estimated catalog costs
 are informative LiteLLM metadata, not account-specific or billing-authoritative.
+
+For a retained database with obsolete discovery cache documents, explicitly invalidate
+those caches once before running the current application, then refresh the affected
+providers through Settings. The current schema is V5 with `membership`, `capabilities`,
+and `unsupported_model_ids`; `refreshed_at` is optional for observations without a
+known refresh timestamp. This is a cache rebuild, not a normal-read compatibility path:
+
+```sql
+UPDATE llm_provider_connections
+SET discovery_overlay_json = NULL
+WHERE discovery_overlay_json IS NOT NULL
+  AND (discovery_overlay_json->>'schema_version' IS DISTINCT FROM '5'
+       OR NOT (discovery_overlay_json::jsonb ? 'unsupported_model_ids'));
+```

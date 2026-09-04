@@ -29,7 +29,14 @@ from app.ingestion.extraction_config_handoff import (
 )
 from app.api.extraction_config import resolve_request_extraction_config
 from app.core.config import get_settings
-from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
+from app.llm_registry.contracts import ApiKeySecret, ApiProtocol, ProviderModelRef
+from app.llm_registry.model_capabilities import (
+    CapabilitySourceRef,
+    connection_capability_identity,
+    encode_model_capabilities,
+    manual_capability_source_revision,
+    protocol_capability_fact,
+)
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
@@ -69,7 +76,7 @@ async def _model_reference(
     provider: str,
     base_url: str,
     chunk_limit: int,
-    api_protocol: str = "chat_completions",
+    api_protocol: ApiProtocol = "chat_completions",
 ) -> dict[str, str | int | None]:
     del document_id
     async with session_factory() as session:
@@ -105,7 +112,24 @@ async def _model_reference(
                 remote_model_id=model,
                 display_name=model,
                 api_protocol=api_protocol,
-                capability_hints={"schema_version": 1, "reasoning_control": None},
+                capability_hints=encode_model_capabilities(
+                    protocol_capability_fact(
+                        protocol=api_protocol,
+                        source=CapabilitySourceRef(
+                            "manual_validation",
+                            manual_capability_source_revision(
+                                provider_slug=provider,
+                                remote_model_id=model,
+                                protocol=api_protocol,
+                                connection_identity=connection_capability_identity(
+                                    provider_slug=provider,
+                                    effective_base_url=base_url,
+                                    credential_ciphertext=connection.api_key_ciphertext,
+                                ),
+                            ),
+                        ),
+                    )
+                ),
                 discovery_source="manual",
             )
             session.add(model_row)
@@ -473,7 +497,9 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             captured["exits"] += 1
 
     class _FakeService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend=None
+        ) -> None:
             assert settings is pipeline_tasks.settings
             captured["service_factory"] = session_factory_arg
             self.session_factory = session_factory_arg
@@ -606,7 +632,9 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
     captured: dict[str, object] = {}
 
     class _FakeService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend=None
+        ) -> None:
             assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
@@ -720,7 +748,9 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
     captured: dict[str, object] = {}
 
     class _FailingService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend=None
+        ) -> None:
             del session_factory_arg
             assert settings is pipeline_tasks.settings
 
@@ -781,7 +811,9 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
     document_id = await app_factory.create_ocr_ready_document()
 
     class _FailingService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend=None
+        ) -> None:
             assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
@@ -886,11 +918,11 @@ async def test_output_contract_failure_is_resumable_with_fresh_missing_chunk_bud
         source = kwargs["messages"][1]["content"]
         if "First" in source:
             provider_calls["first"] += 1
-            return _Completion('{"response": []}')
+            return _Completion("[]")
         provider_calls["second"] += 1
         if provider_calls["second"] == 1:
             return _Completion("[")
-        return _Completion(json.dumps({"response": [second_statement]}))
+        return _Completion(json.dumps([second_statement]))
 
     class _Flow:
         async def continue_after(
@@ -1061,7 +1093,9 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
         await session.commit()
 
     class _FakeService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend=None
+        ) -> None:
             assert settings is pipeline_tasks.settings
             self.session_factory = session_factory_arg
 
