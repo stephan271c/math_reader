@@ -101,3 +101,9 @@ consumes AI SDK streams and closed public history.
 - Internal assistant and replay metadata is never returned wholesale. Public
   history uses a closed projection so checkpoint and future private fields do
   not leak.
+
+Canonical message-part hydration decodes the current stored DTOs once. History
+projects those typed parts directly through the public allowlist; it does not
+rebuild live assistant parts or repeat construction-time geometry and cross-part
+admission. Supported writers allocate stable part IDs and admit annotation links
+before SQL serialization. Structural decoding failures retain message identity.

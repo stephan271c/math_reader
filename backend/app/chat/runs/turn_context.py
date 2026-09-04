@@ -44,14 +44,6 @@ class ResolvedTurnContext:
     checkpoint_context_facts: CheckpointContextFacts | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class ResolvedRegenerationTurnContext:
-    """A replay context whose prompt sidecars are frozen content projections."""
-
-    generated_context_drafts: tuple[TurnContextMessage, ...]
-    chat_context: PreparedPdfChatContext
-
-
 def chat_context(
     *,
     project_id: UUID,
@@ -167,49 +159,14 @@ async def resolve_new_turn_context(
     )
 
 
-async def resolve_replay_turn_context(
+async def resolve_live_turn_context(
     *,
     session: AsyncSession,
-    repository: ChatRepository,
-    thread: ChatThread,
     project_id: UUID,
-    payload: ChatEditCommand,
+    payload: ChatEditCommand | ChatRegenerateCommand,
     document_loader: ProjectDocumentLoader,
     workspace_state: ThreadWorkspaceState,
-) -> ResolvedTurnContext:
-    """Resolve only live tool/UI context; checkpoint messages own replay input."""
-
-    resolved_current_pdf = await resolve_current_pdf_for_workspace(
-        session=session,
-        workspace_state=workspace_state,
-        document_loader=document_loader,
-    )
-    snapshots = tuple(await document_loader.list())
-    baseline = PdfChatContextBaseline(
-        project_document_snapshots=snapshots,
-        initial_current_pdf=resolved_current_pdf.context,
-    )
-    return ResolvedTurnContext(
-        generated_context_drafts=(),
-        chat_context=chat_context(
-            project_id=project_id,
-            current_pdf=resolved_current_pdf.context,
-            baseline=baseline,
-            payload=payload,
-        ),
-    )
-
-
-async def resolve_regeneration_turn_context(
-    *,
-    session: AsyncSession,
-    repository: ChatRepository,
-    thread: ChatThread,
-    project_id: UUID,
-    payload: ChatRegenerateCommand,
-    document_loader: ProjectDocumentLoader,
-    workspace_state: ThreadWorkspaceState,
-) -> ResolvedRegenerationTurnContext:
+) -> PreparedPdfChatContext:
     """Resolve live tool/UI context while checkpoint messages own replay input."""
 
     resolved_current_pdf = await resolve_current_pdf_for_workspace(
@@ -218,18 +175,14 @@ async def resolve_regeneration_turn_context(
         document_loader=document_loader,
     )
     snapshots = tuple(await document_loader.list())
-    baseline = PdfChatContextBaseline(
-        project_document_snapshots=snapshots,
-        initial_current_pdf=resolved_current_pdf.context,
-    )
-    return ResolvedRegenerationTurnContext(
-        generated_context_drafts=(),
-        chat_context=chat_context(
-            project_id=project_id,
-            current_pdf=resolved_current_pdf.context,
-            baseline=baseline,
-            payload=payload,
+    return chat_context(
+        project_id=project_id,
+        current_pdf=resolved_current_pdf.context,
+        baseline=PdfChatContextBaseline(
+            project_document_snapshots=snapshots,
+            initial_current_pdf=resolved_current_pdf.context,
         ),
+        payload=payload,
     )
 
 

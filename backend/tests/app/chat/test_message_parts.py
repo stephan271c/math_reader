@@ -31,7 +31,6 @@ from app.chat.message_parts import (
     MESSAGE_PARTS_SCHEMA_VERSION,
     MessagePartsDecodeError,
     assistant_message_parts,
-    assistant_ui_parts_from_message_parts,
     clone_message_parts,
     human_message_parts,
     human_text_from_message_parts,
@@ -188,11 +187,11 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
     assert stored["parts"][3]["data"]["toolCallId"] == "call-provider-42"
     assert stored["parts"][5]["data"]["occurrences"][0]["text_part_id"] == ids[4]
 
-    projected_ui = assistant_ui_parts_from_message_parts(hydrated)
+    projected_ui = hydrated.parts
     projected_occurrence = projected_ui[-1].data.occurrences[0]
     assert projected_ui[2].tool_call_id == "call-provider-42"
     assert projected_ui[3].data.tool_call_id == "call-provider-42"
-    assert projected_occurrence.text_part_index == 4
+    assert projected_occurrence.text_part_id == ids[4]
 
     public_parts = project_public_message_parts(hydrated)
     public_dump = [part.model_dump(mode="json", by_alias=True) for part in public_parts]
@@ -235,19 +234,9 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
             ),
             id="provider-extra-on-part",
         ),
-        pytest.param(
-            lambda raw: raw["parts"][1].update({"id": raw["parts"][0]["id"]}),
-            id="duplicate-part-id",
-        ),
-        pytest.param(
-            lambda raw: raw["parts"][-1]["data"]["occurrences"][0].update(
-                {"text_part_id": "missing-text-part"}
-            ),
-            id="unknown-annotation-text-part",
-        ),
     ],
 )
-def test_strict_codec_rejects_malformed_unknown_duplicate_and_provider_data(
+def test_strict_codec_rejects_malformed_unknown_and_provider_data(
     mutate: object,
 ) -> None:
     raw = message_parts_to_storage(
@@ -355,43 +344,6 @@ def test_geometry_integer_overflow_fails_with_message_identity() -> None:
         message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
 
 
-@pytest.mark.parametrize(
-    "bbox_2d",
-    ([1.0, 2.0, 1.0, 4.0], [1.0, 2.0, 3.0, 2.0]),
-)
-def test_stored_pdf_zero_area_geometry_fails_with_message_identity(
-    bbox_2d: list[float],
-) -> None:
-    stored = _representative_v2_document()
-    stored["parts"][1]["data"]["target"]["regions"][0]["bbox_2d"] = bbox_2d
-
-    with pytest.raises(
-        MessagePartsDecodeError,
-        match=str(ASSISTANT_MESSAGE_ID),
-    ):
-        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-
-
-def test_stored_line_zero_area_geometry_fails_even_with_complete_identity() -> None:
-    stored = _representative_v2_document()
-    stored["parts"][1]["data"]["target"] = {
-        "kind": "lines",
-        "regions": [
-            {
-                "page_index": 2,
-                "bbox_2d": [1.0, 2.0, 1.0, 4.0],
-                "global_line_index": 7,
-            }
-        ],
-    }
-
-    with pytest.raises(
-        MessagePartsDecodeError,
-        match=str(ASSISTANT_MESSAGE_ID),
-    ):
-        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-
-
 def test_stored_line_identity_without_geometry_survives_history_chain() -> None:
     stored = _representative_v2_document()
     stored["parts"][1]["data"]["target"] = {
@@ -407,7 +359,7 @@ def test_stored_line_identity_without_geometry_survives_history_chain() -> None:
 
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
     cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
-    [_, ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+    [_, ui_source] = hydrated.parts
     [_, public_source] = project_public_message_parts(hydrated)
 
     assert message_parts_to_storage(hydrated) == stored
@@ -456,7 +408,7 @@ def test_current_writer_long_statement_source_decodes_clones_and_projects() -> N
         )
     )
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
-    ui_parts = assistant_ui_parts_from_message_parts(hydrated)
+    ui_parts = hydrated.parts
     public_parts = project_public_message_parts(hydrated)
     cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
 
@@ -584,7 +536,7 @@ def test_positive_area_geometry_survives_complete_history_chain() -> None:
     stored = message_parts_to_storage(document)
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
     cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
-    [ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+    [ui_source] = hydrated.parts
     [public_source] = project_public_message_parts(hydrated)
 
     assert message_parts_to_storage(hydrated) == stored
@@ -644,7 +596,7 @@ def test_complete_rag_provenance_survives_full_history_chain() -> None:
     stored = message_parts_to_storage(document)
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
     cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
-    [ui_source] = assistant_ui_parts_from_message_parts(hydrated)
+    [ui_source] = hydrated.parts
 
     assert message_parts_to_storage(hydrated) == stored
     assert cloned == stored
@@ -684,7 +636,7 @@ def test_representative_v2_documents_decode_hydrate_and_project() -> None:
             stored,
             message_id=ASSISTANT_MESSAGE_ID,
         )
-        ui_parts = assistant_ui_parts_from_message_parts(hydrated)
+        ui_parts = hydrated.parts
         public_parts = project_public_message_parts(hydrated)
 
         assert len(ui_parts) == len(hydrated.parts)
@@ -787,7 +739,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
     stored = message_parts_to_storage(admitted)
     hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
     cloned = clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID)
-    projected_ui = assistant_ui_parts_from_message_parts(hydrated)
+    projected_ui = hydrated.parts
     public_parts = project_public_message_parts(hydrated)
 
     assert stored["schema_version"] == 2

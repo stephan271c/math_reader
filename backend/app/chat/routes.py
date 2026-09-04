@@ -20,7 +20,6 @@ from app.chat.forking import ChatForkService
 from app.chat.models import ChatThread
 from app.chat.message_parts import (
     message_parts_from_storage,
-    validate_assistant_message_parts,
     validate_human_message_parts,
 )
 from app.chat.public_metadata import (
@@ -953,18 +952,6 @@ def _serialize_public_message(
             values["selections"] = metadata.selections
         return ChatHumanHistoryMessageRead.model_construct(**values)
 
-    citation_document_id = None
-    activity_duration_ms = None
-    if metadata is not None:
-        if "citation_context" in metadata.model_fields_set:
-            citation_document_id = metadata.citation_context.current_pdf_document_id
-        if "activity_duration_ms" in metadata.model_fields_set:
-            activity_duration_ms = metadata.activity_duration_ms
-    validate_assistant_message_parts(
-        part_document,
-        current_pdf_document_id=citation_document_id,
-        activity_duration_ms=activity_duration_ms,
-    )
     values = {"id": message.id, "role": "ai", "parts": parts}
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context

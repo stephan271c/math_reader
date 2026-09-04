@@ -3,13 +3,14 @@
 Version 2 separates bounded application part identity from opaque provider
 tool-call correlation. These DTOs describe bytes owned by SQL and intentionally
 do not inherit from, or embed, mutable live ``Assistant*`` construction models.
+Hydration reconstructs nested types and exact discriminators. Semantic admission
+belongs to the assistant payload constructors and the durable part writer.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from math import isfinite
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -20,7 +21,6 @@ from pydantic import (
     StrictInt,
     StrictStr,
     TypeAdapter,
-    field_validator,
     model_validator,
 )
 
@@ -46,43 +46,6 @@ StoredDocumentStatus = Literal[
 ]
 
 
-def _non_negative_int(value: Mapping[str, Any], key: str) -> int:
-    if key not in value:
-        raise ValueError(f"{key} is required")
-    item = value[key]
-    if not isinstance(item, int) or isinstance(item, bool) or item < 0:
-        raise ValueError(f"{key} must be a strict non-negative integer")
-    return item
-
-
-def _optional_non_negative_int(value: Mapping[str, Any], key: str) -> int | None:
-    if key not in value or value[key] is None:
-        return None
-    return _non_negative_int(value, key)
-
-
-def _bbox_2d(value: Any, *, required: bool) -> list[float] | None:
-    if value is None and not required:
-        return None
-    if not isinstance(value, (list, tuple)) or len(value) != 4:
-        raise ValueError("bbox_2d must contain exactly four numeric values")
-    result: list[float] = []
-    for item in value:
-        if not isinstance(item, (int, float)) or isinstance(item, bool):
-            raise ValueError("bbox_2d must contain only numeric values")
-        try:
-            number = float(item)
-        except OverflowError as exc:
-            raise ValueError("bbox_2d must contain only finite numeric values") from exc
-        if not isfinite(number):
-            raise ValueError("bbox_2d must contain only finite numeric values")
-        result.append(number)
-    x0, y0, x1, y1 = result
-    if x0 >= x1 or y0 >= y1:
-        raise ValueError("bbox_2d must satisfy x0 < x1 and y0 < y1")
-    return result
-
-
 class StoredValue(BaseModel):
     # Durable rows use exact stored alias spelling rather than also accepting
     # Python field names.
@@ -91,12 +54,6 @@ class StoredValue(BaseModel):
 
 class StoredPart(StoredValue):
     id: PartId
-
-    @model_validator(mode="after")
-    def require_stripped_id(self) -> StoredPart:
-        if self.id != self.id.strip():
-            raise ValueError("message part IDs must be stripped")
-        return self
 
 
 class StoredToolInputSummary(StoredValue):
@@ -152,16 +109,6 @@ class StoredProjectDocumentsDisplayData(StoredValue):
     omitted_count: NonNegativeInt
     truncated: StrictBool
 
-    @model_validator(mode="after")
-    def require_consistent_document_count(
-        self,
-    ) -> StoredProjectDocumentsDisplayData:
-        if self.document_count != len(self.documents) + self.omitted_count:
-            raise ValueError(
-                "document display count must include shown and omitted rows"
-            )
-        return self
-
 
 class StoredStatementSearchNameResolution(StoredValue):
     method: StrictStr
@@ -174,18 +121,6 @@ class StoredPdfRegion(StoredValue):
     page_index: StrictInt
     bbox_2d: tuple[StrictFloat, StrictFloat, StrictFloat, StrictFloat]
 
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_geometry(cls, value: Any) -> Any:
-        if not isinstance(value, Mapping):
-            return value
-        payload: dict[str, Any] = {
-            "page_index": _non_negative_int(value, "page_index"),
-            "bbox_2d": _bbox_2d(value.get("bbox_2d"), required=True),
-        }
-        payload.update({key: item for key, item in value.items() if key not in payload})
-        return payload
-
 
 class StoredLineRegion(StoredValue):
     page_index: StrictInt
@@ -193,42 +128,6 @@ class StoredLineRegion(StoredValue):
     global_line_index: StrictInt | None = None
     block_index: StrictInt | None = None
     line_index: StrictInt | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_geometry(cls, value: Any) -> Any:
-        if not isinstance(value, Mapping) or "bbox_2d" not in value:
-            return value
-        optional_identity = ("global_line_index", "block_index", "line_index")
-        explicit_nulls = {
-            key for key in optional_identity if key in value and value[key] is None
-        }
-        page_index = _non_negative_int(value, "page_index")
-        bbox_2d = _bbox_2d(value["bbox_2d"], required=False)
-        identities = {
-            key: _optional_non_negative_int(value, key)
-            for key in ("global_line_index", "block_index", "line_index")
-        }
-        if (identities["block_index"] is None) != (identities["line_index"] is None):
-            raise ValueError(
-                "line region must include both block_index and line_index or neither"
-            )
-        if (
-            bbox_2d is None
-            and identities["global_line_index"] is None
-            and identities["block_index"] is None
-        ):
-            raise ValueError(
-                "line region must include geometry or a complete line identity"
-            )
-        payload: dict[str, Any] = {
-            "page_index": page_index,
-            "bbox_2d": bbox_2d,
-            **{key: item for key, item in identities.items() if item is not None},
-        }
-        payload.update(dict.fromkeys(explicit_nulls))
-        payload.update({key: item for key, item in value.items() if key not in payload})
-        return payload
 
 
 class StoredCitationLineTarget(StoredValue):
@@ -256,14 +155,6 @@ class StoredReadFileCitationSource(StoredValue):
     end_line: PositiveInt = Field(alias="endLine")
     target: StoredCitationLineTarget
 
-    @model_validator(mode="after")
-    def require_ordered_range(self) -> StoredReadFileCitationSource:
-        if self.end_line < self.start_line:
-            raise ValueError("read citation line range must be ordered")
-        if not any(region.bbox_2d is not None for region in self.target.regions):
-            raise ValueError("read citation requires drawable line geometry")
-        return self
-
 
 class StoredReadFileDisplayData(StoredValue):
     tool_call_id: Annotated[StrictStr, Field(min_length=1)] | None = Field(
@@ -279,17 +170,6 @@ class StoredReadFileDisplayData(StoredValue):
     total_lines: PositiveInt
     preview: Annotated[StrictStr, Field(max_length=800)]
     source: StoredReadFileCitationSource | None = None
-
-    @model_validator(mode="after")
-    def require_valid_actual_range(self) -> StoredReadFileDisplayData:
-        if self.end_line < self.start_line or self.end_line > self.total_lines:
-            raise ValueError("read display line range must be ordered and in bounds")
-        if self.source is not None and (
-            self.source.start_line != self.start_line
-            or self.source.end_line != self.end_line
-        ):
-            raise ValueError("read citation range must match the displayed range")
-        return self
 
 
 class StoredStatementSearchSourceData(StoredValue):
@@ -370,44 +250,6 @@ class StoredExternalSourceArtifactEntry(StoredValue):
     canonical_source_length: StrictInt | None = None
     renderer: Literal["official", "ar5iv"] | None = None
 
-    @field_validator("display_markdown")
-    @classmethod
-    def require_nonblank_display_markdown(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("external-source display Markdown must not be blank")
-        return value
-
-    @model_validator(mode="after")
-    def require_local_citation_locator(self) -> StoredExternalSourceArtifactEntry:
-        fields = (
-            self.source_ref,
-            self.start_offset,
-            self.end_offset,
-            self.canonical_source_length,
-        )
-        if self.source in {"nlab", "stacks"}:
-            if all(value is None for value in fields):
-                return self
-            if any(value is None for value in fields):
-                raise ValueError("local external-source locator must be complete")
-            assert self.source_ref is not None
-            assert self.start_offset is not None
-            assert self.end_offset is not None
-            assert self.canonical_source_length is not None
-            if not self.source_ref.strip():
-                raise ValueError("external-source source_ref must not be blank")
-            if not (
-                0 <= self.start_offset < self.end_offset <= self.canonical_source_length
-            ):
-                raise ValueError("external-source locator must be in canonical source")
-            if len(self.canonical_text) != self.end_offset - self.start_offset:
-                raise ValueError(
-                    "external-source canonical text must match locator span"
-                )
-        elif any(value is not None for value in fields):
-            raise ValueError("unlocated external sources cannot contain locator fields")
-        return self
-
 
 class StoredExternalSourceStatus(StoredValue):
     source: Literal["nlab", "stacks", "wikipedia"]
@@ -460,16 +302,6 @@ class StoredStatementMentionOccurrence(StoredValue):
     statement_name: Annotated[StrictStr, Field(min_length=1)]
     snippet: Annotated[StrictStr, Field(min_length=1)] | None = None
 
-    @model_validator(mode="after")
-    def validate_interval_and_names(self) -> StoredStatementMentionOccurrence:
-        if self.end_utf16 <= self.start_utf16:
-            raise ValueError("statement mention intervals must have positive length")
-        if self.statement_name != self.statement_name.strip():
-            raise ValueError("statement mention names must be stripped")
-        if self.overlap_group is not None and not self.overlap_group.strip():
-            raise ValueError("overlap groups must be nonblank when present")
-        return self
-
 
 class StoredStatementMentionAnnotationsData(StoredValue):
     occurrences: tuple[StoredStatementMentionOccurrence, ...]
@@ -514,8 +346,9 @@ class MessagePartsDocumentV2(StoredValue):
                 raise TypeError("message parts schema version must be an integer")
         return value
 
-    @model_validator(mode="after")
     def validate_owned_references(self) -> MessagePartsDocumentV2:
+        """Admit the stable IDs and annotation links allocated by the writer."""
+
         ids = [part.id for part in self.parts]
         if len(ids) != len(set(ids)):
             raise ValueError("message part IDs must be unique within their message")

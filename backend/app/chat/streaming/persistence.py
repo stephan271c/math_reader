@@ -8,7 +8,6 @@ from uuid import UUID
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import (
     AssistantCitationContext,
-    AssistantMessageMetadata,
     AssistantStatementMentionAnnotationsPart,
     AssistantTextPart,
     AssistantUiPart,
@@ -49,7 +48,6 @@ async def persist_assistant_message(
 ) -> AssistantStatementMentionAnnotationsPart | None:
     """Persist the assembled assistant text and replayable UI parts atomically."""
 
-    canonical_checkpoint.validate()
     if canonical_checkpoint.turn_id != turn_id:
         raise ValueError("Canonical checkpoint turn does not match the assistant turn.")
     if canonical_checkpoint.producer_assistant_run_id != assistant_message_id:
@@ -106,10 +104,10 @@ async def persist_assistant_message(
         await repository.create_assistant_message(
             thread_id=thread_id,
             message_id=assistant_message_id,
-            metadata_json=_assistant_metadata(
-                persisted_ui_parts=finalized_ui_parts,
+            metadata_json=assistant_message_metadata(
+                ui_parts=finalized_ui_parts,
                 citation_context=citation_context,
-                canonical_checkpoint=canonical_checkpoint,
+                checkpoint_id=canonical_checkpoint.checkpoint_id,
                 activity_duration_ms=activity_duration_ms,
                 context_snapshot=context_snapshot,
             ),
@@ -118,25 +116,6 @@ async def persist_assistant_message(
         await repository.touch_thread(thread_id)
         await session.commit()
         return annotation_part
-
-
-def _assistant_metadata(
-    *,
-    persisted_ui_parts: Sequence[AssistantUiPart],
-    citation_context: AssistantCitationContext | None = None,
-    canonical_checkpoint: CanonicalCheckpointRef,
-    activity_duration_ms: int | None = None,
-    context_snapshot: ChatContextSnapshot | None = None,
-) -> AssistantMessageMetadata:
-    """Build canonical metadata before the repository detaches it for the ORM."""
-
-    return assistant_message_metadata(
-        ui_parts=persisted_ui_parts,
-        citation_context=citation_context,
-        checkpoint_id=canonical_checkpoint.checkpoint_id,
-        activity_duration_ms=activity_duration_ms,
-        context_snapshot=context_snapshot,
-    )
 
 
 def citation_context_from_chat_context(

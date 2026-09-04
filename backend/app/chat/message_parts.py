@@ -13,20 +13,9 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from app.chat.assistant_payloads import (
-    AssistantStatementMentionAnnotationsData,
-    AssistantStatementMentionOccurrence,
-)
 from app.chat.context.assistant_metadata import (
-    AssistantCitationContext,
-    AssistantExternalSourceToolResultPart,
-    AssistantProjectDocumentsResultPart,
-    AssistantRagSourcesPart,
-    AssistantReadFileResultPart,
     AssistantReasoningPart,
-    AssistantMessageMetadata,
     AssistantStatementMentionAnnotationsPart,
-    AssistantStatementSearchSourcePart,
     AssistantTextPart,
     AssistantToolErrorPart,
     AssistantToolInputPart,
@@ -106,26 +95,6 @@ def validate_human_message_parts(document: MessagePartsDocumentV2) -> None:
     human_text_from_message_parts(document)
 
 
-def validate_assistant_message_parts(
-    document: MessagePartsDocumentV2,
-    *,
-    current_pdf_document_id: str | None,
-    activity_duration_ms: int | None,
-) -> None:
-    """Validate transcript parts together with their message-level metadata."""
-
-    values: dict[str, object] = {
-        "ui_parts": assistant_ui_parts_from_message_parts(document),
-    }
-    if current_pdf_document_id is not None:
-        values["citation_context"] = AssistantCitationContext(
-            current_pdf_document_id=current_pdf_document_id
-        )
-    if activity_duration_ms is not None:
-        values["activity_duration_ms"] = activity_duration_ms
-    AssistantMessageMetadata.model_validate(values)
-
-
 def assistant_message_parts(
     *,
     message_id: UUID,
@@ -173,74 +142,15 @@ def assistant_message_parts(
                 occurrences.append(occurrence_value)
             dumped["data"] = {"occurrences": occurrences}
         raw_parts.append(dumped)
-    return MessagePartsDocumentV2(
+    document = MessagePartsDocumentV2(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
         parts=tuple(MESSAGE_PART_ADAPTER.validate_python(part) for part in raw_parts),
     )
-
-
-def assistant_ui_parts_from_message_parts(
-    document: MessagePartsDocumentV2,
-) -> tuple[AssistantUiPart, ...]:
-    """Project stored parts to the existing application UI-part domain."""
-
-    index_by_id = {part.id: index for index, part in enumerate(document.parts)}
-    projected: list[AssistantUiPart] = []
-    for part in document.parts:
-        common = part.model_dump(mode="python", by_alias=True, exclude_unset=True)
-        if isinstance(part, StoredTextPart):
-            common["state"] = "done"
-            projected.append(AssistantTextPart.model_validate(common))
-        elif isinstance(part, StoredReasoningPart):
-            common["state"] = "done"
-            projected.append(AssistantReasoningPart.model_validate(common))
-        elif isinstance(part, StoredToolOutputPart):
-            common["state"] = "output-available"
-            common["toolCallId"] = common.pop("tool_call_id")
-            projected.append(AssistantToolOutputPart.model_validate(common))
-        elif isinstance(part, StoredToolErrorPart):
-            common["state"] = "output-error"
-            common["toolCallId"] = common.pop("tool_call_id")
-            common["errorText"] = common.pop("error_text")
-            projected.append(AssistantToolErrorPart.model_validate(common))
-        elif isinstance(part, StoredStatementSearchSourcePart):
-            projected.append(AssistantStatementSearchSourcePart.model_validate(common))
-        elif isinstance(part, StoredRagSourcesPart):
-            projected.append(AssistantRagSourcesPart.model_validate(common))
-        elif isinstance(part, StoredReadFileResultPart):
-            projected.append(AssistantReadFileResultPart.model_validate(common))
-        elif isinstance(part, StoredProjectDocumentsResultPart):
-            projected.append(AssistantProjectDocumentsResultPart.model_validate(common))
-        elif isinstance(part, StoredExternalSourceToolResultPart):
-            projected.append(
-                AssistantExternalSourceToolResultPart.model_validate(common)
-            )
-        else:
-            occurrences = tuple(
-                AssistantStatementMentionOccurrence(
-                    text_part_index=index_by_id[occurrence.text_part_id],
-                    start_utf16=occurrence.start_utf16,
-                    end_utf16=occurrence.end_utf16,
-                    overlap_group=occurrence.overlap_group,
-                    statement_index=occurrence.statement_index,
-                    statement_name=occurrence.statement_name,
-                    snippet=occurrence.snippet,
-                )
-                for occurrence in part.data.occurrences
-            )
-            projected.append(
-                AssistantStatementMentionAnnotationsPart(
-                    type=part.type,
-                    data=AssistantStatementMentionAnnotationsData(
-                        occurrences=occurrences
-                    ),
-                )
-            )
-    return tuple(projected)
+    return document.validate_owned_references()
 
 
 def clone_message_parts(raw: object, *, source_message_id: UUID) -> dict[str, object]:
-    """Validate and detach a part document while preserving all stable IDs."""
+    """Hydrate and detach a part document while preserving all stable IDs."""
 
     return message_parts_to_storage(
         message_parts_from_storage(raw, message_id=source_message_id)
@@ -263,12 +173,10 @@ __all__ = [
     "StoredToolErrorPart",
     "StoredToolOutputPart",
     "assistant_message_parts",
-    "assistant_ui_parts_from_message_parts",
     "clone_message_parts",
     "human_message_parts",
     "human_text_from_message_parts",
     "validate_human_message_parts",
-    "validate_assistant_message_parts",
     "message_parts_from_storage",
     "message_parts_to_storage",
 ]

@@ -8,14 +8,13 @@ from pydantic import ValidationError
 from app.chat.context.assistant_metadata import (
     AssistantMetadataDecodeError,
     AssistantMessageMetadata,
-    AssistantRagSourcesPart,
     assistant_metadata_from_storage,
     assistant_metadata_to_storage,
 )
+from app.chat.message_parts_v2 import StoredRagSourcesPart
 from app.chat.message_parts import (
     MessagePartsDecodeError,
     assistant_message_parts,
-    assistant_ui_parts_from_message_parts,
     message_parts_from_storage,
     message_parts_to_storage,
 )
@@ -302,11 +301,11 @@ def test_hydration_preserves_nested_omission_and_required_nulls() -> None:
     message_id = uuid4()
     stored = {"schema_version": 2, "parts": _data_parts()}
     hydrated = message_parts_from_storage(stored, message_id=message_id)
-    hydrated_ui_parts = assistant_ui_parts_from_message_parts(hydrated)
+    hydrated_ui_parts = hydrated.parts
 
     statement_part = hydrated_ui_parts[0]
     rag_part = hydrated_ui_parts[1]
-    assert isinstance(rag_part, AssistantRagSourcesPart)
+    assert isinstance(rag_part, StoredRagSourcesPart)
     assert rag_part.data.sources[0].target is not None
     assert "id" in statement_part.model_fields_set
     assert "id" in rag_part.model_fields_set
@@ -395,41 +394,21 @@ def test_statement_mention_annotations_reject_invalid_part_relative_intervals(
         )
 
 
-def test_statement_mention_storage_rejects_whitespace_only_statement_name() -> None:
+def test_statement_mention_admission_rejects_whitespace_only_statement_name() -> None:
     annotation = _annotation_part()
     occurrence = annotation["data"]["occurrences"][0]  # type: ignore[index]
     occurrence["text_part_index"] = 0  # type: ignore[index]
-    occurrence["start_utf16"] = 0  # type: ignore[index]
-    occurrence["end_utf16"] = 11  # type: ignore[index]
     occurrence["statement_name"] = "   "  # type: ignore[index]
 
-    message_id = uuid4()
-    with pytest.raises(MessagePartsDecodeError):
-        message_parts_from_storage(
+    with pytest.raises(ValidationError, match="statement_name"):
+        AssistantMessageMetadata.model_validate(
             {
-                "schema_version": 2,
-                "parts": [
-                    {
-                        "id": "answer-text",
-                        "type": "text",
-                        "text": "Theorem 4.5",
-                        "state": "completed",
-                    },
-                    {
-                        "id": "annotations",
-                        "type": "data-statement-mention-annotations",
-                        "data": {
-                            "occurrences": [
-                                {
-                                    **occurrence,
-                                    "text_part_id": "answer-text",
-                                }
-                            ]
-                        },
-                    },
+                "ui_parts": [
+                    {"type": "text", "text": "Theorem 4.5", "state": "done"},
+                    annotation,
                 ],
-            },
-            message_id=message_id,
+                "citation_context": {"current_pdf_document_id": "doc-1"},
+            }
         )
 
 

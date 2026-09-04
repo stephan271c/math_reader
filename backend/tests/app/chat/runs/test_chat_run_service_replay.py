@@ -12,7 +12,10 @@ from app.chat.exceptions import (
 )
 from app.chat.runs.replacement import EditReplacementPlan
 from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    list_persisted_chat_messages,
+)
 from tests.app.chat_request_helpers import (
     chat_edit_command,
     chat_run_settings,
@@ -63,9 +66,11 @@ async def test_prepare_edit_replays_checkpoint_input_and_defers_sql_replacement(
 
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
-    assert [(message.role, message.content) for message in messages] == [
-        (ChatMessageRole.human, "old question"),
-        (ChatMessageRole.ai, "old answer"),
+    assert [
+        (message.role, chat_message_text_parts(message)) for message in messages
+    ] == [
+        (ChatMessageRole.human, ("old question",)),
+        (ChatMessageRole.ai, ("old answer",)),
     ]
 
 
@@ -203,7 +208,7 @@ async def test_prepare_edit_missing_checkpoint_rejects_without_mutation(
         human_id,
         assistant_id,
     ]
-    assert messages[2].content == "old question"
+    assert chat_message_text_parts(messages[2]) == ("old question",)
 
 
 async def test_prepare_edit_rejects_message_without_turn_id(

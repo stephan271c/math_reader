@@ -123,3 +123,8 @@ queue, subscriber registry, or disconnect cleanup state.
   human updates, and compact attachment changes.
 - Reader disconnect, resume, or cancellation does not own the provider task.
   Cancellation may stop execution only before the durable assistant commit wins.
+
+Edit and Regenerate share `resolve_live_turn_context`, which returns the current
+PDF, document baseline, and runtime override as `PreparedPdfChatContext` directly.
+Their model input remains checkpoint-selected replay; only new-turn context
+construction produces generated context drafts and checkpoint context facts.

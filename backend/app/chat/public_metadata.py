@@ -19,7 +19,6 @@ from pydantic import (
 from pydantic.experimental.missing_sentinel import MISSING
 
 from app.chat.assistant_payloads import (
-    AssistantStatementMentionOccurrence,
     EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES,
     EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     TOOL_ERROR_TEXT_MAX_CHARS,
@@ -39,11 +38,10 @@ from app.chat.context.message_metadata_types import (
     human_metadata_from_storage,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat.message_parts import (
-    MessagePartsDocumentV2,
-    assistant_ui_parts_from_message_parts,
-)
+from app.chat import message_parts_v2 as stored
+from app.chat.message_parts import MessagePartsDocumentV2
 from app.documents.schemas import CitationRegionRead
+from app.selection.geometry import StrictSelectionRect
 from app.external_sources.citations import (
     validate_local_external_source_canonical_url,
     validate_local_external_source_locator,
@@ -351,10 +349,6 @@ class CurrentChatMessageMetadataInvalidError(RuntimeError):
     """Raised when versioned app-written metadata is mechanically malformed."""
 
 
-class PublicCitationGeometryError(ValueError):
-    """Raised when trusted internal citation geometry is not publicly drawable."""
-
-
 class PublicChatMessageMetadata(_PublicMetadataModel):
     """Consumer-shaped metadata emitted by the public history endpoint."""
 
@@ -414,12 +408,7 @@ def project_public_chat_message_metadata(
         )
     except assistant.AssistantMetadataDecodeError as exc:
         raise CurrentChatMessageMetadataInvalidError(str(exc)) from exc
-    try:
-        return project_public_assistant_metadata(canonical)
-    except PublicCitationGeometryError as exc:
-        raise CurrentChatMessageMetadataInvalidError(
-            f"Stored assistant message {message_id} has malformed citation geometry."
-        ) from exc
+    return project_public_assistant_metadata(canonical)
 
 
 def project_public_assistant_metadata(
@@ -470,98 +459,64 @@ def project_public_message_parts(
 ) -> list[PublicUiPart]:
     """Project the stable storage contract through the public allowlist."""
 
-    ui_parts = assistant_ui_parts_from_message_parts(document)
-    text_part_ids = {
-        index: stored.id
-        for index, (stored, ui_part) in enumerate(zip(document.parts, ui_parts))
-        if isinstance(ui_part, assistant.AssistantTextPart)
-    }
-    return cast(
-        list[PublicUiPart],
-        [
-            _project_ui_part(
-                ui_part,
-                part_id=stored.id,
-                text_part_ids=text_part_ids,
-            )
-            for stored, ui_part in zip(document.parts, ui_parts)
-        ],
-    )
+    return cast(list[PublicUiPart], [_project_ui_part(part) for part in document.parts])
 
 
-def _project_ui_part(
-    part: assistant.AssistantUiPart,
-    *,
-    part_id: str | None = None,
-    text_part_ids: dict[int, str] | None = None,
-) -> object:
-    public_part_id = part_id or getattr(part, "id", None)
-    if not isinstance(public_part_id, str) or not public_part_id:
-        # Direct metadata projection remains a test/helper seam. SQL history always
-        # supplies the durable ID through ``project_public_message_parts``.
-        public_part_id = f"transient-{part.type}"
-    if isinstance(part, assistant.AssistantTextPart):
+def _project_ui_part(part: stored.MessagePart) -> object:
+    public_part_id = part.id
+    if isinstance(part, stored.StoredTextPart):
         return PublicTextPart.model_construct(
-            id=public_part_id, type=part.type, text=part.text, state=part.state
+            id=public_part_id, type=part.type, text=part.text, state="done"
         )
-    if isinstance(part, assistant.AssistantReasoningPart):
+    if isinstance(part, stored.StoredReasoningPart):
         if part.duration_ms is None:
             return PublicReasoningPart.model_construct(
                 type=part.type,
                 id=public_part_id,
                 text=part.text,
-                state=part.state,
+                state="done",
             )
         return PublicReasoningPart.model_construct(
             type=part.type,
             id=public_part_id,
             text=part.text,
-            state=part.state,
+            state="done",
             duration_ms=part.duration_ms,
         )
-    if isinstance(part, assistant.AssistantToolInputPart):
-        return PublicToolInputPart.model_construct(
-            id=public_part_id, **_completed_tool_common(part)
-        )
-    if isinstance(part, assistant.AssistantToolOutputPart):
+    if isinstance(part, stored.StoredToolOutputPart):
         return PublicToolOutputPart.model_construct(
             id=public_part_id, **_completed_tool_common(part)
         )
-    if isinstance(part, assistant.AssistantToolErrorPart):
+    if isinstance(part, stored.StoredToolErrorPart):
         return PublicToolErrorPart.model_construct(
             id=public_part_id,
             **_completed_tool_common(part),
             errorText=part.error_text,
         )
-    if isinstance(part, assistant.AssistantStatementSearchSourcePart):
+    if isinstance(part, stored.StoredStatementSearchSourcePart):
         return PublicStatementSearchSourcePart.model_construct(
             type=part.type,
             id=public_part_id,
             data=_project_statement_source_data(part.data),
         )
-    if isinstance(part, assistant.AssistantStatementMentionAnnotationsPart):
+    if isinstance(part, stored.StoredStatementMentionAnnotationsPart):
         return PublicStatementMentionAnnotationsPart.model_construct(
             type=part.type,
             id=public_part_id,
             data=PublicStatementMentionAnnotationsData.model_construct(
                 occurrences=[
-                    _project_statement_mention_occurrence(
-                        occurrence,
-                        text_part_id=(text_part_ids or {}).get(
-                            occurrence.text_part_index
-                        ),
-                    )
+                    _project_statement_mention_occurrence(occurrence)
                     for occurrence in part.data.occurrences
                 ]
             ),
         )
-    if isinstance(part, assistant.AssistantReadFileResultPart):
+    if isinstance(part, stored.StoredReadFileResultPart):
         return PublicReadFileResultPart.model_construct(
             type=part.type,
             id=public_part_id,
             data=project_public_read_file_data(part.data),
         )
-    if isinstance(part, assistant.AssistantProjectDocumentsResultPart):
+    if isinstance(part, stored.StoredProjectDocumentsResultPart):
         data_values: dict[str, Any] = {
             **_tool_correlation(part.data),
             "document_count": part.data.document_count,
@@ -580,7 +535,7 @@ def _project_ui_part(
             id=public_part_id,
             data=PublicProjectDocumentsDisplayData.model_construct(**data_values),
         )
-    if isinstance(part, assistant.AssistantExternalSourceToolResultPart):
+    if isinstance(part, stored.StoredExternalSourceToolResultPart):
         return PublicExternalSourceToolResultPart.model_construct(
             type=part.type,
             id=public_part_id,
@@ -598,7 +553,12 @@ def _tool_correlation(
     | assistant.AssistantRagSourcesData
     | assistant.AssistantReadFileDisplayData
     | assistant.AssistantProjectDocumentsDisplayData
-    | assistant.AssistantExternalSourceToolDisplayData,
+    | assistant.AssistantExternalSourceToolDisplayData
+    | stored.StoredStatementSearchSourceData
+    | stored.StoredRagSourcesData
+    | stored.StoredReadFileDisplayData
+    | stored.StoredProjectDocumentsDisplayData
+    | stored.StoredExternalSourceToolDisplayData,
 ) -> dict[str, object]:
     values: dict[str, object] = {}
     if data.tool_call_id is not None:
@@ -607,14 +567,10 @@ def _tool_correlation(
 
 
 def _project_statement_mention_occurrence(
-    occurrence: AssistantStatementMentionOccurrence,
-    *,
-    text_part_id: str | None = None,
+    occurrence: stored.StoredStatementMentionOccurrence,
 ) -> PublicStatementMentionOccurrence:
-    if text_part_id is None:
-        text_part_id = f"transient-text-{occurrence.text_part_index}"
     values: dict[str, Any] = {
-        "text_part_id": text_part_id,
+        "text_part_id": occurrence.text_part_id,
         "start_utf16": occurrence.start_utf16,
         "end_utf16": occurrence.end_utf16,
         "overlap_group": occurrence.overlap_group,
@@ -628,16 +584,20 @@ def _project_statement_mention_occurrence(
     )
 
 
-def _tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
+def _tool_common(
+    part: stored.StoredToolOutputPart | stored.StoredToolErrorPart,
+) -> dict[str, Any]:
     return {
         "type": part.type,
         "toolCallId": part.tool_call_id,
-        "state": part.state,
+        "state": "output-available" if part.state == "completed" else "output-error",
         "title": part.title,
     }
 
 
-def _completed_tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
+def _completed_tool_common(
+    part: stored.StoredToolOutputPart | stored.StoredToolErrorPart,
+) -> dict[str, Any]:
     return {
         **_tool_common(part),
         "input": PublicToolInputSummary.model_construct(summary=part.input.summary),
@@ -645,39 +605,29 @@ def _completed_tool_common(part: assistant.AssistantToolPart) -> dict[str, Any]:
 
 
 def _project_citation_regions(
-    value: assistant.AssistantCitationLineTarget | assistant.AssistantCitationPdfTarget,
+    value: assistant.AssistantCitationLineTarget
+    | assistant.AssistantCitationPdfTarget
+    | stored.StoredCitationLineTarget
+    | stored.StoredCitationPdfTarget,
 ) -> list[CitationRegionRead]:
-    if isinstance(value, assistant.AssistantCitationLineTarget):
-        source = [item for item in value.regions if item.bbox_2d is not None]
-    else:
-        source = list(value.regions)
-    regions: list[CitationRegionRead] = []
-    for item in source:
-        if item.bbox_2d is None:
-            continue
-        try:
-            regions.append(
-                CitationRegionRead.model_validate(
-                    {
-                        "page_index": item.page_index,
-                        "rect": {
-                            "x0": item.bbox_2d[0],
-                            "y0": item.bbox_2d[1],
-                            "x1": item.bbox_2d[2],
-                            "y1": item.bbox_2d[3],
-                        },
-                    }
-                )
-            )
-        except ValueError as exc:
-            raise PublicCitationGeometryError(
-                "Internal citation rectangles must have finite positive area."
-            ) from exc
-    return regions
+    return [
+        CitationRegionRead.model_construct(
+            page_index=item.page_index,
+            rect=StrictSelectionRect.model_construct(
+                x0=item.bbox_2d[0],
+                y0=item.bbox_2d[1],
+                x1=item.bbox_2d[2],
+                y1=item.bbox_2d[3],
+            ),
+        )
+        for item in value.regions
+        if item.bbox_2d is not None
+    ]
 
 
 def _project_statement_source_data(
-    value: assistant.AssistantStatementSearchSourceData,
+    value: assistant.AssistantStatementSearchSourceData
+    | stored.StoredStatementSearchSourceData,
 ) -> PublicStatementSearchSourceData:
     values: dict[str, Any] = {
         "citation_id": value.citation_id,
@@ -708,7 +658,8 @@ def _project_statement_source_data(
 
 
 def project_public_statement_source_data(
-    value: assistant.AssistantStatementSearchSourceData,
+    value: assistant.AssistantStatementSearchSourceData
+    | stored.StoredStatementSearchSourceData,
 ) -> PublicStatementSearchSourceData:
     """Project one trusted internal statement artifact to the public DTO."""
 
@@ -716,7 +667,7 @@ def project_public_statement_source_data(
 
 
 def _project_rag_source(
-    value: assistant.AssistantRagCitationSource,
+    value: assistant.AssistantRagCitationSource | stored.StoredRagCitationSource,
 ) -> PublicRagCitationSource:
     values: dict[str, Any] = {
         "citation_id": value.citation_id,
@@ -754,7 +705,7 @@ def _project_rag_source(
 
 
 def _project_rag_data(
-    value: assistant.AssistantRagSourcesData,
+    value: assistant.AssistantRagSourcesData | stored.StoredRagSourcesData,
 ) -> PublicRagSourcesData:
     values: dict[str, Any] = {
         "sources": [_project_rag_source(source) for source in value.sources]
@@ -764,7 +715,7 @@ def _project_rag_data(
 
 
 def project_public_rag_data(
-    value: assistant.AssistantRagSourcesData,
+    value: assistant.AssistantRagSourcesData | stored.StoredRagSourcesData,
 ) -> PublicRagSourcesData:
     """Project trusted internal retrieval artifacts to the public DTO."""
 
@@ -772,7 +723,7 @@ def project_public_rag_data(
 
 
 def project_public_read_file_data(
-    value: assistant.AssistantReadFileDisplayData,
+    value: assistant.AssistantReadFileDisplayData | stored.StoredReadFileDisplayData,
 ) -> PublicReadFileDisplayData:
     """Project one exact read result and its optional navigation range."""
 
@@ -807,7 +758,8 @@ def project_public_read_file_data(
 
 
 def project_public_external_source_data(
-    value: assistant.AssistantExternalSourceToolDisplayData,
+    value: assistant.AssistantExternalSourceToolDisplayData
+    | stored.StoredExternalSourceToolDisplayData,
 ) -> PublicExternalSourceToolDisplayData:
     """Project trusted source artifacts to the renderer's exact allowlist."""
 
@@ -868,7 +820,6 @@ def _bounded_public_text(
 
 __all__ = [
     "PublicChatMessageMetadata",
-    "PublicCitationGeometryError",
     "PublicChatSelection",
     "PublicCitationContext",
     "PublicStatementMentionAnnotationsData",

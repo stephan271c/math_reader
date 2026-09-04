@@ -36,16 +36,6 @@ class CanonicalCheckpointRef(AssistantPayload):
             raise ValueError("Canonical checkpoint id must be a nonblank string.")
         return self
 
-    def validate(self) -> None:
-        """Recheck instances that may have crossed an unsafe construction seam."""
-
-        if not isinstance(self.checkpoint_id, str) or not self.checkpoint_id.strip():
-            raise ValueError("Canonical checkpoint id must be a nonblank string.")
-        if not isinstance(self.turn_id, UUID):
-            raise TypeError("Canonical checkpoint turn id must be a UUID.")
-        if not isinstance(self.producer_assistant_run_id, UUID):
-            raise TypeError("Canonical checkpoint producer id must be a UUID.")
-
     def to_metadata(self) -> dict[str, str]:
         return {
             "checkpoint_id": self.checkpoint_id,
@@ -73,13 +63,11 @@ def canonical_ref_from_assistant(
     row_turn_id = assistant_message.turn_id
     if row_turn_id is None:
         raise CanonicalCheckpointError("Canonical assistant turn identity is missing.")
-    ref = CanonicalCheckpointRef(
+    return CanonicalCheckpointRef(
         checkpoint_id=checkpoint_id,
         turn_id=row_turn_id,
         producer_assistant_run_id=assistant_message.id,
     )
-    ref.validate()
-    return ref
 
 
 def canonical_assistant_metadata(

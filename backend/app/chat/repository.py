@@ -38,7 +38,6 @@ from app.chat.message_parts import (
     human_message_parts,
     message_parts_from_storage,
     message_parts_to_storage,
-    validate_assistant_message_parts,
 )
 from app.chat.search_projection import project_chat_message_search
 from app.chat.search_query import ChatSearchPrefixQuery
@@ -1321,15 +1320,6 @@ def _forked_message_metadata(
         raise CanonicalCheckpointError(
             f"Cannot fork canonical assistant {message.id}: checkpoint reference is missing."
         )
-    validate_assistant_message_parts(
-        message_parts_from_storage(message.parts_json, message_id=message.id),
-        current_pdf_document_id=(
-            None
-            if assistant_metadata.citation_context is None
-            else assistant_metadata.citation_context.current_pdf_document_id
-        ),
-        activity_duration_ms=assistant_metadata.activity_duration_ms,
-    )
     storage = assistant_metadata_to_storage(assistant_metadata)
     # A snapshot is keyed to the source thread and revision. The fork keeps the
     # checkpoint and visible UI metadata, then reprojects context for its own key.

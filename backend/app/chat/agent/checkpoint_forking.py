@@ -44,7 +44,6 @@ class PdfChatCheckpointForker:
         canonical_ref: CanonicalCheckpointRef,
         message_id_map: Mapping[UUID, UUID],
     ) -> CanonicalCheckpointRef:
-        canonical_ref.validate()
         target_producer_id = message_id_map.get(canonical_ref.producer_assistant_run_id)
         if target_producer_id is None:
             raise CanonicalCheckpointError(

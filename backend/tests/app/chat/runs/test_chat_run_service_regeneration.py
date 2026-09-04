@@ -26,6 +26,7 @@ from app.chat.runs.service import CanonicalRunBaseKind, ChatRunService, Prepared
 from app.core.config import Settings
 from app.projects.models import ProjectDocument
 from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
 )
@@ -229,8 +230,8 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
             for message in await list_persisted_chat_messages(session, thread_id)
             if message.role in (ChatMessageRole.human, ChatMessageRole.ai)
         ]
-    assert [(message.id, message.content) for message in visible] == [
-        (admitted.prepared.human_message_id, "Try once")
+    assert [(message.id, chat_message_text_parts(message)) for message in visible] == [
+        (admitted.prepared.human_message_id, ("Try once",))
     ]
 
 
@@ -265,7 +266,7 @@ async def test_prepare_unanswered_regeneration_rejects_missing_input_checkpoint(
     async with session_factory() as session:
         [human] = await list_persisted_chat_messages(session, thread_id)
     assert human.id == admitted.prepared.human_message_id
-    assert human.content == "Pre-cutover unanswered question"
+    assert chat_message_text_parts(human) == ("Pre-cutover unanswered question",)
 
 
 async def test_prepare_noninitial_unanswered_regeneration_uses_input_checkpoint_on_canonical_predecessor(
@@ -680,7 +681,7 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
             (
                 message.id,
                 message.role,
-                message.content,
+                chat_message_text_parts(message),
                 deepcopy(message.metadata_json),
             )
             for message in canonical_messages
@@ -709,7 +710,7 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
             (
                 message.id,
                 message.role,
-                message.content,
+                chat_message_text_parts(message),
                 deepcopy(message.metadata_json),
             )
             for message in await list_persisted_chat_messages(

@@ -21,6 +21,10 @@ from app.chat.exceptions import (
 )
 from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
+from app.chat.context.assistant_metadata import (
+    AssistantMessageMetadata,
+    AssistantTextPart,
+)
 from app.chat.context.selection_types import (
     compact_chat_selections_to_storage,
 )
@@ -28,6 +32,7 @@ from app.chat.runs.service import CanonicalRunBase, ChatRunService
 from app.projects.models import ProjectDocument
 
 from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
 )
@@ -178,9 +183,12 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
 
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (human_id, ChatMessageRole.human, "old question"),
-        (assistant_id, ChatMessageRole.ai, "old answer"),
+    assert [
+        (message.id, message.role, chat_message_text_parts(message))
+        for message in messages
+    ] == [
+        (human_id, ChatMessageRole.human, ("old question",)),
+        (assistant_id, ChatMessageRole.ai, ("old answer",)),
     ]
 
 
@@ -283,20 +291,18 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
         ),
     )
     async with session_factory() as session:
-        stage_synthetic_chat_message(
-            session,
+        await ChatRepository(session).create_assistant_message(
             message_id=first_assistant_id,
             thread_id=thread_id,
-            role=ChatMessageRole.ai,
-            content="",
             turn_id=first.turn_id,
-            canonical_index=1,
-            metadata_json={
-                "ui_parts": [
-                    {"type": "text", "text": "FIRST_SQL_UI_ONLY", "state": "done"}
-                ],
-                "checkpoint_id": first_ref.checkpoint_id,
-            },
+            metadata_json=AssistantMessageMetadata(
+                ui_parts=(
+                    AssistantTextPart(
+                        type="text", text="FIRST_SQL_UI_ONLY", state="done"
+                    ),
+                ),
+                checkpoint_id=first_ref.checkpoint_id,
+            ),
         )
         await session.commit()
     async with session_factory() as session:
@@ -326,20 +332,18 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
         checkpoint_ref=first_ref,
     )
     async with session_factory() as session:
-        stage_synthetic_chat_message(
-            session,
+        await ChatRepository(session).create_assistant_message(
             message_id=second_assistant_id,
             thread_id=thread_id,
-            role=ChatMessageRole.ai,
-            content="",
             turn_id=second.turn_id,
-            canonical_index=3,
-            metadata_json={
-                "ui_parts": [
-                    {"type": "text", "text": "SECOND_SQL_UI_ONLY", "state": "done"}
-                ],
-                "checkpoint_id": second_ref.checkpoint_id,
-            },
+            metadata_json=AssistantMessageMetadata(
+                ui_parts=(
+                    AssistantTextPart(
+                        type="text", text="SECOND_SQL_UI_ONLY", state="done"
+                    ),
+                ),
+                checkpoint_id=second_ref.checkpoint_id,
+            ),
         )
         await session.commit()
 
@@ -385,7 +389,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
     workspace_admissions: list[object] = []
     context_workspace_states: list[object] = []
     workspace_state_from_input = chat_repository_module.workspace_state_from_input
-    resolve_replay_turn_context = chat_run_service_module._resolve_replay_turn_context
+    resolve_live_turn_context = chat_run_service_module._resolve_live_turn_context
 
     def count_workspace_admission(**kwargs: Any):
         workspace_state = workspace_state_from_input(**kwargs)
@@ -394,7 +398,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
 
     async def record_context_workspace(**kwargs: Any):
         context_workspace_states.append(kwargs["workspace_state"])
-        return await resolve_replay_turn_context(**kwargs)
+        return await resolve_live_turn_context(**kwargs)
 
     monkeypatch.setattr(
         chat_repository_module,
@@ -403,7 +407,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
     )
     monkeypatch.setattr(
         chat_run_service_module,
-        "_resolve_replay_turn_context",
+        "_resolve_live_turn_context",
         record_context_workspace,
     )
 
@@ -443,9 +447,12 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
     assert len(workspace_admissions) == 1
     assert context_workspace_states == [workspace_admissions[0]]
     assert context_workspace_states[0] is workspace_admissions[0]
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (human_id, ChatMessageRole.human, "old question"),
-        (assistant_id, ChatMessageRole.ai, "old answer"),
+    assert [
+        (message.id, message.role, chat_message_text_parts(message))
+        for message in messages
+    ] == [
+        (human_id, ChatMessageRole.human, ("old question",)),
+        (assistant_id, ChatMessageRole.ai, ("old answer",)),
     ]
 
 
@@ -501,7 +508,10 @@ async def test_invalid_edit_workspace_rolls_back_without_changing_snapshot(
     assert workspace_state.open_document_ids == (document_id,)
     assert workspace_state.active_document_id == document_id
     assert workspace_state.page_by_document_id == {document_id: 1}
-    assert [message.content for message in messages] == ["old question", "old answer"]
+    assert [chat_message_text_parts(message) for message in messages] == [
+        ("old question",),
+        ("old answer",),
+    ]
 
 
 async def test_prepare_edit_rejects_unanswered_human_without_input_checkpoint(
@@ -534,7 +544,7 @@ async def test_prepare_edit_rejects_unanswered_human_without_input_checkpoint(
     async with session_factory() as session:
         [human] = await list_persisted_chat_messages(session, thread_id)
     assert human.id == human_id
-    assert human.content == "question saved before a crash"
+    assert chat_message_text_parts(human) == ("question saved before a crash",)
 
 
 async def test_prepare_edit_uses_native_input_checkpoint_for_unanswered_human(
@@ -668,9 +678,12 @@ async def test_prepare_edit_omitted_selections_rejects_malformed_stored_collecti
 
     async with session_factory() as session:
         messages = await list_persisted_chat_messages(session, thread_id)
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (human_id, ChatMessageRole.human, "old question"),
-        (assistant_id, ChatMessageRole.ai, "old answer"),
+    assert [
+        (message.id, message.role, chat_message_text_parts(message))
+        for message in messages
+    ] == [
+        (human_id, ChatMessageRole.human, ("old question",)),
+        (assistant_id, ChatMessageRole.ai, ("old answer",)),
     ]
     assert messages[0].metadata_json == malformed_metadata
 

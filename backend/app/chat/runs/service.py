@@ -62,8 +62,7 @@ from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
     resolve_new_turn_context as _resolve_new_turn_context,
-    resolve_regeneration_turn_context as _resolve_regeneration_turn_context,
-    resolve_replay_turn_context as _resolve_replay_turn_context,
+    resolve_live_turn_context as _resolve_live_turn_context,
 )
 from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
@@ -457,10 +456,8 @@ class ChatRunService:
             thread,
             project_document_ids=await document_loader.document_ids(),
         )
-        resolved_context = await _resolve_regeneration_turn_context(
+        live_context = await _resolve_live_turn_context(
             session=self.session,
-            repository=self.repository,
-            thread=thread,
             project_id=thread.project_id,
             payload=payload,
             document_loader=document_loader,
@@ -471,7 +468,7 @@ class ChatRunService:
             human_message_id=eligibility.target.human_message_id,
             turn_id=eligibility.turn_id,
             agent_input={"messages": list(checkpoint_replay.messages)},
-            context=resolved_context.chat_context,
+            context=live_context,
             canonical_base=canonical_base,
             input_checkpoint_id=input_checkpoint_id,
             replacement_plan=_regeneration_replacement_plan(eligibility=eligibility),
@@ -579,10 +576,8 @@ class ChatRunService:
                 raise ChatCheckpointUnavailableError(
                     "Cannot edit this message because its checkpoint history is unavailable."
                 ) from exc
-            resolved_context = await _resolve_replay_turn_context(
+            live_context = await _resolve_live_turn_context(
                 session=self.session,
-                repository=self.repository,
-                thread=thread,
                 project_id=thread.project_id,
                 payload=payload,
                 document_loader=document_loader,
@@ -594,7 +589,7 @@ class ChatRunService:
             human_message_id=human_message_id,
             turn_id=turn_id,
             agent_input={"messages": list(checkpoint_replay.messages)},
-            context=resolved_context.chat_context,
+            context=live_context,
             canonical_base=canonical_base,
             replacement_plan=EditReplacementPlan(
                 human_message_id=human_message_id,
