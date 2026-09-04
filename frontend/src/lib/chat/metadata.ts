@@ -50,41 +50,26 @@ function toPdfChatPart(
 ): PdfChatPart {
   switch (part.type) {
     case "text":
-      switch (part.state) {
-        case "done":
-          return {
-            type: "text",
-            text: part.text,
-            state: "done",
-            providerMetadata: { mathReader: { partId: part.id } },
-          };
-        default:
-          return impossiblePublicUiPart(part);
-      }
+      return {
+        type: "text",
+        text: part.text,
+        state: part.state,
+        providerMetadata: { mathReader: { partId: part.id } },
+      };
     case "reasoning":
-      switch (part.state) {
-        case "done":
-          return part.duration_ms === undefined
-            ? {
-                type: "reasoning",
-                text: part.text,
-                state: "done",
-                providerMetadata: { mathReader: { partId: part.id } },
-              }
-            : {
-                type: "reasoning",
-                text: part.text,
-                state: "done",
-                providerMetadata: {
-                  mathReader: {
-                    durationMs: part.duration_ms,
-                    partId: part.id,
-                  },
-                },
-              };
-        default:
-          return impossiblePublicUiPart(part);
-      }
+      return {
+        type: "reasoning",
+        text: part.text,
+        state: part.state,
+        providerMetadata: {
+          mathReader: {
+            partId: part.id,
+            ...(part.duration_ms === undefined
+              ? {}
+              : { durationMs: part.duration_ms }),
+          },
+        },
+      };
     case "data-statement-search-source": {
       return { type: part.type, id: part.id, data: part.data };
     }
@@ -136,10 +121,7 @@ export function validatedAssistantHistoryToPdfChatParts(
   message: Pick<ValidatedAssistantHistoryMessage, "parts">,
 ): PdfChatMessage["parts"] {
   const partIndexById = new Map(
-    message.parts.map((part, index) => {
-      if (!part.id) throw new Error("Persisted chat part is missing its ID");
-      return [part.id, index] as const;
-    }),
+    message.parts.map((part, index) => [part.id, index]),
   );
   return message.parts.map((part) => toPdfChatPart(part, partIndexById));
 }

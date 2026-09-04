@@ -92,7 +92,7 @@ export function beginThreadInitialization(
   creationToken: string,
   navigationIntent: ThreadNavigationIntent,
   title: string,
-): ThreadOwnership {
+): ThreadOwnership & Readonly<{ lifecycle: ThreadInitialization }> {
   if (ownership.lifecycle.state === "ready") {
     throw new Error("Canonical chat threads cannot be initialized again.");
   }
@@ -123,16 +123,21 @@ export function beginThreadInitialization(
 export function captureThreadInitializationWorkspace(
   ownership: ThreadOwnership,
   workspaceState: ThreadWorkspacePayload,
-): ThreadOwnership {
+): ThreadOwnership &
+  Readonly<{
+    lifecycle: ThreadInitialization &
+      Readonly<{ workspaceState: ThreadWorkspacePayload }>;
+  }> {
   if (ownership.lifecycle.state !== "initializing") {
     throw new Error("Only an initializing chat thread can capture workspace.");
   }
-  if (ownership.lifecycle.workspaceState !== null) return ownership;
   return {
     ...ownership,
     lifecycle: {
       ...ownership.lifecycle,
-      workspaceState: cloneThreadWorkspacePayload(workspaceState),
+      workspaceState:
+        ownership.lifecycle.workspaceState ??
+        cloneThreadWorkspacePayload(workspaceState),
     },
   };
 }

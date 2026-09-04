@@ -97,13 +97,10 @@ type ChatRuntimeContextValue = Readonly<{
   ) => Promise<SubmitToLocalThreadResult>;
 }>;
 
-type ChatRuntimeProviderImplementationProps = Readonly<{
-  children?: ReactNode;
-  resumableChatSessionDependencies?: ResumableChatSessionDependencies;
-}>;
-
 type ChatRuntimeProviderProps = Readonly<{
   children?: ReactNode;
+  /** Test harnesses may replace only deterministic session dependencies. */
+  resumableChatSessionDependencies?: ResumableChatSessionDependencies;
 }>;
 
 const ChatRuntimeContext = createContext<ChatRuntimeContextValue | null>(null);
@@ -150,19 +147,10 @@ export function useMathReaderChatThreadPresentation(
   );
 }
 
-export function ChatRuntimeProvider({ children }: ChatRuntimeProviderProps) {
-  return (
-    <ChatRuntimeProviderImplementation>
-      {children}
-    </ChatRuntimeProviderImplementation>
-  );
-}
-
-/** @internal Test harnesses may replace only deterministic session dependencies. */
-export function ChatRuntimeProviderImplementation({
+export function ChatRuntimeProvider({
   children,
   resumableChatSessionDependencies,
-}: ChatRuntimeProviderImplementationProps) {
+}: ChatRuntimeProviderProps) {
   const queryClient = useQueryClient();
   const {
     apiUrl,

@@ -19,6 +19,10 @@ import {
   waitForStream,
 } from "./chat-runtime-test-support";
 
+const canonicalHumanId = "00000000-0000-4000-8000-000000000101";
+const canonicalAssistantId = "00000000-0000-4000-8000-000000000102";
+const replacementHumanId = "00000000-0000-4000-8000-000000000103";
+
 async function submitComposer(
   harness: RuntimeHarness,
   text: string,
@@ -46,19 +50,14 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalBefore = [
-      historyMessage(threadA, "timeout-canonical-user", "human", "Earlier"),
-      historyMessage(
-        threadA,
-        "timeout-canonical-assistant",
-        "ai",
-        "Earlier answer",
-      ),
+      historyMessage(threadA, canonicalHumanId, "human", "Earlier"),
+      historyMessage(threadA, canonicalAssistantId, "ai", "Earlier answer"),
     ];
     const canonicalAfter = [
       ...canonicalBefore,
       historyMessage(
         threadA,
-        "timeout-concurrent-user",
+        replacementHumanId,
         "human",
         "Newer canonical turn",
       ),
@@ -80,7 +79,7 @@ test(
     );
     assert.deepEqual(
       harness.getCachedMessages(threadA)?.map(({ id }) => id),
-      ["timeout-canonical-user", "timeout-canonical-assistant"],
+      [canonicalHumanId, canonicalAssistantId],
     );
     const selectionBefore = harness.pendingSelections()[0];
     assert.ok(selectionBefore);
@@ -189,9 +188,9 @@ test(
         .getThread(threadA)
         .messages.map(({ id, role }) => ({ id, role })),
       [
-        { id: "timeout-canonical-user", role: "user" },
-        { id: "timeout-canonical-assistant", role: "assistant" },
-        { id: "timeout-concurrent-user", role: "user" },
+        { id: canonicalHumanId, role: "user" },
+        { id: canonicalAssistantId, role: "assistant" },
+        { id: replacementHumanId, role: "user" },
       ],
     );
     assert.equal(runtime.observation.getThread(threadA).isRunning, false);
@@ -219,19 +218,14 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalBefore = [
-      historyMessage(threadA, "guard-canonical-user", "human", "Earlier"),
-      historyMessage(
-        threadA,
-        "guard-canonical-assistant",
-        "ai",
-        "Earlier answer",
-      ),
+      historyMessage(threadA, canonicalHumanId, "human", "Earlier"),
+      historyMessage(threadA, canonicalAssistantId, "ai", "Earlier answer"),
     ];
     const canonicalMatching = [
       ...canonicalBefore,
       historyMessage(
         threadA,
-        "guard-canonical-replacement",
+        replacementHumanId,
         "human",
         "Canonical replacement",
       ),
@@ -336,13 +330,8 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "forced-canonical-user", "human", "Earlier"),
-      historyMessage(
-        threadA,
-        "forced-canonical-assistant",
-        "ai",
-        "Earlier answer",
-      ),
+      historyMessage(threadA, canonicalHumanId, "human", "Earlier"),
+      historyMessage(threadA, canonicalAssistantId, "ai", "Earlier answer"),
     ];
     const harness = renderRuntimeHarness(t, {
       enablePreDispatchControl: true,
@@ -384,8 +373,8 @@ test(
         .getThread(threadA)
         .messages.map(({ id, role }) => ({ id, role })),
       [
-        { id: "forced-canonical-user", role: "user" },
-        { id: "forced-canonical-assistant", role: "assistant" },
+        { id: canonicalHumanId, role: "user" },
+        { id: canonicalAssistantId, role: "assistant" },
       ],
     );
     assert.equal(selectedMessageText(runtime), "Earlier|Earlier answer");

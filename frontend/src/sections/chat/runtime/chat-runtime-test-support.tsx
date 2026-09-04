@@ -71,7 +71,6 @@ import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selecti
 import type { PendingSelectionEntry } from "@/providers/selection";
 import {
   ChatRuntimeProvider,
-  ChatRuntimeProviderImplementation,
   type MathReaderRunContext,
   useMathReaderChatThreadPresentation,
 } from "./chat-runtime-provider";
@@ -1513,12 +1512,8 @@ export function renderRuntimeHarness(
               WorkspaceNavigationProvider,
               { onChatThreadNavigation },
               createElement(
-                resumableChatSessionDependencies
-                  ? ChatRuntimeProviderImplementation
-                  : ChatRuntimeProvider,
-                resumableChatSessionDependencies
-                  ? { resumableChatSessionDependencies }
-                  : {},
+                ChatRuntimeProvider,
+                { resumableChatSessionDependencies },
                 createElement(
                   Fragment,
                   null,

@@ -86,6 +86,29 @@ test("initializing becomes ready without losing owner workspace or pending navig
   });
 });
 
+test("workspace capture detaches the live snapshot and retains it for retries", () => {
+  const initializing = beginThreadInitialization(
+    claimThreadOwnership(localThreadId, owner, null),
+    creationToken,
+    navigationIntent,
+    "Chat title",
+  );
+  const liveWorkspace = structuredClone(workspaceState);
+  const captured = captureThreadInitializationWorkspace(
+    initializing,
+    liveWorkspace,
+  );
+  liveWorkspace.openDocumentIds.push("document-b");
+  liveWorkspace.pageByDocumentId["document-a"] = 99;
+
+  const retry = captureThreadInitializationWorkspace(captured, liveWorkspace);
+  assert.equal(
+    retry.lifecycle.workspaceState,
+    captured.lifecycle.workspaceState,
+  );
+  assert.deepEqual(retry.lifecycle.workspaceState, workspaceState);
+});
+
 test("ready ownership refresh is identical-owner only and hydrated workspace may be absent", () => {
   const hydrated = claimThreadOwnership("remote-thread-id", owner, canonicalId);
   assert.equal(hydrated.lifecycle.state, "ready");

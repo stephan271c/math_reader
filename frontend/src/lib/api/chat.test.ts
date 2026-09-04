@@ -240,6 +240,7 @@ test("full thread detail still requires workspace state", async () => {
 test("bounded canonical reads preserve stable message ids and ordered UI parts", async () => {
   let requestUrl = "";
   const compactCompletedToolPart = {
+    id: "stored-tool",
     type: "tool-list_project_documents",
     toolCallId: "list-1",
     state: "output-available",
@@ -269,13 +270,21 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
                 text: "Selected theorem",
               },
             ],
-            text: "Question",
+            parts: [
+              {
+                id: "stored-question",
+                type: "text",
+                text: "Question",
+                state: "done",
+              },
+            ],
           },
           {
             activity_duration_ms: 18_000,
             id: assistantMessageId,
             parts: [
               {
+                id: "stored-plan",
                 type: "reasoning",
                 text: "Plan.",
                 state: "done",
@@ -283,18 +292,31 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
               },
               compactCompletedToolPart,
               {
+                id: "stored-checked",
                 type: "reasoning",
                 text: "Checked.",
                 state: "done",
                 duration_ms: 3_000,
               },
-              { type: "text", text: "Answer", state: "done" },
+              {
+                id: "stored-answer",
+                type: "text",
+                text: "Answer",
+                state: "done",
+              },
             ],
             role: "ai",
           },
           {
             id: earlierAssistantMessageId,
-            parts: [{ type: "text", text: "Earlier answer", state: "done" }],
+            parts: [
+              {
+                id: "stored-earlier-answer",
+                type: "text",
+                text: "Earlier answer",
+                state: "done",
+              },
+            ],
             role: "ai",
           },
         ],
@@ -328,11 +350,14 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       type: "reasoning",
       text: "Plan.",
       state: "done",
-      providerMetadata: { mathReader: { durationMs: 5_000 } },
+      providerMetadata: {
+        mathReader: { durationMs: 5_000, partId: "stored-plan" },
+      },
     },
     {
       type: "tool-list_project_documents",
       toolCallId: "list-1",
+      callProviderMetadata: { mathReader: { partId: "stored-tool" } },
       state: "output-available",
       input: { summary: "All project documents" },
       output: null,
@@ -342,12 +367,24 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       type: "reasoning",
       text: "Checked.",
       state: "done",
-      providerMetadata: { mathReader: { durationMs: 3_000 } },
+      providerMetadata: {
+        mathReader: { durationMs: 3_000, partId: "stored-checked" },
+      },
     },
-    { type: "text", text: "Answer", state: "done" },
+    {
+      type: "text",
+      text: "Answer",
+      state: "done",
+      providerMetadata: { mathReader: { partId: "stored-answer" } },
+    },
   ]);
   assert.deepEqual(page.messages[2].parts, [
-    { type: "text", text: "Earlier answer", state: "done" },
+    {
+      type: "text",
+      text: "Earlier answer",
+      state: "done",
+      providerMetadata: { mathReader: { partId: "stored-earlier-answer" } },
+    },
   ]);
   assert.deepEqual(page.messages[0].metadata?.selections, [
     {

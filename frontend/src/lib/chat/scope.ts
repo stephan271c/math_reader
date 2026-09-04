@@ -202,14 +202,19 @@ export function reidentifyPendingSelection(
   selection: PendingSelection,
   identity: PendingSelectionDocumentIdentity,
 ): PendingSelection {
-  return createPendingSelection({
-    identity,
-    pages: selection.pages,
-    text: selection.text,
-    ...(selection.document_title !== undefined
-      ? { document_title: selection.document_title }
-      : {}),
-  });
+  // Admission owns validation; identity promotion keeps a detached payload.
+  return Object.defineProperty(
+    {
+      ...selection,
+      identity: canonicalizePendingSelectionIdentity(identity),
+      pages: selection.pages.map((page) => ({
+        page_index: page.page_index,
+        rects: page.rects.map((rect) => ({ ...rect })),
+      })),
+    },
+    pendingSelectionBrand,
+    { enumerable: false, value: true },
+  );
 }
 
 export interface SelectionDocumentTitleSource {

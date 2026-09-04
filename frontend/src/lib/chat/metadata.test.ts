@@ -257,12 +257,13 @@ test("citation projection consumes the history boundary output without parsing t
 
 test("UI projection receives the generated history validator's admitted value", () => {
   const validated = ingestAssistant([
+    { type: "text", id: "stored-text", text: "Lemma 4.4", state: "done" },
     {
       type: "data-statement-mention-annotations",
       data: {
         occurrences: [
           {
-            text_part_index: 0,
+            text_part_id: "stored-text",
             start_utf16: 0,
             end_utf16: 9,
             overlap_group: null,
@@ -274,8 +275,16 @@ test("UI projection receives the generated history validator's admitted value", 
       },
     },
   ]);
-  const validatedPart = validated.parts[0];
-  const projectedPart = validatedAssistantHistoryToPdfChatParts(validated)[0];
+  const validatedPart = validated.parts[1];
+  const projected = validatedAssistantHistoryToPdfChatParts(validated);
+  const projectedPart = projected[1];
+
+  assert.deepEqual(projected[0], {
+    type: "text",
+    text: "Lemma 4.4",
+    state: "done",
+    providerMetadata: { mathReader: { partId: "stored-text" } },
+  });
 
   assert.equal(validatedPart?.type, "data-statement-mention-annotations");
   assert.equal(projectedPart?.type, "data-statement-mention-annotations");
@@ -296,10 +305,65 @@ test("UI projection receives the generated history validator's admitted value", 
       text_part_index: 0,
     },
   ]);
-  assert.equal(
-    validatedPart.data.occurrences[0]?.text_part_id,
-    "history-part-0",
+  assert.equal(validatedPart.data.occurrences[0]?.text_part_id, "stored-text");
+});
+
+test("history annotation mapping rejects unknown stored text targets", () => {
+  assert.throws(
+    () =>
+      adaptPublicUiParts([
+        {
+          type: "data-statement-mention-annotations",
+          data: {
+            occurrences: [
+              {
+                text_part_id: "missing-text",
+                start_utf16: 0,
+                end_utf16: 9,
+                overlap_group: null,
+                statement_index: 4,
+                statement_name: "Lemma 4.4",
+                snippet: null,
+              },
+            ],
+          },
+        },
+      ]),
+    /Statement mention references an unknown stored text part/,
   );
+});
+
+test("generated history admission rejects blank part IDs and annotation snippets", () => {
+  for (const part of [
+    { type: "text", id: "", text: "Answer", state: "done" },
+    { type: "reasoning", id: "", text: "Reasoning", state: "done" },
+    {
+      type: "tool-read_file",
+      id: "",
+      toolCallId: "read",
+      state: "input-available",
+      title: "Read",
+      input: { summary: "Read the document" },
+    },
+    ...["", "stored-text"].map((textPartId) => ({
+      type: "data-statement-mention-annotations",
+      data: {
+        occurrences: [
+          {
+            text_part_id: textPartId,
+            start_utf16: 0,
+            end_utf16: 9,
+            overlap_group: null,
+            statement_index: 4,
+            statement_name: "Lemma 4.4",
+            snippet: textPartId ? "" : null,
+          },
+        ],
+      },
+    })),
+  ]) {
+    assert.throws(() => ingestAssistant([part]));
+  }
 });
 
 test("malformed public content parts fail at the closed adapter boundary", () => {

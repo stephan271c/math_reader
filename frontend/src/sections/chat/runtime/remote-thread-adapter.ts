@@ -141,7 +141,7 @@ export function createRemoteThreadAdapter({
       const navigationIntent = readNavigationIntent();
       const initializingOwnership =
         ownership.lifecycle.state === "initializing"
-          ? ownership
+          ? { ...ownership, lifecycle: ownership.lifecycle }
           : beginThreadInitialization(
               ownership,
               createCreationToken(),
@@ -151,11 +151,7 @@ export function createRemoteThreadAdapter({
               },
               "New chat",
             );
-      const retainedWorkspace =
-        initializingOwnership.lifecycle.state === "initializing" &&
-        initializingOwnership.lifecycle.workspaceState !== null
-          ? initializingOwnership.lifecycle.workspaceState
-          : null;
+      const retainedWorkspace = initializingOwnership.lifecycle.workspaceState;
       const liveWorkspaceCapture = retainedWorkspace
         ? null
         : captureWorkspace();
@@ -176,14 +172,6 @@ export function createRemoteThreadAdapter({
         capturedWorkspace,
       );
       const pending = pendingOwnership.lifecycle;
-      if (pending.state !== "initializing") {
-        throw new Error("Chat thread initialization did not begin.");
-      }
-      if (pending.workspaceState === null) {
-        throw new Error(
-          "Chat thread initialization has no captured workspace.",
-        );
-      }
       ownerships.set(pendingOwnership);
       const releasePromotion = beginPromotion();
       let thread: ChatThread;

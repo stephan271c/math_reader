@@ -10,8 +10,6 @@ import {
   zPublicReadFileResultPart,
   zPublicReasoningPart,
   zPublicStatementMentionAnnotationsPart,
-  zPublicStatementMentionAnnotationsData,
-  zPublicStatementMentionOccurrence,
   zPublicStatementSearchSourcePart,
   zPublicTextPart,
   zPublicToolErrorPart,
@@ -31,19 +29,15 @@ import {
 const publicToolInputSummaryIngressSchema = zPublicToolInputSummary.safeExtend({
   summary: codePointBoundedString(200).min(1),
 });
-const publicPartIdSchema = z.string().min(1);
 const publicToolInputPartIngressSchema = zPublicToolInputPart.safeExtend({
-  id: publicPartIdSchema,
   input: publicToolInputSummaryIngressSchema,
   title: codePointBoundedString(160),
 });
 const publicToolOutputPartIngressSchema = zPublicToolOutputPart.safeExtend({
-  id: publicPartIdSchema,
   input: publicToolInputSummaryIngressSchema,
   title: codePointBoundedString(160),
 });
 const publicToolErrorPartIngressSchema = zPublicToolErrorPart.safeExtend({
-  id: publicPartIdSchema,
   errorText: codePointBoundedString(200).min(1),
   input: publicToolInputSummaryIngressSchema,
   title: codePointBoundedString(160),
@@ -73,29 +67,16 @@ const publicExternalSourceToolResultPartIngressSchema =
   zPublicExternalSourceToolResultPart.safeExtend({
     data: externalSourceToolDisplayDataSchema,
   });
-const publicStatementMentionAnnotationsPartIngressSchema =
-  zPublicStatementMentionAnnotationsPart.safeExtend({
-    id: publicPartIdSchema,
-    data: zPublicStatementMentionAnnotationsData.safeExtend({
-      occurrences: z.array(
-        zPublicStatementMentionOccurrence.safeExtend({
-          text_part_id: publicPartIdSchema,
-          snippet: z.string().min(1).nullable(),
-        }),
-      ),
-    }),
-  });
-
 const publicHistoryPartIngressSchema = z.union([
-  zPublicTextPart.safeExtend({ id: publicPartIdSchema }),
-  zPublicReasoningPart.safeExtend({ id: publicPartIdSchema }),
+  zPublicTextPart,
+  zPublicReasoningPart,
   publicToolPartIngressSchema,
   publicStatementSearchSourcePartIngressSchema,
   publicRagSourcesPartIngressSchema,
   publicReadFileResultPartIngressSchema,
   publicProjectDocumentsResultPartIngressSchema,
   publicExternalSourceToolResultPartIngressSchema,
-  publicStatementMentionAnnotationsPartIngressSchema,
+  zPublicStatementMentionAnnotationsPart,
 ]);
 
 export const validatedAssistantHistoryMessageSchema =
@@ -105,13 +86,8 @@ export const validatedAssistantHistoryMessageSchema =
     })
     .brand<"ValidatedAssistantHistoryMessage">();
 
-const validatedHumanHistoryMessageSchema =
-  zChatHumanHistoryMessageRead.safeExtend({
-    parts: z.tuple([zPublicTextPart.safeExtend({ id: publicPartIdSchema })]),
-  });
-
 const validatedHistoryMessageSchema = z.union([
-  validatedHumanHistoryMessageSchema,
+  zChatHumanHistoryMessageRead,
   validatedAssistantHistoryMessageSchema,
 ]);
 

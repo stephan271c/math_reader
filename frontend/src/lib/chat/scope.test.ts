@@ -255,8 +255,11 @@ test("pending selection reidentification isolates mutable selection data", () =>
       viewerDocumentId: "viewer-doc-1",
     },
     document_title: null,
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
+    pages: [
+      { page_index: 2, rects: [{ x0: 0.25, y0: 0, x1: 1, y1: 1 }] },
+      { page_index: 0, rects: [{ x0: 2, y0: 3, x1: 4, y1: 5 }] },
+    ],
+    text: "  Selected 𝛑 text\n",
   });
 
   const reidentified = reidentifyPendingSelection(selection, {
@@ -265,7 +268,14 @@ test("pending selection reidentification isolates mutable selection data", () =>
     viewerDocumentId: "viewer-doc-1",
   });
 
+  for (const brand of Object.getOwnPropertySymbols(selection)) {
+    assert.deepEqual(
+      Object.getOwnPropertyDescriptor(reidentified, brand),
+      Object.getOwnPropertyDescriptor(selection, brand),
+    );
+  }
   selection.pages[0]!.rects[0]!.x1 = 99;
+  selection.pages.reverse();
   assert.deepEqual(reidentified, {
     identity: {
       type: "backend",
@@ -273,8 +283,11 @@ test("pending selection reidentification isolates mutable selection data", () =>
       viewerDocumentId: "viewer-doc-1",
     },
     document_title: null,
-    pages: [{ page_index: 0, rects: [{ x0: 0, y0: 0, x1: 1, y1: 1 }] }],
-    text: "Selected text",
+    pages: [
+      { page_index: 2, rects: [{ x0: 0.25, y0: 0, x1: 1, y1: 1 }] },
+      { page_index: 0, rects: [{ x0: 2, y0: 3, x1: 4, y1: 5 }] },
+    ],
+    text: "  Selected 𝛑 text\n",
   });
 });
 
