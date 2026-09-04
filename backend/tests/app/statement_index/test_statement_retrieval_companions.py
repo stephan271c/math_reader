@@ -9,12 +9,13 @@ from app.chat.agent.tool.artifacts import (
     retrieval_artifact_source,
     retrieval_model_result,
 )
-from app.rag.chunk_contracts import RagStatementPartMembership
+from app.rag.chunk_contracts import RagStatementPartKind, RagStatementPartMembership
 from app.rag.retrieval_results import RetrievalResult
 import app.statement_index.context as statement_context
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.regions import AppLineRegion
 from app.statement_index.context import statement_companions_for_retrieval_results
+from app.statement_index.contracts import StatementIndexContractError
 from app.statement_index.schemas import SelectedStatementSpan, StatementIndexRecord
 
 
@@ -254,6 +255,7 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
     )
     artifact = retrieval_artifact_source(
         result,
+        rank=1,
         document_title="Paper",
         citation_ref=RetrievalCitationRef(
             document_ref="D1", source_ref="chunk-primary"
@@ -262,24 +264,18 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
     )
 
     assert model_result["text"] == result.text
-    assert model_result["score"] == result.score
-    assert model_result["chunk_id"] == result.chunk_id
-    assert model_result["companions"] == [
+    assert model_result["source_ref"] == result.chunk_id
+    assert model_result["additional_statement_parts"] == [
         {
-            "statement_index": 4,
             "name": "Theorem 4",
-            "part_kind": "proof",
+            "kind": "proof",
             "text": "Canonical delayed proof.",
-            "markdown_location": {
-                "start_line": None,
-                "end_line": None,
-                "start_offset": 950,
-                "end_offset": 1000,
-            },
         }
     ]
     assert artifact["citationId"] == f"{document_id}:chunk:chunk-primary"
     assert artifact["chunkId"] == "chunk-primary"
+    assert artifact["rank"] == 1
+    assert artifact["score"] == result.score
     assert artifact["target"] == {"kind": "pdf", "pageIndices": [0], "regions": []}
     assert [item["target"] for item in artifact["companions"]] == [
         {
@@ -314,6 +310,7 @@ async def test_companion_geometry_comes_from_alignment(
 
     artifact = retrieval_artifact_source(
         result,
+        rank=1,
         document_title="Paper",
         citation_ref=RetrievalCitationRef(
             document_ref="D1", source_ref=result.chunk_id
@@ -327,6 +324,12 @@ async def test_companion_geometry_comes_from_alignment(
             "statementIndex": 5,
             "name": "Theorem 5",
             "partKind": "proof",
+            "markdownLocation": {
+                "start_line": None,
+                "end_line": None,
+                "start_offset": 1150,
+                "end_offset": 1200,
+            },
             "target": {
                 "kind": "lines",
                 "regions": [
@@ -336,3 +339,63 @@ async def test_companion_geometry_comes_from_alignment(
             },
         },
     ]
+
+
+async def test_companions_reject_missing_statement_membership() -> None:
+    document_id = uuid4()
+    result = _result(
+        document_id,
+        "missing-statement",
+        [RagStatementPartMembership(statement_index=7, parts=("statement",))],
+        score=0.4,
+        text="Statement chunk.",
+    )
+
+    with pytest.raises(
+        StatementIndexContractError,
+        match=r"statement part membership does not resolve.*statement_indices=\[7\]",
+    ):
+        await statement_companions_for_retrieval_results(
+            queries=_RecordingQueries([]),  # type: ignore[arg-type]
+            results=[result],
+        )
+
+
+@pytest.mark.parametrize("present_part", ["statement", "proof"])
+async def test_companions_keep_text_when_alignment_has_no_geometry(
+    monkeypatch: pytest.MonkeyPatch,
+    present_part: RagStatementPartKind,
+) -> None:
+    async def resolve(_document_id, spans, *, session):
+        return tuple(
+            ResolvedMarkdownGeometry(span=span, pdf_regions=(), line_regions=())
+            for span in spans
+        )
+
+    monkeypatch.setattr(
+        statement_context, "resolve_geometry_for_markdown_spans", resolve
+    )
+    document_id = uuid4()
+    result = _result(
+        document_id,
+        "without-geometry",
+        [RagStatementPartMembership(statement_index=1, parts=(present_part,))],
+        score=0.4,
+        text="Selected chunk.",
+    )
+
+    companions = await statement_companions_for_retrieval_results(
+        queries=_RecordingQueries([_statement(document_id, 1)]),  # type: ignore[arg-type]
+        results=[result],
+    )
+
+    (companion,) = companions[(document_id, result.chunk_id)]
+    assert companion.part_kind == (
+        "proof" if present_part == "statement" else "statement"
+    )
+    assert companion.text == (
+        "Canonical delayed proof."
+        if present_part == "statement"
+        else "Canonical statement 1."
+    )
+    assert companion.targets == ()

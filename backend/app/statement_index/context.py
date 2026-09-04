@@ -18,7 +18,7 @@ from app.documents.regions import (
 )
 from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.names import require_statement_display_name_from_parts
+from app.statement_index.names import statement_display_name_from_parts
 from app.statement_index.schemas import (
     StatementIndexRecord,
     StatementSearchRecord,
@@ -54,7 +54,7 @@ class StatementRetrievalCompanion:
 def statement_display_name(statement: StatementIndexRecord) -> str:
     """Return the canonical display name for an app-visible statement record."""
 
-    return require_statement_display_name_from_parts(
+    return statement_display_name_from_parts(
         statement.statement_type,
         statement.author_label,
         statement.system_number,
@@ -208,9 +208,7 @@ async def statement_companions_for_retrieval_results(
         parts: list[tuple[StatementIndexRecord, StatementCompanionPartKind]] = []
         spans: list[MarkdownGeometrySpan] = []
         for statement_index in statement_indices:
-            statement = statements_by_key.get((document_id, statement_index))
-            if statement is None:
-                continue
+            statement = statements_by_key[(document_id, statement_index)]
             for part_kind, source_span in (
                 ("statement", statement.source_span),
                 ("proof", statement.proof_source_span),
@@ -244,11 +242,9 @@ async def statement_companions_for_retrieval_results(
             item.statement_parts,
             key=lambda value: value.statement_index,
         ):
-            statement = statements_by_key.get(
+            statement = statements_by_key[
                 (item.document_id, membership.statement_index)
-            )
-            if statement is None:
-                continue
+            ]
             present_parts = frozenset(membership.parts)
             if "statement" in present_parts and "proof" not in present_parts:
                 if statement.proof_text is not None:

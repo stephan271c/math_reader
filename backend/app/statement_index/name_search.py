@@ -24,7 +24,7 @@ from app.documents.regions import (
     preferred_citation_target,
 )
 from app.statement_index.contracts import StatementIndexContractError
-from app.statement_index.names import require_statement_display_name_from_parts
+from app.statement_index.names import statement_display_name_from_parts
 from app.statement_index.normalization import normalize_statement_label_variants
 from app.statement_index.resolution import (
     ParsedStatementName,
@@ -164,7 +164,7 @@ class StatementNameSearch:
                 target=candidate,
                 statement_index=candidate.statement_index,
                 statement_type=candidate.statement_type,
-                display_name=require_statement_display_name_from_parts(
+                display_name=statement_display_name_from_parts(
                     candidate.statement_type,
                     candidate.author_label,
                     candidate.system_number,

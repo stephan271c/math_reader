@@ -28,7 +28,6 @@ from app.statement_index.location_evidence import (
 from app.statement_index.names import (
     canonical_statement_label,
     canonical_statement_type,
-    statement_display_name_from_parts,
 )
 from doc_processing.reconciliation.contracts import StatementTextOrigin
 
@@ -172,7 +171,6 @@ def _validate_display_metadata(
     statement_index: int,
 ) -> tuple[str, str]:
     statement_type = statement.get("type")
-    author_label = statement.get("author_label")
     system_number = statement.get("system_number")
     if not isinstance(statement_type, str) or not statement_type:
         raise StatementIndexContractError(
@@ -182,18 +180,6 @@ def _validate_display_metadata(
     if not isinstance(system_number, str) or not system_number:
         raise StatementIndexContractError(
             "Statement payload display metadata requires a non-empty system number "
-            f"for statement_index={statement_index}."
-        )
-    if (
-        statement_display_name_from_parts(
-            statement_type,
-            author_label,
-            system_number,
-        )
-        is None
-    ):
-        raise StatementIndexContractError(
-            "Statement payload must include app-visible display metadata "
             f"for statement_index={statement_index}."
         )
     return statement_type, system_number

@@ -19,6 +19,7 @@ from app.statement_index.names import (
     statement_display_name_from_parts,
 )
 from app.statement_index.repository import StatementIndexRepository
+from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import (
     AppResolvedStatements,
     project_publishable_statements,
@@ -132,20 +133,31 @@ def test_statement_display_identity_rejects_values_only_beyond_supported_prefix(
         _app_resolved({"statements": [statement]})
 
 
-def test_statement_display_name_normalizes_prechange_rows_idempotently() -> None:
+def test_statement_display_name_uses_admitted_bounded_components() -> None:
     raw_type = "  " + "T" * STATEMENT_TYPE_MAX_CHARS
     raw_author = "  " + "1" * STATEMENT_LABEL_MAX_CHARS
     expected_type = raw_type[:STATEMENT_TYPE_MAX_CHARS].strip()
     expected_author = raw_author[:STATEMENT_LABEL_MAX_CHARS].strip()
 
-    name = statement_display_name_from_parts(raw_type, raw_author, "fallback")
+    row = _app_resolved(
+        {
+            "statements": [
+                {
+                    "index": 0,
+                    "type": raw_type,
+                    "author_label": raw_author,
+                    "system_number": "fallback",
+                    "statement": "A statement.",
+                }
+            ]
+        }
+    ).statement_rows()[0]
+    name = statement_display_name_from_parts(
+        row.statement_type, row.author_label, row.system_number
+    )
 
     assert name == f"{expected_type} {expected_author}"
-    assert name is not None
     assert len(name) <= STATEMENT_DISPLAY_NAME_MAX_CHARS
-    assert (
-        statement_display_name_from_parts(expected_type, expected_author, None) == name
-    )
 
 
 async def test_statement_index_persists_canonical_display_components_under_postgres(
@@ -167,7 +179,16 @@ async def test_statement_index_persists_canonical_display_components_under_postg
                 "statement": "Canonical display components.",
                 "markdown_start_offset": 0,
                 "markdown_end_offset": 1,
-            }
+            },
+            {
+                "index": 1,
+                "type": "  Lemma  ",
+                "author_label": "  ",
+                "system_number": "  II  ",
+                "statement": "System-number fallback.",
+                "markdown_start_offset": 0,
+                "markdown_end_offset": 1,
+            },
         ],
     )
 
@@ -178,6 +199,10 @@ async def test_statement_index_persists_canonical_display_components_under_postg
                 DocumentStatement.statement_index == 0,
             )
         )
+        names = await StatementIndexQueries(session).get_display_names_by_indices(
+            document_id=document_id,
+            statement_indices=[0, 1],
+        )
 
     assert row is not None
     assert row.statement_type == raw_type[:STATEMENT_TYPE_MAX_CHARS].strip()
@@ -186,6 +211,11 @@ async def test_statement_index_persists_canonical_display_components_under_postg
     assert len(row.statement_type) <= STATEMENT_TYPE_MAX_CHARS
     assert len(row.author_label) <= STATEMENT_LABEL_MAX_CHARS
     assert len(row.system_number) <= STATEMENT_LABEL_MAX_CHARS
+    assert [item.name for item in names] == [
+        f"{raw_type[:STATEMENT_TYPE_MAX_CHARS].strip()} "
+        f"{raw_author[:STATEMENT_LABEL_MAX_CHARS].strip()}",
+        "Lemma II",
+    ]
 
 
 def test_app_resolved_statements_projects_to_app_owned_fields() -> None:

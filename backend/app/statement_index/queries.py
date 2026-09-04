@@ -24,7 +24,7 @@ from app.statement_index.models import (
     DocumentStatementEdge,
     DocumentStatementLabel,
 )
-from app.statement_index.names import require_statement_display_name_from_parts
+from app.statement_index.names import statement_display_name_from_parts
 from app.statement_index.schemas import (
     SelectedStatementSpan,
     DocumentStatementIndexRecord,
@@ -312,7 +312,7 @@ class StatementIndexQueries:
                     StatementRetrievalGraphRecord(
                         document_id=row.document_id,
                         statement_index=row.statement_index,
-                        name=require_statement_display_name_from_parts(
+                        name=statement_display_name_from_parts(
                             row.statement_type,
                             row.author_label,
                             row.system_number,
@@ -361,7 +361,7 @@ class StatementIndexQueries:
             StatementDisplayNameRecord(
                 document_id=row.document_id,
                 statement_index=row.statement_index,
-                name=require_statement_display_name_from_parts(
+                name=statement_display_name_from_parts(
                     row.statement_type,
                     row.author_label,
                     row.system_number,

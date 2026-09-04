@@ -838,48 +838,66 @@ def test_overlapping_multi_target_references_dedupe_each_forward_target_once() -
     assert published[2]["used_by"][0]["statement_index"] == 3
 
 
-def test_publish_rebuilds_reverse_links_once_from_final_entries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls = 0
-    published_index_keys: tuple[int, ...] | None = None
-    original_attach = resolved_graph.attach_used_by_resolved_links
-
-    def spy_attach(
-        statements_by_index: object,
-        entries_by_source: object,
-    ) -> None:
-        nonlocal calls, published_index_keys
-        calls += 1
-        assert isinstance(statements_by_index, dict)
-        published_index_keys = tuple(statements_by_index)
-        original_attach(  # type: ignore[arg-type]
-            statements_by_index,
-            entries_by_source,
-        )
-
-    monkeypatch.setattr(resolved_graph, "attach_used_by_resolved_links", spy_attach)
+def test_publish_preserves_exact_forward_and_compact_inverse_references() -> None:
+    multi = {
+        "raw": "Theorems 1 and 2",
+        "kind": "absolute",
+        "resolved_index": 0,
+        "resolved_indices": [0, 1],
+        "resolution_method": "author_label",
+    }
+    repeated = {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 0}
+    unresolved = {"raw": "Lemma missing", "kind": "absolute"}
+    self_reference = {"raw": "itself", "kind": "relative", "resolved_index": 1}
     graph = resolved_graph.ResolvedReferenceGraph.from_payloads(
         [
+            _statement(2, references=[multi, repeated, repeated, unresolved]),
             _statement(0),
-            _statement(
-                1,
-                references=[
-                    {
-                        "raw": "Theorem 1",
-                        "kind": "absolute",
-                        "resolved_index": 0,
-                    }
-                ],
-            ),
+            _statement(1, references=[repeated, self_reference]),
         ]
     )
 
     published = graph.publish()
 
-    assert calls == 1
-    assert published_index_keys == (0, 1)
-    assert published[0]["used_by"][0]["statement_index"] == 1
+    assert [statement["index"] for statement in published] == [2, 0, 1]
+    assert [statement["references"] for statement in published] == [
+        [multi, repeated, repeated, unresolved],
+        [],
+        [repeated, self_reference],
+    ]
+    assert [statement["used_by"] for statement in published] == [
+        [],
+        [
+            {
+                "statement_index": 1,
+                "references": [{"raw": "Theorem 1", "kind": "absolute"}],
+            },
+            {
+                "statement_index": 2,
+                "references": [
+                    {
+                        "raw": "Theorems 1 and 2",
+                        "kind": "absolute",
+                        "resolution_method": "author_label",
+                    },
+                    {"raw": "Theorem 1", "kind": "absolute"},
+                    {"raw": "Theorem 1", "kind": "absolute"},
+                ],
+            },
+        ],
+        [
+            {
+                "statement_index": 2,
+                "references": [
+                    {
+                        "raw": "Theorems 1 and 2",
+                        "kind": "absolute",
+                        "resolution_method": "author_label",
+                    }
+                ],
+            }
+        ],
+    ]
 
 
 def test_from_payloads_indexes_once_and_publication_does_not_reindex(

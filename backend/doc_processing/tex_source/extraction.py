@@ -191,14 +191,6 @@ def _source_span(
     )
 
 
-def _positions_for_raw_offset(
-    coordinates: SourceCoordinateIndex,
-    source_file: str,
-    raw_offset: int,
-) -> list[TexDocumentPosition]:
-    return coordinates.positions_for_raw_offset(source_file, raw_offset)
-
-
 def _expand_statement_rows(
     facts: list[ParsedStatementFact],
     *,
@@ -206,8 +198,8 @@ def _expand_statement_rows(
 ) -> list[ParsedStatementFact]:
     expanded: list[ParsedStatementFact] = []
     for fact in facts:
-        positions = _positions_for_raw_offset(
-            coordinates, fact.source_file_rel, fact.statement_span[0]
+        positions = coordinates.positions_for_raw_offset(
+            fact.source_file_rel, fact.statement_span[0]
         )
         for position in positions:
             expanded.append(replace(fact, document_position=position))
@@ -627,7 +619,7 @@ def _proof_contracts(
     ] = []
     for key, payload in discovered.items():
         source_file, start, _ = key
-        positions = _positions_for_raw_offset(coordinates, source_file, start)
+        positions = coordinates.positions_for_raw_offset(source_file, start)
         for position in positions:
             ordered.append((position, key, payload))
         if not positions:
@@ -803,8 +795,8 @@ def _canonical_parser_targets(
                 raise ValueError(
                     "reference-object line span does not match its character span"
                 )
-            source_positions = _positions_for_raw_offset(
-                effective_coordinates, fact.source_file_rel, start
+            source_positions = effective_coordinates.positions_for_raw_offset(
+                fact.source_file_rel, start
             )
             if source_positions:
                 positions = tuple(source_positions)
@@ -1158,9 +1150,7 @@ def _mention_document_position(
 ) -> TexDocumentPosition | None:
     if owner_position is None:
         return None
-    candidates = _positions_for_raw_offset(
-        coordinates, span.source_file, span.char_start
-    )
+    candidates = coordinates.positions_for_raw_offset(span.source_file, span.char_start)
     return next(
         (
             position

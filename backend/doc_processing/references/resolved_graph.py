@@ -815,38 +815,6 @@ def compact_used_by_reference(ref: Mapping[str, Any]) -> UsedByReferencePayload:
     return compact
 
 
-def _validate_forward_inverse_coherence(
-    statement_by_index: Mapping[int, InternalReferenceResolverStatementPayload],
-    references_by_source: Mapping[int, Sequence[ResolvedReferencePair]],
-) -> None:
-    """Require every published forward edge to have one exact compact inverse."""
-
-    expected: dict[tuple[int, int, tuple[tuple[str, object], ...]], int] = defaultdict(
-        int
-    )
-    for source_index, pairs in references_by_source.items():
-        for reference, state in pairs:
-            if state is None:
-                continue
-            compact_key = tuple(sorted(compact_used_by_reference(reference).items()))
-            for target_index in state.indices:
-                if target_index != source_index:
-                    expected[(source_index, target_index, compact_key)] += 1
-
-    observed: dict[tuple[int, int, tuple[tuple[str, object], ...]], int] = defaultdict(
-        int
-    )
-    for target_index, statement in statement_by_index.items():
-        for source_entry in statement.get("used_by", []):
-            source_index = source_entry["statement_index"]
-            for reference in source_entry["references"]:
-                observed[
-                    (source_index, target_index, tuple(sorted(reference.items())))
-                ] += 1
-    if expected != observed:
-        raise ValueError("published forward and inverse reference edges are incoherent")
-
-
 def require_statement_index(
     statement: Mapping[str, Any],
     *,
@@ -916,7 +884,6 @@ def attach_used_by_resolved_links(
             source_entries.values(),
             key=lambda entry: entry["statement_index"],
         )
-    _validate_forward_inverse_coherence(statement_by_index, references_by_source)
 
 
 def require_index(

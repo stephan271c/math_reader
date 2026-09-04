@@ -25,36 +25,14 @@ def canonical_statement_label(value: str | None) -> str | None:
 
 
 def statement_display_name_from_parts(
-    statement_type: str | None,
+    statement_type: str,
     author_label: str | None,
-    system_number: str | None,
-) -> str | None:
-    """Build the app-visible name from type plus author label or system number."""
-
-    normalized_type = canonical_statement_type(statement_type)
-    label = canonical_statement_label(author_label) or canonical_statement_label(
-        system_number
-    )
-    if normalized_type and label:
-        return f"{normalized_type} {label}"
-    return None
-
-
-def require_statement_display_name_from_parts(
-    statement_type: str | None,
-    author_label: str | None,
-    system_number: str | None,
+    system_number: str,
 ) -> str:
-    """Require the canonical name used by app-visible statement records."""
+    """Format fields already canonicalized at statement admission."""
 
-    name = statement_display_name_from_parts(
-        statement_type,
-        author_label,
-        system_number,
-    )
-    if name is None:
-        raise ValueError("App statement records must have a statement type and label.")
-    return name
+    label = author_label if author_label is not None else system_number
+    return f"{statement_type} {label}"
 
 
 def _canonical_display_component(
