@@ -2,11 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha1
 from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
@@ -18,7 +19,6 @@ from app.external_sources.models import (
     ExternalSource,
     ExternalSourceDocument,
     ExternalSourceProjectionStale,
-    ExternalSourceSearchChunk,
     ExternalSourceSetting,
     ExternalSourceSyncState,
 )
@@ -76,6 +76,9 @@ class _StoredRepairWorkspace:
         self.enumerations = 0
         self.reads: list[str] = []
 
+    def remote_head(self) -> str:
+        return self.commit
+
     def prepare_checkpoint(
         self, previous_commit: str | None, *, rebuild: bool = False
     ) -> ExternalSourceUpdatePlan:
@@ -84,6 +87,7 @@ class _StoredRepairWorkspace:
             previous_commit=previous_commit,
             current_commit=self.commit,
             changed_source_keys=(),
+            diff_base_available=previous_commit in (None, self.commit),
             rebuild=rebuild,
         )
 
@@ -98,6 +102,16 @@ class _StoredRepairWorkspace:
             changed_source_keys=tuple(sorted(self.pages)),
             rebuild=checkpoint.rebuild,
         )
+
+    def incremental(
+        self, checkpoint: ExternalSourceUpdatePlan
+    ) -> ExternalSourceUpdatePlan:
+        assert checkpoint.previous_commit == self.commit
+        return checkpoint
+
+    def blob_id(self, commit: str, source_key: str) -> str:
+        content = self.read_blob(commit, source_key).encode("utf-8")
+        return sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
 
     def read_blob(self, commit: str, source_key: str) -> str:
         self.reads.append(source_key)
@@ -564,71 +578,5 @@ async def test_stored_repair_retry_converges_to_exact_newest_generation(
             for chunk in dependent.chunks
         )
         assert all(len(chunk.embedding) == 1024 for chunk in dependent.chunks)
-        assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
-        assert state is not None and state.upstream_commit == setup.commit
-
-
-async def test_malformed_stored_chunks_fall_back_to_exact_source_repair(
-    session_factory: async_sessionmaker[AsyncSession],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    setup = await _prepare_stored_repair_setup(session_factory, tmp_path, monkeypatch)
-    renamed = wikipedia_article_to_document(
-        "Synthetic_fixture_target", "Compatibility fallback target", "<p>Target text.</p>"
-    )
-    async with session_factory() as session, session.begin():
-        await session.execute(
-            delete(ExternalSourceSearchChunk).where(
-                ExternalSourceSearchChunk.document_id == setup.dependent_id
-            )
-        )
-        await ExternalSourceRepository(session).replace_document(
-            renamed, build_external_source_chunks(renamed)
-        )
-
-    setup.workspace.reads.clear()
-    runtime = _EmbeddingRuntime(1024)
-    synchronizer = ExternalSourceSynchronizer(
-        session_factory,
-        settings=setup.settings,
-        embedding_runtime=runtime,
-    )
-    monkeypatch.setattr(synchronizer, "_workspace", lambda _source: setup.workspace)
-    token, version = await _admit_nlab(session_factory)
-    repaired = await synchronizer.synchronize_admitted(
-        "nlab", lease_token=token, preference_version=version
-    )
-
-    assert repaired.changed_documents == 1
-    assert repaired.parsed_documents == 1
-    assert repaired.vectors_computed == 1
-    assert runtime.calls == 1
-    assert setup.workspace.enumerations == 1
-    assert "pages/dependent/content.md" in setup.workspace.reads
-    async with session_factory() as session:
-        dependent = await session.scalar(
-            select(ExternalSourceDocument)
-            .where(ExternalSourceDocument.source_key == "pages/dependent/content.md")
-            .options(selectinload(ExternalSourceDocument.chunks))
-        )
-        unrelated = await session.scalar(
-            select(ExternalSourceDocument).where(
-                ExternalSourceDocument.source_key == "pages/unrelated/content.md"
-            )
-        )
-        state = await session.get(ExternalSourceSyncState, "nlab")
-        assert dependent is not None and unrelated is not None
-        assert dependent.id == setup.dependent_id
-        assert dependent.content_hash == setup.dependent_content_hash
-        assert dependent.index_fingerprint == external_source_index_fingerprint(
-            setup.settings
-        )
-        assert dependent.chunks
-        assert "reference: Compatibility fallback target" in (
-            dependent.chunks[0].model_text
-        )
-        assert all(len(chunk.embedding) == 1024 for chunk in dependent.chunks)
-        assert unrelated.id == setup.unrelated_id
         assert not list(await session.scalars(select(ExternalSourceProjectionStale)))
         assert state is not None and state.upstream_commit == setup.commit

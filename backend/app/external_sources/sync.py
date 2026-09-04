@@ -45,7 +45,6 @@ from app.external_sources.indexing import (
     ExternalSourcePipelineRevisions,
     ExternalSourcePublicationRaceError,
     RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
-    external_source_content_hash,
     external_source_document_is_fresh,
     external_source_index_fingerprint,
     external_source_pipeline_migration,
@@ -203,7 +202,6 @@ class _DocumentPublicationCandidate:
 @dataclass(frozen=True, slots=True)
 class _UnresolvedDocumentInput:
     document: ParsedExternalSourceDocument
-    title: str | None
     stacks_tags: dict[str, str] | None
 
 
@@ -813,12 +811,9 @@ class ExternalSourceSynchronizer:
 
         workspace = self._workspace(source)
         # A branch-head probe avoids even fetching/checking out the corpus for the
-        # overwhelmingly common no-change case.  Test/legacy workspaces without the
-        # probe retain the preparation path below.
-        remote_head = getattr(workspace, "remote_head", None)
+        # overwhelmingly common no-change case.
         if (
-            remote_head is not None
-            and previous_commit is not None
+            previous_commit is not None
             and state is not None
             and not state.reconciliation_incomplete
             and not force_rebuild
@@ -833,7 +828,7 @@ class ExternalSourceSynchronizer:
                 )
             )
         ):
-            candidate_commit = await asyncio.to_thread(remote_head)
+            candidate_commit = await asyncio.to_thread(workspace.remote_head)
             if candidate_commit == previous_commit:
                 settled = await self._record_success(
                     source,
@@ -849,23 +844,9 @@ class ExternalSourceSynchronizer:
                     )
 
         self._report_progress(source, stage="preparing")
-        prepare_checkpoint = getattr(workspace, "prepare_checkpoint", None)
-        fallback_plan: ExternalSourceUpdatePlan | None = None
-        if prepare_checkpoint is None:
-            fallback_plan = await asyncio.to_thread(
-                workspace.prepare, previous_commit, rebuild=force_rebuild
-            )
-            checkpoint_plan = ExternalSourceUpdatePlan(
-                source=fallback_plan.source,
-                previous_commit=fallback_plan.previous_commit,
-                current_commit=fallback_plan.current_commit,
-                changed_source_keys=(),
-                rebuild=fallback_plan.rebuild,
-            )
-        else:
-            checkpoint_plan = await asyncio.to_thread(
-                prepare_checkpoint, previous_commit, rebuild=force_rebuild
-            )
+        checkpoint_plan = await asyncio.to_thread(
+            workspace.prepare_checkpoint, previous_commit, rebuild=force_rebuild
+        )
 
         full_reconciliation = bool(
             force_rebuild
@@ -879,35 +860,11 @@ class ExternalSourceSynchronizer:
             await self._mark_reconciliation_started(
                 source, lease_token, preference_version
             )
-            if fallback_plan is not None:
-                plan = fallback_plan
-            else:
-                plan = await asyncio.to_thread(workspace.enumerate, checkpoint_plan)
+            plan = await asyncio.to_thread(workspace.enumerate, checkpoint_plan)
+        elif checkpoint_plan.current_commit != previous_commit:
+            plan = await asyncio.to_thread(workspace.incremental, checkpoint_plan)
         else:
-            incremental = getattr(workspace, "incremental", None)
-            if checkpoint_plan.current_commit != previous_commit:
-                if incremental is None:
-                    # Compatibility workspaces return their already expanded plan.
-                    if fallback_plan is None:
-                        await self._mark_reconciliation_started(
-                            source, lease_token, preference_version
-                        )
-                        full_reconciliation = True
-                        plan = await asyncio.to_thread(
-                            workspace.enumerate, checkpoint_plan
-                        )
-                    else:
-                        full_reconciliation = True
-                        plan = fallback_plan
-                else:
-                    plan = await asyncio.to_thread(incremental, checkpoint_plan)
-            else:
-                plan = ExternalSourceUpdatePlan(
-                    source=checkpoint_plan.source,
-                    previous_commit=checkpoint_plan.previous_commit,
-                    current_commit=checkpoint_plan.current_commit,
-                    changed_source_keys=(),
-                )
+            plan = checkpoint_plan
 
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
@@ -1296,7 +1253,6 @@ class ExternalSourceSynchronizer:
         metrics.full_parser_invocation_count += 1
         return _UnresolvedDocumentInput(
             document=document,
-            title=title,
             stacks_tags=stacks_tags,
         )
 
@@ -1320,8 +1276,6 @@ class ExternalSourceSynchronizer:
             workspace,
             plan,
             document,
-            raw_source=unresolved.raw_source,
-            title=unresolved_input.title,
             stacks_tags=unresolved_input.stacks_tags,
             revisions=revisions,
             chunking_config=chunking_config,
@@ -1337,8 +1291,6 @@ class ExternalSourceSynchronizer:
         plan: ExternalSourceUpdatePlan,
         document,
         *,
-        raw_source: str,
-        title: str | None,
         stacks_tags: dict[str, str] | None,
         revisions: ExternalSourcePipelineRevisions,
         chunking_config: ExternalSourceChunkingConfig,
@@ -1356,8 +1308,6 @@ class ExternalSourceSynchronizer:
             workspace,
             plan,
             document.source_key,
-            raw_source,
-            title,
             stacks_tags,
             resolved_projection_fingerprint(document),
             omission_policy,
@@ -2079,31 +2029,16 @@ def _effective_git_input_revision(
     workspace: GitExternalSourceWorkspace,
     plan: ExternalSourceUpdatePlan,
     source_key: str,
-    raw_source: str,
-    title: str | None,
     stacks_tags: dict[str, str] | None,
     resolved_projection: str,
     omission_policy: str | None,
 ) -> str:
     """Identify effective inputs from Git objects plus non-content dependencies."""
 
-    blob_id = getattr(workspace, "blob_id", None)
-    if blob_id is None:
-        # Compatibility for synthetic workspaces. Production Git workspaces never
-        # take this path and therefore never hash source text to rediscover changes.
-        return external_source_content_hash(
-            raw_source,
-            title=title,
-            parser_inputs={
-                "stacks_tags": stacks_tags,
-                "resolved_projection": resolved_projection,
-                "search_omission_policy": omission_policy,
-            },
-        )
-    object_ids = [blob_id(plan.current_commit, source_key)]
+    object_ids = [workspace.blob_id(plan.current_commit, source_key)]
     if plan.source is ExternalSource.NLAB:
         object_ids.append(
-            blob_id(
+            workspace.blob_id(
                 plan.current_commit,
                 str(PurePosixPath(source_key).parent / "name"),
             )

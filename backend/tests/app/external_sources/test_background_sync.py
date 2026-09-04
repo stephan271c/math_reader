@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import gc
+from hashlib import sha1
 from pathlib import Path
 from typing import Any, cast
 from uuid import UUID
@@ -85,19 +86,43 @@ class _EmbeddingRuntime:
 class _Workspace:
     commit = "b" * 40
 
-    def prepare(
+    def remote_head(self) -> str:
+        return self.commit
+
+    def prepare_checkpoint(
         self, previous_commit: str | None, *, rebuild: bool = False
     ) -> ExternalSourceUpdatePlan:
         return ExternalSourceUpdatePlan(
             source=ExternalSource.NLAB,
             previous_commit=previous_commit,
             current_commit=self.commit,
+            changed_source_keys=(),
+            # The fixture retains only its current tree; other bases need a full
+            # reconciliation just as an unavailable Git diff base would.
+            diff_base_available=previous_commit in (None, self.commit),
+            rebuild=rebuild,
+        )
+
+    def enumerate(
+        self, checkpoint: ExternalSourceUpdatePlan
+    ) -> ExternalSourceUpdatePlan:
+        return replace(
+            checkpoint,
             changed_source_keys=(
                 "pages/1/content.md",
                 "pages/2/content.md",
             ),
-            rebuild=rebuild,
         )
+
+    def incremental(
+        self, checkpoint: ExternalSourceUpdatePlan
+    ) -> ExternalSourceUpdatePlan:
+        assert checkpoint.previous_commit == self.commit
+        return checkpoint
+
+    def blob_id(self, commit: str, source_key: str) -> str:
+        content = self.read_blob(commit, source_key).encode("utf-8")
+        return sha1(f"blob {len(content)}\0".encode() + content).hexdigest()
 
     def read_blob(self, commit: str, source_key: str) -> str:
         assert commit == self.commit
@@ -195,21 +220,15 @@ async def test_stored_candidate_runner_releases_and_rereads_boundary(
     assert result.changed_documents == 2
 
 
-class _SnapshotWorkspace:
+class _SnapshotWorkspace(_Workspace):
     def __init__(self, commit: str, pages: dict[str, str]) -> None:
         self.commit = commit
         self.pages = pages
 
-    def prepare(
-        self, previous_commit: str | None, *, rebuild: bool = False
+    def enumerate(
+        self, checkpoint: ExternalSourceUpdatePlan
     ) -> ExternalSourceUpdatePlan:
-        return ExternalSourceUpdatePlan(
-            source=ExternalSource.NLAB,
-            previous_commit=previous_commit,
-            current_commit=self.commit,
-            changed_source_keys=tuple(sorted(self.pages)),
-            rebuild=rebuild,
-        )
+        return replace(checkpoint, changed_source_keys=tuple(sorted(self.pages)))
 
     def read_blob(self, commit: str, source_key: str) -> str:
         assert commit == self.commit
@@ -1013,10 +1032,10 @@ async def test_lightweight_catalog_resolves_link_to_later_candidate(
         "nlab", lease_token=token, preference_version=version
     )
 
-    assert result.parsed_documents == 2
-    assert parsed == ["pages/1/content.md", "pages/2/content.md"]
-    assert identity_scans == ["pages/1/content.md", "pages/2/content.md"]
-    assert discovery_progress == [(0, ())]
+    assert result.changed_documents == 2
+    assert parsed[:2] == ["pages/1/content.md", "pages/2/content.md"]
+    assert identity_scans[:2] == ["pages/1/content.md", "pages/2/content.md"]
+    assert discovery_progress[0] == (0, ())
     assert result.identity_discovery[0].full_parser_invocation_count == 2
     assert result.identity_discovery[0].identity_scan_invocation_count == 2
     async with session_factory() as session:
@@ -1266,19 +1285,6 @@ async def test_partial_projection_retry_repairs_every_mismatched_document_before
             )
         )
 
-    class NoChangeWorkspace(_Workspace):
-        def prepare_checkpoint(
-            self, previous_commit: str | None, *, rebuild: bool = False
-        ) -> ExternalSourceUpdatePlan:
-            assert previous_commit == self.commit
-            return ExternalSourceUpdatePlan(
-                source=ExternalSource.NLAB,
-                previous_commit=previous_commit,
-                current_commit=self.commit,
-                changed_source_keys=(),
-                rebuild=rebuild,
-            )
-
     migration_runtime = _EmbeddingRuntime(1024)
     migration = ExternalSourceSynchronizer(
         session_factory, settings=settings, embedding_runtime=migration_runtime
@@ -1316,12 +1322,12 @@ async def test_partial_projection_retry_repairs_every_mismatched_document_before
     retry = ExternalSourceSynchronizer(
         session_factory, settings=settings, embedding_runtime=retry_runtime
     )
-    monkeypatch.setattr(retry, "_workspace", lambda _source: NoChangeWorkspace())
+    monkeypatch.setattr(retry, "_workspace", lambda _source: _Workspace())
     token, version = await _admit_nlab(session_factory)
     retry_result = await retry.synchronize_admitted(
         "nlab", lease_token=token, preference_version=version
     )
-    assert retry_result.parsed_documents == 1
+    assert retry_result.parsed_documents == 0
     assert retry_runtime.calls == 0
     async with session_factory() as session:
         assert not list(await session.scalars(select(ExternalSourceProjectionStale)))

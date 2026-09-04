@@ -633,6 +633,94 @@ def _git(repository: Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
+@pytest.mark.parametrize("source", (ExternalSource.NLAB, ExternalSource.STACKS))
+def test_git_input_revision_preserves_content_and_non_content_dependencies(
+    tmp_path: Path, source: ExternalSource
+) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "reference-test@example.invalid")
+    _git(upstream, "config", "user.name", "Reference Test")
+    source_key = (
+        "pages/1/content.md" if source is ExternalSource.NLAB else "fixture-groups.tex"
+    )
+    content = upstream / source_key
+    content.parent.mkdir(parents=True, exist_ok=True)
+    content.write_text("Original content.\n", encoding="utf-8")
+    metadata = (
+        content.parent / "name"
+        if source is ExternalSource.NLAB
+        else upstream / "tags" / "tags"
+    )
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(
+        "Original title"
+        if source is ExternalSource.NLAB
+        else "Z1AB fixture-groups-lemma-one\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Add source inputs")
+    workspace = GitExternalSourceWorkspace(
+        root=tmp_path / "workspaces",
+        spec=ExternalSourceGitSpec(source, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    plan = workspace.prepare(None)
+    baseline = sync_module._effective_git_input_revision(
+        workspace, plan, source_key, plan.stacks_tags, "projection", None
+    )
+    assert (
+        sync_module._effective_git_input_revision(
+            workspace, plan, source_key, plan.stacks_tags, "changed projection", None
+        )
+        != baseline
+    )
+    assert (
+        sync_module._effective_git_input_revision(
+            workspace, plan, source_key, plan.stacks_tags, "projection", "omit-search"
+        )
+        != baseline
+    )
+
+    (upstream / "README").write_text("Unrelated input", encoding="utf-8")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Change unrelated input")
+    plan = workspace.prepare(None)
+    assert (
+        sync_module._effective_git_input_revision(
+            workspace, plan, source_key, plan.stacks_tags, "projection", None
+        )
+        == baseline
+    )
+
+    metadata.write_text(
+        "Changed title"
+        if source is ExternalSource.NLAB
+        else "Z2CD fixture-groups-lemma-one\n",
+        encoding="utf-8",
+    )
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Change source metadata")
+    plan = workspace.prepare(None)
+    metadata_revision = sync_module._effective_git_input_revision(
+        workspace, plan, source_key, plan.stacks_tags, "projection", None
+    )
+    assert metadata_revision != baseline
+
+    content.write_text("Changed content.\n", encoding="utf-8")
+    _git(upstream, "add", ".")
+    _git(upstream, "commit", "-m", "Change source content")
+    plan = workspace.prepare(None)
+    assert (
+        sync_module._effective_git_input_revision(
+            workspace, plan, source_key, plan.stacks_tags, "projection", None
+        )
+        != metadata_revision
+    )
+
+
 async def test_manual_sync_uses_canonical_embedded_document_path(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -714,7 +802,15 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     )
 
     result = await synchronizer.synchronize(ExternalSource.NLAB)
-    current_result = await synchronizer.synchronize(ExternalSource.NLAB)
+    with monkeypatch.context() as current_patch:
+
+        def unexpected_preparation(*_args, **_kwargs):
+            raise AssertionError("unchanged remote HEAD must avoid fetch/enumeration")
+
+        current_patch.setattr(
+            GitExternalSourceWorkspace, "prepare_checkpoint", unexpected_preparation
+        )
+        current_result = await synchronizer.synchronize(ExternalSource.NLAB)
 
     unrelated = upstream / "pages" / "3"
     unrelated.mkdir()
@@ -741,7 +837,9 @@ async def test_manual_sync_uses_canonical_embedded_document_path(
     assert fingerprint_calls == 4
     assert resolution_calls == 6
     assert projection_hash_calls == 6
-    assert runtime.calls == 6
+    assert (result.vectors_computed, unrelated_result.vectors_computed) == (2, 1)
+    assert rebuilt_result.vectors_computed == 3
+    assert runtime.calls == 3
     assert any(item.stage == "current" for item in progress)
     async with session_factory() as session:
         documents = list(
@@ -840,6 +938,7 @@ async def test_interrupted_incremental_retry_keeps_checkpoint_and_skips_fresh_wo
         external_source_corpora_dir=tmp_path / "interrupted-workspaces",
         external_source_nlab_repository_url=upstream.as_uri(),
         external_source_nlab_branch="main",
+        external_source_embedding_group_max_documents=1,
         pgvector_dimensions=1024,
     )
     await ExternalSourceSynchronizer(
