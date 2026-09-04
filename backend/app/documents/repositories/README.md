@@ -21,8 +21,8 @@ constraints live in `app.documents.models` and related model packages.
 - `alignment.py`: page-sharded alignment persistence. It stores validated shards and
   exposes lightweight identity and summary projections that avoid loading large JSON.
 - `chat_anchors.py`: document-scoped stable-anchor overlays, bounded exact
-  selected-thread rectangle pagination, and indexed reconciliation of
-  message-associated submitted selections.
+  selected-thread rectangle pagination, and creation of message-associated
+  submitted selections in the human-message admission transaction.
 - `__init__.py`: package marker; consumers import repository classes and helpers from
   their defining modules rather than through a package-level facade.
 

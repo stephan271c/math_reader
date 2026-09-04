@@ -17,8 +17,8 @@ post-processing and never changes this package's source-offset decision.
 - `alignment.py`: build-time composition. It uses page-local layout alignment,
   attaches fragment offsets and provenance to PDF line records, and emits one
   `AlignmentPageShard` per PDF page.
-- `shards.py`: versioned persisted JSON contracts, strict shard/read-model
-  hydration, page summaries, and `SelectionAlignmentIndex` lookups by Markdown span.
+- `shards.py`: versioned compact JSON admission, shared canonical line
+  hydration, and `SelectionAlignmentIndex` lookups by Markdown span.
 - `resolution.py`: validates canonical selection geometry, admits PDF lines by
   rectangle overlap, assembles mapped fragments with raw-line fallback, and returns
   `SelectionResolutionResult` plus canonical debug evidence.

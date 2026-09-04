@@ -17,64 +17,13 @@ from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 
 
 class DocumentChatAnchorService:
-    """Reconciles server-owned anchors with committed chat selections."""
+    """Creates server-owned anchors alongside admitted human messages."""
 
     def __init__(
         self,
         chat_anchors: DocumentChatAnchorRepository,
     ) -> None:
         self.chat_anchors = chat_anchors
-
-    async def reconcile_for_submitted_message_selections(
-        self,
-        *,
-        human_message: ChatMessage,
-        selections: Sequence[ChatSelection],
-    ) -> None:
-        """Reconcile every indexed anchor for a saved human-message collection.
-
-        The caller owns the transaction, so the human message and its anchor
-        collection can be committed or rolled back together.
-        """
-
-        existing = await self.load_submitted_selection_anchors(
-            human_message=human_message,
-        )
-        self.stage_submitted_selection_anchor_reconciliation(
-            human_message=human_message,
-            selections=selections,
-            existing=existing,
-        )
-        await self._create_thread_anchor_if_absent(
-            human_message=human_message,
-            selections=selections,
-        )
-
-    async def load_submitted_selection_anchors(
-        self,
-        *,
-        human_message: ChatMessage,
-    ) -> list[DocumentChatAnchor]:
-        """Read existing submitted anchors before a caller stages mutations."""
-
-        return await self.chat_anchors.list_submitted_selection_anchors_for_message(
-            thread_id=human_message.thread_id,
-            message_id=human_message.id,
-        )
-
-    def stage_submitted_selection_anchor_reconciliation(
-        self,
-        *,
-        human_message: ChatMessage,
-        selections: Sequence[ChatSelection],
-        existing: Sequence[DocumentChatAnchor],
-    ) -> None:
-        """Stage an anchor replacement after all settlement reads complete."""
-
-        self.chat_anchors.stage_reconciled_submitted_selection_anchors(
-            existing=existing,
-            desired=_submitted_selection_anchors(human_message, selections),
-        )
 
     async def create_for_submitted_message_selections(
         self,

@@ -132,27 +132,6 @@ def test_alignment_fragment_read_model_owns_invariants(
         _fragment_read_model(**overrides)
 
 
-@pytest.mark.parametrize(
-    ("overrides", "match"),
-    [
-        ({"global_line_index": True}, r"global_line_index"),
-        ({"bbox_2d": (0.0, 20.0, 100.0)}, r"bbox_2d"),
-        ({"bbox_2d": (0.0, 20.0, float("inf"), 40.0)}, r"bbox_2d"),
-        ({"text": 1}, r"text"),
-        ({"markdown_fragments": [_fragment_read_model()]}, r"markdown_fragments"),
-        ({"markdown_fragments": ("bad",)}, r"markdown_fragments"),
-        ({"match_modes": ["direct"]}, r"match_modes"),
-        ({"match_modes": (1,)}, r"match_modes"),
-    ],
-)
-def test_alignment_line_read_model_owns_invariants(
-    overrides: dict[str, Any],
-    match: str,
-) -> None:
-    with pytest.raises(AlignmentShardInvariantError, match=match):
-        _line_read_model(**overrides)
-
-
 def test_selection_alignment_index_matches_reference_span_scan_and_geometry() -> None:
     lines = (
         _line_read_model(
@@ -207,7 +186,7 @@ def test_selection_alignment_index_matches_reference_span_scan_and_geometry() ->
                         for fragment in line.markdown_fragments
                     )
                 ),
-                key=lambda line: (line.page_index, line.global_line_index),
+                key=lambda line: (line.page_index, line.bbox_2d[1]),
             )
         )
         assert index.lines_for_markdown_span(start, end) == expected
@@ -215,7 +194,7 @@ def test_selection_alignment_index_matches_reference_span_scan_and_geometry() ->
     pdf_regions, line_regions = index.regions_for_markdown_span(8, 12)
 
     assert [region["page_index"] for region in pdf_regions] == [0, 0, 1]
-    assert [region["global_line_index"] for region in line_regions] == [3, 4, 20]
+    assert [region["global_line_index"] for region in line_regions] == [4, 3, 20]
     assert line_regions[-1]["match_mode"] == "inferred"
     assert line_regions[-1]["geometry_relation"] == "line_region"
     assert pdf_regions[-1] == {

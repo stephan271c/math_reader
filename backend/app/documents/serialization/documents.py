@@ -1,19 +1,9 @@
-"""Compact API projections for persisted chat-anchor geometry."""
+"""Mechanical API projections of canonical, application-written chat anchors."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 import json
-from typing import Annotated
 from uuid import UUID
-
-from pydantic import BaseModel
-from pydantic import BeforeValidator
-from pydantic import ConfigDict
-from pydantic import Field
-from pydantic import TypeAdapter
-from pydantic import ValidationError
-from pydantic_core import ErrorDetails
 
 from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.repositories.chat_anchors import (
@@ -29,37 +19,18 @@ from app.documents.schemas import (
 from app.selection.geometry import StrictSelectionRect
 
 _EMPTY_CHAT_ANCHOR_PREVIEW = "Open conversation"
-_PERSISTED_RECTANGLE_FIELDS = frozenset({"x0", "y0", "x1", "y1"})
 
 
-def _reject_unexpected_persisted_rectangle_fields(value: object) -> object:
-    """Keep stored rectangle hydration strict without duplicating its semantics."""
+def _rectangle_from_storage(value: object) -> StrictSelectionRect:
+    """Reconstruct the exact numeric fields admitted by ChatSelectionRect."""
 
-    if isinstance(value, Mapping):
-        unexpected = set(value) - _PERSISTED_RECTANGLE_FIELDS
-        if unexpected:
-            fields = ", ".join(sorted(str(field) for field in unexpected))
-            raise ValueError(f"unexpected persisted rectangle fields: {fields}")
-    return value
-
-
-_PersistedStrictSelectionRect = Annotated[
-    StrictSelectionRect,
-    BeforeValidator(_reject_unexpected_persisted_rectangle_fields),
-]
-_PERSISTED_STRICT_SELECTION_RECT = TypeAdapter(_PersistedStrictSelectionRect)
-
-
-class _PersistedChatAnchorPage(BaseModel):
-    """Stored anchor geometry grouped by zero-based PDF page index."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    page_index: int = Field(strict=True, ge=0)
-    rects: list[_PersistedStrictSelectionRect] = Field(min_length=1)
-
-
-_PERSISTED_CHAT_ANCHOR_PAGES = TypeAdapter(list[_PersistedChatAnchorPage])
+    if not isinstance(value, dict) or set(value) != {"x0", "y0", "x1", "y1"}:
+        raise ValueError("rectangle must contain exactly x0, y0, x1, y1")
+    if any(type(coordinate) not in (int, float) for coordinate in value.values()):
+        raise ValueError("rectangle coordinates must be numbers")
+    return StrictSelectionRect.model_construct(
+        x0=value["x0"], y0=value["y0"], x1=value["x1"], y1=value["y1"]
+    )
 
 
 def serialize_chat_anchor_overlay(
@@ -69,33 +40,47 @@ def serialize_chat_anchor_overlay(
     page_start: int,
     page_end: int,
 ) -> ChatAnchorOverlayRead | None:
-    """Validate and expose one frozen stable thread-anchor rectangle."""
+    """Expose the one page and rectangle frozen by the stable-anchor writer."""
 
-    pages = _anchor_pages_from_persisted_json(
-        anchor.pages_json,
-        document_id=document_id,
-        anchor_id=anchor.id,
-    )
-    if len(pages) != 1 or len(pages[0].rects) != 1:
+    try:
+        pages = (
+            json.loads(anchor.pages_json)
+            if isinstance(anchor.pages_json, str)
+            else anchor.pages_json
+        )
+        if not isinstance(pages, list) or len(pages) != 1:
+            raise ValueError(
+                "pages_json must contain exactly one page and one rectangle"
+            )
+        page = pages[0]
+        if not isinstance(page, dict) or set(page) != {"page_index", "rects"}:
+            raise ValueError("page must contain exactly page_index and rects")
+        page_index = page["page_index"]
+        if type(page_index) is not int:
+            raise ValueError("page_index must be an integer")
+        rects = page["rects"]
+        if not isinstance(rects, list) or len(rects) != 1:
+            raise ValueError(
+                "pages_json must contain exactly one page and one rectangle"
+            )
+        rect = _rectangle_from_storage(rects[0])
+    except (TypeError, ValueError) as exc:
         raise DocumentSelectionInvariantError(
             f"Malformed stable chat anchor geometry for document_id={document_id} "
-            f"anchor_id={anchor.id}: pages_json must contain exactly one page "
-            "and one rectangle."
-        )
-    page = pages[0]
-    if not page_start <= page.page_index <= page_end:
+            f"anchor_id={anchor.id}: {exc}."
+        ) from exc
+    if not page_start <= page_index <= page_end:
         return None
     preview = (anchor.preview or _EMPTY_CHAT_ANCHOR_PREVIEW)[
         :CHAT_ANCHOR_OVERLAY_PREVIEW_MAX_CODE_POINTS
     ]
-    return ChatAnchorOverlayRead(
+    return ChatAnchorOverlayRead.model_construct(
         id=anchor.id,
         thread_id=anchor.thread_id,
         preview=preview,
         pages=[
-            ChatAnchorOverlayTargetRead(
-                page_index=page.page_index,
-                rect=page.rects[0],
+            ChatAnchorOverlayTargetRead.model_construct(
+                page_index=page_index, rect=rect
             )
         ],
     )
@@ -106,7 +91,7 @@ def serialize_thread_selection_highlight(
     *,
     document_id: UUID,
 ) -> ThreadSelectionHighlightRead:
-    """Validate one scalar JSON rectangle selected by the bounded query."""
+    """Project the exact rectangle selected by the bounded SQL query."""
 
     try:
         raw_rect = (
@@ -114,76 +99,13 @@ def serialize_thread_selection_highlight(
             if isinstance(row.rect_json, str)
             else row.rect_json
         )
-        rect = _PERSISTED_STRICT_SELECTION_RECT.validate_python(raw_rect)
-    except (json.JSONDecodeError, ValidationError) as exc:
-        detail = (
-            _validation_error_details(exc, root="rect")
-            if isinstance(exc, ValidationError)
-            else "rect: invalid JSON"
-        )
+        rect = _rectangle_from_storage(raw_rect)
+    except (TypeError, ValueError) as exc:
         raise DocumentSelectionInvariantError(
             f"Malformed submitted selection rectangle for document_id={document_id} "
-            f"anchor_id={row.anchor_id}: "
-            f"{detail}."
+            f"anchor_id={row.anchor_id}: {exc}."
         ) from exc
-    return ThreadSelectionHighlightRead(
+    return ThreadSelectionHighlightRead.model_construct(
         page_index=row.page_index,
         rect=rect,
     )
-
-
-def _anchor_pages_from_persisted_json(
-    value: object,
-    *,
-    document_id: UUID,
-    anchor_id: UUID,
-) -> list[_PersistedChatAnchorPage]:
-    """Validate stored page geometry before compacting the public projection."""
-
-    try:
-        return _PERSISTED_CHAT_ANCHOR_PAGES.validate_python(value)
-    except ValidationError as exc:
-        raise DocumentSelectionInvariantError(
-            f"Malformed chat anchor pages_json for document_id={document_id} "
-            f"anchor_id={anchor_id}: "
-            f"{_validation_error_details(exc, root='pages_json')}."
-        ) from exc
-
-
-def _validation_error_details(exc: ValidationError, *, root: str) -> str:
-    details = [
-        (
-            f"{_format_validation_path(error.get('loc', ()), root=root)}: "
-            f"{_validation_error_reason(error)}"
-        )
-        for error in exc.errors()
-    ]
-    unique_details = list(dict.fromkeys(details))
-    if not unique_details:
-        return root
-    return ", ".join(unique_details)
-
-
-def _validation_error_reason(error: ErrorDetails) -> str:
-    ctx = error.get("ctx")
-    if isinstance(ctx, dict):
-        custom_error = ctx.get("error")
-        if custom_error is not None:
-            return str(custom_error)
-    message = error.get("msg")
-    if isinstance(message, str) and message:
-        return message
-    error_type = error.get("type")
-    if isinstance(error_type, str) and error_type:
-        return error_type
-    return "validation failed"
-
-
-def _format_validation_path(location: tuple[object, ...], *, root: str) -> str:
-    path = root
-    for part in location:
-        if isinstance(part, int):
-            path += f"[{part}]"
-        else:
-            path += f".{part}"
-    return path

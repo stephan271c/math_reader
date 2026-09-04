@@ -28,7 +28,7 @@ browser chat selection -> shared validation -> immutable chat snapshot
 ```
 
 `app.documents.schemas` composes these values into selection and anchor responses.
-`app.documents.serialization` revalidates stored anchor geometry before serving
+`app.documents.serialization` mechanically reconstructs admitted anchor geometry before serving
 it. `app.chat.schemas` admits the client selection shape, while
 `app.chat.context.selection_types` builds the larger immutable snapshot and owns
 its versioned storage codec.

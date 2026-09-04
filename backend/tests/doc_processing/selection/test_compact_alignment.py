@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import cast
 from uuid import uuid4
 
+import pytest
+
 from doc_processing.layout.artifacts.pdf_line_index import (
     PdfLine,
     PdfLineIndex,
@@ -12,7 +14,11 @@ from doc_processing.layout.artifacts.pdf_line_index import (
 from doc_processing.layout.geometry_types import PdfRect
 from doc_processing.layout.layout_region_types import DocumentFragmentSpan, LineRegion
 from doc_processing.selection.alignment import build_alignment_page_shard_from_fragments
-from doc_processing.selection.shards import AlignmentPageShard, SelectionAlignmentIndex
+from doc_processing.selection.shards import (
+    AlignmentPageShard,
+    AlignmentShardInvariantError,
+    SelectionAlignmentIndex,
+)
 
 
 def _line(global_index: int, page_index: int, text: str, y0: float) -> PdfLine:
@@ -343,3 +349,88 @@ def test_mixed_canonical_and_inferred_geometry_is_spatially_ordered() -> None:
         (shard,)
     ).resolve_markdown_spans(((0, 17),))[0]
     assert [region["bbox_2d"][1] for region in resolved.pdf_regions] == [10, 20.0, 30]
+
+
+def test_shared_line_fragments_preserve_order_repetition_and_unmapped_text() -> None:
+    canonical = PdfLineIndex(
+        pages=[PdfPageMeta(page_index=0, width=100, height=100)],
+        lines=[
+            _line(0, 0, "Canonical shared", 10),
+            _line(1, 0, "Unmapped PDF text", 30),
+        ],
+    )
+    shard = AlignmentPageShard(
+        page_index=0,
+        alignment_json={
+            "mappings": [
+                {"markdown_start": 6, "markdown_end": 12, "global_pdf_line_index": 0},
+                {"markdown_start": 0, "markdown_end": 5, "global_pdf_line_index": 0},
+                {"markdown_start": 6, "markdown_end": 12, "global_pdf_line_index": 0},
+            ]
+        },
+        pipeline_generation_id=uuid4(),
+        ocr_revision=1,
+        pdf_line_index=canonical,
+        markdown_text="first second",
+    )
+
+    shared, unmapped = shard.lines
+    assert all(mapping.line is shared for mapping in shard.mappings)
+    assert [fragment.text for fragment in shared.markdown_fragments] == [
+        "second",
+        "first",
+        "second",
+    ]
+    assert [
+        (fragment.markdown_start, fragment.markdown_end)
+        for fragment in shared.markdown_fragments
+    ] == [(6, 12), (0, 5), (6, 12)]
+    assert shared.bbox_2d == canonical.lines[0].bbox_2d.as_tuple
+    assert unmapped.text == "Unmapped PDF text"
+    assert unmapped.markdown_fragments == ()
+    geometry = SelectionAlignmentIndex.from_page_shards(
+        (shard,)
+    ).resolve_markdown_spans(((0, 12),))[0]
+    assert geometry.pdf_regions == (
+        {
+            "page_index": 0,
+            "bbox_2d": [10.0, 10.0, 90.0, 20.0],
+            "coordinate_space": "pdf_page",
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("global_index", "end", "match"),
+    [
+        (1, 5, "another page"),
+        (99, 5, "missing canonical PDF line"),
+        (0, 6, "exceeds OCR Markdown"),
+    ],
+)
+def test_compact_mapping_admission_checks_target_page_and_source_bounds(
+    global_index: int,
+    end: int,
+    match: str,
+) -> None:
+    canonical = PdfLineIndex(
+        pages=[PdfPageMeta(page_index=i, width=100, height=100) for i in (0, 1)],
+        lines=[_line(0, 0, "First page", 10), _line(1, 1, "Second page", 10)],
+    )
+    with pytest.raises(AlignmentShardInvariantError, match=match):
+        AlignmentPageShard(
+            page_index=0,
+            alignment_json={
+                "mappings": [
+                    {
+                        "markdown_start": 0,
+                        "markdown_end": end,
+                        "global_pdf_line_index": global_index,
+                    }
+                ]
+            },
+            pipeline_generation_id=uuid4(),
+            ocr_revision=1,
+            pdf_line_index=canonical,
+            markdown_text="first",
+        )

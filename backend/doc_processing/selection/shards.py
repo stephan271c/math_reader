@@ -116,38 +116,6 @@ class AlignmentLineReadModel:
     markdown_fragments: tuple[AlignmentFragmentReadModel, ...]
     match_modes: tuple[str, ...]
 
-    def __post_init__(self) -> None:
-        for name in ("global_line_index", "page_index", "block_index", "line_index"):
-            _strict_non_negative_int(getattr(self, name), field=f"line {name}")
-        if not isinstance(self.bbox_2d, tuple) or len(self.bbox_2d) != 4:
-            raise AlignmentShardInvariantError("line bbox_2d must be a four-tuple")
-        if not all(
-            isinstance(item, int | float)
-            and not isinstance(item, bool)
-            and math.isfinite(float(item))
-            for item in self.bbox_2d
-        ):
-            raise AlignmentShardInvariantError(
-                "line bbox_2d must contain finite numbers"
-            )
-        if not isinstance(self.text, str) or not isinstance(self.text_excerpt, str):
-            raise AlignmentShardInvariantError("line text must be a string")
-        if not isinstance(self.markdown_fragments, tuple):
-            raise AlignmentShardInvariantError(
-                "line markdown_fragments must be a tuple"
-            )
-        if not all(
-            isinstance(item, AlignmentFragmentReadModel)
-            for item in self.markdown_fragments
-        ):
-            raise AlignmentShardInvariantError(
-                "line markdown_fragments must contain fragment read models"
-            )
-        if not isinstance(self.match_modes, tuple):
-            raise AlignmentShardInvariantError("line match_modes must be a tuple")
-        if not all(isinstance(item, str) for item in self.match_modes):
-            raise AlignmentShardInvariantError("line match_modes must contain strings")
-
 
 @dataclass(frozen=True, slots=True)
 class AlignmentMappingReadModel:
@@ -327,7 +295,9 @@ def _mapping_from_json(
     page_index: int,
     lines_by_global_index: Mapping[int, PdfLine],
     markdown_text: str | None,
-) -> AlignmentMappingReadModel:
+) -> tuple[int, int, PdfLine | None, tuple[float, float, float, float]]:
+    """Admit the compact mapping relationship without projecting its PDF line."""
+
     if not isinstance(value, dict):
         raise AlignmentShardInvariantError("alignment mapping must be a mapping")
     if set(value) not in (
@@ -363,7 +333,7 @@ def _mapping_from_json(
                 "inferred mapping page must match its row"
             )
         bbox = _strict_bbox(value.get("inferred_bbox"), field="inferred_bbox")
-        return AlignmentMappingReadModel(start, end, None, inferred_page, bbox)
+        return start, end, None, bbox
     global_index = _strict_non_negative_int(global_index, field="global_pdf_line_index")
     try:
         pdf_line = lines_by_global_index[global_index]
@@ -373,13 +343,7 @@ def _mapping_from_json(
         ) from exc
     if pdf_line.page_index != page_index:
         raise AlignmentShardInvariantError("canonical PDF line belongs to another page")
-    fragment = AlignmentFragmentReadModel(
-        text=markdown_text[start:end] if markdown_text is not None else None,
-        markdown_start=start,
-        markdown_end=end,
-    )
-    line = _line_read_model(pdf_line, (fragment,))
-    return AlignmentMappingReadModel(start, end, line, line.page_index, line.bbox_2d)
+    return start, end, pdf_line, pdf_line.bbox_2d.as_tuple
 
 
 def _line_read_model(
@@ -432,7 +396,9 @@ class AlignmentPageShard:
             for line in self.pdf_line_index.lines
             if line.page_index == self.page_index
         )
-        lines_by_index = {line.global_line_index: line for line in canonical_page_lines}
+        lines_by_index = {
+            line.global_line_index: line for line in self.pdf_line_index.lines
+        }
         mappings = tuple(
             _mapping_from_json(
                 item,
@@ -443,11 +409,17 @@ class AlignmentPageShard:
             for item in raw_mappings
         )
         fragments_by_line: dict[int, list[AlignmentFragmentReadModel]] = {}
-        for mapping in mappings:
-            if mapping.line is None:
+        for start, end, line, _bbox in mappings:
+            if line is None:
                 continue
-            fragments_by_line.setdefault(mapping.line.global_line_index, []).append(
-                mapping.line.markdown_fragments[0]
+            fragments_by_line.setdefault(line.global_line_index, []).append(
+                AlignmentFragmentReadModel(
+                    text=self.markdown_text[start:end]
+                    if self.markdown_text is not None
+                    else None,
+                    markdown_start=start,
+                    markdown_end=end,
+                )
             )
         hydrated_lines = tuple(
             _line_read_model(
@@ -459,15 +431,13 @@ class AlignmentPageShard:
         hydrated_by_index = {line.global_line_index: line for line in hydrated_lines}
         hydrated_mappings = tuple(
             AlignmentMappingReadModel(
-                item.markdown_start,
-                item.markdown_end,
-                hydrated_by_index[item.line.global_line_index]
-                if item.line is not None
-                else None,
-                item.page_index,
-                item.bbox_2d,
+                start,
+                end,
+                hydrated_by_index[line.global_line_index] if line is not None else None,
+                self.page_index,
+                bbox,
             )
-            for item in mappings
+            for start, end, line, bbox in mappings
         )
         object.__setattr__(self, "lines", hydrated_lines)
         object.__setattr__(self, "mappings", hydrated_mappings)

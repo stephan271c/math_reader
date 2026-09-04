@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import HumanMessage
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.context.selection_types import (
@@ -73,15 +73,21 @@ async def _create_anchored_human_message(
         assert human_message is not None
         await DocumentChatAnchorService(
             DocumentChatAnchorRepository(session)
-        ).reconcile_for_submitted_message_selections(
+        ).create_for_submitted_message_selections(
             human_message=human_message,
             selections=[original_selection],
         )
-        [created] = await DocumentChatAnchorRepository(
-            session
-        ).list_submitted_selection_anchors_for_message(
-            thread_id=thread_id,
-            message_id=human_message_id,
+        [created] = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor).where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                )
+            ).all()
         )
         anchor_id = created.id
         await session.commit()
@@ -326,7 +332,6 @@ def test_prepared_run_rejects_each_replacement_identity_mismatch(
 async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     (
         _,
@@ -339,22 +344,6 @@ async def test_edit_replacement_omitted_selections_leave_anchors_untouched(
         app_factory=app_factory,
     )
     original_selection = _selection(document_id, text="original selection")
-
-    def reject_reconciliation(
-        self: DocumentChatAnchorService,
-        *,
-        human_message: ChatMessage,
-        selections: Sequence[ChatSelection],
-        existing: Sequence[DocumentChatAnchor],
-    ) -> None:
-        del self, human_message, selections, existing
-        raise AssertionError("Omitted edit selections must not reconcile anchors.")
-
-    monkeypatch.setattr(
-        DocumentChatAnchorService,
-        "stage_submitted_selection_anchor_reconciliation",
-        reject_reconciliation,
-    )
 
     async with session_factory() as session:
         stable_before = await DocumentChatAnchorRepository(session).get_thread_anchor(

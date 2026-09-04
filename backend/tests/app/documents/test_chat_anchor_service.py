@@ -15,6 +15,10 @@ from app.documents.chat_anchors.service import DocumentChatAnchorService
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import Document, DocumentChatAnchor
 from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
+from app.documents.serialization.documents import (
+    serialize_chat_anchor_overlay,
+    serialize_thread_selection_highlight,
+)
 from tests.app.factories import AppTestFactory
 from tests.app.chat_selection_helpers import admitted_chat_selection
 from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
@@ -97,7 +101,7 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        await _service(session).reconcile_for_submitted_message_selections(
+        await _service(session).create_for_submitted_message_selections(
             human_message=human_message,
             selections=[
                 duplicate,
@@ -106,11 +110,19 @@ async def test_submitted_selection_anchors_preserve_repeated_document_order(
                 _selection(document_a_id, text="document A again"),
             ],
         )
-        stored = await DocumentChatAnchorRepository(
-            session
-        ).list_submitted_selection_anchors_for_message(
-            thread_id=thread_id,
-            message_id=human_message_id,
+        stored = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor)
+                    .where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                    .order_by(DocumentChatAnchor.selection_index)
+                )
+            ).all()
         )
         document_a_list = list(
             (
@@ -224,6 +236,7 @@ async def test_thread_anchor_uses_only_first_page_and_rectangle_and_never_moves(
         unchanged = await DocumentChatAnchorRepository(session).get_thread_anchor(
             thread_id
         )
+        await session.commit()
 
     assert unchanged is not None
     assert (
@@ -239,6 +252,49 @@ async def test_thread_anchor_uses_only_first_page_and_rectangle_and_never_moves(
             "rects": [{"x0": 10.0, "y0": 20.0, "x1": 30.0, "y1": 40.0}],
         }
     ]
+
+    async with session_factory() as session:
+        repository = DocumentChatAnchorRepository(session)
+        rows, cursor = await repository.list_chat_anchor_overlays(
+            document_id=document_a_id, page_start=4, page_end=5, cursor=None, limit=100
+        )
+        assert cursor is None
+        [overlay] = [
+            serialize_chat_anchor_overlay(
+                row, document_id=document_a_id, page_start=4, page_end=5
+            )
+            for row in rows
+        ]
+        assert overlay is not None
+        assert overlay.preview == first.text[:80]
+        assert overlay.pages[0].page_index == first.pages[0].page_index
+        assert (
+            overlay.pages[0].rect.model_dump() == first.pages[0].rects[0].model_dump()
+        )
+
+        highlights = []
+        while True:
+            rows, cursor = await repository.list_thread_selection_highlights(
+                thread_id=thread_id,
+                document_id=document_a_id,
+                page_start=4,
+                page_end=5,
+                cursor=cursor,
+                limit=1,
+            )
+            highlights.extend(
+                serialize_thread_selection_highlight(
+                    row, document_id=document_a_id
+                ).model_dump()
+                for row in rows
+            )
+            if cursor is None:
+                break
+        assert highlights == [
+            {"page_index": page.page_index, "rect": rect.model_dump()}
+            for page in first.pages
+            for rect in page.rects
+        ]
 
 
 async def test_first_later_selection_bearing_message_creates_thread_anchor(
@@ -293,15 +349,23 @@ async def test_submitted_anchor_is_deleted_with_owning_human_message(
             thread_id=thread_id,
             message_id=human_message_id,
         )
-        await _service(session).reconcile_for_submitted_message_selections(
+        await _service(session).create_for_submitted_message_selections(
             human_message=human_message,
             selections=[_selection(document_id)],
         )
-        [created] = await DocumentChatAnchorRepository(
-            session
-        ).list_submitted_selection_anchors_for_message(
-            thread_id=thread_id,
-            message_id=human_message_id,
+        [created] = list(
+            (
+                await session.scalars(
+                    select(DocumentChatAnchor)
+                    .where(
+                        DocumentChatAnchor.thread_id == thread_id,
+                        DocumentChatAnchor.message_id == human_message_id,
+                        DocumentChatAnchor.source
+                        == DocumentChatAnchorSource.submitted_selection,
+                    )
+                    .order_by(DocumentChatAnchor.selection_index)
+                )
+            ).all()
         )
         created_id = UUID(str(created.id))
         await session.commit()

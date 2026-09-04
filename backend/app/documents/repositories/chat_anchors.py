@@ -1,7 +1,7 @@
 """Persistence boundary for document-scoped chat anchors.
 
-Anchor JSON stores API-validated compact selection pages so reads can validate
-the persisted contract before returning chat context.
+Anchor JSON stores admitted compact selection pages for mechanical projection
+when returning chat context.
 """
 
 from __future__ import annotations
@@ -72,67 +72,6 @@ class DocumentChatAnchorRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self.session = session
-
-    async def list_submitted_selection_anchors_for_message(
-        self,
-        *,
-        thread_id: UUID,
-        message_id: UUID,
-    ) -> list[DocumentChatAnchor]:
-        """Return a saved human message's server-owned anchors by index."""
-
-        result = await self.session.scalars(
-            select(DocumentChatAnchor)
-            .where(
-                DocumentChatAnchor.thread_id == thread_id,
-                DocumentChatAnchor.message_id == message_id,
-                DocumentChatAnchor.source
-                == DocumentChatAnchorSource.submitted_selection,
-            )
-            .order_by(DocumentChatAnchor.selection_index.asc())
-        )
-        return list(result.all())
-
-    async def reconcile_submitted_selection_anchors(
-        self,
-        *,
-        message: ChatMessage,
-        desired: Sequence[DocumentChatAnchor],
-    ) -> None:
-        """Make one message's submitted anchors match the desired indexed rows."""
-
-        thread_id = message.thread_id
-        message_id = message.id
-        existing = await self.list_submitted_selection_anchors_for_message(
-            thread_id=thread_id,
-            message_id=message_id,
-        )
-        self.stage_reconciled_submitted_selection_anchors(
-            desired=desired,
-            existing=existing,
-        )
-
-    def stage_reconciled_submitted_selection_anchors(
-        self,
-        *,
-        desired: Sequence[DocumentChatAnchor],
-        existing: Sequence[DocumentChatAnchor],
-    ) -> None:
-        """Stage an already-read submitted-anchor reconciliation."""
-
-        existing_by_index = {anchor.selection_index: anchor for anchor in existing}
-
-        for desired_anchor in desired:
-            anchor = existing_by_index.pop(desired_anchor.selection_index, None)
-            if anchor is None:
-                self.session.add(desired_anchor)
-                continue
-            anchor.document_id = desired_anchor.document_id
-            anchor.selected_text = desired_anchor.selected_text
-            anchor.pages_json = desired_anchor.pages_json
-
-        for stale_anchor in existing_by_index.values():
-            self.session.sync_session.delete(stale_anchor)
 
     async def create_submitted_selection_anchors(
         self,

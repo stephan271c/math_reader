@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -13,7 +14,6 @@ from app.documents.serialization.documents import (
     serialize_chat_anchor_overlay,
     serialize_thread_selection_highlight,
 )
-from app.selection.geometry import StrictSelectionRect
 
 
 def _overlay_row(pages_json: object) -> ChatAnchorOverlayRow:
@@ -25,9 +25,7 @@ def _overlay_row(pages_json: object) -> ChatAnchorOverlayRow:
     )
 
 
-def test_stable_overlay_reuses_the_once_hydrated_canonical_rectangle(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_stable_overlay_preserves_canonical_rectangle() -> None:
     anchor = _overlay_row(
         [
             {
@@ -35,16 +33,6 @@ def test_stable_overlay_reuses_the_once_hydrated_canonical_rectangle(
                 "rects": [{"x0": 0.125, "y0": 2.25, "x1": 3.5, "y1": 9.75}],
             }
         ]
-    )
-
-    def reject_second_validation(cls, value, **kwargs):
-        del cls, value, kwargs
-        raise AssertionError("stable overlay rectangle was validated twice")
-
-    monkeypatch.setattr(
-        StrictSelectionRect,
-        "model_validate",
-        classmethod(reject_second_validation),
     )
 
     overlay = serialize_chat_anchor_overlay(
@@ -113,7 +101,7 @@ def test_stable_overlay_reports_malformed_present_rectangle_context() -> None:
         [
             {
                 "page_index": 0,
-                "rects": [{"x0": 3, "y0": 2, "x1": 3, "y1": 4}],
+                "rects": [{"x0": 1, "y0": 2, "x1": 3}],
             }
         ]
     )
@@ -129,8 +117,7 @@ def test_stable_overlay_reports_malformed_present_rectangle_context() -> None:
     message = str(exc_info.value)
     assert f"document_id={document_id}" in message
     assert f"anchor_id={anchor.id}" in message
-    assert "pages_json[0].rects[0]" in message
-    assert "positive non-reversed area" in message
+    assert "rectangle must contain exactly" in message
 
 
 def test_stable_overlay_rejects_unexpected_persisted_rectangle_fields() -> None:
@@ -155,18 +142,18 @@ def test_stable_overlay_rejects_unexpected_persisted_rectangle_fields() -> None:
     message = str(exc_info.value)
     assert f"document_id={document_id}" in message
     assert f"anchor_id={anchor.id}" in message
-    assert "pages_json[0].rects[0]" in message
-    assert "unexpected persisted rectangle fields: rotation" in message
+    assert "rectangle must contain exactly" in message
 
 
-def test_selection_highlight_hydrates_postgres_mapping() -> None:
+@pytest.mark.parametrize("as_json_text", [False, True])
+def test_selection_highlight_hydrates_postgres_rectangle(as_json_text: bool) -> None:
     raw_rect = {"x0": 1.125, "y0": 2.25, "x1": 3.5, "y1": 4.75}
     row = ThreadSelectionHighlightRow(
         anchor_id=uuid4(),
         page_position=0,
         rect_position=0,
         page_index=6,
-        rect_json=raw_rect,
+        rect_json=json.dumps(raw_rect) if as_json_text else raw_rect,
     )
 
     highlight = serialize_thread_selection_highlight(row, document_id=uuid4())
@@ -179,7 +166,9 @@ def test_selection_highlight_hydrates_postgres_mapping() -> None:
     "rect_json",
     [
         {"x0": "1", "y0": 2, "x1": 3, "y1": 4},
-        '{"x0": 1, "y0": 2, "x1": 1, "y1": 4}',
+        '{"x0": 1, "y0": 2, "x1": 3}',
+        "{invalid JSON",
+        None,
     ],
 )
 def test_selection_highlight_reports_malformed_present_rectangle_context(
@@ -220,4 +209,4 @@ def test_selection_highlight_rejects_unexpected_persisted_rectangle_fields() -> 
     assert f"document_id={document_id}" in message
     assert f"anchor_id={row.anchor_id}" in message
     assert "rect" in message
-    assert "unexpected persisted rectangle fields: rotation" in message
+    assert "rectangle must contain exactly" in message
