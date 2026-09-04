@@ -226,11 +226,10 @@ export function projectWorkspaceContentEquals(
 export function isEmptyProjectWorkspace(
   workspace: PersistedProjectWorkspaceState,
 ): boolean {
-  const normalized = normalizeProjectWorkspaceState(workspace);
   return (
-    normalized.openDocumentIds.length === 0 &&
-    normalized.activeDocumentId === null &&
-    Object.keys(normalized.pageByDocumentId).length === 0
+    workspace.openDocumentIds.length === 0 &&
+    workspace.activeDocumentId === null &&
+    Object.keys(workspace.pageByDocumentId).length === 0
   );
 }
 

@@ -311,11 +311,10 @@ export class AnnotationAutosaveCoordinator {
       }
       return;
     }
-    const session = this.sessionKey(backendDocumentId);
-    if (this.hydratedSessions.get(viewerDocumentId) !== session) {
+    if (this.hydratedSessions.get(viewerDocumentId) !== backendDocumentId) {
       await this.hydrateDocument(viewerDocumentId);
     }
-    if (this.hydratedSessions.get(viewerDocumentId) !== session) {
+    if (this.hydratedSessions.get(viewerDocumentId) !== backendDocumentId) {
       throw new Error("Annotations could not be loaded before closing.");
     }
 
@@ -331,7 +330,7 @@ export class AnnotationAutosaveCoordinator {
       const pendingHydration = this.hydrationSettlements.get(viewerDocumentId);
       if (pendingHydration) {
         await pendingHydration;
-        if (this.hydratedSessions.get(viewerDocumentId) !== session) {
+        if (this.hydratedSessions.get(viewerDocumentId) !== backendDocumentId) {
           throw new Error("Annotations could not be loaded before closing.");
         }
       }
@@ -386,8 +385,7 @@ export class AnnotationAutosaveCoordinator {
         context.viewerIdentity.backendDocumentIdForViewerId(viewerDocumentId);
       if (
         !backendDocumentId ||
-        this.hydratedSessions.get(viewerDocumentId) !==
-          this.sessionKey(backendDocumentId)
+        this.hydratedSessions.get(viewerDocumentId) !== backendDocumentId
       ) {
         this.conflictReplayIds.delete(viewerDocumentId);
       }
@@ -451,14 +449,6 @@ export class AnnotationAutosaveCoordinator {
     this.openDocumentIds.clear();
   }
 
-  private cacheKey(backendDocumentId: string): string {
-    return backendDocumentId;
-  }
-
-  private sessionKey(backendDocumentId: string): string {
-    return this.cacheKey(backendDocumentId);
-  }
-
   private hydrateDocument(
     viewerDocumentId: string,
     force = false,
@@ -493,8 +483,10 @@ export class AnnotationAutosaveCoordinator {
       );
     if (!handle || !backendDocumentId) return;
     const transportApiUrl = this.context.transportApiUrl;
-    const session = this.sessionKey(backendDocumentId);
-    if (!force && this.hydratedSessions.get(viewerDocumentId) === session)
+    if (
+      !force &&
+      this.hydratedSessions.get(viewerDocumentId) === backendDocumentId
+    )
       return;
     const existingAttempt = this.hydrationAttempts.get(viewerDocumentId);
     if (existingAttempt) return;
@@ -504,8 +496,7 @@ export class AnnotationAutosaveCoordinator {
       transportApiUrl,
     };
     this.hydrationAttempts.set(viewerDocumentId, attempt);
-    const cacheKey = this.cacheKey(backendDocumentId);
-    const cached = this.annotationCache.get(cacheKey);
+    const cached = this.annotationCache.get(backendDocumentId);
     const mutationGeneration =
       this.mutationGenerations.get(viewerDocumentId) ?? 0;
     try {
@@ -553,8 +544,8 @@ export class AnnotationAutosaveCoordinator {
         this.hydrationSuppression.delete(viewerDocumentId);
       }
       if (!this.hydrationIsCurrent(viewerDocumentId, attempt)) return;
-      this.annotationCache.set(cacheKey, canonical);
-      this.hydratedSessions.set(viewerDocumentId, session);
+      this.annotationCache.set(backendDocumentId, canonical);
+      this.hydratedSessions.set(viewerDocumentId, backendDocumentId);
       this.scheduleIfEligible(viewerDocumentId);
     } catch (error) {
       if (this.hydrationIsCurrent(viewerDocumentId, attempt)) {
@@ -622,8 +613,7 @@ export class AnnotationAutosaveCoordinator {
         viewerDocumentId,
       );
     if (!backendDocumentId) return;
-    const session = this.sessionKey(backendDocumentId);
-    if (this.hydratedSessions.get(viewerDocumentId) !== session) {
+    if (this.hydratedSessions.get(viewerDocumentId) !== backendDocumentId) {
       void this.hydrateDocument(viewerDocumentId);
       return;
     }
@@ -678,8 +668,7 @@ export class AnnotationAutosaveCoordinator {
         viewerDocumentId,
       );
     if (!handle || !backendDocumentId) return;
-    const cacheKey = this.cacheKey(backendDocumentId);
-    const cached = this.annotationCache.get(cacheKey);
+    const cached = this.annotationCache.get(backendDocumentId);
     if (!cached) {
       void this.hydrateDocument(viewerDocumentId);
       return;
@@ -709,7 +698,7 @@ export class AnnotationAutosaveCoordinator {
       });
       if (!this.attemptIsCurrent(viewerDocumentId, attempt))
         throw new Error("Annotation autosave became stale.");
-      this.annotationCache.set(cacheKey, {
+      this.annotationCache.set(backendDocumentId, {
         etag: saved.etag,
         revision: saved.revision,
         snapshot,
@@ -797,7 +786,7 @@ export class AnnotationAutosaveCoordinator {
         this.hydrationSuppression.delete(viewerDocumentId);
       }
       if (!this.attemptIsCurrent(viewerDocumentId, attempt)) return "stale";
-      this.annotationCache.set(this.cacheKey(attempt.backendDocumentId), {
+      this.annotationCache.set(attempt.backendDocumentId, {
         etag: result.etag,
         revision: result.value.revision,
         snapshot: result.value.snapshot,

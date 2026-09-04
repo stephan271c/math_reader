@@ -170,6 +170,7 @@ export function getPdfViewerRuntimeServerSnapshot(): PdfViewerRuntimeSnapshot {
 }
 
 function createInstalledSnapshot(
+  previous: PdfViewerRuntimeSnapshot,
   viewerState: ViewerState,
   currentPageByDocument: Readonly<Record<string, number>>,
 ): PdfViewerRuntimeSnapshot {
@@ -180,8 +181,14 @@ function createInstalledSnapshot(
     return EMPTY_PDF_VIEWER_RUNTIME_SNAPSHOT;
   }
   return Object.freeze({
-    viewerState: freezeViewerState(viewerState),
-    currentPageByDocument: freezeCurrentPages(currentPageByDocument),
+    viewerState:
+      viewerState === previous.viewerState
+        ? viewerState
+        : freezeViewerState(viewerState),
+    currentPageByDocument:
+      currentPageByDocument === previous.currentPageByDocument
+        ? currentPageByDocument
+        : freezeCurrentPages(currentPageByDocument),
   });
 }
 
@@ -199,7 +206,11 @@ export function createPdfViewerRuntimeStore(): PdfViewerRuntimeStore {
     ) {
       return;
     }
-    snapshot = createInstalledSnapshot(viewerState, currentPageByDocument);
+    snapshot = createInstalledSnapshot(
+      snapshot,
+      viewerState,
+      currentPageByDocument,
+    );
     [...listeners].forEach((listener) => listener());
   };
 

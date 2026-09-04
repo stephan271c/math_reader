@@ -97,6 +97,76 @@ test("runtime store leaves previous nested snapshots unchanged after later comma
   );
 });
 
+test("page updates notify subscribers without replacing installed viewer state", () => {
+  const store = createPdfViewerRuntimeStore();
+  store.openDocumentSnapshot(projectDocument(), ["backend-doc"]);
+  const before = store.getSnapshot();
+  const observed: unknown[] = [];
+  store.subscribe(() => observed.push(store.getSnapshot()));
+
+  store.setDocumentCurrentPage("backend-doc", 7);
+
+  const after = store.getSnapshot();
+  assert.deepEqual(observed, [after]);
+  assert.notEqual(after, before);
+  assert.equal(after.viewerState, before.viewerState);
+  assert.equal(after.viewerState.documents, before.viewerState.documents);
+  assert.equal(
+    after.viewerState.documents["backend-doc"],
+    before.viewerState.documents["backend-doc"],
+  );
+  assert.equal(
+    after.viewerState.openDocumentIds,
+    before.viewerState.openDocumentIds,
+  );
+  assert.deepEqual(after.currentPageByDocument, { "backend-doc": 7 });
+  assert.deepEqual(before.currentPageByDocument, {});
+  assert.equal(Object.isFrozen(after.currentPageByDocument), true);
+
+  store.setDocumentCurrentPage("backend-doc", 7);
+  assert.equal(observed.length, 1);
+  store.clearDocumentCurrentPage("backend-doc");
+  assert.equal(observed.length, 2);
+  assert.equal(store.getSnapshot().viewerState, before.viewerState);
+  assert.deepEqual(store.getSnapshot().currentPageByDocument, {});
+});
+
+test("new document and manager input remains detached from installed snapshots", () => {
+  const store = createPdfViewerRuntimeStore();
+  const document = { ...projectDocument() };
+  const order = ["backend-doc"];
+  store.openDocumentSnapshot(document, order);
+  const before = store.getSnapshot();
+  document.name = "Mutated.pdf";
+  order.push("other-doc");
+  assert.equal(before.viewerState.documents["backend-doc"].name, "Paper.pdf");
+  assert.deepEqual(before.viewerState.openDocumentIds, ["backend-doc"]);
+
+  const managerDocument = { ...projectDocument("other-doc") };
+  const managerOrder = ["other-doc", "backend-doc"];
+  store.syncManagerSnapshot({
+    activeDocumentId: "other-doc",
+    documentOrder: managerOrder,
+    openDocuments: [managerDocument, projectDocument()],
+  });
+  const after = store.getSnapshot();
+  managerDocument.name = "Changed externally.pdf";
+  managerOrder.reverse();
+  assert.notEqual(after.viewerState, before.viewerState);
+  assert.notEqual(
+    after.viewerState.openDocumentIds,
+    before.viewerState.openDocumentIds,
+  );
+  assert.equal(after.viewerState.activeDocumentId, "other-doc");
+  assert.equal(after.viewerState.documents["other-doc"].name, "Paper.pdf");
+  assert.deepEqual(after.viewerState.openDocumentIds, [
+    "other-doc",
+    "backend-doc",
+  ]);
+  assert.equal(Object.isFrozen(after.viewerState.documents["other-doc"]), true);
+  assert.equal(Object.isFrozen(after.viewerState.openDocumentIds), true);
+});
+
 test("runtime store suppresses notifications for semantic no-op transitions", () => {
   const store = createPdfViewerRuntimeStore();
   let notifications = 0;
