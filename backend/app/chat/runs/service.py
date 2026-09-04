@@ -41,6 +41,7 @@ from app.chat.runs.commands import (
     ChatSubmitCommand,
 )
 from app.chat.models import ChatMessage, ChatThread
+from app.chat.initial_title import InitialTitleGenerationRequest
 from app.chat.runs.replacement import (
     AnsweredRegenerationReplacementPlan,
     ChatMessageUpdatePlan,
@@ -52,7 +53,11 @@ from app.chat.runs.regeneration import (
     RegenerationEligibility,
     resolve_regeneration_eligibility,
 )
-from app.chat.repository import ChatRepository
+from app.chat.repository import (
+    CHAT_TITLE_SOURCE_FALLBACK,
+    CHAT_TITLE_SOURCE_METADATA_KEY,
+    ChatRepository,
+)
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
 from app.chat.runs.turn_context import (
@@ -65,6 +70,7 @@ from app.documents.repositories.chat_anchors import DocumentChatAnchorRepository
 from app.core.config import Settings
 from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind
+from app.chat.thread_workspace_state import thread_metadata_mapping
 
 
 class CanonicalRunBaseKind(StrEnum):
@@ -184,6 +190,7 @@ class PreparedChatRun:
     turn_id: UUID
     canonical_base: CanonicalRunBase
     input_checkpoint_id: str | None
+    initial_title_request: InitialTitleGenerationRequest | None
     _agent_messages: tuple[BaseMessage, ...] = field(repr=False)
     _context: PreparedPdfChatContext = field(repr=False)
     _replacement_plan: ChatReplacementPlan | None = field(repr=False)
@@ -199,6 +206,7 @@ class PreparedChatRun:
         canonical_base: CanonicalRunBase,
         input_checkpoint_id: str | None = None,
         replacement_plan: ChatReplacementPlan | None = None,
+        initial_title_request: InitialTitleGenerationRequest | None = None,
     ) -> None:
         if replacement_plan is not None and (
             replacement_plan.human_message_id != human_message_id
@@ -214,6 +222,12 @@ class PreparedChatRun:
         if input_checkpoint_id is not None and not input_checkpoint_id.strip():
             raise ValueError("Input checkpoint id must be nonblank.")
         object.__setattr__(self, "input_checkpoint_id", input_checkpoint_id)
+        if (
+            initial_title_request is not None
+            and initial_title_request.thread_id != thread_id
+        ):
+            raise ValueError("Initial title request changed thread identity.")
+        object.__setattr__(self, "initial_title_request", initial_title_request)
         object.__setattr__(
             self,
             "_agent_messages",
@@ -250,6 +264,7 @@ class PreparedChatRun:
             canonical_base=self.canonical_base,
             input_checkpoint_id=checkpoint_id,
             replacement_plan=self.replacement_plan,
+            initial_title_request=self.initial_title_request,
         )
 
 
@@ -367,6 +382,11 @@ class ChatRunService:
             ),
             context=resolved_context.chat_context,
             canonical_base=canonical_base,
+            initial_title_request=self._initial_title_request(
+                thread=thread,
+                payload=payload,
+                is_initial_turn=is_initial_turn,
+            ),
         )
 
     async def prepare_regeneration_for_streaming_target(
@@ -609,6 +629,29 @@ class ChatRunService:
                     thinking_enabled=self.settings.llm_thinking_enabled,
                 ),
             ),
+        )
+
+    def _initial_title_request(
+        self,
+        *,
+        thread: ChatThread,
+        payload: ChatSubmitCommand,
+        is_initial_turn: bool,
+    ) -> InitialTitleGenerationRequest | None:
+        if not is_initial_turn or (
+            thread_metadata_mapping(thread.metadata_json).get(
+                CHAT_TITLE_SOURCE_METADATA_KEY
+            )
+            != CHAT_TITLE_SOURCE_FALLBACK
+        ):
+            return None
+        chat_route = payload.agent_runtime_override.resolved_route
+        if chat_route is None:
+            raise RuntimeError("Resolved chat route is missing from admitted payload.")
+        return InitialTitleGenerationRequest(
+            thread_id=thread.id,
+            message=payload.message,
+            fallback_route=chat_route,
         )
 
     async def _unanswered_regeneration_base(

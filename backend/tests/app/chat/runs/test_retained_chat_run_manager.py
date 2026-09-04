@@ -136,7 +136,11 @@ def test_execution_cancellation_after_commit_selects_completion() -> None:
     assert terminal.error_type is None
 
 
-def _prepared(thread_id: UUID, *, project_id: UUID | None = None) -> PreparedChatRun:
+def _prepared(
+    thread_id: UUID,
+    *,
+    project_id: UUID | None = None,
+) -> PreparedChatRun:
     return PreparedChatRun(
         thread_id=thread_id,
         human_message_id=uuid4(),

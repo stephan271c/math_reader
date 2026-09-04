@@ -39,9 +39,11 @@ import {
   type ProviderSummaryRead,
 } from "@/lib/api/llm-registry";
 import {
+  deleteLlmTaskSelection,
   listLlmTaskSelections,
   updateLlmTaskSelection,
   type LlmTaskKind,
+  type TaskSelectionRead,
 } from "@/lib/api/llm-task-selections";
 import {
   reasoningOptionLabel,
@@ -96,20 +98,29 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
   }));
 }
 
-function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
+function TaskRouteSelector({
+  apiUrl,
+  description,
+  inheritedOptionLabel,
+  label,
+  routes,
+  selection,
+  taskKind,
+}: {
+  apiUrl: string;
+  description?: string;
+  inheritedOptionLabel?: string;
+  label: string;
+  routes: RouteOption[];
+  selection: TaskSelectionRead | undefined;
+  taskKind: LlmTaskKind;
+}) {
   const queryClient = useQueryClient();
-  const providers = useQuery({
-    queryKey: queryKeys.llmProviders(),
-    queryFn: () => listLlmProviders(apiUrl),
-  });
-  const selections = useQuery({
-    queryKey: queryKeys.llmTaskSelections(),
-    queryFn: () => listLlmTaskSelections(apiUrl),
-  });
-  const routes = useQuery({
-    queryKey: queryKeys.llmRouteOptions(),
-    queryFn: () => loadRouteOptions(apiUrl),
-  });
+  const invalidateSelections = async () => {
+    await invalidateLlmCatalogsBestEffort(queryClient, [
+      queryKeys.llmTaskSelections(),
+    ]);
+  };
   const updateSelection = useMutation({
     mutationKey: mutationKeys.llmTaskSelection(),
     mutationFn: ({
@@ -126,12 +137,159 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
         remoteModelId: route.remoteModelId,
         ...(reasoningEffort ? { reasoningEffort } : {}),
       }),
-    onSuccess: async () => {
-      await invalidateLlmCatalogsBestEffort(queryClient, [
-        queryKeys.llmTaskSelections(),
-      ]);
-    },
+    onSuccess: invalidateSelections,
     onError: () => toast.error("Unable to update the model selection."),
+  });
+  const deleteSelection = useMutation({
+    mutationKey: mutationKeys.llmTaskSelection(),
+    mutationFn: () => deleteLlmTaskSelection(apiUrl, taskKind),
+    onSuccess: invalidateSelections,
+    onError: () => toast.error("Unable to update the model selection."),
+  });
+  const selected =
+    selection?.providerSlug && selection.remoteModelId
+      ? JSON.stringify([selection.providerSlug, selection.remoteModelId])
+      : "";
+  const hasSelectedRoute = routes.some(
+    (candidate) =>
+      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
+      selected,
+  );
+  const routeOptions =
+    selected && selection && !hasSelectedRoute
+      ? [
+          {
+            available: selection.available,
+            label: `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (${inheritedOptionLabel ? "saved selection" : "current default"})`,
+            providerSlug: selection.providerSlug!,
+            remoteModelId: selection.remoteModelId!,
+            reasoningControl: null,
+            selectable: false,
+          },
+          ...routes,
+        ]
+      : routes;
+  const selectedRoute = routeOptions.find(
+    (candidate) =>
+      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
+      selected,
+  );
+  const reasoningControl = selectedRoute?.reasoningControl;
+  const storedReasoning = selection?.reasoningEffort;
+  const selectedReasoning = reasoningControl
+    ? storedReasoning && reasoningControl.options.includes(storedReasoning)
+      ? storedReasoning
+      : reasoningControl.default
+    : null;
+  const mutationPending =
+    updateSelection.isPending || deleteSelection.isPending;
+
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={`llm-task-${taskKind}`}>{label}</Label>
+      <select
+        id={`llm-task-${taskKind}`}
+        className={SELECT_CLASS_NAME}
+        value={selected}
+        disabled={
+          mutationPending ||
+          (inheritedOptionLabel === undefined && routeOptions.length === 0)
+        }
+        onChange={(event) => {
+          if (inheritedOptionLabel && event.currentTarget.value === "") {
+            deleteSelection.mutate();
+            return;
+          }
+          const route = routeOptions.find(
+            (candidate) =>
+              JSON.stringify([
+                candidate.providerSlug,
+                candidate.remoteModelId,
+              ]) === event.currentTarget.value,
+          );
+          if (route?.selectable) {
+            updateSelection.mutate({
+              taskKind,
+              route,
+              reasoningEffort: route.reasoningControl?.default,
+            });
+          }
+        }}
+      >
+        <option value="" disabled={inheritedOptionLabel === undefined}>
+          {inheritedOptionLabel ?? "Choose a connected model"}
+        </option>
+        {routeOptions.map((route) => (
+          <option
+            key={`${taskKind}:${JSON.stringify([
+              route.providerSlug,
+              route.remoteModelId,
+            ])}`}
+            value={JSON.stringify([route.providerSlug, route.remoteModelId])}
+            disabled={!route.selectable}
+          >
+            {route.label}
+            {route.available ? "" : " (unavailable)"}
+          </option>
+        ))}
+      </select>
+      {description ? (
+        <p className="text-xs text-muted-foreground">{description}</p>
+      ) : null}
+      {selection?.configured && !selection.available ? (
+        <p className="text-xs text-destructive">
+          The selected route is unavailable. Choose another connected model.
+        </p>
+      ) : null}
+      {reasoningControl && selectedRoute && selectedReasoning ? (
+        <div className="grid gap-2">
+          <Label htmlFor={`llm-task-${taskKind}-reasoning`}>
+            {reasoningControl.kind === "toggle"
+              ? "Thinking"
+              : "Reasoning effort"}
+          </Label>
+          <select
+            id={`llm-task-${taskKind}-reasoning`}
+            aria-label={`${label} ${
+              reasoningControl.kind === "toggle"
+                ? "thinking"
+                : "reasoning effort"
+            }`}
+            className={SELECT_CLASS_NAME}
+            value={selectedReasoning}
+            disabled={mutationPending}
+            onChange={(event) => {
+              updateSelection.mutate({
+                taskKind,
+                route: selectedRoute,
+                reasoningEffort: event.currentTarget.value as ReasoningEffort,
+              });
+            }}
+          >
+            {reasoningControl.options.map((effort) => (
+              <option value={effort} key={effort}>
+                {reasoningOptionLabel(reasoningControl.kind, effort)}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
+  const providers = useQuery({
+    queryKey: queryKeys.llmProviders(),
+    queryFn: () => listLlmProviders(apiUrl),
+  });
+  const selections = useQuery({
+    queryKey: queryKeys.llmTaskSelections(),
+    queryFn: () => listLlmTaskSelections(apiUrl),
+  });
+  const routes = useQuery({
+    queryKey: queryKeys.llmRouteOptions(),
+    queryFn: () => loadRouteOptions(apiUrl),
   });
   if (selections.isPending || routes.isPending) {
     return (
@@ -149,46 +307,8 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
     );
   }
 
-  const taskKind: LlmTaskKind = "statement_extraction";
-  const label = "Statement extraction";
-  const selection = selections.data.find(
-    (candidate) => candidate.taskKind === taskKind,
-  );
-  const selected =
-    selection?.providerSlug && selection.remoteModelId
-      ? JSON.stringify([selection.providerSlug, selection.remoteModelId])
-      : "";
-  const hasSelectedRoute = routes.data.some(
-    (candidate) =>
-      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
-      selected,
-  );
-  const routeOptions =
-    selected && selection && !hasSelectedRoute
-      ? [
-          {
-            available: selection.available,
-            label: `${selection.providerDisplayName ?? selection.providerSlug} / ${selection.modelDisplayName ?? selection.remoteModelId} (current default)`,
-            providerSlug: selection.providerSlug!,
-            remoteModelId: selection.remoteModelId!,
-            reasoningControl: null,
-            selectable: false,
-          },
-          ...routes.data,
-        ]
-      : routes.data;
-  const selectedRoute = routeOptions.find(
-    (candidate) =>
-      JSON.stringify([candidate.providerSlug, candidate.remoteModelId]) ===
-      selected,
-  );
-  const reasoningControl = selectedRoute?.reasoningControl;
-  const storedReasoning = selection?.reasoningEffort;
-  const selectedReasoning = reasoningControl
-    ? storedReasoning && reasoningControl.options.includes(storedReasoning)
-      ? storedReasoning
-      : reasoningControl.default
-    : null;
+  const selectionFor = (taskKind: LlmTaskKind) =>
+    selections.data.find((candidate) => candidate.taskKind === taskKind);
   const providerCatalogErrors = (providers.data ?? []).filter(
     (provider) => provider.catalog_error,
   );
@@ -205,86 +325,22 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
           remain available.
         </p>
       ))}
-      <div className="grid gap-2">
-        <Label htmlFor={`llm-task-${taskKind}`}>{label}</Label>
-        <select
-          id={`llm-task-${taskKind}`}
-          className={SELECT_CLASS_NAME}
-          value={selected}
-          disabled={updateSelection.isPending || routeOptions.length === 0}
-          onChange={(event) => {
-            const route = routeOptions.find(
-              (candidate) =>
-                JSON.stringify([
-                  candidate.providerSlug,
-                  candidate.remoteModelId,
-                ]) === event.currentTarget.value,
-            );
-            if (route?.selectable) {
-              updateSelection.mutate({
-                taskKind,
-                route,
-                reasoningEffort: route.reasoningControl?.default,
-              });
-            }
-          }}
-        >
-          <option value="" disabled>
-            Choose a connected model
-          </option>
-          {routeOptions.map((route) => (
-            <option
-              key={`${taskKind}:${JSON.stringify([
-                route.providerSlug,
-                route.remoteModelId,
-              ])}`}
-              value={JSON.stringify([route.providerSlug, route.remoteModelId])}
-              disabled={!route.selectable}
-            >
-              {route.label}
-              {route.available ? "" : " (unavailable)"}
-            </option>
-          ))}
-        </select>
-        {selection?.configured && !selection.available ? (
-          <p className="text-xs text-destructive">
-            The selected route is unavailable. Choose another connected model.
-          </p>
-        ) : null}
-        {reasoningControl && selectedRoute && selectedReasoning ? (
-          <div className="grid gap-2">
-            <Label htmlFor={`llm-task-${taskKind}-reasoning`}>
-              {reasoningControl.kind === "toggle"
-                ? "Thinking"
-                : "Reasoning effort"}
-            </Label>
-            <select
-              id={`llm-task-${taskKind}-reasoning`}
-              aria-label={`${label} ${
-                reasoningControl.kind === "toggle"
-                  ? "thinking"
-                  : "reasoning effort"
-              }`}
-              className={SELECT_CLASS_NAME}
-              value={selectedReasoning}
-              disabled={updateSelection.isPending}
-              onChange={(event) => {
-                updateSelection.mutate({
-                  taskKind,
-                  route: selectedRoute,
-                  reasoningEffort: event.currentTarget.value as ReasoningEffort,
-                });
-              }}
-            >
-              {reasoningControl.options.map((effort) => (
-                <option value={effort} key={effort}>
-                  {reasoningOptionLabel(reasoningControl.kind, effort)}
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-      </div>
+      <TaskRouteSelector
+        apiUrl={apiUrl}
+        label="Statement extraction"
+        routes={routes.data}
+        selection={selectionFor("statement_extraction")}
+        taskKind="statement_extraction"
+      />
+      <TaskRouteSelector
+        apiUrl={apiUrl}
+        description="Selecting a different provider sends the first 5,000 characters of each new thread's first message to that provider."
+        inheritedOptionLabel="Same as chat model (default)"
+        label="Conversation titles"
+        routes={routes.data}
+        selection={selectionFor("title_generation")}
+        taskKind="title_generation"
+      />
     </div>
   );
 }

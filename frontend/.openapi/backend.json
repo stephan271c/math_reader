@@ -1664,7 +1664,8 @@
         "enum": [
           "agent_chat",
           "statement_extraction",
-          "subagent_default"
+          "subagent_default",
+          "title_generation"
         ],
         "title": "LlmTaskKind",
         "type": "string"
@@ -8245,6 +8246,98 @@
       }
     },
     "/api/v1/llm/task-selections/{task_kind}": {
+      "delete": {
+        "operationId": "deleteLlmTaskSelection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_kind",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/LlmTaskKind"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Delete Task Selection",
+        "tags": [
+          "llm-registry"
+        ]
+      },
       "put": {
         "operationId": "updateLlmTaskSelection",
         "parameters": [

@@ -1046,6 +1046,82 @@ async def test_context_resolution_observes_disabled_row_without_persisting_prefe
 
 
 @pytest.mark.asyncio
+async def test_read_only_optional_route_does_not_write_or_settle_session(
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(_env_file=None)
+    ref = ProviderModelRef("openai-compatible", "title/model")
+    async with session_factory() as session:
+        service = LlmRegistryService(session)
+        await service.put_connection(
+            ref.provider_slug,
+            ConnectionUpsert(
+                api_key="stored-secret",
+                base_url_override="https://title.example/v1",
+            ),
+        )
+        session.add(
+            LlmProviderModel(
+                provider_slug=ref.provider_slug,
+                remote_model_id=ref.remote_model_id,
+                display_name="Title model",
+                api_protocol="chat_completions",
+                capability_hints=await _manual_capability_hints(
+                    service,
+                    ref,
+                    protocol="chat_completions",
+                ),
+                discovery_source="manual",
+                enabled=True,
+            )
+        )
+        session.add(
+            LlmTaskSelection(
+                task_kind=LlmTaskKind.TITLE_GENERATION.value,
+                provider_slug=ref.provider_slug,
+                remote_model_id=ref.remote_model_id,
+            )
+        )
+        await session.commit()
+
+        commits = 0
+        rollbacks = 0
+        original_commit = session.commit
+        original_rollback = session.rollback
+
+        async def track_commit() -> None:
+            nonlocal commits
+            commits += 1
+            await original_commit()
+
+        async def track_rollback() -> None:
+            nonlocal rollbacks
+            rollbacks += 1
+            await original_rollback()
+
+        monkeypatch.setattr(session, "commit", track_commit)
+        monkeypatch.setattr(session, "rollback", track_rollback)
+
+        route = await LlmTaskRouter(session).resolve_optional_selection_route(
+            LlmTaskKind.TITLE_GENERATION,
+            settings=settings,
+        )
+
+        assert route is not None
+        assert route.model_ref == ref
+        assert commits == 0
+        assert rollbacks == 0
+        assert (
+            await session.get(
+                LlmModelContextPreference,
+                (ref.provider_slug, ref.remote_model_id),
+            )
+            is None
+        )
+
+
+@pytest.mark.asyncio
 async def test_task_selection_api_has_closed_task_kinds(
     client,
 ) -> None:
@@ -1055,6 +1131,7 @@ async def test_task_selection_api_has_closed_task_kinds(
         "agent_chat",
         "statement_extraction",
         "subagent_default",
+        "title_generation",
     }
 
 

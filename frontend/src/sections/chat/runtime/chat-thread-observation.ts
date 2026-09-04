@@ -129,6 +129,9 @@ function observationEvents(
 export class ChatThreadObservationState {
   readonly #apiUrl: string;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #acceptedObservationListeners = new Set<
+    (observation: ChatThreadObservation) => void
+  >();
   readonly #listeners = new Set<() => void>();
   readonly #reconnectDelayMs: (attempt: number) => number;
   readonly #scheduler: ObservationScheduler;
@@ -156,6 +159,13 @@ export class ChatThreadObservationState {
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
+  };
+
+  readonly subscribeAcceptedObservations = (
+    listener: (observation: ChatThreadObservation) => void,
+  ): (() => void) => {
+    this.#acceptedObservationListeners.add(listener);
+    return () => this.#acceptedObservationListeners.delete(listener);
   };
 
   connect(scope: ObservationScope): void {
@@ -246,7 +256,10 @@ export class ChatThreadObservationState {
     ) {
       return;
     }
-    this.#snapshot = { ...value, sequence: previous.sequence };
+    this.#snapshot = {
+      ...value,
+      sequence: previous.sequence,
+    };
     this.#emit();
   }
 
@@ -280,6 +293,9 @@ export class ChatThreadObservationState {
     }
     this.#newestCanonicalRevision = observation.canonicalRevision;
     this.#replaceObservation(observation);
+    for (const listener of this.#acceptedObservationListeners) {
+      listener(observation);
+    }
   }
 
   #open(): void {

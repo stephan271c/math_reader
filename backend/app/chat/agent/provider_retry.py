@@ -11,7 +11,9 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
+from enum import StrEnum
 from time import sleep
 from typing import Any, Protocol, TypeGuard, TypeVar
 
@@ -53,10 +55,42 @@ _RETRYABLE_PROVIDER_ERRORS = (
 )
 
 T = TypeVar("T")
+PROVIDER_RETRY_COUNT_METADATA_KEY = "math_reader_provider_retry_count"
+
+
+class ProviderRetryKind(StrEnum):
+    """Low-cardinality retry mechanisms safe for internal diagnostics."""
+
+    TRANSIENT_SAME_ROUTE = "transient_same_route"
+    PROTOCOL_CORRECTION = "protocol_correction"
+
+
+_provider_retry_observer: ContextVar[Callable[[ProviderRetryKind], None] | None] = (
+    ContextVar("pdf_chat_provider_retry_observer", default=None)
+)
 
 
 class _AsyncClosable(Protocol):
     async def aclose(self) -> object: ...
+
+
+@contextmanager
+def observe_provider_retries(
+    observer: Callable[[ProviderRetryKind], None],
+) -> Iterator[None]:
+    """Record secret-free retry facts for the current model-call context."""
+
+    token = _provider_retry_observer.set(observer)
+    try:
+        yield
+    finally:
+        _provider_retry_observer.reset(token)
+
+
+def _record_provider_retry(kind: ProviderRetryKind) -> None:
+    observer = _provider_retry_observer.get()
+    if observer is not None:
+        observer(kind)
 
 
 def stream_provider_call(
@@ -104,6 +138,7 @@ def stream_provider_call(
                 raise
             if usable_output_emitted or retry_index == retries_after_initial:
                 raise
+            _record_provider_retry(ProviderRetryKind.TRANSIENT_SAME_ROUTE)
             sleep(_retry_delay_seconds(retry_index + 1))
     raise AssertionError("Provider stream attempt loop did not return or raise.")
 
@@ -159,6 +194,7 @@ async def astream_provider_call(
                 raise
             if usable_output_emitted or retry_index == retries_after_initial:
                 raise
+            _record_provider_retry(ProviderRetryKind.TRANSIENT_SAME_ROUTE)
             await asyncio.sleep(_retry_delay_seconds(retry_index + 1))
     raise AssertionError("Provider stream attempt loop did not return or raise.")
 
@@ -304,8 +340,11 @@ def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
 
 
 __all__ = [
+    "PROVIDER_RETRY_COUNT_METADATA_KEY",
+    "ProviderRetryKind",
     "astream_provider_call",
     "langchain_chunk_has_usable_output",
+    "observe_provider_retries",
     "provider_chunk_has_usable_output",
     "stream_provider_call",
 ]

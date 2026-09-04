@@ -42,6 +42,11 @@ from app.chat.agent.tool_call_safety import (
     canonicalize_pdf_chat_tool_calls,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.provider_retry import (
+    PROVIDER_RETRY_COUNT_METADATA_KEY,
+    ProviderRetryKind,
+    observe_provider_retries,
+)
 from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.chat.agent.external_source_authorization import (
     ExternalSourceToolAuthorizationMiddleware,
@@ -78,6 +83,8 @@ type PdfChatStreamMode = (
     Literal["values", "updates", "messages"] | Sequence[Literal["updates", "messages"]]
 )
 type PdfChatStreamVersion = Literal["v1", "v2"]
+
+_LEGACY_PROVIDER_RETRY_KINDS_METADATA_KEY = "math_reader_provider_retry_kinds"
 
 
 class PdfChatAgent(Protocol):
@@ -508,62 +515,111 @@ class SelectPdfChatModelMiddleware(
             request.messages,
             target=execution_ref,
         )
+        provider_retry_kinds: list[ProviderRetryKind] = []
+
+        def record_provider_retry(kind: ProviderRetryKind) -> None:
+            provider_retry_kinds.append(kind)
+
         try:
-            response = await handler(
-                request.override(model=model, messages=lowered_messages)
-            )
-        except ProviderProtocolMismatchError as mismatch_error:
-            if context.get("runProtocolCorrectionAttempted"):
-                raise mismatch_error.provider_error from mismatch_error
-            if self.settings is None:
-                raise mismatch_error.provider_error from mismatch_error
-            route = context["agentRuntimeOverride"].resolved_route
-            if route is None:
-                raise mismatch_error.provider_error from mismatch_error
-            context["runProtocolCorrectionAttempted"] = True
-            corrected_route = replace(
-                route,
-                api_protocol=mismatch_error.mismatch.required_protocol,
-            )
-            corrected_ref = model_execution_ref_from_route(
-                corrected_route,
-                thinking_enabled=self.settings.llm_thinking_enabled,
-            )
-            try:
-                corrected_model = create_chat_model(
-                    settings=self.settings,
-                    route=corrected_route,
-                )
-            except ValueError:
-                raise mismatch_error.provider_error from mismatch_error
-            context["runModel"] = corrected_model
-            context["runModelExecutionRef"] = corrected_ref
-            try:
-                response = await handler(
-                    request.override(
-                        model=corrected_model,
-                        messages=lower_model_history(
-                            request.messages,
-                            target=corrected_ref,
-                        ),
+            with observe_provider_retries(record_provider_retry):
+                try:
+                    response = await handler(
+                        request.override(
+                            model=model,
+                            messages=lowered_messages,
+                        )
                     )
+                except ProviderProtocolMismatchError as mismatch_error:
+                    if context.get("runProtocolCorrectionAttempted"):
+                        raise mismatch_error.provider_error from mismatch_error
+                    if self.settings is None:
+                        raise mismatch_error.provider_error from mismatch_error
+                    route = context["agentRuntimeOverride"].resolved_route
+                    if route is None:
+                        raise mismatch_error.provider_error from mismatch_error
+                    context["runProtocolCorrectionAttempted"] = True
+                    corrected_route = replace(
+                        route,
+                        api_protocol=mismatch_error.mismatch.required_protocol,
+                    )
+                    corrected_ref = model_execution_ref_from_route(
+                        corrected_route,
+                        thinking_enabled=self.settings.llm_thinking_enabled,
+                    )
+                    try:
+                        corrected_model = create_chat_model(
+                            settings=self.settings,
+                            route=corrected_route,
+                        )
+                    except ValueError:
+                        raise mismatch_error.provider_error from mismatch_error
+                    context["runModel"] = corrected_model
+                    context["runModelExecutionRef"] = corrected_ref
+                    # The first provider request failed even though recovery changes
+                    # protocol rather than replaying the same adapter call.
+                    record_provider_retry(ProviderRetryKind.PROTOCOL_CORRECTION)
+                    try:
+                        response = await handler(
+                            request.override(
+                                model=corrected_model,
+                                messages=lower_model_history(
+                                    request.messages,
+                                    target=corrected_ref,
+                                ),
+                            )
+                        )
+                    except BaseException as exc:
+                        context["runModel"] = model
+                        context["runModelExecutionRef"] = execution_ref
+                        if isinstance(exc, ProviderProtocolMismatchError):
+                            raise exc.provider_error from exc
+                        raise
+                    execution_ref = corrected_ref
+        except BaseException:
+            await _record_failed_provider_retry_sequence(
+                context=context,
+                retry_kinds=tuple(provider_retry_kinds),
+            )
+            raise
+
+        def canonicalize_and_annotate(message: BaseMessage) -> BaseMessage:
+            annotated = annotate_model_response_message(message, execution_ref)
+            if PROVIDER_RETRY_COUNT_METADATA_KEY in annotated.response_metadata:
+                raise RuntimeError(
+                    "Model output contains reserved provider retry metadata."
                 )
-            except BaseException as exc:
-                context["runModel"] = model
-                context["runModelExecutionRef"] = execution_ref
-                if isinstance(exc, ProviderProtocolMismatchError):
-                    raise exc.provider_error from exc
-                raise
-            execution_ref = corrected_ref
+            annotated.response_metadata.pop(
+                _LEGACY_PROVIDER_RETRY_KINDS_METADATA_KEY,
+                None,
+            )
+            annotated.response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] = len(
+                provider_retry_kinds
+            )
+            return canonicalize_pdf_chat_tool_calls(annotated)
+
         return ModelResponse(
-            result=[
-                canonicalize_pdf_chat_tool_calls(
-                    annotate_model_response_message(message, execution_ref)
-                )
-                for message in response.result
-            ],
+            result=[canonicalize_and_annotate(message) for message in response.result],
             structured_response=response.structured_response,
         )
+
+
+async def _record_failed_provider_retry_sequence(
+    *,
+    context: PdfChatModelCallContext,
+    retry_kinds: tuple[ProviderRetryKind, ...],
+) -> None:
+    """Retain bounded retry facts without replacing the provider failure."""
+
+    if not retry_kinds:
+        return
+    try:
+        recorder = ChatObservabilityRecorder(
+            correlation=_model_call_correlation(context)
+        )
+        await recorder.record_provider_retry_sequence(retry_kinds)
+    except BaseException:
+        # Exhausted provider failure remains primary over best-effort diagnostics.
+        pass
 
 
 class RecordPdfChatModelCallMiddleware(

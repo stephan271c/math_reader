@@ -212,6 +212,58 @@ def test_zai_generate_calls_raw_litellm_completion(
     }
 
 
+async def test_zai_agenerate_calls_raw_litellm_acompletion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    recorded_payload: dict[str, Any] = {}
+
+    async def fake_acompletion(**payload: Any) -> SimpleNamespace:
+        recorded_payload.update(payload)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content="async visible",
+                        reasoning_content=None,
+                    )
+                )
+            ],
+            usage=None,
+            model="glm-5.1",
+            _hidden_params={},
+        )
+
+    monkeypatch.setattr(zai_chat_model_module, "acompletion", fake_acompletion)
+    model = ZaiChatModel(
+        model="glm-5.1",
+        api_key="key",
+        base_url="https://api.z.ai/api/paas/v4/",
+        request_timeout=1200,
+        retries_after_initial=5,
+    )
+
+    result = await model._agenerate(
+        [HumanMessage(content="question")],
+        stop=["END"],
+        max_tokens=64,
+    )
+
+    assert recorded_payload == {
+        "model": "glm-5.1",
+        "messages": [{"role": "user", "content": "question"}],
+        "custom_llm_provider": "zai",
+        "base_url": "https://api.z.ai/api/paas/v4/",
+        "api_key": "key",
+        "timeout": 1200.0,
+        "max_retries": 5,
+        "stop": ["END"],
+        "max_tokens": 64,
+    }
+    assert result.generations[0].message.content == [
+        {"type": "text", "text": "async visible"}
+    ]
+
+
 async def test_zai_astream_calls_raw_litellm_acompletion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

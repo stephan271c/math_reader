@@ -390,7 +390,8 @@ export const zGlmOcrPreference = z.strictObject({
 export const zLlmTaskKind = z.enum([
     'agent_chat',
     'statement_extraction',
-    'subagent_default'
+    'subagent_default',
+    'title_generation'
 ]);
 
 /**
@@ -1724,6 +1725,15 @@ export const zListLlmRouteOptionsResponse = zRouteOptionsRead;
  * Successful Response
  */
 export const zListLlmTaskSelectionsResponse = z.array(zTaskSelectionRead);
+
+export const zDeleteLlmTaskSelectionPath = z.object({
+    task_kind: zLlmTaskKind
+});
+
+/**
+ * Successful Response
+ */
+export const zDeleteLlmTaskSelectionResponse = z.void();
 
 export const zUpdateLlmTaskSelectionBody = zTaskSelectionUpdate;
 

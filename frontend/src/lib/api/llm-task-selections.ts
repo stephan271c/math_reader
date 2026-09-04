@@ -1,4 +1,5 @@
 import {
+  deleteLlmTaskSelection as deleteLlmTaskSelectionRequest,
   listLlmTaskSelections as listLlmTaskSelectionsRequest,
   updateLlmTaskSelection as updateLlmTaskSelectionRequest,
 } from "@/lib/api-client/sdk.gen";
@@ -24,6 +25,16 @@ export function updateLlmTaskSelection(
 ): Promise<TaskSelectionRead> {
   return updateLlmTaskSelectionRequest({
     body,
+    client: backendClient(apiUrl),
+    path: { task_kind: taskKind },
+  });
+}
+
+export async function deleteLlmTaskSelection(
+  apiUrl: string,
+  taskKind: LlmTaskKind,
+): Promise<void> {
+  await deleteLlmTaskSelectionRequest({
     client: backendClient(apiUrl),
     path: { task_kind: taskKind },
   });

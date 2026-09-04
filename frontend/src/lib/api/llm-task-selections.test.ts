@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
+import {
+  deleteLlmTaskSelection,
+  updateLlmTaskSelection,
+} from "@/lib/api/llm-task-selections";
 import { captureFetchRequest, jsonResponse, withMockFetch } from "@/test/fetch";
 
 test("task selection persists a symbolic provider and remote model pair", async () => {
@@ -41,6 +44,24 @@ test("task selection persists a symbolic provider and remote model pair", async 
       );
       assert.equal(selection.providerSlug, "openai");
       assert.equal(selection.remoteModelId, "gpt-5.2");
+    },
+  );
+});
+
+test("task selection deletion restores inherited routing", async () => {
+  await withMockFetch(
+    async (input) => {
+      const request = await captureFetchRequest(input);
+      assert.equal(request.method, "DELETE");
+      assert.equal(
+        request.url,
+        "http://api.test/api/v1/llm/task-selections/title_generation",
+      );
+      assert.equal(request.bodyText, "");
+      return new Response(null, { status: 204 });
+    },
+    async () => {
+      await deleteLlmTaskSelection("http://api.test", "title_generation");
     },
   );
 });

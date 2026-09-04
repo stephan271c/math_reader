@@ -242,3 +242,16 @@ async def update_task_selection(
     return await LlmTaskRouter(session).update_task_selection(
         task_kind, payload, settings=request.app.state.settings
     )
+
+
+@router.delete(
+    "/task-selections/{task_kind}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="deleteLlmTaskSelection",
+)
+async def delete_task_selection(
+    task_kind: LlmTaskKind,
+    session: Session,
+) -> Response:
+    await LlmTaskRouter(session).delete_task_selection(task_kind)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

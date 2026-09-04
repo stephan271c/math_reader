@@ -382,6 +382,32 @@ def test_responses_route_constructs_openai_adapter_with_protocol_options() -> No
     assert model.model_kwargs == {}
 
 
+@pytest.mark.parametrize(
+    ("api_protocol", "expected_type"),
+    [
+        ("chat_completions", ProviderRetryChatLiteLLM),
+        ("responses", ProviderRetryChatOpenAI),
+    ],
+)
+def test_title_mode_constructs_non_streaming_model(
+    api_protocol: str,
+    expected_type: type,
+) -> None:
+    model = create_chat_model(
+        route=_resolved_route(
+            provider="openai",
+            adapter_family="openai",
+            api_protocol=api_protocol,
+        ),
+        settings=Settings(_env_file=None),
+        streaming=False,
+    )
+
+    assert isinstance(model, expected_type)
+    assert model.streaming is False
+    assert getattr(model, "stream_options", None) is None
+
+
 @pytest.mark.parametrize("adapter_family", ["zai", "openrouter"])
 def test_explicit_mismatch_can_construct_responses_on_compatible_provider_route(
     adapter_family: str,

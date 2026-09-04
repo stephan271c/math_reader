@@ -168,6 +168,7 @@ def create_chat_model(
     *,
     route: ResolvedLlmRoute,
     settings: Settings,
+    streaming: bool = True,
 ) -> BaseChatModel:
     """Construct a chat model from one backend-admitted route snapshot."""
 
@@ -200,7 +201,7 @@ def create_chat_model(
                 reasoning_effort=reasoning_effort,
                 reasoning_control_kind=route.reasoning_control_kind,
                 thinking_enabled=settings.llm_thinking_enabled,
-                streaming=True,
+                streaming=streaming,
                 retries_after_initial=retries_after_initial,
             ),
             retries_after_initial=retries_after_initial,
@@ -236,8 +237,8 @@ def create_chat_model(
         request_timeout=settings.llm_timeout_seconds,
         max_retries=0,
         retries_after_initial=retries_after_initial,
-        streaming=True,
-        stream_options={"include_usage": True},
+        streaming=streaming,
+        stream_options={"include_usage": True} if streaming else None,
         custom_llm_provider=custom_llm_provider,
         model_kwargs={
             **normalized_request.litellm_model_kwargs(),

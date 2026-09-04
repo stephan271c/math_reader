@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 import json
+import logging
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,6 +23,7 @@ from langchain_core.tools import BaseTool
 from langchain.tools import tool
 from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.runtime import Runtime
+from litellm.exceptions import Timeout
 from sqlalchemy import select
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
@@ -36,6 +39,12 @@ from app.chat.agent.pdf_chat import (
     _model_call_correlation,
     create_pdf_chat_agent as create_production_pdf_chat_agent,
 )
+from app.chat.agent.provider_retry import (
+    PROVIDER_RETRY_COUNT_METADATA_KEY,
+    ProviderRetryKind,
+    astream_provider_call,
+)
+import app.chat.agent.provider_retry as provider_retry_module
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_CHECKPOINT_KIND_METADATA_KEY,
@@ -54,6 +63,7 @@ from app.chat.checkpoints import CanonicalCheckpointError
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import human_message_parts, message_parts_to_storage
 from app.chat.models import ChatMessage
+from app.chat.observability import CHAT_PROVIDER_RETRY_EVENT_TYPE
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.llm_registry.task_routing import ResolvedLlmRoute
@@ -79,6 +89,7 @@ from tests.app.chat_agent_helpers import (
     create_test_pdf_chat_agent as create_pdf_chat_agent,
 )
 from tests.app.chat_selection_helpers import admitted_chat_selection
+from tests.app.observability.recording import diagnostic_events
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
@@ -484,7 +495,17 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
     async def handle(selected_request: ModelRequest) -> ModelResponse:
         nonlocal handled_request
         handled_request = selected_request
-        return ModelResponse(result=[AIMessage(content="handled")])
+        return ModelResponse(
+            result=[
+                AIMessage(
+                    content="handled",
+                    response_metadata={
+                        "math_reader_provider_retry_kinds": ["transient_same_route"],
+                        "provider_metadata": "preserved",
+                    },
+                )
+            ]
+        )
 
     response = await middleware.awrap_model_call(request, handle)
 
@@ -494,6 +515,11 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
     if handled_request.model is not model:
         raise AssertionError("Model middleware received the wrong model.")
     assert response.result[0].content == "handled"
+    assert "math_reader_provider_retry_kinds" not in (
+        response.result[0].response_metadata
+    )
+    assert response.result[0].response_metadata["provider_metadata"] == "preserved"
+    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 0
     for value in (model, run_context, runtime, handled_request):
         _assert_credential_not_rendered(value, credential)
 
@@ -574,9 +600,170 @@ async def test_protocol_correction_is_retained_for_later_run_model_rounds(
     assert model_execution_ref_from_message(response.result[0]).api_protocol == (
         "responses"
     )
+    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 1
     assert model_execution_ref_from_message(later_response.result[0]).api_protocol == (
         "responses"
     )
+    assert (
+        later_response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY]
+        == 0
+    )
+
+
+async def test_transient_provider_recovery_retains_aggregate_retry_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.chat.runs.agent_runtime import AgentRuntimeOverride
+
+    route = ResolvedLlmRoute(
+        provider_slug="openai",
+        adapter_family="openai_compatible",
+        remote_model_id="test-model",
+        base_url="https://provider.example/v1",
+        api_key_secret=ApiKeySecret("secret-key"),
+        api_protocol="chat_completions",
+    )
+    model = ScriptedToolChatModel(responses=[])
+    execution_ref = model_execution_ref_from_route(route)
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context["agentRuntimeOverride"] = AgentRuntimeOverride(
+        resolved_route=route,
+        execution_ref=execution_ref,
+    )
+    context["runModel"] = model
+    context["runModelExecutionRef"] = execution_ref
+    request = ModelRequest(
+        model=model,
+        messages=[HumanMessage(content="question")],
+        runtime=Runtime(context=context),
+    )
+    attempts = 0
+    provider_error = Timeout(
+        "private provider response",
+        model="test-model",
+        llm_provider="test-provider",
+    )
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+
+    async def handle(_selected_request: ModelRequest) -> ModelResponse:
+        nonlocal attempts
+
+        async def create_stream() -> AsyncIterator[dict[str, object]]:
+            nonlocal attempts
+            attempts += 1
+            attempt = attempts
+
+            async def stream() -> AsyncIterator[dict[str, object]]:
+                if attempt == 1:
+                    if False:
+                        yield {}
+                    raise provider_error
+                yield {"choices": [{"delta": {"content": "answer"}}]}
+
+            return stream()
+
+        _ = [
+            chunk
+            async for chunk in astream_provider_call(
+                create_stream,
+                retries_after_initial=2,
+            )
+        ]
+        return ModelResponse(result=[AIMessage(content="recovered answer")])
+
+    response = await SelectPdfChatModelMiddleware().awrap_model_call(request, handle)
+
+    assert attempts == 2
+    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 1
+
+
+async def test_exhausted_provider_retries_emit_sanitized_ordered_diagnostics(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.chat.runs.agent_runtime import AgentRuntimeOverride
+
+    route = ResolvedLlmRoute(
+        provider_slug="openai",
+        adapter_family="openai_compatible",
+        remote_model_id="test-model",
+        base_url="https://provider.example/v1",
+        api_key_secret=ApiKeySecret("secret-key"),
+        api_protocol="chat_completions",
+    )
+    model = ScriptedToolChatModel(responses=[])
+    execution_ref = model_execution_ref_from_route(route)
+    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    context["agentRuntimeOverride"] = AgentRuntimeOverride(
+        resolved_route=route,
+        execution_ref=execution_ref,
+    )
+    context["runModel"] = model
+    context["runModelExecutionRef"] = execution_ref
+    request = ModelRequest(
+        model=model,
+        messages=[HumanMessage(content="private prompt sentinel")],
+        runtime=Runtime(context=context),
+    )
+    attempts = 0
+    private_failure = "api_key=private-credential provider-payload private-prompt"
+    provider_error = Timeout(
+        private_failure,
+        model="test-model",
+        llm_provider="test-provider",
+    )
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    caplog.set_level(logging.WARNING, logger="app.observability.diagnostics")
+
+    async def handle(_selected_request: ModelRequest) -> ModelResponse:
+        async def create_stream() -> AsyncIterator[dict[str, object]]:
+            nonlocal attempts
+            attempts += 1
+
+            async def stream() -> AsyncIterator[dict[str, object]]:
+                if False:
+                    yield {}
+                raise provider_error
+
+            return stream()
+
+        _ = [
+            chunk
+            async for chunk in astream_provider_call(
+                create_stream,
+                retries_after_initial=2,
+            )
+        ]
+        raise AssertionError("Exhausted stream unexpectedly returned.")
+
+    with pytest.raises(Timeout) as raised:
+        await SelectPdfChatModelMiddleware().awrap_model_call(request, handle)
+
+    assert raised.value is provider_error
+    assert attempts == 3
+    retry_events = [
+        event
+        for event in diagnostic_events
+        if event.event_name == CHAT_PROVIDER_RETRY_EVENT_TYPE
+    ]
+    assert [event.status for event in retry_events] == [
+        ProviderRetryKind.TRANSIENT_SAME_ROUTE.value,
+        ProviderRetryKind.TRANSIENT_SAME_ROUTE.value,
+    ]
+    assert all(event.error_type is None for event in retry_events)
+    assert private_failure not in repr(retry_events)
+    assert "private prompt sentinel" not in repr(retry_events)
+    assert caplog.text.count('"event":"chat.provider_retry"') == 2
+    assert private_failure not in caplog.text
+    assert "private prompt sentinel" not in caplog.text
 
 
 @pytest.mark.parametrize("alternate_failure", ["error", "mismatch", "cancel"])
@@ -647,6 +834,17 @@ async def test_failed_protocol_alternate_restores_run_model_state(
     assert calls == 2
     assert context["runModel"] is initial_model
     assert context["runModelExecutionRef"] is initial_ref
+    retry_events = [
+        event
+        for event in diagnostic_events
+        if event.event_name == CHAT_PROVIDER_RETRY_EVENT_TYPE
+    ]
+    assert [event.status for event in retry_events] == [
+        ProviderRetryKind.PROTOCOL_CORRECTION.value
+    ]
+    assert retry_events[0].error_type is None
+    assert not hasattr(retry_events[0], "message")
+    assert not hasattr(retry_events[0], "payload")
 
 
 @pytest.mark.parametrize(

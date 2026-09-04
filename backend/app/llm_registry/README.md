@@ -10,6 +10,16 @@ The registry keeps routing facts explicit and separate:
 - a task selection owns which configured model a task uses; and
 - the chat model factory owns construction of the matching provider adapter.
 
+`title_generation` is an optional task selection. When absent, initial conversation
+titles inherit the exact route admitted for that chat turn, including its resolved
+protocol and reasoning controls. When configured, the title route is attempted first
+and the admitted chat route is the one fallback; identical provider/model identities
+are deduplicated. Unlike chat and statement extraction, title generation has no
+environment-default route of its own. Deleting its task selection is idempotent and
+restores inheritance. The settings UI keeps a now-unavailable configured route visible
+so it can still be reset, and discloses that up to the first 5,000 characters of the
+initial message may be sent to a different provider when an override is selected.
+
 Runtime code never infers a model protocol from its URL, provider hostname, display
 name, or model ID. `ChatLiteLLM` remains the Chat Completions path. `ChatOpenAI`
 owns the OpenAI Responses request, message, tool, and stream translation; application

@@ -935,7 +935,7 @@ export type GlmOcrPreference = {
 /**
  * LlmTaskKind
  */
-export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default';
+export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default' | 'title_generation';
 
 /**
  * ManualModelCreate
@@ -4367,6 +4367,57 @@ export type ListLlmTaskSelectionsResponses = {
 };
 
 export type ListLlmTaskSelectionsResponse = ListLlmTaskSelectionsResponses[keyof ListLlmTaskSelectionsResponses];
+
+export type DeleteLlmTaskSelectionData = {
+    body?: never;
+    path: {
+        task_kind: LlmTaskKind;
+    };
+    query?: never;
+    url: '/api/v1/llm/task-selections/{task_kind}';
+};
+
+export type DeleteLlmTaskSelectionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type DeleteLlmTaskSelectionError = DeleteLlmTaskSelectionErrors[keyof DeleteLlmTaskSelectionErrors];
+
+export type DeleteLlmTaskSelectionResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteLlmTaskSelectionResponse = DeleteLlmTaskSelectionResponses[keyof DeleteLlmTaskSelectionResponses];
 
 export type UpdateLlmTaskSelectionData = {
     body: TaskSelectionUpdate;

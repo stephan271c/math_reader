@@ -13,6 +13,7 @@ from typing import Any, Literal, Protocol
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, BaseMessage
+from app.chat.agent.provider_retry import ProviderRetryKind
 from app.chat.runs.execution import RetainedChatRunFailure
 from app.observability.contracts import (
     CorrelationSnapshot,
@@ -21,6 +22,7 @@ from app.observability.contracts import (
     LlmUsageRecord,
 )
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
+from app.observability.diagnostics import DiagnosticRecorder
 from doc_processing.llm_io.usage import (
     normalize_llm_usage,
     response_metadata_cost,
@@ -30,6 +32,7 @@ from doc_processing.llm_io.usage import (
 CHAT_LLM_OPERATION = "pdf_chat"
 CHAT_COMPACTION_LLM_OPERATION = "pdf_chat_compaction"
 CHAT_STREAM_EVENT_TYPE = "chat.stream"
+CHAT_PROVIDER_RETRY_EVENT_TYPE = "chat.provider_retry"
 type ChatStreamDeliveryStatus = Literal["completed", "failed", "cancelled"]
 
 logger = logging.getLogger(__name__)
@@ -56,8 +59,25 @@ class ChatObservabilityRecorder:
         operation: str = CHAT_LLM_OPERATION,
     ) -> None:
         self._usage_recorder = NormalizedLlmUsageRecorder()
+        self._diagnostic_recorder = DiagnosticRecorder()
         self.correlation = correlation
         self.operation = operation
+
+    async def record_provider_retry_sequence(
+        self,
+        retry_kinds: tuple[ProviderRetryKind, ...],
+    ) -> None:
+        """Emit ordered, payload-free retry facts for a failed model round."""
+
+        for retry_kind in retry_kinds:
+            await self._diagnostic_recorder.record(
+                DiagnosticEvent(
+                    event_name=CHAT_PROVIDER_RETRY_EVENT_TYPE,
+                    level="warning",
+                    correlation=self.correlation,
+                    status=retry_kind.value,
+                )
+            )
 
     async def record_model_success(
         self,

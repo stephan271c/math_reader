@@ -582,6 +582,165 @@ test("statement extraction routes include Responses and save symbolic selections
   });
 });
 
+test("conversation title routing supports a separate model and chat inheritance", async (t) => {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  const titleSelection: Record<string, unknown> = {
+    taskKind: "title_generation",
+    configured: true,
+    available: false,
+    providerSlug: "missing-provider",
+    remoteModelId: "missing-model",
+    providerDisplayName: "Missing provider",
+    modelDisplayName: "Missing model",
+    reasoningEffort: null,
+  };
+  const updates: unknown[] = [];
+  let deleteRequests = 0;
+
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (request.url.endsWith("/settings/extraction")) {
+      return Response.json(extractionSettings());
+    }
+    if (request.url.endsWith("/settings/ocr")) {
+      return Response.json(glmStatus());
+    }
+    if (request.url.endsWith("/settings/vector-embeddings")) {
+      return Response.json(vectorEmbeddingStatus());
+    }
+    if (request.url.endsWith("/settings/external-sources")) {
+      return Response.json(externalSourceSettings());
+    }
+    if (request.url.endsWith("/llm/providers")) {
+      return Response.json([
+        providerSummary({
+          connected: true,
+          connection_enabled: true,
+          enabled_model_count: 1,
+        }),
+      ]);
+    }
+    if (request.url.endsWith("/llm/task-selections")) {
+      return Response.json([
+        {
+          taskKind: "statement_extraction",
+          configured: false,
+          available: false,
+          providerSlug: null,
+          remoteModelId: null,
+          providerDisplayName: null,
+          modelDisplayName: null,
+          reasoningEffort: null,
+        },
+        titleSelection,
+      ]);
+    }
+    if (request.url.endsWith("/llm/route-options")) {
+      return Response.json({
+        models: [
+          {
+            provider_slug: "openai",
+            provider_display_name: "OpenAI",
+            remote_model_id: "gpt-title",
+            model_display_name: "GPT Title",
+            api_protocol: "responses",
+            reasoning_control: null,
+          },
+        ],
+      });
+    }
+    if (
+      request.method === "PUT" &&
+      request.url.endsWith("/llm/task-selections/title_generation")
+    ) {
+      updates.push(await request.clone().json());
+      Object.assign(titleSelection, {
+        configured: true,
+        available: true,
+        providerSlug: "openai",
+        remoteModelId: "gpt-title",
+        providerDisplayName: "OpenAI",
+        modelDisplayName: "GPT Title",
+      });
+      return Response.json(titleSelection);
+    }
+    if (
+      request.method === "DELETE" &&
+      request.url.endsWith("/llm/task-selections/title_generation")
+    ) {
+      deleteRequests += 1;
+      Object.assign(titleSelection, {
+        configured: false,
+        available: false,
+        providerSlug: null,
+        remoteModelId: null,
+        providerDisplayName: null,
+        modelDisplayName: null,
+      });
+      return new Response(null, { status: 204 });
+    }
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  t.after(() => {
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  await user.click(view.getByRole("button", { name: "Settings" }));
+
+  const titleRoute = await view.findByLabelText("Conversation titles");
+  assert.deepEqual(
+    within(titleRoute)
+      .getAllByRole("option")
+      .map((option) => option.textContent),
+    [
+      "Same as chat model (default)",
+      "Missing provider / Missing model (saved selection) (unavailable)",
+      "OpenAI / GPT Title",
+    ],
+  );
+  assert.equal((titleRoute as HTMLSelectElement).disabled, false);
+  assert.ok(
+    view.getByText(
+      "Selecting a different provider sends the first 5,000 characters of each new thread's first message to that provider.",
+    ),
+  );
+  assert.ok(
+    view.getByText(
+      "The selected route is unavailable. Choose another connected model.",
+    ),
+  );
+
+  await user.selectOptions(titleRoute, JSON.stringify(["openai", "gpt-title"]));
+  await waitFor(() => {
+    assert.deepEqual(updates, [
+      {
+        providerSlug: "openai",
+        remoteModelId: "gpt-title",
+      },
+    ]);
+    assert.equal(
+      (titleRoute as HTMLSelectElement).value,
+      '["openai","gpt-title"]',
+    );
+  });
+
+  await user.selectOptions(titleRoute, "");
+  await waitFor(() => {
+    assert.equal(deleteRequests, 1);
+    assert.equal((titleRoute as HTMLSelectElement).value, "");
+    assert.equal(
+      (titleRoute as HTMLSelectElement).selectedOptions[0]?.textContent,
+      "Same as chat model (default)",
+    );
+  });
+});
+
 test("provider connection reveals a searchable credential-gated model checklist", async (t) => {
   const client = createQueryClient();
   const originalFetch = globalThis.fetch;

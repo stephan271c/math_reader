@@ -9,11 +9,9 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 
 import userEvent from "@testing-library/user-event";
 
-import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { queryKeys } from "@/lib/query-keys";
 
 import {
-  apiUrl,
   boundedWait,
   historyMessage,
   projectA,
@@ -28,17 +26,6 @@ import {
   waitForStopped,
   waitForStream,
 } from "./chat-runtime-test-support";
-
-function expectedObservationHandoffInvalidations(
-  _targetApiUrl: string,
-  projectId: string,
-  threadId: CanonicalThreadId,
-): unknown[][] {
-  return [
-    [...queryKeys.projectThreadsRoot(projectId)],
-    [...queryKeys.threadMessages(threadId)],
-  ];
-}
 
 // Settlement cannot precede canonical initialization through the public
 // runtime: request preparation resolves the canonical ID before transport
@@ -899,9 +886,27 @@ test(
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
     await waitFor(() => {
-      assert.deepEqual(
-        harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
-        expectedObservationHandoffInvalidations(apiUrl, projectA, threadA),
+      const settlementInvalidations = harness.invalidatedQueryKeys.slice(
+        invalidationsBeforeFinish,
+      );
+      assert.ok(
+        settlementInvalidations.some((queryKey) =>
+          isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
+        ),
+      );
+      assert.ok(
+        settlementInvalidations.some((queryKey) =>
+          isDeepStrictEqual(queryKey, queryKeys.threadMessages(threadA)),
+        ),
+      );
+      assert.ok(
+        settlementInvalidations.every(
+          (queryKey) =>
+            isDeepStrictEqual(
+              queryKey,
+              queryKeys.projectThreadsRoot(projectA),
+            ) || isDeepStrictEqual(queryKey, queryKeys.threadMessages(threadA)),
+        ),
       );
     }, boundedWait);
     assert.equal(

@@ -248,6 +248,44 @@ class LlmTaskRouter:
         await self.session.commit()
         return await self.get_task_selection(task_kind, settings=settings)
 
+    async def delete_task_selection(self, task_kind: LlmTaskKind) -> None:
+        """Delete one explicit selection; absence is an idempotent success."""
+
+        selection = await self.session.get(LlmTaskSelection, task_kind.value)
+        if selection is not None:
+            await self.session.delete(selection)
+        await self.session.commit()
+
+    async def resolve_optional_selection_route(
+        self,
+        task_kind: LlmTaskKind,
+        *,
+        settings: Settings,
+    ) -> ResolvedLlmRoute | None:
+        """Resolve an explicit task route without writing or settling the session."""
+
+        selection = await self.session.get(LlmTaskSelection, task_kind.value)
+        if selection is None:
+            return None
+        model_ref = ProviderModelRef(
+            provider_slug=selection.provider_slug,
+            remote_model_id=selection.remote_model_id,
+        )
+        try:
+            model = await self._require_available_catalog_model(model_ref)
+            capabilities = await self._current_model_capabilities(model_ref, model)
+            return await self._build_route(
+                model_ref=model_ref,
+                model=model,
+                capabilities=capabilities,
+                task_kind=task_kind,
+                settings=settings,
+                reasoning_effort=validate_reasoning_effort(selection.reasoning_effort),
+                persist_model_context=False,
+            )
+        except (ConflictError, NotFoundError, ValueError):
+            return None
+
     async def resolve_route(
         self,
         task_kind: LlmTaskKind,
@@ -421,6 +459,7 @@ class LlmTaskRouter:
         settings: Settings,
         reasoning_effort: ReasoningEffort | None,
         api_protocol_override: ApiProtocol | None = None,
+        persist_model_context: bool = True,
     ) -> ResolvedLlmRoute:
         provider = await self._provider(model_ref.provider_slug)
         base_url, api_key = await self._resolve_provider_state(
@@ -438,7 +477,11 @@ class LlmTaskRouter:
             provider=provider,
             base_url=base_url,
             api_key=api_key,
-            model_context=await self._persisted_model_context(model_ref),
+            model_context=(
+                await self._persisted_model_context(model_ref)
+                if persist_model_context
+                else await self._observed_model_context(model_ref)
+            ),
         )
 
     @staticmethod
@@ -621,6 +664,8 @@ class LlmTaskRouter:
     def _environment_provider_state_or_none(
         self, task_kind: LlmTaskKind, *, settings: Settings
     ) -> _EnvironmentProviderState | None:
+        if task_kind == LlmTaskKind.TITLE_GENERATION:
+            return None
         if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
             api_key = settings.app_extraction_llm_api_key
             provider = settings.app_extraction_llm_provider or "openai"
@@ -836,6 +881,8 @@ class LlmTaskRouter:
     def _environment_route_or_none(
         self, task_kind: LlmTaskKind, *, settings: Settings
     ) -> _EnvironmentRoute | None:
+        if task_kind == LlmTaskKind.TITLE_GENERATION:
+            return None
         if task_kind == LlmTaskKind.STATEMENT_EXTRACTION:
             model = settings.app_extraction_llm_model
             reasoning = settings.app_extraction_llm_reasoning_effort

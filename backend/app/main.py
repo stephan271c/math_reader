@@ -30,6 +30,7 @@ from app.chat.agent.runtime import (
 from app.chat.agent.checkpoint_retention import run_daily_langgraph_checkpoint_prune
 from app.chat.runs.mutation import ChatMutationAuthority
 from app.chat.runs.retained import RetainedChatRunManager
+from app.chat.initial_title import InitialChatTitleService
 from app.core.config import Settings, get_settings
 from app.core.daily_run import DailyRunGate
 from app.core.exception_handlers import register_exception_handlers
@@ -193,7 +194,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # requires a new approved authorization/fencing design.
     app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
     app.state.retained_chat_run_manager = RetainedChatRunManager(
-        app.state.chat_mutation_authority
+        app.state.chat_mutation_authority,
+        initial_title_generator=InitialChatTitleService(
+            session_factory,
+            app.state.chat_mutation_authority,
+            settings=settings,
+        ),
     )
     app.state.diagnostic_recorder = DiagnosticRecorder()
     app.middleware("http")(request_timing_middleware)

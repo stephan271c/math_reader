@@ -87,6 +87,10 @@ VISIBLE_CHAT_ROLES = (ChatMessageRole.human, ChatMessageRole.ai)
 FORK_BASE_TITLE_METADATA_KEY = "chat_fork_base_title"
 FORK_INDEX_METADATA_KEY = "chat_fork_index"
 FORK_NAMING_BASE_TITLE_METADATA_KEY = "chat_fork_naming_base_title"
+CHAT_TITLE_SOURCE_METADATA_KEY = "chat_title_source"
+CHAT_TITLE_SOURCE_FALLBACK = "fallback"
+CHAT_TITLE_SOURCE_GENERATED = "generated"
+CHAT_TITLE_SOURCE_MANUAL = "manual"
 # Canonical per-thread indexes own visible message ordering.
 
 
@@ -278,7 +282,9 @@ class ChatRepository:
             raise ProjectNotFoundError()
 
         workspace_state = empty_thread_workspace_state()
-        metadata_json: dict[str, Any] | None = None
+        metadata_json: dict[str, Any] = {
+            CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_FALLBACK,
+        }
         if open_document_ids is not None:
             valid_document_ids = set(
                 await ProjectsRepository(self.session).list_project_document_ids(
@@ -292,9 +298,10 @@ class ChatRepository:
                 valid_document_ids=valid_document_ids,
             )
             metadata_json = {
+                CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_FALLBACK,
                 THREAD_WORKSPACE_STATE_METADATA_KEY: workspace_state_to_metadata(
                     workspace_state
-                )
+                ),
             }
         normalized_title = _normalize_thread_title(title)
         payload_fingerprint = _thread_creation_payload_fingerprint(
@@ -706,9 +713,33 @@ class ChatRepository:
                 thread,
                 values={FORK_NAMING_BASE_TITLE_METADATA_KEY: normalized_title},
             )
+        self._merge_thread_metadata(
+            thread,
+            values={CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_MANUAL},
+        )
         await self.session.flush()
         await self.session.refresh(thread)
         return thread
+
+    async def update_generated_title_if_fallback(
+        self,
+        thread_id: UUID,
+        *,
+        title: str,
+    ) -> bool:
+        """Replace only an auto-title fallback while preserving all metadata."""
+
+        thread = await self.reload_thread_for_metadata_mutation(thread_id)
+        metadata = thread_metadata_mapping(thread.metadata_json)
+        if metadata.get(CHAT_TITLE_SOURCE_METADATA_KEY) != CHAT_TITLE_SOURCE_FALLBACK:
+            return False
+        thread.title = _normalize_thread_title(title)
+        self._merge_thread_metadata(
+            thread,
+            values={CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_GENERATED},
+        )
+        await self.session.flush()
+        return True
 
     async def read_thread_workspace_state(
         self,

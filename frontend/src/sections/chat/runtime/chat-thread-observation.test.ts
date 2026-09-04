@@ -69,6 +69,71 @@ test("observations are current-state replacements and reject lower revisions", a
   state.disconnect();
 });
 
+test("accepted duplicate observation notifies without changing semantic sequence", async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const state = new ChatThreadObservationState(apiUrl, {
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          start(next) {
+            controller = next;
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  state.connect(scope);
+  let acceptedObservations = 0;
+  const unsubscribe = state.subscribeAcceptedObservations(() => {
+    acceptedObservations += 1;
+  });
+  controller.enqueue(event(2, "idle"));
+  await until(() => assert.equal(state.getSnapshot().sequence, 1));
+  assert.equal(acceptedObservations, 1);
+
+  controller.enqueue(event(2, "idle"));
+  await until(() => assert.equal(acceptedObservations, 2));
+
+  assert.equal(state.getSnapshot().sequence, 1);
+
+  controller.enqueue(event(1, "running"));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(acceptedObservations, 2);
+  assert.equal(state.getSnapshot().sequence, 1);
+
+  controller.enqueue(event(3, "idle"));
+  await until(() => assert.equal(state.getSnapshot().sequence, 2));
+  assert.equal(acceptedObservations, 3);
+  unsubscribe();
+  state.disconnect();
+});
+
+test("a first observation notifies accepted-observation subscribers", async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const state = new ChatThreadObservationState(apiUrl, {
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          start(next) {
+            controller = next;
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+  let acceptedObservations = 0;
+  state.subscribeAcceptedObservations(() => {
+    acceptedObservations += 1;
+  });
+  state.connect(scope);
+
+  controller.enqueue(event(0, "idle"));
+  await until(() => assert.equal(acceptedObservations, 1));
+
+  assert.equal(state.getSnapshot().sequence, 1);
+  state.disconnect();
+});
+
 test("only the idle snapshot already delivered before submission is stale", async () => {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const state = new ChatThreadObservationState(apiUrl, {
@@ -129,6 +194,10 @@ test("two reconnects preserve one semantic snapshot and never send Stop", async 
     reconnectDelayMs: () => 0,
     scheduler,
   });
+  let acceptedObservations = 0;
+  state.subscribeAcceptedObservations(() => {
+    acceptedObservations += 1;
+  });
   state.connect(scope);
   await until(() => assert.equal(requestCount, 1));
   await until(() =>
@@ -146,6 +215,7 @@ test("two reconnects preserve one semantic snapshot and never send Stop", async 
   reconnects.shift()?.();
   await until(() => assert.equal(requestCount, 3));
   await until(() => assert.equal(reconnects.length, 1));
+  await until(() => assert.equal(acceptedObservations, 3));
   assert.equal(state.getSnapshot().sequence, semanticSequence);
   assert.equal(state.getSnapshot().observation, semanticObservation);
   assert.ok(requests.every((request) => request.method === "GET"));

@@ -102,6 +102,27 @@ class ZaiChatModel(BaseChatModel):
         _attach_zai_response_observability(message, response)
         return ChatResult(generations=[ChatGeneration(message=message)])
 
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        del run_manager
+        try:
+            response = await acompletion(
+                **self._request_payload(messages, stop=stop, stream=False, **kwargs)
+            )
+        except Exception as error:
+            _raise_protocol_mismatch(error)
+            raise
+        choices = _attr(response, "choices") or []
+        choice = choices[0]
+        message = _message_from_zai_response(_attr(choice, "message"))
+        _attach_zai_response_observability(message, response)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
     async def _astream(
         self,
         messages: list[BaseMessage],
@@ -177,6 +198,9 @@ class ZaiChatModel(BaseChatModel):
             )
         if stop:
             payload["stop"] = stop
+        max_tokens = kwargs.get("max_tokens")
+        if max_tokens is not None:
+            payload["max_tokens"] = max_tokens
         tools = kwargs.get("tools")
         if tools:
             payload["tools"] = tools

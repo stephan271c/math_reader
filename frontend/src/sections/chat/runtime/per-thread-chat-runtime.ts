@@ -66,6 +66,8 @@ import { useChatRuntimeWithClearError } from "./use-chat-runtime-with-clear-erro
 
 const INCOMPLETE_RESPONSE_NOTICE =
   "The assistant did not complete a response. You can retry this message.";
+const LIVE_MODEL_E2E_USES_EPHEMERAL_SELECTION =
+  process.env.NEXT_PUBLIC_LIVE_MODEL_E2E === "1";
 
 export function responseLostIdleSettlement(
   startCanonicalRevision: number | undefined,
@@ -512,6 +514,9 @@ export function usePerThreadChatRuntime(
       option: NonNullable<typeof selectedModel>,
       reasoningEffort: ReasoningEffort | null,
     ) => {
+      // The user-invoked live-provider lane must exercise the real picker and
+      // per-turn route without changing the user's saved agent_chat default.
+      if (LIVE_MODEL_E2E_USES_EPHEMERAL_SELECTION) return;
       selectionSaveQueueRef.current = selectionSaveQueueRef.current
         .then(async () => {
           await updateLlmTaskSelection(initialApiUrl, "agent_chat", {
@@ -649,6 +654,19 @@ export function usePerThreadChatRuntime(
     return () => observationState.disconnect();
   }, [observationState, observedApiUrl, observedCanonicalId]);
 
+  useEffect(
+    () =>
+      observationState.subscribeAcceptedObservations(() => {
+        if (!ownedProjectId) return;
+        void queryClient.invalidateQueries(
+          {
+            queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
+          },
+        );
+      }),
+    [observationState, ownedProjectId, queryClient],
+  );
+
   useEffect(() => {
     presentationStore.set(localThreadId, {
       activity: observationSnapshot.observation?.activity ?? "idle",
@@ -784,11 +802,6 @@ export function usePerThreadChatRuntime(
     void invalidateOwnedSelectionGeometry(observation.threadId);
     ownedAnchorMutationScopeRef.current = { kind: "unknown" };
     ownedSelectionHighlightMutationScopeRef.current = { kind: "unknown" };
-    if (ownedProjectId) {
-      void queryClient.invalidateQueries({
-        queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
-      });
-    }
   }, [
     isRunning,
     invalidateOwnedSelectionGeometry,
@@ -798,7 +811,6 @@ export function usePerThreadChatRuntime(
     mustAwaitRunningOrParserSettlement,
     initialApiUrl,
     ownedProjectId,
-    queryClient,
     reportSubmissionSettlement,
     resumableSession,
     runtime,

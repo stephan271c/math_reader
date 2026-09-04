@@ -243,7 +243,7 @@ async def delete_project(
     await _require_project(projects, project_id)
     await session.rollback()
 
-    async with manager.quiesce_project(project_id):
+    async with manager.quiesce_project_deletion(project_id):
         async with authority.local_chat_mutation():
             try:
                 session.expire_all()

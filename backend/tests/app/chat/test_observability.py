@@ -14,9 +14,14 @@ from langchain_core.outputs import ChatResult
 from langgraph.runtime import Runtime
 
 from app.chat.agent.pdf_chat import RecordPdfChatModelCallMiddleware
+from app.chat.agent.provider_retry import ProviderRetryKind
 import app.chat.agent.pdf_chat as pdf_chat_module
 import app.chat.observability as chat_observability_module
-from app.chat.observability import ChatObservabilityRecorder, record_chat_stream_timing
+from app.chat.observability import (
+    CHAT_PROVIDER_RETRY_EVENT_TYPE,
+    ChatObservabilityRecorder,
+    record_chat_stream_timing,
+)
 from app.chat.runs.service import CanonicalRunBase, PreparedChatRun
 from app.chat.streaming.response import _agent_context_with_correlation
 from app.observability.contracts import (
@@ -189,6 +194,46 @@ async def test_chat_stream_timing_records_event_shape() -> None:
     assert record.error_type == "ChatStreamError"
     assert not hasattr(record, "message")
     assert not hasattr(record, "error_message")
+
+
+async def test_provider_retry_diagnostics_are_ordered_and_payload_free() -> None:
+    class _FakeDiagnosticRecorder:
+        def __init__(self) -> None:
+            self.records: list[DiagnosticEvent] = []
+
+        async def record(self, record: DiagnosticEvent) -> None:
+            self.records.append(record)
+
+    correlation = CorrelationSnapshot(
+        request_id="req_provider_retry",
+        thread_id=uuid4(),
+        chat_message_id=uuid4(),
+        chat_turn_id=uuid4(),
+    )
+    service = _FakeDiagnosticRecorder()
+    recorder = ChatObservabilityRecorder(correlation=correlation)
+    recorder._diagnostic_recorder = service  # type: ignore[assignment]
+
+    await recorder.record_provider_retry_sequence(
+        (
+            ProviderRetryKind.TRANSIENT_SAME_ROUTE,
+            ProviderRetryKind.PROTOCOL_CORRECTION,
+        )
+    )
+
+    assert [event.event_name for event in service.records] == [
+        CHAT_PROVIDER_RETRY_EVENT_TYPE,
+        CHAT_PROVIDER_RETRY_EVENT_TYPE,
+    ]
+    assert [event.status for event in service.records] == [
+        "transient_same_route",
+        "protocol_correction",
+    ]
+    assert all(event.correlation == correlation for event in service.records)
+    assert all(event.level == "warning" for event in service.records)
+    assert all(event.error_type is None for event in service.records)
+    assert all(not hasattr(event, "message") for event in service.records)
+    assert all(not hasattr(event, "payload") for event in service.records)
 
 
 async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:

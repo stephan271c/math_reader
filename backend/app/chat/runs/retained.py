@@ -29,6 +29,10 @@ from app.chat.runs.execution import (
     RetainedChatRunExecution,
     RetainedChatRunOutcome,
 )
+from app.chat.initial_title import (
+    InitialTitleGenerationRequest,
+    InitialTitleGenerator,
+)
 from app.chat.runs.mutation import RunPreparer
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import (
@@ -43,6 +47,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETAINED_STREAM_BYTES = 4 * 1024 * 1024
 MAX_ACTIVE_CHAT_RUNS = 8
+MAX_ACTIVE_TITLE_TASKS = 8
 MAX_TOTAL_RETAINED_BYTES = 32 * 1024 * 1024
 CHAT_RUN_SHUTDOWN_TIMEOUT_SECONDS = 5.0
 CHAT_RUN_QUIESCENCE_TIMEOUT_SECONDS = 5.0
@@ -99,6 +104,7 @@ class RetainedChatRunLimits:
 
     max_stream_bytes: int = MAX_RETAINED_STREAM_BYTES
     max_active_runs: int = MAX_ACTIVE_CHAT_RUNS
+    max_active_title_tasks: int = MAX_ACTIVE_TITLE_TASKS
     max_total_bytes: int = MAX_TOTAL_RETAINED_BYTES
     shutdown_timeout_seconds: float = CHAT_RUN_SHUTDOWN_TIMEOUT_SECONDS
     quiescence_timeout_seconds: float = CHAT_RUN_QUIESCENCE_TIMEOUT_SECONDS
@@ -108,6 +114,8 @@ class RetainedChatRunLimits:
             raise ValueError("Retained stream limit cannot fit the failure contract.")
         if self.max_active_runs < 1:
             raise ValueError("Active retained chat run limit must be positive.")
+        if self.max_active_title_tasks < 1:
+            raise ValueError("Active initial title task limit must be positive.")
         if self.max_total_bytes < len(_FAILURE_BYTES):
             raise ValueError(
                 "Total retained byte limit cannot fit one failure contract."
@@ -281,9 +289,11 @@ class RetainedChatRunManager:
         self,
         preparation_authority: ChatRunPreparationAuthority,
         *,
+        initial_title_generator: InitialTitleGenerator | None = None,
         limits: RetainedChatRunLimits | None = None,
     ) -> None:
         self._preparation_authority = preparation_authority
+        self._initial_title_generator = initial_title_generator
         self._limits = limits or RetainedChatRunLimits()
         # Lock order is always destructive-admission gate, then manager condition.
         # Lifecycle settlement is awaited only after releasing the condition.
@@ -292,6 +302,7 @@ class RetainedChatRunManager:
         self._changed = asyncio.Condition(self._mutex)
         self._active_runs_by_stream: dict[UUID, _RetainedChatRun] = {}
         self._active_by_thread: dict[UUID, _RetainedChatRun] = {}
+        self._title_tasks_by_thread: dict[UUID, tuple[UUID, asyncio.Task[None]]] = {}
         self._retained_bytes = 0
         self._reserved_terminal_bytes = 0
         self._observation_generation_by_thread: dict[UUID, int] = {}
@@ -516,20 +527,47 @@ class RetainedChatRunManager:
             async with self._changed:
                 run = self._active_by_thread.get(thread_id)
                 runs = (run,) if run is not None else ()
+                title_tasks = self._title_tasks_for_thread_locked(thread_id)
                 self._cancel_runs_locked(
                     runs,
                     reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
                 )
+                self._cancel_title_tasks_locked(title_tasks)
             await self._await_quiescence(
                 runs,
+                title_tasks=title_tasks,
                 project_id=project_id,
                 thread_id=thread_id,
             )
             yield
 
     @asynccontextmanager
-    async def quiesce_project(self, project_id: UUID) -> AsyncIterator[None]:
+    async def quiesce_project(
+        self,
+        project_id: UUID,
+    ) -> AsyncIterator[None]:
         """Pause admission and settle every run owned by one project."""
+
+        async with self._quiesce_project(project_id, cancel_title_tasks=False):
+            yield
+
+    @asynccontextmanager
+    async def quiesce_project_deletion(
+        self,
+        project_id: UUID,
+    ) -> AsyncIterator[None]:
+        """Quiesce a project and cancel ancillary title writers before Delete."""
+
+        async with self._quiesce_project(project_id, cancel_title_tasks=True):
+            yield
+
+    @asynccontextmanager
+    async def _quiesce_project(
+        self,
+        project_id: UUID,
+        *,
+        cancel_title_tasks: bool,
+    ) -> AsyncIterator[None]:
 
         async with self._destructive_admission_gate:
             async with self._changed:
@@ -542,7 +580,21 @@ class RetainedChatRunManager:
                     runs,
                     reason=RetainedChatRunSettlementReason.DESTRUCTIVE_DELETION,
                 )
-            await self._await_quiescence(runs, project_id=project_id)
+                title_tasks = (
+                    tuple(
+                        task
+                        for owner_project_id, task in self._title_tasks_by_thread.values()
+                        if owner_project_id == project_id
+                    )
+                    if cancel_title_tasks
+                    else ()
+                )
+                self._cancel_title_tasks_locked(title_tasks)
+            await self._await_quiescence(
+                runs,
+                title_tasks=title_tasks,
+                project_id=project_id,
+            )
             yield
 
     @asynccontextmanager
@@ -572,11 +624,16 @@ class RetainedChatRunManager:
             lifecycle_tasks = {
                 run.lifecycle_task for run in runs if run.lifecycle_task is not None
             }
+            title_tasks = {
+                task for _project_id, task in self._title_tasks_by_thread.values()
+            }
+            self._cancel_title_tasks_locked(tuple(title_tasks))
+            owned_tasks = lifecycle_tasks | title_tasks
 
-        if not lifecycle_tasks:
+        if not owned_tasks:
             return
         _, pending = await asyncio.wait(
-            lifecycle_tasks,
+            owned_tasks,
             timeout=self._limits.shutdown_timeout_seconds,
         )
         if pending:
@@ -592,7 +649,7 @@ class RetainedChatRunManager:
             raise RuntimeError(
                 "Retained chat lifecycles did not settle before shutdown timeout."
             )
-        await asyncio.gather(*lifecycle_tasks)
+        _raise_settled_task_failures(owned_tasks)
 
     async def _cancel_interrupted_start(self, run: _RetainedChatRun) -> None:
         """Cancel the exact lifecycle and close any concurrently admitted reader."""
@@ -703,6 +760,78 @@ class RetainedChatRunManager:
             raise fatal_failure
         return terminal.outcome
 
+    def _start_title_task_locked(
+        self,
+        run: _RetainedChatRun,
+        request: InitialTitleGenerationRequest,
+    ) -> None:
+        """Start independently owned metadata work after durable admission."""
+
+        if run.thread_id in self._title_tasks_by_thread:
+            logger.warning(
+                "Initial title task already exists; skipping duplicate. thread_id=%s",
+                run.thread_id,
+            )
+            return
+        if len(self._title_tasks_by_thread) >= self._limits.max_active_title_tasks:
+            logger.info(
+                "Initial title task capacity reached; retaining fallback. thread_id=%s",
+                run.thread_id,
+            )
+            return
+        task = asyncio.create_task(
+            self._run_title_task(request),
+            name=f"initial-chat-title:{run.thread_id}:{run.stream_id}",
+        )
+        self._title_tasks_by_thread[run.thread_id] = (run.project_id, task)
+        task.add_done_callback(_consume_task_exception)
+
+    async def _run_title_task(
+        self,
+        request: InitialTitleGenerationRequest,
+    ) -> None:
+        current = asyncio.current_task()
+        updated = False
+        try:
+            generator = self._initial_title_generator
+            if generator is not None:
+                updated = await generator.generate(request)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "Initial chat title generation failed. thread_id=%s",
+                request.thread_id,
+            )
+        finally:
+            cleanup = asyncio.create_task(
+                self._finish_title_task(request.thread_id, current, updated),
+                name=f"initial-chat-title-cleanup:{request.thread_id}",
+            )
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
+
+    async def _finish_title_task(
+        self,
+        thread_id: UUID,
+        task: asyncio.Task[None] | None,
+        updated: bool,
+    ) -> None:
+        """Remove title ownership even when cancellation races finalization."""
+
+        async with self._changed:
+            owned = self._title_tasks_by_thread.get(thread_id)
+            if owned is None or owned[1] is not task:
+                return
+            del self._title_tasks_by_thread[thread_id]
+            if updated:
+                self._observation_changed_locked(thread_id)
+            else:
+                self._changed.notify_all()
+
     async def _finish_admission_rejection(
         self,
         run: _RetainedChatRun,
@@ -745,6 +874,14 @@ class RetainedChatRunManager:
                 run.request_id,
             )
             run.admission.set_result(reader)
+            if (
+                prepared.initial_title_request is not None
+                and self._initial_title_generator is not None
+            ):
+                self._start_title_task_locked(
+                    run,
+                    prepared.initial_title_request,
+                )
             self._observation_changed_locked(run.thread_id)
             lifecycle_metrics = self._lifecycle_metrics_locked()
             self._changed.notify_all()
@@ -998,23 +1135,40 @@ class RetainedChatRunManager:
         for run in runs:
             run.request_cancellation(reason)
 
+    def _title_tasks_for_thread_locked(
+        self,
+        thread_id: UUID,
+    ) -> tuple[asyncio.Task[None], ...]:
+        owned = self._title_tasks_by_thread.get(thread_id)
+        return () if owned is None else (owned[1],)
+
+    @staticmethod
+    def _cancel_title_tasks_locked(
+        tasks: tuple[asyncio.Task[None], ...],
+    ) -> None:
+        for task in tasks:
+            if not task.done() and task.cancelling() == 0:
+                task.cancel()
+
     async def _await_quiescence(
         self,
         runs: tuple[_RetainedChatRun, ...],
         *,
+        title_tasks: tuple[asyncio.Task[None], ...] = (),
         project_id: UUID,
         thread_id: UUID | None = None,
     ) -> None:
         lifecycle_tasks = {
             run.lifecycle_task for run in runs if run.lifecycle_task is not None
         }
-        if not lifecycle_tasks:
+        owned_tasks = lifecycle_tasks | set(title_tasks)
+        if not owned_tasks:
             return
         # An unfinished manager-owned task is a known in-process writer, so this
         # bounded gate must fail before SQL deletion. Nested provider cleanup is a
         # separate best-effort boundary in the trusted single-process topology.
         _, pending = await asyncio.wait(
-            lifecycle_tasks,
+            owned_tasks,
             timeout=self._limits.quiescence_timeout_seconds,
         )
         if pending:
@@ -1030,7 +1184,7 @@ class RetainedChatRunManager:
                 pending_count=len(pending),
             )
             raise ChatRunQuiescenceError()
-        await asyncio.gather(*lifecycle_tasks)
+        _raise_settled_task_failures(owned_tasks)
 
     def _reserve_locked(self, run: _RetainedChatRun) -> None:
         if not self._accepting:
@@ -1097,6 +1251,7 @@ class RetainedChatRunManager:
                 run.lifecycle_task is not None and not run.lifecycle_task.done()
                 for run in self._active_by_thread.values()
             ),
+            "active_title_task_count": len(self._title_tasks_by_thread),
             "retained_bytes": self._retained_bytes,
             "reserved_terminal_bytes": self._reserved_terminal_bytes,
         }
@@ -1148,7 +1303,7 @@ def _log_retained_lifecycle(
 
 
 def _consume_task_exception(
-    task: asyncio.Task[RetainedChatRunOutcome],
+    task: asyncio.Task[object],
 ) -> None:
     """Retrieve any last-resort failure from a detached lifecycle."""
 
@@ -1209,6 +1364,16 @@ def _log_retained_failure(run: _RetainedChatRun, message: str) -> None:
         )
     except BaseException:  # noqa: BLE001
         pass
+
+
+def _raise_settled_task_failures(
+    tasks: set[asyncio.Task[RetainedChatRunOutcome] | asyncio.Task[None]],
+) -> None:
+    """Retrieve results after a shared wait, preserving fatal owner failures."""
+
+    for task in tasks:
+        if not task.cancelled():
+            task.result()
 
 
 def get_retained_chat_run_manager(request: Request) -> RetainedChatRunManager:

@@ -17,9 +17,11 @@ from litellm.exceptions import (
 from app.chat.agent.chat_model import ProviderRetryChatLiteLLM
 import app.chat.agent.provider_retry as provider_retry_module
 from app.chat.agent.provider_retry import (
+    ProviderRetryKind,
     astream_provider_call,
     provider_chunk_has_usable_output,
     langchain_chunk_has_usable_output,
+    observe_provider_retries,
     stream_provider_call,
 )
 from doc_processing.llm_io.protocol_correction import (
@@ -235,6 +237,7 @@ def test_sync_provider_stream_exhaustion_raises_original_error_and_closes_attemp
     provider_error = _timeout()
     streams = [_CloseSpyIterator([provider_error]) for _ in range(3)]
     attempts = 0
+    observed_retries: list[ProviderRetryKind] = []
 
     def create_stream() -> Iterator[dict]:
         nonlocal attempts
@@ -242,12 +245,17 @@ def test_sync_provider_stream_exhaustion_raises_original_error_and_closes_attemp
         attempts += 1
         return stream
 
-    with pytest.raises(Timeout) as raised:
-        list(stream_provider_call(create_stream, retries_after_initial=2))
+    with observe_provider_retries(observed_retries.append):
+        with pytest.raises(Timeout) as raised:
+            list(stream_provider_call(create_stream, retries_after_initial=2))
 
     assert raised.value is provider_error
     assert attempts == 3
     assert [stream.close_calls for stream in streams] == [1, 1, 1]
+    assert observed_retries == [
+        ProviderRetryKind.TRANSIENT_SAME_ROUTE,
+        ProviderRetryKind.TRANSIENT_SAME_ROUTE,
+    ]
 
 
 async def test_transient_failure_before_usable_chunk_retries_one_model_call(
@@ -289,6 +297,43 @@ async def test_transient_failure_before_usable_chunk_retries_one_model_call(
     assert attempts == 2
     assert closed_attempts == 2
     assert chunks == [{"choices": [{"delta": {"content": "answer"}}]}]
+
+
+async def test_retry_observer_records_only_retries_that_will_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        provider_retry_module,
+        "PROVIDER_RETRY_INITIAL_DELAY_SECONDS",
+        0,
+    )
+    attempts = 0
+    observed_retries: list[ProviderRetryKind] = []
+
+    async def create_stream() -> AsyncIterator[dict]:
+        nonlocal attempts
+        attempts += 1
+        attempt = attempts
+
+        async def stream() -> AsyncIterator[dict]:
+            if attempt == 1:
+                raise _timeout()
+            yield {"choices": [{"delta": {"content": "answer"}}]}
+
+        return stream()
+
+    with observe_provider_retries(observed_retries.append):
+        chunks = [
+            chunk
+            async for chunk in astream_provider_call(
+                create_stream,
+                retries_after_initial=2,
+            )
+        ]
+
+    assert chunks == [{"choices": [{"delta": {"content": "answer"}}]}]
+    assert attempts == 2
+    assert observed_retries == [ProviderRetryKind.TRANSIENT_SAME_ROUTE]
 
 
 async def test_transient_failure_after_usable_chunk_does_not_retry(

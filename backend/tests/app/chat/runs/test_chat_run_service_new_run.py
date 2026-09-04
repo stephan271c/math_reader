@@ -26,8 +26,12 @@ from app.chat.exceptions import (
     ChatWorkspaceStateInvalidError,
     ThreadNotFoundError,
 )
-from app.chat.models import ChatMessage
-from app.chat.repository import ChatRepository
+from app.chat.models import ChatMessage, ChatThread
+from app.chat.repository import (
+    CHAT_TITLE_SOURCE_FALLBACK,
+    CHAT_TITLE_SOURCE_METADATA_KEY,
+    ChatRepository,
+)
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.runs.replacement import apply_replacement_plan
 from app.chat.runs.commands import ChatSubmitCommand
@@ -44,7 +48,10 @@ from app.chat.schemas import (
 )
 from app.documents.models import Document, DocumentChatAnchor
 from app.core.exceptions import ConflictError
+from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.models import LlmTaskSelection
+from app.llm_registry.route_authority import LlmTaskRouter
+from app.llm_registry.task_routing import LlmTaskKind, ResolvedLlmRoute
 from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
@@ -578,6 +585,62 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert submitted_anchor.document_id == document_id
     assert submitted_anchor.selection_index == 0
     assert submitted_anchor.selected_text is None
+    assert prepared.initial_title_request is None
+
+
+async def test_initial_fallback_thread_captures_only_exact_chat_route(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, thread_id = await app_factory.create_thread()
+    async with session_factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_FALLBACK,
+            "unrelated": {"preserved": True},
+        }
+        await session.commit()
+
+    chat_route = ResolvedLlmRoute(
+        provider_slug="openai",
+        adapter_family="openai",
+        remote_model_id="composer-selected-model",
+        base_url="https://chat.test/v1",
+        api_key_secret=ApiKeySecret("chat-key"),
+    )
+
+    async def resolve_route(_router, task_kind, **_kwargs):
+        assert task_kind is LlmTaskKind.AGENT_CHAT
+        return chat_route
+
+    async def reject_title_resolution(*_args, **_kwargs):
+        raise AssertionError("Chat preparation must not resolve a title route.")
+
+    monkeypatch.setattr(LlmTaskRouter, "resolve_route", resolve_route)
+    monkeypatch.setattr(
+        LlmTaskRouter,
+        "resolve_optional_selection_route",
+        reject_title_resolution,
+    )
+
+    submitted = "  Explain the exact first message.\nKeep this line.  "
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session,
+            checkpoint_history_dependency(),
+            settings=chat_run_settings(),
+        ).prepare_new_run_for_streaming(
+            thread_id=thread_id,
+            payload=chat_submit_command(message=submitted),
+        )
+
+    request = prepared.initial_title_request
+    assert request is not None
+    assert request.message == submitted
+    assert request.fallback_route == chat_route
+    assert prepared.context.agent_runtime_override.resolved_route == chat_route
 
 
 async def test_prepare_new_run_rolls_back_staged_workspace_on_context_resolution_failure(

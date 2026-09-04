@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator
+from copy import deepcopy
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,10 +28,18 @@ from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
-from app.chat.repository import ChatRepository
+from app.chat.repository import (
+    CHAT_TITLE_SOURCE_FALLBACK,
+    CHAT_TITLE_SOURCE_METADATA_KEY,
+    ChatRepository,
+)
+from app.chat.routes import _prepare_stream_run
+from app.chat.runs.execution import RetainedChatRunExecution
 from app.chat.runs.mutation import ChatMutationAuthority
+from app.chat.runs.retained import RetainedChatRunManager
 from app.chat.runs.replacement import AnsweredRegenerationReplacementPlan
-from app.chat.runs.service import ChatRunService
+from app.chat.schemas import ChatStreamSubmitRequest
+from app.chat.streaming.protocol import StreamChunk
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
@@ -40,11 +50,10 @@ from tests.app.chat_message_test_support import (
     list_persisted_chat_messages,
 )
 from tests.app.chat.agent.checkpoint_test_support import _run_turn
+from tests.app.chat_agent_helpers import EchoChatModel, create_test_pdf_chat_agent
 from tests.app.chat_request_helpers import (
     chat_run_settings,
-    chat_submit_command,
     checkpoint_history_dependency,
-    selection_requests,
 )
 from tests.app.factories import AppTestFactory
 
@@ -248,7 +257,7 @@ async def test_async_postgres_checkpointer_preserves_canonical_fork_contract(
         )
 
 
-async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
+async def test_checkpoint_seed_failure_rolls_back_complete_stream_admission(
     postgres_database,
 ) -> None:
     factory = _factory(postgres_database)
@@ -265,45 +274,110 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
                 discovery_capability="remote",
             )
         )
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_FALLBACK
+        }
         await session.commit()
-    prepared_message_id: UUID | None = None
     authority = ChatMutationAuthority(factory)
+    title_requests: list[object] = []
 
-    async def stage_then_fail(session: AsyncSession):
-        nonlocal prepared_message_id
-        prepared = await ChatRunService(
-            session,
-            checkpoint_history_dependency(),
-            settings=chat_run_settings(),
-        ).prepare_new_run_for_streaming(
-            thread_id=thread_id,
-            payload=chat_submit_command(
-                message="Do not commit this turn",
-                selections=selection_requests(_selection(document_id)),
-                workspace_open_document_ids=(document_id,),
-                workspace_active_document_id=document_id,
-                workspace_page_by_document_id={document_id: 2},
-            ),
-        )
-        prepared_message_id = prepared.human_message_id
-        assert await session.get(ChatMessage, prepared_message_id) is not None
-        assert (
-            await session.scalar(
-                select(func.count())
-                .select_from(DocumentChatAnchor)
-                .where(DocumentChatAnchor.message_id == prepared_message_id)
+    class FailingSeedAgent:
+        def __init__(self, session: AsyncSession) -> None:
+            self.session = session
+
+        async def aseed_turn_input(self, _agent_input, _config):
+            message = await self.session.scalar(
+                select(ChatMessage).where(ChatMessage.thread_id == thread_id)
             )
-            == 1
-        )
-        raise RuntimeError("fail after complete submit staging")
+            assert message is not None
+            assert message.input_checkpoint_id is None
+            assert (
+                await self.session.scalar(
+                    select(func.count())
+                    .select_from(DocumentChatAnchor)
+                    .where(DocumentChatAnchor.message_id == message.id)
+                )
+                == 1
+            )
+            assert (
+                await self.session.scalar(
+                    select(func.count())
+                    .select_from(DocumentChatAnchor)
+                    .where(DocumentChatAnchor.thread_id == thread_id)
+                )
+                == 2
+            )
+            staged_thread = await self.session.get(ChatThread, thread_id)
+            assert staged_thread is not None
+            assert staged_thread.canonical_revision == original_revision + 1
+            assert staged_thread.metadata_json != original_metadata
+            raise RuntimeError("checkpoint seed failed")
 
-    with pytest.raises(RuntimeError, match="complete submit staging"):
-        await authority.prepare_stream(
+    class RecordingTitleGenerator:
+        async def generate(self, request) -> bool:
+            title_requests.append(request)
+            return True
+
+    manager = RetainedChatRunManager(
+        authority,
+        initial_title_generator=RecordingTitleGenerator(),
+    )
+    payload = ChatStreamSubmitRequest.model_validate(
+        {
+            "command": "submit",
+            "text": "Do not commit this turn",
+            "selections": [_selection(document_id)],
+            "workspaceState": {
+                "openDocumentIds": [str(document_id)],
+                "activeDocumentId": str(document_id),
+                "pageByDocumentId": {str(document_id): 2},
+            },
+        }
+    )
+    async with factory() as session:
+        original_thread = await session.get(ChatThread, thread_id)
+        assert original_thread is not None
+        original_revision = original_thread.canonical_revision
+        original_metadata = deepcopy(original_thread.metadata_json)
+        original_workspace = await ChatRepository(session).read_thread_workspace_state(
+            original_thread
+        )
+
+    async def prepare(session: AsyncSession):
+        prepared = await _prepare_stream_run(
+            session=session,
+            checkpoint_history=checkpoint_history_dependency(),
+            agent=FailingSeedAgent(session),  # type: ignore[arg-type]
             thread_id=thread_id,
-            prepare=stage_then_fail,
+            payload=payload,
+            settings=chat_run_settings(),
         )
+        return prepared
 
-    assert prepared_message_id is not None
+    def stream_factory(
+        _prepared,
+        _execution: RetainedChatRunExecution,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        async def unexpected_stream() -> AsyncGenerator[StreamChunk, None]:
+            raise AssertionError("Rejected admission must not start the stream.")
+            yield  # pragma: no cover
+
+        return unexpected_stream()
+
+    try:
+        with pytest.raises(RuntimeError, match="checkpoint seed failed"):
+            await manager.start(
+                thread_id=thread_id,
+                project_id=project_id,
+                request_id="checkpoint-seed-failure",
+                prepare=prepare,
+                stream_factory=stream_factory,
+            )
+    finally:
+        await manager.shutdown()
+
     async with factory() as session:
         thread = await session.get(ChatThread, thread_id)
         messages = list(
@@ -314,15 +388,210 @@ async def test_postgres_submit_failure_rolls_back_complete_staged_turn(
         anchors = list(
             await session.scalars(
                 select(DocumentChatAnchor).where(
-                    DocumentChatAnchor.message_id == prepared_message_id
+                    DocumentChatAnchor.thread_id == thread_id
                 )
             )
         )
+        workspace = await ChatRepository(session).read_thread_workspace_state(thread)
 
     assert thread is not None
-    assert thread.metadata_json is None
+    assert thread.canonical_revision == original_revision
+    assert thread.metadata_json == original_metadata
+    assert workspace == original_workspace
     assert messages == []
     assert anchors == []
+    assert title_requests == []
+
+
+async def test_sql_commit_failure_leaves_seeded_checkpoint_unreachable(
+    postgres_database,
+) -> None:
+    factory = _factory(postgres_database)
+    app_factory = AppTestFactory(factory)
+    project_id, document_id = await app_factory.create_project_with_document()
+    _, thread_id = await app_factory.create_thread(project_id=project_id)
+    async with factory() as session:
+        session.add(
+            LlmProvider(
+                slug="openai",
+                display_name="OpenAI",
+                adapter_family="openai",
+                default_base_url="https://api.openai.com/v1",
+                discovery_capability="remote",
+            )
+        )
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        thread.metadata_json = {
+            CHAT_TITLE_SOURCE_METADATA_KEY: CHAT_TITLE_SOURCE_FALLBACK
+        }
+        await session.commit()
+        original_thread = await session.get(ChatThread, thread_id)
+        assert original_thread is not None
+        original_revision = original_thread.canonical_revision
+        original_metadata = deepcopy(original_thread.metadata_json)
+        original_workspace = await ChatRepository(session).read_thread_workspace_state(
+            original_thread
+        )
+
+    title_requests: list[object] = []
+
+    class RecordingTitleGenerator:
+        async def generate(self, request) -> bool:
+            title_requests.append(request)
+            return True
+
+    def fail_test_commit(sync_session) -> None:
+        if sync_session.info.get("fail_stream_admission_commit"):
+            raise RuntimeError("stream admission commit failed")
+
+    authority = ChatMutationAuthority(factory)
+    manager = RetainedChatRunManager(
+        authority,
+        initial_title_generator=RecordingTitleGenerator(),
+    )
+    payload = ChatStreamSubmitRequest.model_validate(
+        {
+            "command": "submit",
+            "text": "Seed then reject SQL",
+            "selections": [_selection(document_id)],
+            "workspaceState": {
+                "openDocumentIds": [str(document_id)],
+                "activeDocumentId": str(document_id),
+                "pageByDocumentId": {str(document_id): 3},
+            },
+        }
+    )
+    prepared_message_id: UUID | None = None
+    seeded_checkpoint_id: str | None = None
+
+    async def prepare(session: AsyncSession):
+        nonlocal prepared_message_id, seeded_checkpoint_id
+        prepared = await _prepare_stream_run(
+            session=session,
+            checkpoint_history=checkpoint_history_dependency(),
+            agent=agent,
+            thread_id=thread_id,
+            payload=payload,
+            settings=chat_run_settings(),
+        )
+        prepared_message_id = prepared.human_message_id
+        seeded_checkpoint_id = prepared.input_checkpoint_id
+        assert seeded_checkpoint_id is not None
+        message = await session.get(ChatMessage, prepared.human_message_id)
+        assert message is not None
+        assert message.input_checkpoint_id == seeded_checkpoint_id
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(DocumentChatAnchor)
+                .where(DocumentChatAnchor.thread_id == thread_id)
+            )
+            == 2
+        )
+        staged_thread = await session.get(ChatThread, thread_id)
+        assert staged_thread is not None
+        assert staged_thread.canonical_revision == original_revision + 1
+        assert staged_thread.metadata_json != original_metadata
+        assert (
+            await ChatRepository(session).read_thread_workspace_state(staged_thread)
+            != original_workspace
+        )
+        session.info["fail_stream_admission_commit"] = True
+        return prepared
+
+    def stream_factory(
+        _prepared,
+        _execution: RetainedChatRunExecution,
+    ) -> AsyncGenerator[StreamChunk, None]:
+        async def unexpected_stream() -> AsyncGenerator[StreamChunk, None]:
+            raise AssertionError("Rejected admission must not start the stream.")
+            yield  # pragma: no cover
+
+        return unexpected_stream()
+
+    checkpointer_conninfo = _postgres_checkpointer_conninfo(postgres_database)
+    async with AsyncPostgresSaver.from_conn_string(
+        checkpointer_conninfo
+    ) as checkpointer:
+        await checkpointer.setup()
+        agent = create_test_pdf_chat_agent(
+            model=EchoChatModel(),
+            checkpointer=checkpointer,
+            session_factory=factory,
+        )
+        event.listen(
+            AsyncSession.sync_session_class,
+            "before_commit",
+            fail_test_commit,
+        )
+        try:
+            with pytest.raises(RuntimeError, match="stream admission commit failed"):
+                await manager.start(
+                    thread_id=thread_id,
+                    project_id=project_id,
+                    request_id="sql-commit-failure",
+                    prepare=prepare,
+                    stream_factory=stream_factory,
+                )
+        finally:
+            event.remove(
+                AsyncSession.sync_session_class,
+                "before_commit",
+                fail_test_commit,
+            )
+            await manager.shutdown()
+
+        assert seeded_checkpoint_id is not None
+        orphan = await checkpointer.aget_tuple(
+            pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=seeded_checkpoint_id,
+            )
+        )
+        assert orphan is not None
+        assert orphan.config["configurable"] == {
+            "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
+            "checkpoint_ns": "",
+            "checkpoint_id": seeded_checkpoint_id,
+        }
+
+    assert prepared_message_id is not None
+    assert seeded_checkpoint_id is not None
+    async with factory() as session:
+        thread = await session.get(ChatThread, thread_id)
+        committed_prepared_message = await session.get(
+            ChatMessage,
+            prepared_message_id,
+        )
+        committed_checkpoint_reference_count = await session.scalar(
+            select(func.count())
+            .select_from(ChatMessage)
+            .where(ChatMessage.input_checkpoint_id == seeded_checkpoint_id)
+        )
+        messages = list(
+            await session.scalars(
+                select(ChatMessage).where(ChatMessage.thread_id == thread_id)
+            )
+        )
+        anchors = list(
+            await session.scalars(
+                select(DocumentChatAnchor).where(
+                    DocumentChatAnchor.thread_id == thread_id
+                )
+            )
+        )
+        workspace = await ChatRepository(session).read_thread_workspace_state(thread)
+
+    assert thread is not None
+    assert thread.canonical_revision == original_revision
+    assert thread.metadata_json == original_metadata
+    assert workspace == original_workspace
+    assert committed_prepared_message is None
+    assert committed_checkpoint_reference_count == 0
+    assert messages == []
+    assert anchors == []
+    assert title_requests == []
 
 
 async def test_postgres_regeneration_replacement_is_atomic_on_constraint_failure(

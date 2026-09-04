@@ -46,7 +46,14 @@ specific service and lifecycle interfaces they need.
    and chooses an empty, clean-root, or exact canonical checkpoint base.
 4. The mutation authority commits before the retained manager publishes the
    initial reader and starts iterating the streaming producer.
-5. On successful agent completion, `chat.streaming.persistence` applies any
+5. For the first ordinary Submit only, admission starts a separately tracked,
+   best-effort title request after the human commit. It resolves current title
+   configuration through a fresh read-only SQL session and runs independently of
+   the assistant. One 60-second cleanup bound covers discovery, configured-route
+   and exact admitted-chat-route attempts, and the conditional write. The request
+   sends at most the first 5,000 trimmed characters, uses non-streaming output
+   capped at 64 tokens, and otherwise keeps the provisional title.
+6. On successful agent completion, `chat.streaming.persistence` applies any
    replacement plan and writes the canonical assistant and checkpoint reference
    in one fresh transaction. The retained manager then publishes terminal bytes
    and releases active ownership.
@@ -88,6 +95,15 @@ queue, subscriber registry, or disconnect cleanup state.
   references are durable truth.
   Active indexes and buffered UI-stream bytes are bounded, process-local replay
   conveniences and disappear on restart.
+- New threads persist a provisional title with `chat_title_source=fallback`.
+  Generated titles replace it only while that marker still wins, and a manual
+  rename always changes the marker to `manual`, even when the text is unchanged.
+  Neither title mutation advances the canonical transcript revision.
+- Initial-title tasks have a separate bounded process-local registry. Assistant
+  completion and Stop never await or cancel them; thread/project deletion and
+  shutdown cancel and settle applicable title writers. A successful conditional
+  write advances only the private observation generation so the frontend refreshes
+  the thread list at the same canonical transcript revision. Manual rename wins.
 - At most one active run may own a thread. Different threads can progress
   concurrently, subject to global active-run and retained-byte limits.
 - New reservations briefly take the destructive-admission gate. Delete and Fork

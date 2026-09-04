@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.llm_registry.models import LlmProviderConnection
+from app.llm_registry.models import LlmProviderConnection, LlmTaskSelection
 from app.llm_registry.model_context import MAX_CONTEXT_LIMIT_TOKENS
 
 
@@ -104,11 +104,15 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "connection_enabled",
         "enabled_model_count",
         "catalog_model_count",
+        "catalog_error",
+        "catalog_refresh_required",
     }
     assert set(schemas["ModelRead"]["properties"]) == {
         "remote_model_id",
         "display_name",
         "api_protocol",
+        "preferred_protocol",
+        "supported_protocols",
         "editable",
         "enabled",
         "available",
@@ -168,6 +172,44 @@ def test_registry_openapi_is_symbolic_and_marks_secret_write_only(
         "modelDisplayName",
         "reasoningEffort",
     }
+    assert "title_generation" in schemas["LlmTaskKind"]["enum"]
+
+
+@pytest.mark.asyncio
+async def test_title_task_selection_is_unconfigured_and_delete_is_idempotent(
+    client,
+    session_factory,
+) -> None:
+    selections = (await client.get("/api/v1/llm/task-selections")).json()
+    title_selection = next(
+        item for item in selections if item["taskKind"] == "title_generation"
+    )
+    assert title_selection == {
+        "taskKind": "title_generation",
+        "configured": False,
+        "available": False,
+        "providerSlug": None,
+        "remoteModelId": None,
+        "providerDisplayName": None,
+        "modelDisplayName": None,
+        "reasoningEffort": None,
+    }
+
+    async with session_factory() as session:
+        session.add(
+            LlmTaskSelection(
+                task_kind="title_generation",
+                provider_slug="missing-provider",
+                remote_model_id="missing-model",
+            )
+        )
+        await session.commit()
+
+    path = "/api/v1/llm/task-selections/title_generation"
+    assert (await client.delete(path)).status_code == 204
+    assert (await client.delete(path)).status_code == 204
+    async with session_factory() as session:
+        assert await session.get(LlmTaskSelection, "title_generation") is None
 
 
 @pytest.mark.asyncio

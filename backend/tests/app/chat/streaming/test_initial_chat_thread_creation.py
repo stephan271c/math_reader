@@ -10,7 +10,13 @@ from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatThread, ChatThreadCreationRequest
-from app.chat.repository import ChatRepository
+from app.chat.repository import (
+    CHAT_TITLE_SOURCE_FALLBACK,
+    CHAT_TITLE_SOURCE_GENERATED,
+    CHAT_TITLE_SOURCE_MANUAL,
+    CHAT_TITLE_SOURCE_METADATA_KEY,
+    ChatRepository,
+)
 from app.chat.runs.service import ChatRunService
 from app.chat.streaming.persistence import persist_assistant_message
 from app.documents.enums import DocumentChatAnchorSource
@@ -119,6 +125,65 @@ async def test_create_thread_atomically_saves_workspace_without_messages(
         "has_more": False,
         "next_cursor": None,
     }
+    async with session_factory() as session:
+        persisted_thread = await session.get(ChatThread, UUID(thread["id"]))
+    assert persisted_thread is not None
+    assert persisted_thread.metadata_json is not None
+    assert (
+        persisted_thread.metadata_json[CHAT_TITLE_SOURCE_METADATA_KEY]
+        == CHAT_TITLE_SOURCE_FALLBACK
+    )
+
+
+async def test_generated_title_is_conditional_and_manual_rename_wins(
+    client,
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+) -> None:
+    project_id = await app_factory.create_project()
+    created = await _create_thread(
+        client,
+        project_id,
+        {"title": "Provisional title"},
+    )
+    thread_id = UUID(created.json()["id"])
+
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assert await repository.update_generated_title_if_fallback(
+            thread_id,
+            title="Generated title",
+        )
+        await session.commit()
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        assert thread.title == "Generated title"
+        assert thread.canonical_revision == 0
+        assert thread.metadata_json is not None
+        assert (
+            thread.metadata_json[CHAT_TITLE_SOURCE_METADATA_KEY]
+            == CHAT_TITLE_SOURCE_GENERATED
+        )
+
+    renamed = await client.patch(
+        f"/api/v1/chat/threads/{thread_id}",
+        json={"title": "Generated title"},
+    )
+    assert renamed.status_code == 200
+    async with session_factory() as session:
+        repository = ChatRepository(session)
+        assert not await repository.update_generated_title_if_fallback(
+            thread_id,
+            title="Late generated title",
+        )
+        thread = await session.get(ChatThread, thread_id)
+        assert thread is not None
+        assert thread.title == "Generated title"
+        assert thread.metadata_json is not None
+        assert (
+            thread.metadata_json[CHAT_TITLE_SOURCE_METADATA_KEY]
+            == CHAT_TITLE_SOURCE_MANUAL
+        )
 
 
 async def test_idempotent_thread_create_replays_canonical_mutable_state(

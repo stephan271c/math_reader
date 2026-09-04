@@ -96,6 +96,11 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "get",
             "/api/v1/chat/threads/{thread_id}/observation",
         ): "observeChatThread",
+        ("get", "/api/v1/chat/search/threads"): "searchChatThreads",
+        (
+            "get",
+            "/api/v1/chat/threads/{thread_id}/context",
+        ): "getChatThreadContext",
         ("get", "/api/v1/settings/extraction"): "getExtractionSettings",
         ("get", "/api/v1/settings/ocr"): "getOcrSettings",
         ("put", "/api/v1/settings/ocr"): "updateOcrSettings",
@@ -145,14 +150,39 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}",
         ): "updateManualLlmModel",
         (
+            "delete",
+            "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}",
+        ): "deleteManualLlmModel",
+        (
+            "put",
+            "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}/enable",
+        ): "enableLlmModel",
+        (
+            "delete",
+            "/api/v1/llm/providers/{provider_slug}/models/{remote_model_id}/enable",
+        ): "disableLlmModel",
+        (
+            "get",
+            "/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}",
+        ): "getLlmModelContext",
+        (
+            "patch",
+            "/api/v1/llm/providers/{provider_slug}/model-context/{remote_model_id}",
+        ): "updateLlmModelContext",
+        (
             "post",
             "/api/v1/llm/providers/{provider_slug}/models/refresh",
         ): "refreshLlmModels",
+        ("get", "/api/v1/llm/route-options"): "listLlmRouteOptions",
         ("get", "/api/v1/llm/task-selections"): "listLlmTaskSelections",
         (
             "put",
             "/api/v1/llm/task-selections/{task_kind}",
         ): "updateLlmTaskSelection",
+        (
+            "delete",
+            "/api/v1/llm/task-selections/{task_kind}",
+        ): "deleteLlmTaskSelection",
     }
 
     actual = {
@@ -161,7 +191,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 51
+    assert len(actual) == 59
 
 
 def test_openapi_discriminators_reference_their_declared_union_members(
