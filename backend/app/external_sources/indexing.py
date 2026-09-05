@@ -35,20 +35,9 @@ from doc_processing.retrieval.search_normalization import SEARCH_NORMALIZATION_P
 
 EXTERNAL_SOURCE_PARSER_VERSION = "external-source-parser-v1"
 EXTERNAL_SOURCE_RESOLUTION_VERSION = "external-source-resolution-v1"
-EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v2"
+EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v1"
 EXTERNAL_SOURCE_MODEL_RENDERER_VERSION = "external-source-model-renderer-v1"
 EXTERNAL_SOURCE_PIPELINE_ENVELOPE_VERSION = "external-source-pipeline-v1"
-
-# This exact unreleased fingerprint is the only v2 value admitted by the bounded
-# retained-development-data migration. Ordinary synchronization must never
-# interpret it (or any other unknown envelope) as permission for a broad rebuild.
-RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT = (
-    "external-source-pipeline-v2;"
-    "parser=da9e1179f39e811b;"
-    "resolution=ec2b75b49fecb8e5;"
-    "rendering=2a459d45d5a9a80e;"
-    "embeddings=84eb4c79eaaa7135"
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,35 +317,6 @@ def external_source_pipeline_migration(
         display=previous.display != current.display,
         embeddings=previous.embeddings != current.embeddings,
     )
-
-
-def translate_retained_development_v2_fingerprint(
-    value: str,
-    settings: Settings,
-) -> ExternalSourcePipelineRevisions:
-    """Translate only the one reviewed, unreleased retained v2 fingerprint."""
-
-    if value != RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT:
-        raise ValueError("Fingerprint is not the retained development v2 pipeline.")
-    translated = external_source_pipeline_revisions(settings)
-    expected_owned_stages = (
-        "da9e1179f39e811b",
-        "ec2b75b49fecb8e5",
-        "b7880f216c962ab4",
-        "e89cd20f341dfe33",
-        "84eb4c79eaaa7135",
-    )
-    if (
-        translated.parser,
-        translated.resolution,
-        translated.model_projection,
-        translated.display,
-        translated.embeddings,
-    ) != expected_owned_stages:
-        raise ValueError(
-            "Current settings do not match the retained development v2 pipeline."
-        )
-    return translated
 
 
 def external_source_index_fingerprint(settings: Settings) -> str:
@@ -768,7 +728,10 @@ def external_source_publication_expectation_matches(
     if len(chunks) != len(expectation.stored_inputs):
         return False
     for chunk, expected in zip(chunks, expectation.stored_inputs, strict=True):
-        if chunk.chunk_key != expected.chunk_key or chunk.model_text != expected.model_text:
+        if (
+            chunk.chunk_key != expected.chunk_key
+            or chunk.model_text != expected.model_text
+        ):
             return False
         current_vector = getattr(chunk, "embedding", None)
         if expected.embedding is None:
@@ -825,7 +788,6 @@ __all__ = [
     "EXTERNAL_SOURCE_RESOLUTION_VERSION",
     "EXTERNAL_SOURCE_MODEL_RENDERER_VERSION",
     "EXTERNAL_SOURCE_PIPELINE_ENVELOPE_VERSION",
-    "RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT",
     "ExternalSourceIndexState",
     "ExternalSourceDocumentPreparation",
     "ExternalSourceEmbeddingDiagnostics",
@@ -854,5 +816,4 @@ __all__ = [
     "prepare_external_source_documents",
     "publish_prepared_external_source_document",
     "publish_external_source_projection_metadata",
-    "translate_retained_development_v2_fingerprint",
 ]

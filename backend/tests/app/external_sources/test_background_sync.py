@@ -1407,91 +1407,6 @@ async def test_projection_migration_rejects_mixed_document_fingerprint(
     assert target not in fingerprints
 
 
-async def test_retained_v2_migration_preserves_checkpoint_inputs_and_vectors(
-    session_factory: async_sessionmaker[AsyncSession],
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    await _initialize_preferences(session_factory)
-    settings = Settings(
-        _env_file=None,
-        pgvector_dimensions=1024,
-        external_source_corpora_dir=tmp_path,
-    )
-    baseline = ExternalSourceSynchronizer(
-        session_factory,
-        settings=settings,
-        embedding_runtime=_EmbeddingRuntime(1024),
-    )
-    monkeypatch.setattr(baseline, "_workspace", lambda _source: _Workspace())
-    token, version = await _admit_nlab(session_factory)
-    await baseline.synchronize_admitted(
-        "nlab", lease_token=token, preference_version=version
-    )
-
-    legacy = indexing_module.RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
-    target = external_source_index_fingerprint(settings)
-    async with session_factory() as session, session.begin():
-        state = await session.get(ExternalSourceSyncState, "nlab")
-        assert state is not None
-        checkpoint = state.upstream_commit
-        state.completed_index_fingerprint = legacy
-        documents = list(
-            await session.scalars(
-                select(ExternalSourceDocument)
-                .where(ExternalSourceDocument.source == "nlab")
-                .options(selectinload(ExternalSourceDocument.chunks))
-            )
-        )
-        before_chunks = {
-            (document.source_key, chunk.chunk_key): (
-                chunk.model_text,
-                chunk.start_offset,
-                chunk.end_offset,
-                tuple(chunk.embedding),
-            )
-            for document in documents
-            for chunk in document.chunks
-        }
-        for document in documents:
-            document.index_fingerprint = legacy
-
-    runtime = _EmbeddingRuntime(1024, fail_on_call=1)
-    migrator = ExternalSourceSynchronizer(
-        session_factory, settings=settings, embedding_runtime=runtime
-    )
-    result = await migrator.migrate_retained_development_v2("nlab")
-
-    assert result.changed_documents == 2
-    assert result.vectors_reused == 2
-    assert result.vectors_computed == 0
-    assert runtime.calls == 0
-    async with session_factory() as session:
-        state = await session.get(ExternalSourceSyncState, "nlab")
-        documents = list(
-            await session.scalars(
-                select(ExternalSourceDocument)
-                .where(ExternalSourceDocument.source == "nlab")
-                .options(selectinload(ExternalSourceDocument.chunks))
-            )
-        )
-    after_chunks = {
-        (document.source_key, chunk.chunk_key): (
-            chunk.model_text,
-            chunk.start_offset,
-            chunk.end_offset,
-            tuple(chunk.embedding),
-        )
-        for document in documents
-        for chunk in document.chunks
-    }
-    assert state is not None
-    assert state.upstream_commit == checkpoint
-    assert state.completed_index_fingerprint == target
-    assert {document.index_fingerprint for document in documents} == {target}
-    assert after_chunks == before_chunks
-
-
 async def test_projection_completion_rejects_partially_migrated_corpus(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
@@ -1514,7 +1429,7 @@ async def test_projection_completion_rejects_partially_migrated_corpus(
         "nlab", lease_token=token, preference_version=version
     )
 
-    legacy = indexing_module.RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
+    legacy = "stale-development-fingerprint"
     target = external_source_index_fingerprint(settings)
     async with session_factory() as session, session.begin():
         state = await session.get(ExternalSourceSyncState, "nlab")

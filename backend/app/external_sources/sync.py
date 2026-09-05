@@ -41,10 +41,8 @@ from app.external_sources.indexing import (
     ExternalSourceDocumentPreparation,
     ExternalSourceEmbeddingDiagnostics,
     ExternalSourcePublicationExpectation,
-    ExternalSourcePipelineMigration,
     ExternalSourcePipelineRevisions,
     ExternalSourcePublicationRaceError,
-    RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
     external_source_document_is_fresh,
     external_source_index_fingerprint,
     external_source_pipeline_migration,
@@ -54,7 +52,6 @@ from app.external_sources.indexing import (
     prepare_external_source_documents,
     publish_external_source_projection_metadata,
     publish_prepared_external_source_document,
-    translate_retained_development_v2_fingerprint,
 )
 from app.external_sources.models import (
     ExternalSource,
@@ -569,111 +566,6 @@ class ExternalSourceSynchronizer:
                 await self._record_failure(source_value, lease_token)
                 raise
         return result
-
-    async def migrate_retained_development_v2(
-        self, source: ExternalSource | str
-    ) -> ExternalSourceSyncResult:
-        """Run the bounded pre-release v2-to-v1 stored-snapshot migration."""
-
-        source_value = ExternalSource(source)
-        async with self.session_factory() as session:
-            preferences = {
-                item.source: item
-                for item in await ExternalSourceSettingsService(session).list()
-            }
-            preference = preferences[source_value.value]
-            if not preference.enabled:
-                raise ExternalSourcePreferenceChanged(
-                    f"External-source preference changed for {source_value.value}."
-                )
-            state = await session.get(ExternalSourceSyncState, source_value.value)
-            if (
-                state is None
-                or state.upstream_commit is None
-                or state.reconciliation_incomplete
-                or state.completed_index_fingerprint
-                not in {
-                    RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
-                    external_source_index_fingerprint(self.settings),
-                }
-            ):
-                raise RuntimeError(
-                    "Retained development migration preflight state is not exact."
-                )
-            checkpoint = state.upstream_commit
-            lease_token = await ExternalSourceSyncStateService(session).acquire_lease(
-                source_value.value
-            )
-            if lease_token is None:
-                raise ExternalSourceLeaseLostError(
-                    f"A sync already owns {source_value.value}."
-                )
-            await session.commit()
-
-        metrics = _SyncMetrics()
-        async with _SOURCE_SYNC_LOCKS[source_value]:
-            try:
-                revisions = translate_retained_development_v2_fingerprint(
-                    RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT, self.settings
-                )
-                stored_result = await migrate_stored_projection(
-                    self.session_factory,
-                    source=source_value,
-                    revisions=revisions,
-                    migration=ExternalSourcePipelineMigration(
-                        parser=False,
-                        resolution=False,
-                        model_projection=False,
-                        display=True,
-                        embeddings=False,
-                    ),
-                    lease_token=lease_token,
-                    preference_version=preference.preference_version,
-                    settings=self.settings,
-                    embedding_runtime=self.embedding_runtime,
-                    heartbeat=lambda: self._heartbeat_and_require_preference(
-                        source_value, lease_token, preference.preference_version
-                    ),
-                    expected_prior_fingerprint=(
-                        RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
-                    ),
-                    retained_v2=True,
-                    report_over_target=lambda item: self._report_over_target(
-                        source_value, item, metrics
-                    ),
-                )
-                _accumulate_stored_projection_result(metrics, stored_result)
-                changed_documents = stored_result.changed_documents
-                await self._record_projection_success(
-                    source_value,
-                    lease_token,
-                    preference_version=preference.preference_version,
-                    index_fingerprint=revisions.serialize(),
-                )
-            except ExternalSourcePreferenceChanged:
-                await self._record_stopped(source_value, lease_token)
-                raise
-            except ExternalSourceLeaseLostError:
-                raise
-            except Exception:
-                await self._record_failure(source_value, lease_token)
-                raise
-        return ExternalSourceSyncResult(
-            source_value,
-            checkpoint,
-            checkpoint,
-            changed_documents,
-            0,
-            parsed_documents=metrics.parsed_documents,
-            retained_chunks=metrics.retained_chunks,
-            vectors_reused=metrics.vectors_reused,
-            vectors_computed=metrics.vectors_computed,
-            inference_call_count=metrics.inference_call_count,
-            requested_vector_count=metrics.requested_vector_count,
-            effective_batch_sizes=tuple(metrics.effective_batch_sizes),
-            oversized_single_item_batches=metrics.oversized_single_item_batches,
-            over_target_singletons=tuple(metrics.over_target_singletons),
-        )
 
     async def _synchronize_admitted_locked(
         self,

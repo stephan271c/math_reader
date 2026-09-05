@@ -12,7 +12,6 @@ from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.indexing import (
-    RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
     ExternalSourceDocumentPreparation,
     ExternalSourcePreparationGroupBounds,
     PreparedExternalSourceDocument,
@@ -29,7 +28,6 @@ from app.external_sources.indexing import (
     prepare_external_source_documents,
     publish_prepared_external_source_document,
     publish_external_source_projection_metadata,
-    translate_retained_development_v2_fingerprint,
 )
 from app.external_sources.models import ExternalSourceDocument, ExternalSourceSetting
 from app.external_sources.parsing import parse_nlab_document
@@ -102,7 +100,6 @@ def test_pipeline_fingerprint_serializes_only_canonical_v1() -> None:
         "display=d;model_projection=c;embeddings=e",
         "external-source-pipeline-v1;parser=a;resolution=b;"
         "model_projection=c;display=;embeddings=e",
-        RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
     ],
 )
 def test_pipeline_migration_fails_closed_for_unknown_or_malformed_fingerprint(
@@ -110,28 +107,6 @@ def test_pipeline_migration_fails_closed_for_unknown_or_malformed_fingerprint(
 ) -> None:
     with pytest.raises(ValueError, match="pipeline fingerprint"):
         external_source_pipeline_migration(fingerprint, Settings(_env_file=None))
-
-
-def test_retained_v2_translation_is_explicit_and_exact() -> None:
-    settings = Settings(_env_file=None)
-
-    translated = translate_retained_development_v2_fingerprint(
-        RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
-        settings,
-    )
-
-    assert translated == external_source_pipeline_revisions(settings)
-    assert translated.serialize().startswith("external-source-pipeline-v1;")
-    with pytest.raises(ValueError, match="not the retained development"):
-        translate_retained_development_v2_fingerprint(
-            RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT + ";extra=value",
-            settings,
-        )
-    with pytest.raises(ValueError, match="settings do not match"):
-        translate_retained_development_v2_fingerprint(
-            RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
-            settings.model_copy(update={"embedding_model_name": "other-model"}),
-        )
 
 
 def test_pipeline_migration_classifies_split_projection_dimensions(

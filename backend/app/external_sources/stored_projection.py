@@ -32,7 +32,6 @@ from app.external_sources.display_markdown import (
     render_external_source_display_markdown,
 )
 from app.external_sources.indexing import (
-    RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT,
     ExternalSourceDocumentPreparation,
     ExternalSourceEmbeddingDiagnostics,
     ExternalSourcePipelineMigration,
@@ -48,7 +47,6 @@ from app.external_sources.indexing import (
     external_source_publication_expectation,
     external_source_publication_expectation_matches,
     prepare_external_source_documents,
-    translate_retained_development_v2_fingerprint,
 )
 from app.external_sources.models import ExternalSource, ExternalSourceDocument
 from app.external_sources.references import (
@@ -161,7 +159,6 @@ async def migrate_stored_projection(
     preference_version: int,
     heartbeat: Heartbeat,
     expected_prior_fingerprint: str,
-    retained_v2: bool = False,
     report_over_target: OverTargetReporter | None = None,
 ) -> StoredProjectionRunResult:
     """Migrate all stored derived projections through bounded shared inference."""
@@ -190,7 +187,6 @@ async def migrate_stored_projection(
             settings=settings,
             chunking_config=chunking_config,
             expected_prior_fingerprint=expected_prior_fingerprint,
-            retained_v2=retained_v2,
         )
 
     return await _run_stored_candidates(
@@ -225,6 +221,7 @@ async def repair_stored_dependencies_pass(
 
     async with session_factory() as read_session:
         catalog = await stored_reference_catalog(read_session)
+
     async def read_candidate(
         source_key: str, generation: int | None
     ) -> _StoredCandidate:
@@ -407,32 +404,18 @@ async def _read_migration_candidate(
     settings: Settings,
     chunking_config: ExternalSourceChunkingConfig,
     expected_prior_fingerprint: str,
-    retained_v2: bool,
 ) -> _StoredCandidate | None:
     target_fingerprint = revisions.serialize()
     async with session_factory() as session:
         record = await _load_stored_document(session, source, source_key)
         if record is None or record.index_fingerprint == target_fingerprint:
             return None
-        retained_v2_document = bool(
-            retained_v2
-            and record.index_fingerprint == RETAINED_DEVELOPMENT_PIPELINE_V2_FINGERPRINT
-        )
-        if (
-            record.index_fingerprint != expected_prior_fingerprint
-            and not retained_v2_document
-        ):
+        if record.index_fingerprint != expected_prior_fingerprint:
             raise RuntimeError(
                 "Stored projection migration found a mixed document fingerprint "
                 "outside its exact migration scope."
             )
-        prior = (
-            translate_retained_development_v2_fingerprint(
-                record.index_fingerprint, settings
-            )
-            if retained_v2_document
-            else ExternalSourcePipelineRevisions.parse(record.index_fingerprint)
-        )
+        prior = ExternalSourcePipelineRevisions.parse(record.index_fingerprint)
         if prior is None or (prior.parser, prior.resolution) != (
             revisions.parser,
             revisions.resolution,
