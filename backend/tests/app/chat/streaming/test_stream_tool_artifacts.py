@@ -135,21 +135,38 @@ def test_live_rag_artifact_rejects_null_source_provenance(null_key: str) -> None
         tool_output_result(_rag_message({"sources": [_rag_source(**{null_key: None})]}))
 
 
-def test_live_rag_artifact_rejects_missing_companion_markdown_location() -> None:
+@pytest.mark.parametrize("location", ["missing", None, []])
+def test_live_rag_artifact_rejects_invalid_companion_markdown_location(
+    location: object,
+) -> None:
     companion = {
         "statementIndex": 4,
         "name": "Lemma 4.4",
         "partKind": "statement",
         "target": None,
     }
+    if location != "missing":
+        companion["markdownLocation"] = location
 
-    with pytest.raises(ChatStreamArtifactContractError, match="markdownLocation"):
+    with pytest.raises(
+        ChatStreamArtifactContractError,
+        match=r"sources\.0\.companions\.0\.markdownLocation",
+    ):
         tool_output_result(
             _rag_message(
                 _rag_artifact(
                     sources=[_rag_source(companions=[companion])],
                 )
             )
+        )
+
+
+def test_live_rag_artifact_rejects_non_object_source_markdown_location() -> None:
+    with pytest.raises(
+        ChatStreamArtifactContractError, match=r"sources\.0\.markdownLocation"
+    ):
+        tool_output_result(
+            _rag_message(_rag_artifact(sources=[_rag_source(markdownLocation=[])]))
         )
 
 

@@ -196,7 +196,7 @@ class StoredMarkdownLocation(StoredValue):
 
 
 class StoredRagCompanionTarget(StoredValue):
-    """Retained schema-v2 rows may predate companion Markdown locations."""
+    """Historical companions may lack recorded Markdown provenance."""
 
     statement_index: NonNegativeInt = Field(alias="statementIndex")
     name: StrictStr
@@ -208,7 +208,11 @@ class StoredRagCompanionTarget(StoredValue):
 
 
 class StoredRagCitationSource(StoredValue):
-    """Retained schema-v2 rows may predate rank, score, and Markdown locations."""
+    """Preserve recorded provenance without requiring it in older history.
+
+    Live admission requires these fields for new sources. Missing historical
+    values stay missing through hydration and Fork; readers do not infer them.
+    """
 
     citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")

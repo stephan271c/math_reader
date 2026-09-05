@@ -65,6 +65,14 @@ def _success_contract_chunks() -> list[StreamChunk]:
                         "documentId": "doc-1",
                         "title": "Notes",
                         "chunkId": "chunk-1",
+                        "rank": 1,
+                        "score": 0.9,
+                        "markdownLocation": {
+                            "start_line": None,
+                            "end_line": None,
+                            "start_offset": None,
+                            "end_offset": None,
+                        },
                         "target": {
                             "kind": "lines",
                             "regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],
@@ -208,6 +216,14 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
                         "documentId": "doc-1",
                         "title": "Notes",
                         "chunkId": "chunk-1",
+                        "rank": 1,
+                        "score": 0.9,
+                        "markdownLocation": {
+                            "start_line": None,
+                            "end_line": None,
+                            "start_offset": None,
+                            "end_offset": None,
+                        },
                         "target": {
                             "kind": "lines",
                             "regions": [{"page_index": 0, "bbox_2d": [1, 2, 3, 4]}],

@@ -107,3 +107,6 @@ projects those typed parts directly through the public allowlist; it does not
 rebuild live assistant parts or repeat construction-time geometry and cross-part
 admission. Supported writers allocate stable part IDs and admit annotation links
 before SQL serialization. Structural decoding failures retain message identity.
+New RAG sources require retrieval provenance at live admission and preserve it
+in storage. Older stored sources may lack that metadata without blocking history
+or Fork; see the [RAG provenance contract](../../../docs/rag-provenance-transition.md).

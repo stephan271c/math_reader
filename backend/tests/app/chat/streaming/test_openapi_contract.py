@@ -380,6 +380,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     statement_source = components["PublicStatementSearchSourceData"]
     assert set(statement_source["properties"]) == {
         "citationId",
+        "sourceRef",
         "documentId",
         "title",
         "statementIndex",

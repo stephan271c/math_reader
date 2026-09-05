@@ -54,6 +54,14 @@ def _rag_source_payload(**overrides: object) -> dict[str, object]:
         "documentId": "doc-1",
         "title": "Paper",
         "chunkId": "chunk_001",
+        "rank": 1,
+        "score": 0.9,
+        "markdownLocation": {
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
         "target": _line_target(),
         "snippet": "Sanitized excerpt",
     }

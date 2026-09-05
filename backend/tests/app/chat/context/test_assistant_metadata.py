@@ -199,6 +199,9 @@ def _data_parts() -> list[dict[str, object]]:
                         "sourceRef": "chunk-1",
                         "documentId": "doc-1",
                         "chunkId": "chunk-1",
+                        "rank": 1,
+                        "score": 0.9,
+                        "markdownLocation": _location(),
                         "title": "Notes",
                         "target": {
                             "kind": "pdf",

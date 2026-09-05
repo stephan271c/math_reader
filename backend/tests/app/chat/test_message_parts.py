@@ -38,6 +38,7 @@ from app.chat.message_parts import (
     message_parts_to_storage,
 )
 from app.chat.public_metadata import project_public_message_parts
+from app.chat.streaming.tool_parts import RagSourcesArtifact
 
 
 HUMAN_MESSAGE_ID = UUID("00000000-0000-4000-8000-000000002030")
@@ -432,6 +433,14 @@ def test_current_writer_omits_degenerate_citation_rectangles(
             "documentId": "document-1",
             "title": "Topology",
             "chunkId": "chunk-1",
+            "rank": 1,
+            "score": 0.75,
+            "markdownLocation": {
+                "start_line": 10,
+                "end_line": 20,
+                "start_offset": None,
+                "end_offset": None,
+            },
             "target": {
                 "kind": "pdf",
                 "pageIndices": [2],
@@ -469,6 +478,14 @@ def test_current_writer_retains_line_identity_and_clears_degenerate_geometry() -
             "documentId": "document-1",
             "title": "Topology",
             "chunkId": "chunk-1",
+            "rank": 1,
+            "score": 0.75,
+            "markdownLocation": {
+                "start_line": 10,
+                "end_line": 20,
+                "start_offset": None,
+                "end_offset": None,
+            },
             "target": {
                 "kind": "lines",
                 "regions": [
@@ -515,6 +532,14 @@ def test_positive_area_geometry_survives_complete_history_chain() -> None:
             "documentId": "document-1",
             "title": "Topology",
             "chunkId": "chunk-1",
+            "rank": 1,
+            "score": 0.75,
+            "markdownLocation": {
+                "start_line": 10,
+                "end_line": 20,
+                "start_offset": None,
+                "end_offset": None,
+            },
             "target": {
                 "kind": "pdf",
                 "pageIndices": [2],
@@ -553,35 +578,50 @@ def test_positive_area_geometry_survives_complete_history_chain() -> None:
     }
 
 
-def test_complete_rag_provenance_survives_full_history_chain() -> None:
-    location = {
+@pytest.mark.parametrize(
+    "location",
+    [
+        {
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
+        {"start_line": 12, "end_line": 23, "start_offset": 105, "end_offset": 297},
+    ],
+)
+def test_complete_rag_provenance_survives_full_history_chain(
+    location: dict[str, int | None],
+) -> None:
+    companion_location = {
         "start_line": None,
         "end_line": None,
-        "start_offset": None,
-        "end_offset": None,
+        "start_offset": 401,
+        "end_offset": 509,
     }
-    source = AssistantRagCitationSource.model_validate(
-        {
-            "citationId": "document-1:chunk:chunk-1",
-            "sourceRef": "chunk-1",
-            "documentId": "document-1",
-            "title": "Topology",
-            "chunkId": "chunk-1",
-            "rank": 1,
-            "score": 0.75,
-            "markdownLocation": location,
-            "target": None,
-            "companions": [
-                {
-                    "statementIndex": 3,
-                    "name": "Theorem 3",
-                    "partKind": "proof",
-                    "markdownLocation": location,
-                    "target": None,
-                }
-            ],
-            "snippet": "Useful source text",
-        }
+    source = {
+        "citationId": "document-1:chunk:chunk-1",
+        "sourceRef": "chunk-1",
+        "documentId": "document-1",
+        "title": "Topology",
+        "chunkId": "chunk-1",
+        "rank": 1,
+        "score": 0.75,
+        "markdownLocation": location,
+        "target": None,
+        "companions": [
+            {
+                "statementIndex": 3,
+                "name": "Theorem 3",
+                "partKind": "proof",
+                "markdownLocation": companion_location,
+                "target": None,
+            }
+        ],
+        "snippet": "Useful source text",
+    }
+    artifact = RagSourcesArtifact.from_artifact(
+        {"sources": [source]}, tool_name="retrieve_project_context"
     )
     document = assistant_message_parts(
         message_id=ASSISTANT_MESSAGE_ID,
@@ -589,7 +629,7 @@ def test_complete_rag_provenance_survives_full_history_chain() -> None:
             AssistantRagSourcesPart(
                 id="rag-source",
                 type="data-rag-sources",
-                data=AssistantRagSourcesData(sources=(source,)),
+                data=artifact.data_chunk("call-rag").data,
             ),
         ),
     )
@@ -600,14 +640,156 @@ def test_complete_rag_provenance_survives_full_history_chain() -> None:
 
     assert message_parts_to_storage(hydrated) == stored
     assert cloned == stored
+    assert stored["parts"][0]["data"]["sources"] == [source]
     replayed_source = ui_source.data.sources[0]
     assert replayed_source.rank == 1
     assert replayed_source.score == 0.75
-    assert replayed_source.markdown_location is not None
+    assert isinstance(
+        replayed_source.markdown_location, message_parts_v2.StoredMarkdownLocation
+    )
     assert replayed_source.markdown_location.model_dump() == location
     assert replayed_source.companions[0].statement_index == 3
-    assert replayed_source.companions[0].markdown_location is not None
-    assert replayed_source.companions[0].markdown_location.model_dump() == location
+    assert isinstance(
+        replayed_source.companions[0], message_parts_v2.StoredRagCompanionTarget
+    )
+    assert (
+        replayed_source.companions[0].markdown_location.model_dump()
+        == companion_location
+    )
+    [public_part] = project_public_message_parts(hydrated)
+    assert public_part.data.sources[0].model_dump(mode="json", by_alias=True) == {
+        "citationId": source["citationId"],
+        "sourceRef": "chunk-1",
+        "documentId": "document-1",
+        "chunkId": "chunk-1",
+        "title": "Topology",
+        "regions": [],
+        "companions": [
+            {
+                "statementIndex": 3,
+                "name": "Theorem 3",
+                "partKind": "proof",
+                "regions": [],
+            }
+        ],
+        "snippet": "Useful source text",
+    }
+
+
+@pytest.mark.parametrize("explicit_nulls", [False, True])
+def test_historical_rag_without_provenance_survives_history_and_fork(
+    explicit_nulls: bool,
+) -> None:
+    source = {
+        "citationId": "document-1:chunk:chunk-1",
+        "sourceRef": "chunk-1",
+        "documentId": "document-1",
+        "title": "Topology",
+        "chunkId": "chunk-1",
+        "target": None,
+        "companions": [
+            {
+                "statementIndex": 3,
+                "name": "Theorem 3",
+                "partKind": "proof",
+                "target": None,
+            }
+        ],
+        "snippet": "Retained source text",
+    }
+    if explicit_nulls:
+        source.update(rank=None, score=None, markdownLocation=None)
+        source["companions"][0]["markdownLocation"] = None
+    stored = {
+        "schema_version": 2,
+        "parts": [
+            {
+                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
+                "type": "data-rag-sources",
+                "data": {"sources": [source]},
+            }
+        ],
+    }
+
+    hydrated = message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+    assert message_parts_to_storage(hydrated) == stored
+    assert clone_message_parts(stored, source_message_id=ASSISTANT_MESSAGE_ID) == stored
+    retained_source = hydrated.parts[0].data.sources[0]
+    assert retained_source.rank is None
+    assert retained_source.score is None
+    assert retained_source.markdown_location is None
+    assert retained_source.companions[0].markdown_location is None
+    [public_part] = project_public_message_parts(hydrated)
+    assert public_part.data.sources[0].snippet == "Retained source text"
+    assert public_part.data.sources[0].companions[0].name == "Theorem 3"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ("rank",),
+        ("score",),
+        ("markdownLocation",),
+        ("companions", 0, "markdownLocation"),
+    ],
+)
+def test_undecodable_stored_rag_provenance_reports_message_identity(
+    path: tuple[str | int, ...],
+) -> None:
+    source = AssistantRagCitationSource(
+        citationId="document-1:chunk:chunk-1",
+        sourceRef="chunk-1",
+        documentId="document-1",
+        title="Topology",
+        chunkId="chunk-1",
+        rank=1,
+        score=0.75,
+        markdownLocation={
+            "start_line": None,
+            "end_line": None,
+            "start_offset": None,
+            "end_offset": None,
+        },
+        target=None,
+        companions=[
+            {
+                "statementIndex": 3,
+                "name": "Theorem 3",
+                "partKind": "proof",
+                "markdownLocation": {
+                    "start_line": None,
+                    "end_line": None,
+                    "start_offset": None,
+                    "end_offset": None,
+                },
+                "target": None,
+            }
+        ],
+    )
+    stored = message_parts_to_storage(
+        assistant_message_parts(
+            message_id=ASSISTANT_MESSAGE_ID,
+            ui_parts=(
+                AssistantRagSourcesPart(
+                    id="rag-source",
+                    type="data-rag-sources",
+                    data=AssistantRagSourcesData(sources=(source,)),
+                ),
+            ),
+        )
+    )
+    member = stored["parts"][0]["data"]["sources"][0]
+    for key in path[:-1]:
+        member = member[key]
+    member[path[-1]] = []
+
+    with pytest.raises(
+        MessagePartsDecodeError, match=str(ASSISTANT_MESSAGE_ID)
+    ) as error:
+        message_parts_from_storage(stored, message_id=ASSISTANT_MESSAGE_ID)
+
+    assert ".".join(map(str, path)) in str(error.value.__cause__)
 
 
 def test_citation_target_omits_typed_degenerate_region() -> None:
@@ -682,6 +864,14 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
                                 "documentId": "document-1",
                                 "title": "Topology",
                                 "chunkId": "chunk-1",
+                                "rank": 1,
+                                "score": 0.75,
+                                "markdownLocation": {
+                                    "start_line": 10,
+                                    "end_line": 20,
+                                    "start_offset": None,
+                                    "end_offset": None,
+                                },
                                 "target": None,
                                 "snippet": "Complete RAG source",
                             }

@@ -88,6 +88,14 @@ def _rag_source() -> AssistantRagCitationSource:
             "sourceRef": "chunk-1",
             "documentId": "doc-1",
             "chunkId": "chunk-1",
+            "rank": 1,
+            "score": 0.9,
+            "markdownLocation": {
+                "start_line": 1,
+                "end_line": 2,
+                "start_offset": None,
+                "end_offset": None,
+            },
             "title": "Notes",
             "target": {
                 "kind": "lines",
@@ -730,6 +738,12 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
                     "statementIndex": 7,
                     "name": "Theorem 4.5",
                     "partKind": "proof",
+                    "markdownLocation": {
+                        "start_line": None,
+                        "end_line": None,
+                        "start_offset": None,
+                        "end_offset": None,
+                    },
                     "target": {
                         "kind": "pdf",
                         "pageIndices": [5],
@@ -740,6 +754,12 @@ def test_rag_companions_project_as_separate_closed_public_targets() -> None:
                     "statementIndex": 8,
                     "name": "Lemma 4.6",
                     "partKind": "statement",
+                    "markdownLocation": {
+                        "start_line": None,
+                        "end_line": None,
+                        "start_offset": None,
+                        "end_offset": None,
+                    },
                     "target": None,
                 },
             ],

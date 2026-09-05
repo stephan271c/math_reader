@@ -232,11 +232,6 @@ class RagSourcesArtifact:
         )
         if not isinstance(artifact_mapping["sources"], list):
             _raise_artifact_contract(f"{tool_name} artifact.sources must be a list.")
-        _require_live_rag_provenance(
-            artifact_mapping["sources"],
-            tool_name=tool_name,
-        )
-
         try:
             data = AssistantRagSourcesPayload.model_validate(
                 {
@@ -266,45 +261,6 @@ class RagSourcesArtifact:
             id=tool_call_id,
             data=data,
         )
-
-
-def _require_live_rag_provenance(
-    sources: list[object],
-    *,
-    tool_name: str,
-) -> None:
-    for source_index, source in enumerate(sources):
-        if not isinstance(source, dict):
-            continue
-        for key in ("rank", "score", "markdownLocation"):
-            if key not in source or source[key] is None:
-                _raise_artifact_contract(
-                    f"{tool_name} artifact.sources[{source_index}] requires {key}."
-                )
-        if not isinstance(source["markdownLocation"], dict):
-            _raise_artifact_contract(
-                f"{tool_name} artifact.sources[{source_index}].markdownLocation "
-                "must be a mapping."
-            )
-        companions = source.get("companions", ())
-        if not isinstance(companions, (list, tuple)):
-            continue
-        for companion_index, companion in enumerate(companions):
-            if not isinstance(companion, dict):
-                continue
-            if (
-                "markdownLocation" not in companion
-                or companion["markdownLocation"] is None
-            ):
-                _raise_artifact_contract(
-                    f"{tool_name} artifact.sources[{source_index}]"
-                    f".companions[{companion_index}] requires markdownLocation."
-                )
-            if not isinstance(companion["markdownLocation"], dict):
-                _raise_artifact_contract(
-                    f"{tool_name} artifact.sources[{source_index}]"
-                    f".companions[{companion_index}].markdownLocation must be a mapping."
-                )
 
 
 @dataclass(frozen=True, slots=True)

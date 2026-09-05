@@ -865,30 +865,22 @@ class AssistantStatementSearchSourceData(AssistantStatementSearchSourcePayload):
 
 
 class AssistantRagCompanionTarget(AssistantPayload):
-    """Live data shape; nullable location remains for retained replay compatibility."""
-
     statement_index: NonNegativeStrictInt = Field(alias="statementIndex")
     name: StrictStr
     part_kind: Literal["statement", "proof"] = Field(alias="partKind")
-    markdown_location: AssistantMarkdownLocation | None = Field(
-        default=None, alias="markdownLocation"
-    )
+    markdown_location: AssistantMarkdownLocation = Field(alias="markdownLocation")
     target: AssistantCitationPreferredTarget | None
 
 
 class AssistantRagCitationSource(AssistantPayload):
-    """Shared stream value whose optional provenance supports retained older history."""
-
     citation_id: StrictStr = Field(alias="citationId")
     source_ref: StrictStr = Field(alias="sourceRef")
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
     chunk_id: StrictStr = Field(alias="chunkId")
-    rank: PositiveStrictInt | None = None
-    score: StrictFloat | None = None
-    markdown_location: AssistantMarkdownLocation | None = Field(
-        default=None, alias="markdownLocation"
-    )
+    rank: PositiveStrictInt
+    score: StrictFloat
+    markdown_location: AssistantMarkdownLocation = Field(alias="markdownLocation")
     target: AssistantCitationPreferredTarget | None
     companions: tuple[AssistantRagCompanionTarget, ...] = ()
     snippet: StrictStr | None = None
