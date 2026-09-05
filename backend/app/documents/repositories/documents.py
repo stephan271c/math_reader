@@ -102,6 +102,7 @@ class DocumentsRepository:
         document_id: UUID | None = None,
         pipeline_generation_id: UUID,
         title: str,
+        title_origin: str = "user",
         original_filename: str,
         media_type: str,
         status: DocumentStatus,
@@ -109,6 +110,7 @@ class DocumentsRepository:
         document = Document(
             pipeline_generation_id=pipeline_generation_id,
             title=title,
+            title_origin=title_origin,
             original_filename=original_filename,
             media_type=media_type,
             status=status,

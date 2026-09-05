@@ -297,6 +297,7 @@ test("status polling patches completion into the canonical cache and stops obser
       return Response.json([
         {
           id: activeDocument.id,
+          title: activeDocument.title,
           processing_status: {
             completed: 0,
             failure: null,

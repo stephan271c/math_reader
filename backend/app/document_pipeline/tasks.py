@@ -38,6 +38,7 @@ from app.document_pipeline.state import (
 )
 from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_METADATA_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
@@ -113,6 +114,82 @@ def build_celery_document_pipeline_publisher(
         ocr_task=process_document_ocr_task,
         statement_task=process_document_statements_task,
         rag_task=process_document_rag_task,
+        metadata_task=process_document_metadata_task,
+    )
+
+
+async def _run_document_metadata_task(
+    document_id: UUID,
+    extraction_config_reference: ExtractionConfigReferencePayload,
+    attempt_id: UUID,
+    *,
+    expected_generation_id: UUID,
+    correlation: CorrelationSnapshot,
+) -> PipelineTaskOutcome:
+    from app.ingestion.document_metadata import DocumentMetadataService
+    from app.ingestion.extraction_config_handoff import (
+        admit_statement_extraction_reference,
+    )
+
+    async with task_session_factory_context() as session_factory:
+        service = DocumentMetadataService(session_factory, settings=settings)
+        try:
+            reference = admit_statement_extraction_reference(
+                extraction_config_reference
+            )
+            completed = await service.run(
+                document_id,
+                reference,
+                expected_generation_id=expected_generation_id,
+                attempt_id=attempt_id,
+                correlation=correlation,
+            )
+        except Exception as exc:
+            await service.fail(
+                document_id, attempt_id=attempt_id, error=type(exc).__name__
+            )
+            raise
+        return (
+            PipelineTaskOutcome.COMPLETED if completed else PipelineTaskOutcome.SKIPPED
+        )
+
+
+@celery_app.task(
+    bind=True,
+    name=DOCUMENT_METADATA_TASK_NAME,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=settings.statement_task_soft_time_limit_seconds,
+    time_limit=settings.statement_task_time_limit_seconds,
+    lazy=False,
+)
+def process_document_metadata_task(
+    self,
+    document_id: UUID,
+    extraction_config_reference: ExtractionConfigReferencePayload,
+    attempt_id: UUID,
+) -> None:
+    expected_generation_id = _task_pipeline_generation(self.request)
+
+    async def operation(correlation: CorrelationSnapshot) -> PipelineTaskOutcome:
+        if isinstance(expected_generation_id, PipelineTaskOutcome):
+            return expected_generation_id
+        return await _run_document_metadata_task(
+            document_id,
+            extraction_config_reference,
+            attempt_id,
+            expected_generation_id=expected_generation_id,
+            correlation=correlation,
+        )
+
+    asyncio.run(
+        run_pipeline_task_lifecycle(
+            document_id=document_id,
+            pipeline_phase=PipelinePhase.DOCUMENT_METADATA,
+            celery_request=self.request,
+            operation=operation,
+            settings=settings,
+        )
     )
 
 

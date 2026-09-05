@@ -157,6 +157,27 @@ def captured_document_tasks(
 
     captures = CapturedDocumentTasks()
 
+    def enqueue_metadata(*, args, queue, headers, task_id):
+        from tests.app.task_captures import MetadataTaskCall
+
+        if captures.metadata_failure is not None:
+            raise captures.metadata_failure
+        document_id, reference, attempt_id = args
+        captures.metadata_calls.append(
+            MetadataTaskCall(
+                document_id=str(document_id),
+                expected_generation_id=str(headers["pipeline_generation_id"]),
+                extraction_config_reference=reference,
+                attempt_id=str(attempt_id),
+                parent_request_id=headers.get("parent_request_id"),
+            )
+        )
+
+    monkeypatch.setattr(
+        "app.document_pipeline.tasks.process_document_metadata_task.apply_async",
+        enqueue_metadata,
+    )
+
     async def enqueue_ocr(
         self,
         document_id,

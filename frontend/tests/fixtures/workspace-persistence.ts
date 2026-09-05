@@ -837,6 +837,17 @@ export async function setupWorkspacePersistenceMocks(
   await installMockApi(
     page,
     [
+      async (context) => {
+        if (matchApiRoute(context, apiRoutes.listLlmRouteOptions)) {
+          await fulfillJson(context.route, { models: [] });
+          return true;
+        }
+        if (matchApiRoute(context, apiRoutes.listLlmTaskSelections)) {
+          await fulfillJson(context.route, []);
+          return true;
+        }
+        return false;
+      },
       ...projectHandlers(),
       ...documentHandlers(state),
       ...threadHandlers(state),

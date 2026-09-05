@@ -496,13 +496,45 @@ export const zProjectDocumentProcessingStatusRead = z.strictObject({
 });
 
 /**
+ * ProjectDocumentSearchResultRead
+ */
+export const zProjectDocumentSearchResultRead = z.strictObject({
+    arxiv_id: z.string().nullish(),
+    id: z.uuid(),
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
+    original_filename: z.string(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
+});
+
+/**
+ * ProjectDocumentSearchPageRead
+ */
+export const zProjectDocumentSearchPageRead = z.object({
+    items: z.array(zProjectDocumentSearchResultRead).max(100),
+    next_cursor: z.string().nullish()
+});
+
+/**
  * ProjectDocumentStatusRead
  *
  * Mutable processing fields used to patch cached project summaries.
  */
 export const zProjectDocumentStatusRead = z.strictObject({
     id: z.uuid(),
-    processing_status: zProjectDocumentProcessingStatusRead
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
 });
 
 /**
@@ -521,6 +553,12 @@ export const zProjectDocumentStatusRequest = z.strictObject({
  */
 export const zProjectDocumentSummaryRead = z.strictObject({
     id: z.uuid(),
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
     processing_status: zProjectDocumentProcessingStatusRead,
     title: z.string()
 });
@@ -1514,6 +1552,10 @@ export const zListDocumentChatThreadSelectionHighlightsQuery = z.object({
  */
 export const zListDocumentChatThreadSelectionHighlightsResponse = zThreadSelectionHighlightPageRead;
 
+export const zRetryDocumentMetadataExtractionPath = z.object({
+    document_id: z.uuid()
+});
+
 /**
  * Extraction Config
  */
@@ -1849,6 +1891,21 @@ export const zImportArxivProjectDocumentPath = z.object({
  * Successful Response
  */
 export const zImportArxivProjectDocumentResponse = zProjectDocumentSummaryRead;
+
+export const zSearchProjectDocumentsPath = z.object({
+    project_id: z.uuid()
+});
+
+export const zSearchProjectDocumentsQuery = z.object({
+    q: z.string().max(256).optional().default(''),
+    limit: z.int().gte(1).lte(100).optional().default(30),
+    cursor: z.string().max(2048).nullish()
+});
+
+/**
+ * Successful Response
+ */
+export const zSearchProjectDocumentsResponse = zProjectDocumentSearchPageRead;
 
 export const zGetProjectDocumentStatusesBody = zProjectDocumentStatusRequest;
 

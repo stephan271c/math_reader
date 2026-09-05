@@ -197,6 +197,8 @@ async def test_resume_document_statements_does_not_republish_live_work(
             "provider_slug": "openai",
             "remote_model_id": "admitted-model",
             "reasoning_effort": None,
+            "api_protocol": "chat_completions",
+            "reasoning_control_kind": None,
             "chunk_limit": 30_000,
         }
         document.statement_extraction_task_id = "live-task"
@@ -230,6 +232,8 @@ async def test_resume_document_statements_republishes_pending_work_without_clear
             "provider_slug": "openai",
             "remote_model_id": "admitted-model",
             "reasoning_effort": None,
+            "api_protocol": "chat_completions",
+            "reasoning_control_kind": None,
             "chunk_limit": 30_000,
         }
         session.add(

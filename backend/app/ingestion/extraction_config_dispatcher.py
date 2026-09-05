@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -66,6 +67,12 @@ class ExtractionConfigHandoffDispatcher:
         )
         if reference is None:
             raise ValueError("Statement extraction requires extraction settings.")
+        await self._dispatch_metadata_best_effort(
+            document_id,
+            extraction_config_reference=reference,
+            expected_generation_id=expected_generation_id,
+            parent_request_id=parent_request_id,
+        )
         return await self.publisher.dispatch_statements(
             document_id,
             reference,
@@ -88,12 +95,39 @@ class ExtractionConfigHandoffDispatcher:
             extraction_config=None,
             expected_generation_id=expected_generation_id,
         )
+        await self._dispatch_metadata_best_effort(
+            document_id,
+            extraction_config_reference=extraction_config_reference,
+            expected_generation_id=expected_generation_id,
+            parent_request_id=parent_request_id,
+        )
         return await self.publisher.dispatch_statements(
             document_id,
             extraction_config_reference,
             expected_generation_id=expected_generation_id,
             parent_request_id=parent_request_id,
         )
+
+    async def _dispatch_metadata_best_effort(
+        self,
+        document_id: UUID,
+        *,
+        extraction_config_reference: ExtractionConfigReference,
+        expected_generation_id: UUID,
+        parent_request_id: str | None,
+    ) -> None:
+        try:
+            await self.publisher.dispatch_metadata(
+                document_id,
+                extraction_config_reference,
+                expected_generation_id=expected_generation_id,
+                parent_request_id=parent_request_id,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Document metadata handoff failed for document %s.",
+                document_id,
+            )
 
     async def prepare_reference(
         self,

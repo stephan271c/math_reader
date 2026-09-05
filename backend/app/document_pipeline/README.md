@@ -1,7 +1,7 @@
 # Document Pipeline
 
 This package coordinates asynchronous document processing from OCR through
-statement extraction to RAG indexing. It owns Celery publication contracts and
+statement extraction to RAG indexing, plus independent first-chunk search metadata. It owns Celery publication contracts and
 task entry points, fixed phase continuation, user-visible pipeline state, and
 the invalidation rules that keep derived artifacts aligned with their source.
 
@@ -23,12 +23,12 @@ admission.
 - `gateway.py` contains the narrow publisher protocols used by ingestion,
   continuation, and durable RAG dispatch. `task_names.py` holds the stable names
   registered by Celery workers.
-- `tasks.py` is the worker entry point. It registers the OCR, statement, and RAG
-  tasks, composes worker-local services, establishes lifecycle correlation, and
+- `tasks.py` is the worker entry point. It registers the OCR, statement, RAG,
+  and metadata tasks, composes worker-local services, establishes lifecycle correlation, and
   exposes the direct statement helper used by controlled application reruns.
 - `flow.py` owns the fixed successful continuation policy: OCR publishes
-  statement extraction, statement extraction admits and publishes RAG, and RAG
-  is terminal.
+  independent metadata and statement extraction; statement extraction admits
+  and publishes RAG, which is terminal.
 - `state.py` owns transactional document status/progress changes, resumable
   phase admission, source-fenced OCR and statement publication, and downstream
   invalidation.
@@ -81,7 +81,7 @@ paid-call idempotence boundary for a legitimate resumed attempt.
 ## Usage
 
 HTTP and ingestion code obtain publishers through the builders in
-`app.ingestion.composition`. Worker discovery imports `tasks.py`; its three
+`app.ingestion.composition`. Worker discovery imports `tasks.py`; its four
 `process_document_*_task` names are the stable Celery entry points.
 
 Use `DocumentPipelineStateService` inside a caller-owned `AsyncSession` for
@@ -92,7 +92,8 @@ authority and should not be called independently.
 
 ## Key invariants
 
-- The phase order is fixed: OCR → statement extraction → RAG. Only successfully
+- The main phase order is fixed: OCR → statement extraction → RAG. Metadata is a
+  separately owned OCR sibling whose failure never changes that main phase. Only successfully
   completed, still-authoritative work may publish the next phase.
 - Queue payloads contain document IDs, safe extraction-config references, and
   correlation/authority headers—not resolved provider credentials.
@@ -115,3 +116,18 @@ authority and should not be called independently.
   statement and indexing failures retain the last useful progress for diagnosis,
   while other transitions clear it unless compatible embedding progress is being
   resumed.
+
+### Document search metadata
+
+After OCR persistence, the flow publishes metadata before statement work; a metadata
+enqueue failure is recorded on its own row and cannot prevent statement dispatch.
+The metadata worker reads OCR from storage and admits exactly the first shared coarse
+chunk using the same symbolic extraction reference. Queue messages carry document and
+attempt IDs, the generation header, and the secret-free reference.
+
+Metadata owns pending/running/succeeded/failed state separately from Document.status.
+A document lock serializes admission, source replacement, and final publication; the
+OCR revision, pipeline generation, and attempt ID must all still match. Duplicate
+running delivery is a no-op. A finite queue/execution lease makes lost work explicitly
+retryable after expiry; there is no hidden task retry loop. The standard statement
+task time limits and document pipeline queue also apply to metadata work.

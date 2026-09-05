@@ -86,3 +86,29 @@ repository, model, schema, or snapshot contract from its defining module.
   recalculated rather than persisted.
 - Project membership is the scope boundary for project-scoped chat tools, context
   loading, and retrieval queries.
+
+## Document metadata search
+
+`GET /projects/{project_id}/documents/search?q=category%20theo&limit=30`
+returns document summaries with the original filename, optional arXiv identifier,
+and a query/scope-bound `next_cursor`. Pass that cursor with the unchanged query
+and project to read the next page. Limits are 1–100. Empty input returns recent
+memberships; punctuation-only input returns no matches. The regular document-list
+cursor and caches are independent of search pagination.
+
+PostgreSQL `simple` full-text expression GIN indexes cover document titles and
+filenames, plus current extracted titles, key terms, and concepts. Both writes
+(the index expressions) and queries lowercase and split non-alphanumeric
+characters in PostgreSQL, retaining Unicode mathematical names such as Hölder.
+Hyphens, underscores, punctuation, and standalone mathematical symbols separate
+terms. Every query term must match a word prefix somewhere in the combined
+identity/current metadata; adding words narrows results. Exact filename and
+versioned identifier lookup also has an explicit equality path. Search does not
+provide interior substring, typo, quoted-phrase, or Boolean-operator semantics.
+
+Exact normalized titles rank first, followed by title prefix matches and metadata
+matches; membership timestamp and document UUID break ties. Candidate document IDs
+are deduplicated before the page limit. Metadata is joined only for the current
+pipeline generation and OCR revision, and only successful extraction contributes
+terms. Missing, pending, and failed extraction still permits identity search. No
+body chunks, embedding readiness, or model calls participate in this endpoint.

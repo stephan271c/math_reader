@@ -6,7 +6,7 @@ import logging
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, File, Query, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +33,8 @@ from app.documents.progress import DocumentProcessingProgress
 from app.documents.models import Document, statement_extraction_lease_is_active
 from app.documents.schemas import (
     ProjectDocumentProcessingStatusRead,
+    ProjectDocumentSearchResultRead,
+    ProjectDocumentSearchPageRead,
     PROJECT_DOCUMENT_PAGE_DEFAULT,
     PROJECT_DOCUMENT_PAGE_MAX,
     ProjectDocumentStatusRead,
@@ -46,6 +48,7 @@ from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDi
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.diagnostics import require_diagnostic_recorder
 from app.observability.contracts import CorrelationSnapshot
+from app.projects.document_search import search_project_documents
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import (
     ProjectDocumentStatusRow,
@@ -159,13 +162,50 @@ def _document_summary(
         id=source.id,
         title=source.title,
         processing_status=_processing_status(source),
+        metadata_status=source.metadata_status
+        if not isinstance(source, Document)
+        else None,
     )
 
 
 def _document_status(source: ProjectDocumentStatusRow) -> ProjectDocumentStatusRead:
     return ProjectDocumentStatusRead(
         id=source.id,
+        title=source.title,
         processing_status=_processing_status(source),
+        metadata_status=source.metadata_status,
+    )
+
+
+@router.get(
+    "/projects/{project_id}/documents/search",
+    response_model=ProjectDocumentSearchPageRead,
+    operation_id="searchProjectDocuments",
+)
+async def search_documents(
+    project_id: UUID,
+    q: str = Query(default="", max_length=256),
+    limit: int = Query(default=30, ge=1, le=100),
+    cursor: str | None = Query(default=None, max_length=2048),
+    session: AsyncSession = Depends(get_session),
+) -> ProjectDocumentSearchPageRead:
+    await _require_project(ProjectsRepository(session), project_id)
+    try:
+        rows, next_cursor = await search_project_documents(
+            session, project_id=project_id, query=q, limit=limit, cursor=cursor
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return ProjectDocumentSearchPageRead(
+        items=[
+            ProjectDocumentSearchResultRead(
+                **_document_summary(row).model_dump(),
+                original_filename=filename,
+                arxiv_id=arxiv_id,
+            )
+            for row, filename, arxiv_id in rows
+        ],
+        next_cursor=next_cursor,
     )
 
 

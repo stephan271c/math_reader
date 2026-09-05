@@ -17,6 +17,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("delete", "/api/v1/projects/{project_id}"): "deleteProject",
         ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
         (
+            "get",
+            "/api/v1/projects/{project_id}/documents/search",
+        ): "searchProjectDocuments",
+        (
             "delete",
             "/api/v1/projects/{project_id}/documents/{document_id}",
         ): "removeProjectDocument",
@@ -46,6 +50,10 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
             "/api/v1/documents/{document_id}/annotations",
         ): "saveDocumentAnnotations",
         ("post", "/api/v1/documents/{document_id}/ocr/retry"): "retryDocumentOcr",
+        (
+            "post",
+            "/api/v1/documents/{document_id}/metadata/retry",
+        ): "retryDocumentMetadataExtraction",
         (
             "post",
             "/api/v1/documents/{document_id}/selection/resolve",
@@ -191,7 +199,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 59
+    assert len(actual) == 61
 
 
 def test_openapi_discriminators_reference_their_declared_union_members(

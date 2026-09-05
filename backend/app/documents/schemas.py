@@ -12,6 +12,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.documents.regions import MAX_CITATION_TARGET_REGIONS
+from app.documents.enums import MetadataTaskStatus
 from app.selection.geometry import StrictSelectionRect
 
 PROJECT_DOCUMENT_PAGE_DEFAULT = 50
@@ -301,6 +302,17 @@ class ProjectDocumentSummaryRead(BaseModel):
     id: UUID
     title: str
     processing_status: ProjectDocumentProcessingStatusRead
+    metadata_status: MetadataTaskStatus | None = None
+
+
+class ProjectDocumentSearchResultRead(ProjectDocumentSummaryRead):
+    original_filename: str
+    arxiv_id: str | None = None
+
+
+class ProjectDocumentSearchPageRead(BaseModel):
+    items: list[ProjectDocumentSearchResultRead] = Field(max_length=100)
+    next_cursor: str | None = None
 
 
 class ProjectDocumentSummaryPageRead(BaseModel):
@@ -350,7 +362,9 @@ class ProjectDocumentStatusRead(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: UUID
+    title: str
     processing_status: ProjectDocumentProcessingStatusRead
+    metadata_status: MetadataTaskStatus | None = None
 
 
 class DocumentStatementCitationTargetRead(BaseModel):

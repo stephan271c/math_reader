@@ -53,6 +53,11 @@ class DocumentRagRetryNotAllowedError(ConflictError):
     message = "Document indexing cannot be retried from its current state."
 
 
+class DocumentMetadataRetryNotAllowedError(ConflictError):
+    code = "document_metadata_retry_not_allowed"
+    message = "Document search metadata requires persisted OCR and captured extraction settings."
+
+
 class DocumentChatAnchorCursorInvalidError(UnprocessableEntityError):
     code = "document_chat_anchor_cursor_invalid"
     message = "Chat anchor cursor is invalid for this page range."

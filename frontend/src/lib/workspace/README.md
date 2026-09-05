@@ -38,8 +38,9 @@ and the ordinary browser hooks remain the recovery path. One structured timing
 event records only the total duration, budget, and fixed project/document/thread
 outcomes—never IDs, payloads, errors, credentials, or transport URLs. When status
 polling is requested, the component hook polls a
-focused status endpoint every five seconds only for documents still processing,
-then patches those snapshots into the document-list cache.
+focused status endpoint every five seconds for documents still processing or
+awaiting title/concept extraction, then patches processing state, metadata state,
+and display titles into the document-list cache without dropping loaded pages.
 
 For a project without a selected thread, PDF workspace hooks hydrate the viewer
 from persisted Zustand state and write normalized viewer changes back to that

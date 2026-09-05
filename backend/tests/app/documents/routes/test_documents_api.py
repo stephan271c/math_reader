@@ -134,7 +134,7 @@ async def test_project_document_listing_selects_only_summary_scalars(
         for statement in statements
         if "from documents join project_documents" in statement
     )
-    assert "document_artifacts" not in summary_select
+    assert "document_artifacts.ocr_markdown" not in summary_select
     assert "source_pdf" not in summary_select
     assert "original_filename" not in summary_select
     assert "project_documents.created_at" in summary_select
@@ -496,6 +496,7 @@ async def test_project_document_listing_includes_processing_progress(
         {
             "id": str(document_id),
             "title": "Processing Document",
+            "metadata_status": None,
             "processing_status": {
                 "phase": "statement_extraction",
                 "completed": 5,
@@ -703,6 +704,8 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
     assert response.json() == [
         {
             "id": str(second.id),
+            "title": "Second",
+            "metadata_status": None,
             "processing_status": {
                 "phase": "ocr",
                 "completed": 1,
@@ -712,6 +715,8 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
         },
         {
             "id": str(first.id),
+            "title": "First",
+            "metadata_status": None,
             "processing_status": {
                 "phase": "statement_extraction",
                 "completed": 2,
@@ -725,8 +730,9 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
         for statement in statements
         if "from documents join project_documents" in statement
     )
-    assert "documents.title" not in status_select
-    assert "document_artifacts" not in status_select
+    assert "documents.title" in status_select
+    assert "document_artifacts.ocr_markdown" not in status_select
+    assert "document_artifacts.source_pdf" not in status_select
 
     too_many = await client.post(
         f"/api/v1/projects/{project_id}/documents/status",
@@ -777,6 +783,7 @@ async def test_project_document_summaries_hydrate_owned_ids_in_request_order(
             "id",
             "title",
             "processing_status",
+            "metadata_status",
         }
         for item in response.json()
     )

@@ -60,11 +60,22 @@ class RagTaskCall:
     thread_id: int
 
 
+@dataclass(frozen=True, slots=True)
+class MetadataTaskCall:
+    document_id: str
+    expected_generation_id: str
+    extraction_config_reference: ExtractionConfigReferencePayload
+    attempt_id: str
+    parent_request_id: str | None
+
+
 class CapturedDocumentTasks:
     def __init__(self) -> None:
         self.ocr_calls: list[OcrTaskCall] = []
         self.statement_calls: list[StatementTaskCall] = []
         self.rag_calls: list[RagTaskCall] = []
+        self.metadata_calls: list[MetadataTaskCall] = []
+        self.metadata_failure: Exception | None = None
         self._ocr_failure: Exception | None = None
         self._statement_failure: Exception | None = None
         self._rag_failure: Exception | None = None
@@ -149,11 +160,13 @@ class CapturedDocumentTasks:
         self._ocr_failure = None
         self._statement_failure = None
         self._rag_failure = None
+        self.metadata_failure = None
 
     def clear(self) -> None:
         self.ocr_calls.clear()
         self.statement_calls.clear()
         self.rag_calls.clear()
+        self.metadata_calls.clear()
         self.clear_failures()
 
     def ocr_payloads(self) -> list[tuple[str, str | None]]:

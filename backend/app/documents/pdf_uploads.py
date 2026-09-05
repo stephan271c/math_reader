@@ -28,6 +28,7 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
 
     title: str
     sha256: str
+    title_origin: str = "user"
 
     @property
     def media_type(self) -> str:
@@ -44,6 +45,7 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
         title: str,
         max_size_bytes: int,
         trusted_sha256: str | None = None,
+        title_origin: str = "user",
     ) -> Self:
         normalized_title = title.strip()
         if not normalized_title:
@@ -68,6 +70,7 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
             page_count=page_count,
             title=normalized_title,
             sha256=sha256,
+            title_origin=title_origin,
         )
 
 
@@ -92,6 +95,7 @@ class ValidatedSourcePdfUpload(ValidatedSourcePdf):
             payload,
             filename=filename,
             title=filename,
+            title_origin="filename",
             max_size_bytes=max_size_bytes,
         )
 

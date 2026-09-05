@@ -161,7 +161,7 @@
       "type": "jsonb"
     },
     {
-      "collation": null,
+      "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
       "identity": "",
@@ -665,6 +665,126 @@
       "default": null,
       "generated": "",
       "identity": "",
+      "name": "document_id",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "uuid"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "status",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "character varying(16)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_revision",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "integer"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "source_generation_id",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "uuid"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "attempt_id",
+      "nullable": true,
+      "table": "document_search_metadata",
+      "type": "uuid"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "lease_expires_at",
+      "nullable": true,
+      "table": "document_search_metadata",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "extracted_title",
+      "nullable": true,
+      "table": "document_search_metadata",
+      "type": "character varying(255)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "key_terms",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "jsonb"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "concepts",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "jsonb"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "provenance",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "jsonb"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "error",
+      "nullable": true,
+      "table": "document_search_metadata",
+      "type": "text"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "updated_at",
+      "nullable": false,
+      "table": "document_search_metadata",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
       "name": "source_statement_id",
       "nullable": false,
       "table": "document_statement_edges",
@@ -979,6 +1099,16 @@
       "nullable": false,
       "table": "documents",
       "type": "character varying(255)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": "'user'::character varying",
+      "generated": "",
+      "identity": "",
+      "name": "title_origin",
+      "nullable": false,
+      "table": "documents",
+      "type": "character varying(16)"
     },
     {
       "collation": "pg_catalog.default",
@@ -2481,6 +2611,33 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "CHECK (status::text = ANY (ARRAY['pending'::character varying, 'running'::character varying, 'succeeded'::character varying, 'failed'::character varying]::text[]))",
+      "kind": "c",
+      "name": "ck_document_search_metadata_status",
+      "table": "document_search_metadata",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "document_search_metadata_document_id_fkey",
+      "table": "document_search_metadata",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (document_id)",
+      "kind": "p",
+      "name": "document_search_metadata_pkey",
+      "table": "document_search_metadata",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "CHECK (ordinal >= 0)",
       "kind": "c",
       "name": "ck_document_statement_edges_ordinal_nonnegative",
@@ -3800,6 +3957,50 @@
         {
           "collation": null,
           "direction": "asc",
+          "expression": "document_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "document_search_metadata_pkey",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_search_metadata",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "to_tsvector('simple'::regconfig, regexp_replace(lower((((COALESCE(extracted_title, ''::character varying)::text || ' '::text) || key_terms::text) || ' '::text) || concepts::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.tsvector_ops"
+        }
+      ],
+      "method": "gin",
+      "name": "ix_document_search_metadata_simple_fts_gin",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "document_search_metadata",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
           "expression": "source_statement_id",
           "included": false,
           "nulls": "last",
@@ -4175,6 +4376,50 @@
       "reloptions": [],
       "table": "documents",
       "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "lower(original_filename::text)",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_documents_filename_lower",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "documents",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "to_tsvector('simple'::regconfig, regexp_replace(lower((title::text || ' '::text) || original_filename::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.tsvector_ops"
+        }
+      ],
+      "method": "gin",
+      "name": "ix_documents_identity_simple_fts_gin",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "documents",
+      "unique": false,
       "valid": true
     },
     {
@@ -5329,6 +5574,12 @@
     {
       "kind": "ordinary_table",
       "name": "document_chunks",
+      "persistence": "p",
+      "reloptions": []
+    },
+    {
+      "kind": "ordinary_table",
+      "name": "document_search_metadata",
       "persistence": "p",
       "reloptions": []
     },

@@ -108,6 +108,9 @@ def upgrade() -> None:
     op.create_table(
         "documents",
         sa.Column("title", sa.String(length=255), nullable=False),
+        sa.Column(
+            "title_origin", sa.String(length=16), server_default="user", nullable=False
+        ),
         sa.Column("original_filename", sa.String(length=255), nullable=False),
         sa.Column(
             "media_type",
@@ -178,6 +181,53 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index("ix_documents_status", "documents", ["status"], unique=False)
+    op.create_index(
+        "ix_documents_identity_simple_fts_gin",
+        "documents",
+        [
+            sa.text(
+                "to_tsvector('simple', regexp_replace(lower(title || ' ' || original_filename), '[^[:alnum:]]+', ' ', 'g'))"
+            )
+        ],
+        postgresql_using="gin",
+    )
+    op.create_index(
+        "ix_documents_filename_lower",
+        "documents",
+        [sa.text("lower(original_filename)")],
+    )
+    op.create_table(
+        "document_search_metadata",
+        sa.Column("document_id", sa.Uuid(), nullable=False),
+        sa.Column("status", sa.String(16), nullable=False),
+        sa.Column("source_revision", sa.Integer(), nullable=False),
+        sa.Column("source_generation_id", sa.Uuid(), nullable=False),
+        sa.Column("attempt_id", sa.Uuid(), nullable=True),
+        sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("extracted_title", sa.String(255), nullable=True),
+        sa.Column("key_terms", json_type, nullable=False),
+        sa.Column("concepts", json_type, nullable=False),
+        sa.Column("provenance", json_type, nullable=False),
+        sa.Column("error", sa.Text(), nullable=True),
+        sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
+        sa.CheckConstraint(
+            "status IN ('pending', 'running', 'succeeded', 'failed')",
+            name="ck_document_search_metadata_status",
+        ),
+        sa.ForeignKeyConstraint(["document_id"], ["documents.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("document_id"),
+    )
+    op.create_index(
+        "ix_document_search_metadata_simple_fts_gin",
+        "document_search_metadata",
+        [
+            sa.text(
+                "to_tsvector('simple', regexp_replace(lower(coalesce(extracted_title, '') || ' ' || key_terms::text || ' ' || concepts::text), '[^[:alnum:]]+', ' ', 'g'))"
+            )
+        ],
+        postgresql_using="gin",
+    )
+
     op.create_table(
         "external_source_documents",
         sa.Column("source", sa.String(length=32), nullable=False),
@@ -1199,6 +1249,7 @@ def downgrade() -> None:
     )
     op.drop_table("arxiv_read_snapshots")
     op.drop_index("ix_documents_status", table_name="documents")
+    op.drop_table("document_search_metadata")
     op.drop_table("documents")
     op.execute("DROP EXTENSION IF EXISTS pg_textsearch")
     op.execute("DROP EXTENSION IF EXISTS vector")

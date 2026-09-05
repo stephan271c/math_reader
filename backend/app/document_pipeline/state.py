@@ -563,6 +563,9 @@ class DocumentPipelineStateService:
         document.statement_extraction_protocol = None
         _clear_statement_extraction_lease(document)
         _clear_rag_generation(document)
+        from app.ingestion.document_metadata import invalidate_document_metadata
+
+        await invalidate_document_metadata(self.session, document)
         # OCR replacement invalidates every downstream artifact keyed by OCR text
         # or geometry.
         await StatementIndexRepository(self.session).delete_for_document(
@@ -673,6 +676,9 @@ class DocumentPipelineStateService:
                 f"Document {document_id} was not found."
             )
 
+        from app.ingestion.document_metadata import invalidate_document_metadata
+
+        await invalidate_document_metadata(self.session, document)
         artifact = await self.session.get(DocumentArtifact, document_id)
         if artifact is not None:
             artifact.ocr_markdown = None

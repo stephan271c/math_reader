@@ -3,6 +3,38 @@ import assert from "node:assert/strict";
 
 import { documentProcessingRetryIntentsForDocument } from "./document-processing-retry";
 
+test("metadata failures remain independently retryable after successful processing", () => {
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "enriched-document",
+      metadata_status: "failed",
+      processing_status: {
+        phase: "ready",
+        completed: 0,
+        total: null,
+        failure: null,
+      },
+    }),
+    [{ type: "retry-metadata", documentId: "enriched-document" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "both-failed",
+      metadata_status: "failed",
+      processing_status: {
+        phase: "statement_extraction",
+        completed: 0,
+        total: null,
+        failure: "failed",
+      },
+    }),
+    [
+      { type: "resume-statements", documentId: "both-failed" },
+      { type: "retry-metadata", documentId: "both-failed" },
+    ],
+  );
+});
+
 test("documentProcessingRetryIntentsForDocument resolves retryable statuses", () => {
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({

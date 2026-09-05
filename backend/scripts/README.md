@@ -10,6 +10,11 @@ is not an alternate runtime service layer.
 
 ## Structure
 
+- `backfill_document_metadata.py` inspects or enqueues a bounded page of first-chunk
+  document search metadata from persisted OCR. See
+  [document search metadata](../docs/document-search-metadata.md) for dry-run,
+  captured-configuration admission, pagination, and regeneration usage.
+
 - `run-tests-bounded.sh` selects a pytest tier and applies time, memory, worker,
   network, and PostgreSQL guards. `run-tests-raw.sh` is the unbounded debugger.
 - `evaluate_rag_fts.py` preserves the original focused one-document evaluator

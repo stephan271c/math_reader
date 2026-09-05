@@ -33,6 +33,7 @@ class PipelinePhase(StrEnum):
     OCR = "ocr"
     STATEMENT_EXTRACTION = "statement_extraction"
     RAG = "rag"
+    DOCUMENT_METADATA = "document_metadata"
 
 
 class DocumentPipelineFlow:
@@ -84,6 +85,19 @@ class DocumentPipelineFlow:
             return PipelineTaskOutcome.COMPLETED
         if resolved_phase != PipelinePhase.OCR or extraction_config_reference is None:
             return PipelineTaskOutcome.COMPLETED
+
+        # Sibling admission/publication is independent of statement success.
+        try:
+            await self.statement_publisher.dispatch_metadata(
+                document_id,
+                extraction_config_reference,
+                expected_generation_id=expected_generation_id,
+                parent_request_id=correlation.parent_request_id,
+            )
+        except Exception:
+            logger.warning(
+                "Document metadata handoff failed for document %s.", document_id
+            )
 
         try:
             await self.statement_publisher.dispatch_statements(

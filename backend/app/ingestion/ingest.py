@@ -97,6 +97,7 @@ class DocumentIngestService:
             document_id=document_id,
             pipeline_generation_id=uuid4(),
             title=source_pdf.title,
+            title_origin=source_pdf.title_origin,
             original_filename=source_pdf.filename,
             media_type=source_pdf.media_type,
             status=initial_status,

@@ -17,7 +17,7 @@ export const embedPdfViewerConfig: PDFViewerConfig = {
     manifests: [],
     defaultLibrary: false,
   },
-  tabBar: "multiple",
+  tabBar: "never",
   disabledCategories: ["annotation-link"],
   theme: {
     preference: "light",

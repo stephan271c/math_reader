@@ -154,8 +154,10 @@ export function SelectedProjectNavigationPane({
                 variant="ghost"
                 size="icon"
                 className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
-                title="Search chats"
-                aria-label="Search chats"
+                title={showingDocuments ? "Search documents" : "Search chats"}
+                aria-label={
+                  showingDocuments ? "Search documents" : "Search chats"
+                }
                 onClick={(event) =>
                   onSearch(
                     {

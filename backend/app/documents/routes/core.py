@@ -10,11 +10,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import (
     get_admitted_rag_phase_dispatcher,
     get_extraction_handoff_dispatcher,
+    get_metadata_phase_publisher,
     get_session,
 )
 from app.api.extraction_config import resolve_request_extraction_config
 from app.core.request_id import get_request_id
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
+from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
+from app.ingestion.exceptions import DocumentMetadataEnqueueError
+from app.ingestion.document_metadata import metadata_retry_reference
 from app.ingestion.exceptions import DocumentOcrEnqueueError, DocumentRagEnqueueError
 from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.ingest import record_rag_admission
@@ -23,6 +27,34 @@ from app.ingestion.schemas import ExtractionPipelineConfig
 from app.rag.dispatch import AdmittedRAGPhasePublisher
 
 router = APIRouter()
+
+
+@router.post(
+    "/documents/{document_id}/metadata/retry",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_class=Response,
+    operation_id="retryDocumentMetadataExtraction",
+)
+async def retry_document_metadata(
+    document_id: UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+    publisher: CeleryDocumentPipelinePublisher = Depends(get_metadata_phase_publisher),
+) -> Response:
+    """Retry search metadata with its captured settings and current OCR source."""
+    generation_id, reference = await metadata_retry_reference(session, document_id)
+    await session.commit()
+    try:
+        await publisher.dispatch_metadata(
+            document_id,
+            reference,
+            expected_generation_id=generation_id,
+            parent_request_id=get_request_id(request),
+            regenerate=False,
+        )
+    except DocumentPipelineDispatchError as exc:
+        raise DocumentMetadataEnqueueError(document_id) from exc
+    return Response(status_code=status.HTTP_202_ACCEPTED)
 
 
 @router.post(

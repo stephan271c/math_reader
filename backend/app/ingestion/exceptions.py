@@ -30,3 +30,11 @@ class DocumentRagEnqueueError(ServiceUnavailableError):
     def __init__(self, document_id: UUID) -> None:
         self.document_id = document_id
         super().__init__(details={"document_id": str(document_id)})
+
+
+class DocumentMetadataEnqueueError(ServiceUnavailableError):
+    code = "document_metadata_enqueue_unavailable"
+    message = "Document search metadata could not be queued. Try again later."
+
+    def __init__(self, document_id: UUID) -> None:
+        super().__init__(details={"document_id": str(document_id)})

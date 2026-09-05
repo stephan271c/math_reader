@@ -92,3 +92,18 @@ selection/alignment policy inside route and worker callers.
   replacements must remain atomic within the caller's transaction.
 - Cached OCR layout snapshots share nested read-only objects across consumers; new
   statement or RAG consumers must not mutate their content, indexes, or resolver state.
+
+`DocumentSearchMetadata` owns the independent first-chunk metadata task state,
+structured extracted title/key terms/concepts, and source/configuration provenance.
+Its source generation and OCR revision fence project search and status reads. The
+structured fields feed a PostgreSQL expression index directly; there is no second
+manually synchronized keyword payload. `Document.title_origin` records filename,
+generated-placeholder, arXiv, or user provenance. Metadata may replace only the
+first two origins; original filenames remain separate and searchable. Project
+status responses include mutable titles and metadata status so clients can patch
+loaded pages and open-viewer titles without resetting document selection.
+
+Pending/running metadata whose execution lease is missing or expired is exposed
+as `failed` in project summaries, status polling, and search results, enabling the
+existing explicit retry action. Reads preserve the persisted task state and
+ownership token; retry admission alone decides whether to replace that ownership.

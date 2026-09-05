@@ -60,6 +60,8 @@ export function documentHandlers(
             .filter((document) => requestedIds.has(document.id))
             .map((document) => ({
               id: document.id,
+              title: document.title,
+              metadata_status: document.metadata_status ?? null,
               processing_status: document.processing_status,
             })),
         );

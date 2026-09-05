@@ -12,7 +12,20 @@ from app.ingestion.extraction_config_handoff import (
 from app.document_pipeline.publication import EnqueuedPipelineTask
 
 
-class ExtractionPhasePublisher(Protocol):
+class MetadataPhasePublisher(Protocol):
+    async def dispatch_metadata(
+        self,
+        document_id: UUID,
+        extraction_config_reference: ExtractionConfigReferencePayload
+        | ExtractionConfigReference,
+        *,
+        expected_generation_id: UUID,
+        parent_request_id: str | None,
+        regenerate: bool = False,
+    ) -> EnqueuedPipelineTask | None: ...
+
+
+class ExtractionPhasePublisher(MetadataPhasePublisher, Protocol):
     """Publish OCR and statement work for extraction-config handoffs."""
 
     async def dispatch_ocr(
@@ -36,7 +49,7 @@ class ExtractionPhasePublisher(Protocol):
     ) -> EnqueuedPipelineTask: ...
 
 
-class StatementPhasePublisher(Protocol):
+class StatementPhasePublisher(MetadataPhasePublisher, Protocol):
     """Publish the sole extraction phase used by pipeline continuation."""
 
     async def dispatch_statements(

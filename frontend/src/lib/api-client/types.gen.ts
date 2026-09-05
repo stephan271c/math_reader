@@ -1192,6 +1192,47 @@ export type ProjectDocumentProcessingStatusRead = {
 };
 
 /**
+ * ProjectDocumentSearchPageRead
+ */
+export type ProjectDocumentSearchPageRead = {
+    /**
+     * Items
+     */
+    items: Array<ProjectDocumentSearchResultRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor?: string | null;
+};
+
+/**
+ * ProjectDocumentSearchResultRead
+ */
+export type ProjectDocumentSearchResultRead = {
+    /**
+     * Arxiv Id
+     */
+    arxiv_id?: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Metadata Status
+     */
+    metadata_status?: 'pending' | 'running' | 'succeeded' | 'failed' | null;
+    /**
+     * Original Filename
+     */
+    original_filename: string;
+    processing_status: ProjectDocumentProcessingStatusRead;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
  * ProjectDocumentStatusRead
  *
  * Mutable processing fields used to patch cached project summaries.
@@ -1201,7 +1242,15 @@ export type ProjectDocumentStatusRead = {
      * Id
      */
     id: string;
+    /**
+     * Metadata Status
+     */
+    metadata_status?: 'pending' | 'running' | 'succeeded' | 'failed' | null;
     processing_status: ProjectDocumentProcessingStatusRead;
+    /**
+     * Title
+     */
+    title: string;
 };
 
 /**
@@ -1242,6 +1291,10 @@ export type ProjectDocumentSummaryRead = {
      * Id
      */
     id: string;
+    /**
+     * Metadata Status
+     */
+    metadata_status?: 'pending' | 'running' | 'succeeded' | 'failed' | null;
     processing_status: ProjectDocumentProcessingStatusRead;
     /**
      * Title
@@ -3148,6 +3201,58 @@ export type ListDocumentChatThreadSelectionHighlightsResponses = {
 
 export type ListDocumentChatThreadSelectionHighlightsResponse = ListDocumentChatThreadSelectionHighlightsResponses[keyof ListDocumentChatThreadSelectionHighlightsResponses];
 
+export type RetryDocumentMetadataExtractionData = {
+    body?: never;
+    path: {
+        /**
+         * Document Id
+         */
+        document_id: string;
+    };
+    query?: never;
+    url: '/api/v1/documents/{document_id}/metadata/retry';
+};
+
+export type RetryDocumentMetadataExtractionErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type RetryDocumentMetadataExtractionError = RetryDocumentMetadataExtractionErrors[keyof RetryDocumentMetadataExtractionErrors];
+
+export type RetryDocumentMetadataExtractionResponses = {
+    /**
+     * Successful Response
+     */
+    202: unknown;
+};
+
 export type RetryDocumentOcrData = {
     /**
      * Extraction Config
@@ -4986,6 +5091,73 @@ export type ImportArxivProjectDocumentResponses = {
 };
 
 export type ImportArxivProjectDocumentResponse = ImportArxivProjectDocumentResponses[keyof ImportArxivProjectDocumentResponses];
+
+export type SearchProjectDocumentsData = {
+    body?: never;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+    };
+    query?: {
+        /**
+         * Q
+         */
+        q?: string;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+    };
+    url: '/api/v1/projects/{project_id}/documents/search';
+};
+
+export type SearchProjectDocumentsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type SearchProjectDocumentsError = SearchProjectDocumentsErrors[keyof SearchProjectDocumentsErrors];
+
+export type SearchProjectDocumentsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProjectDocumentSearchPageRead;
+};
+
+export type SearchProjectDocumentsResponse = SearchProjectDocumentsResponses[keyof SearchProjectDocumentsResponses];
 
 export type GetProjectDocumentStatusesData = {
     body: ProjectDocumentStatusRequest;

@@ -75,6 +75,7 @@ class ArxivImportService:
                 acquired.pdf_bytes,
                 filename=f"{exact_identifier.requested_id.replace('/', '_')}.pdf",
                 title=title,
+                title_origin="arxiv" if acquired.metadata.title else "generated",
                 max_size_bytes=self.pdf_upload_max_bytes,
                 trusted_sha256=acquired.pdf_sha256,
             )

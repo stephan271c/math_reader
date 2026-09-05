@@ -34,6 +34,7 @@ from app.db.types import (
 from app.documents.enums import (
     DocumentChatAnchorSource,
     DocumentStatus,
+    MetadataTaskStatus,
     RAGIndexingState,
     StatementExtractionProtocolProvenance,
 )
@@ -65,6 +66,19 @@ def statement_extraction_lease_is_active(
     )
 
 
+def metadata_task_status_for_read(
+    status: MetadataTaskStatus | None, expires_at: datetime | None
+) -> MetadataTaskStatus | None:
+    """Expose expired metadata ownership as retryable without mutating the task."""
+    if status not in {"pending", "running"}:
+        return status
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if expires_at is None or expires_at <= datetime.now(UTC):
+        return "failed"
+    return status
+
+
 class Document(UUIDPrimaryKeyMixin, Base):
     """Document identity and pipeline state.
 
@@ -75,6 +89,14 @@ class Document(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "documents"
     __table_args__ = (
         Index("ix_documents_status", "status"),
+        Index(
+            "ix_documents_identity_simple_fts_gin",
+            text(
+                "to_tsvector('simple'::regconfig, regexp_replace(lower((title::text || ' '::text) || original_filename::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))"
+            ),
+            postgresql_using="gin",
+        ),
+        Index("ix_documents_filename_lower", text("lower(original_filename)")),
         CheckConstraint(
             "(statement_extraction_task_id IS NULL) = "
             "(statement_extraction_lease_expires_at IS NULL)",
@@ -88,6 +110,12 @@ class Document(UUIDPrimaryKeyMixin, Base):
     )
 
     title: Mapped[str] = mapped_column(NulStrippingString(255), nullable=False)
+    title_origin: Mapped[str] = mapped_column(
+        NulStrippingString(16), default="user", server_default="user", nullable=False
+    )
+    search_metadata: Mapped["DocumentSearchMetadata | None"] = relationship(
+        cascade="all, delete-orphan", uselist=False, passive_deletes=True
+    )
     original_filename: Mapped[str] = mapped_column(
         NulStrippingString(255), nullable=False
     )
@@ -190,6 +218,56 @@ class Document(UUIDPrimaryKeyMixin, Base):
     )
     project_links: Mapped[list["ProjectDocument"]] = relationship(
         back_populates="document"
+    )
+
+
+class DocumentSearchMetadata(Base):
+    """Current OCR-owned identification terms and independent task provenance."""
+
+    __tablename__ = "document_search_metadata"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'running', 'succeeded', 'failed')",
+            name="ck_document_search_metadata_status",
+        ),
+        Index(
+            "ix_document_search_metadata_simple_fts_gin",
+            text(
+                "to_tsvector('simple'::regconfig, regexp_replace(lower((((COALESCE(extracted_title, ''::character varying)::text || ' '::text) || key_terms::text) || ' '::text) || concepts::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))"
+            ),
+            postgresql_using="gin",
+        ),
+    )
+    document_id: Mapped[UUID] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[MetadataTaskStatus] = mapped_column(
+        NulStrippingString(16), nullable=False, default="pending"
+    )
+    source_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_generation_id: Mapped[UUID] = mapped_column(Uuid, nullable=False)
+    attempt_id: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    extracted_title: Mapped[str | None] = mapped_column(
+        NulStrippingString(255), nullable=True
+    )
+    key_terms: Mapped[list[str]] = mapped_column(
+        NulStrippingJSON(), nullable=False, default=list
+    )
+    concepts: Mapped[list[str]] = mapped_column(
+        NulStrippingJSON(), nullable=False, default=list
+    )
+    provenance: Mapped[dict[str, Any]] = mapped_column(
+        NulStrippingJSON(), nullable=False, default=dict
+    )
+    error: Mapped[str | None] = mapped_column(NulStrippingText(), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
     )
 
 

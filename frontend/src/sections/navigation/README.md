@@ -15,10 +15,15 @@ directory connects those systems to navigation UI without replacing them.
 
 - `navigation-sidebar.tsx` is the feature entry point. It selects the project
   browser or selected-project pane from the workspace navigation presentation
-  and owns the single controlled chat-search dialog shared by both headers.
+  and owns the controlled search dialogs. The project browser searches chats;
+  the selected-project header follows its displayed Chats or Documents section.
 - `chat-search-dialog.tsx` renders the bounded command-style search surface.
   Project-browser invocation is global, while selected-project invocation sends
   that project ID and identifies the scope in the input placeholder.
+- `document-search-dialog.tsx` independently searches project document titles,
+  filenames/identifiers, and first-chunk concepts with bounded cursor pages.
+  Results use the existing viewer open/activate flow, including documents outside
+  the ordinary loaded list pages. Search state does not change that list's cursor.
 - `ProjectFolderSidebar.tsx`, `ProjectFolderRow.tsx`, and
   `ProjectFolderThreadList.tsx` render the project tree, inline project actions,
   and bounded thread previews.
@@ -86,6 +91,18 @@ Arrow Up and Arrow Down move the active result, Enter opens it, and Escape close
 the dialog. Global rows show their project name; project-scoped rows omit that
 redundant label. Async completions are fenced by open state, scope, and query so an
 older request cannot replace current results.
+
+Document search applies the same debounce, cancellation, keyboard selection,
+and focus restoration patterns, with **Load more results** for its own pages.
+Query and project changes reset results and continuation. Selecting an unloaded
+result adds a hydration-only summary to the project cache before opening it, so
+workspace capture and persistence retain its backend identity.
+
+Metadata status polling patches titles and extraction state in place across
+loaded document pages. Failed metadata offers **Retry metadata**, which reuses
+the captured extraction configuration without retrying OCR or statements.
+The open-document navigation above the PDF viewer reads those same titles;
+enrichment never reopens PDFs or changes the selected document or page.
 
 Most other exports are feature-internal composition seams or focused contracts
 for tests. There is intentionally no barrel export for the directory.

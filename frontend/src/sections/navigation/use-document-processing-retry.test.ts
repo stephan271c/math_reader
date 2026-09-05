@@ -165,6 +165,7 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
           return jsonResponse([
             {
               id: retryCase.intent.documentId,
+              title: "Doc",
               processing_status: {
                 completed: 0,
                 failure: null,
@@ -251,6 +252,7 @@ test("successful retry patches a continuation-tail summary in place for polling"
         return jsonResponse([
           {
             id: tail.id,
+            title: tail.title,
             processing_status: {
               completed: 0,
               failure: null,
@@ -385,6 +387,7 @@ test("useDocumentProcessingRetry suppresses duplicate pending-statement resumes"
         return jsonResponse([
           {
             id: "doc-1",
+            title: "Doc",
             processing_status: {
               completed: 0,
               failure: null,

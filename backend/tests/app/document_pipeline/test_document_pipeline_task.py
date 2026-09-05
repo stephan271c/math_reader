@@ -622,6 +622,7 @@ def test_document_pipeline_task_names_are_registered() -> None:
                 "process_document_ocr_task",
                 "process_document_statements_task",
                 "process_document_rag_task",
+                "process_document_metadata_task",
             )
         )
     }
@@ -1111,11 +1112,16 @@ async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
                 base_url="https://example.test/v1",
                 chunk_limit=1000,
                 reasoning_effort=None,
+                api_protocol="chat_completions",
+                adapter_family="openai",
+                reasoning_control_kind=None,
             )
 
     class _BlockingService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
-            del session_factory_arg, settings
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend
+        ) -> None:
+            del session_factory_arg, settings, tex_execution_backend
 
         async def run_statement_extraction(self, **kwargs) -> None:
             del kwargs
@@ -1149,8 +1155,8 @@ async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
         )
     )
     try:
-        await service_started.wait()
-        await heartbeat_started.wait()
+        await asyncio.wait_for(service_started.wait(), timeout=5)
+        await asyncio.wait_for(heartbeat_started.wait(), timeout=5)
 
         async with session_factory() as session:
             document = await session.get(Document, document_id)
@@ -1331,7 +1337,10 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
     )
 
     class _StaleService:
-        def __init__(self, session_factory_arg, *, settings) -> None:
+        def __init__(
+            self, session_factory_arg, *, settings, tex_execution_backend
+        ) -> None:
+            assert tex_execution_backend is None
             self.session_factory = session_factory_arg
             assert settings is pipeline_tasks.settings
 
@@ -1362,6 +1371,9 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
                 base_url="https://example.test/v1",
                 chunk_limit=1000,
                 reasoning_effort=None,
+                api_protocol="chat_completions",
+                adapter_family="openai",
+                reasoning_control_kind=None,
             )
 
     monkeypatch.setattr(

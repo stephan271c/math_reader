@@ -1,4 +1,8 @@
 from enum import StrEnum
+from typing import Literal
+
+
+MetadataTaskStatus = Literal["pending", "running", "succeeded", "failed"]
 
 
 class DocumentStatus(StrEnum):

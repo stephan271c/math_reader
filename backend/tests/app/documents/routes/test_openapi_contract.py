@@ -60,8 +60,18 @@ def test_openapi_project_document_contracts_are_bounded_and_compact(
     processing_status = components["ProjectDocumentProcessingStatusRead"]
     page = components["ProjectDocumentSummaryPageRead"]
 
-    assert set(summary["properties"]) == {"id", "title", "processing_status"}
-    assert set(status["properties"]) == {"id", "processing_status"}
+    assert set(summary["properties"]) == {
+        "id",
+        "title",
+        "processing_status",
+        "metadata_status",
+    }
+    assert set(status["properties"]) == {
+        "id",
+        "title",
+        "processing_status",
+        "metadata_status",
+    }
     assert processing_status["additionalProperties"] is False
     assert set(processing_status["properties"]) == {
         "phase",
@@ -130,6 +140,7 @@ def test_openapi_upload_uses_closed_file_only_title_contract(
         "/api/v1/documents/{document_id}/ocr/retry",
         "/api/v1/documents/{document_id}/statements/resume",
         "/api/v1/documents/{document_id}/rag/retry",
+        "/api/v1/documents/{document_id}/metadata/retry",
     ],
 )
 def test_openapi_processing_commands_are_empty_202(

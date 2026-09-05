@@ -44,6 +44,7 @@ class CeleryDocumentPipelinePublisher:
         ocr_task: Any,
         statement_task: Any,
         rag_task: Any,
+        metadata_task: Any,
     ) -> None:
         self.session_factory = session_factory
         self.settings = settings
@@ -60,6 +61,12 @@ class CeleryDocumentPipelinePublisher:
             dispatch_error_message=(
                 "Document statement extraction task could not be dispatched."
             ),
+        )
+        self.metadata_dispatch = PipelineTaskDispatchSpec(
+            pipeline_phase=PipelinePhase.DOCUMENT_METADATA.value,
+            task=metadata_task,
+            queue=DOCUMENT_PIPELINE_QUEUE_NAME,
+            dispatch_error_message="Document metadata task could not be dispatched.",
         )
         self.rag_dispatch = PipelineTaskDispatchSpec(
             pipeline_phase=PipelinePhase.RAG.value,
@@ -166,6 +173,44 @@ class CeleryDocumentPipelinePublisher:
             dispatch,
             expected_generation_id=expected_generation_id,
         )
+        await self.observe_enqueue_best_effort(dispatch)
+        return dispatch
+
+    async def dispatch_metadata(
+        self,
+        document_id: UUID,
+        extraction_config_reference: ExtractionConfigReferencePayload
+        | ExtractionConfigReference,
+        *,
+        expected_generation_id: UUID,
+        parent_request_id: str | None,
+        regenerate: bool = False,
+    ) -> EnqueuedPipelineTask | None:
+        from app.ingestion.document_metadata import DocumentMetadataService
+
+        reference = admit_statement_extraction_reference(extraction_config_reference)
+        service = DocumentMetadataService(self.session_factory, settings=self.settings)
+        attempt_id = await service.admit(
+            document_id,
+            reference,
+            expected_generation_id=expected_generation_id,
+            regenerate=regenerate,
+        )
+        if attempt_id is None:
+            return None
+        try:
+            dispatch = dispatch_pipeline_task(
+                spec=self.metadata_dispatch,
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+                task_args=[reference.to_task_arg(), attempt_id],
+                parent_request_id=parent_request_id,
+            )
+        except Exception:
+            await service.fail(
+                document_id, attempt_id=attempt_id, error="enqueue_failed"
+            )
+            raise
         await self.observe_enqueue_best_effort(dispatch)
         return dispatch
 

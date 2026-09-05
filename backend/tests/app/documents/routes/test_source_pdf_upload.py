@@ -104,6 +104,7 @@ async def test_upload_persists_document_and_artifact(
         "id",
         "title",
         "processing_status",
+        "metadata_status",
     }
     assert document["title"] == "paper.pdf"
     assert document["processing_status"] == {
@@ -212,6 +213,7 @@ async def test_upload_request_uses_app_owned_settings_and_session_factory(
         "id",
         "title",
         "processing_status",
+        "metadata_status",
     }
     assert session_calls == 3
     assert _count_delta(
@@ -314,6 +316,7 @@ async def test_untouched_upload_uses_current_environment_reference(
         "remote_model_id": "env-model",
         "api_protocol": "chat_completions",
         "reasoning_effort": None,
+        "reasoning_control_kind": None,
         "chunk_limit": 41_000,
     }
 
@@ -396,6 +399,7 @@ async def test_upload_queue_failure_returns_persisted_failed_document(
         "id",
         "title",
         "processing_status",
+        "metadata_status",
     }
     async with session_factory() as session:
         document = await session.get(Document, UUID(body["id"]))

@@ -47,6 +47,7 @@ class StatementLlmUsageRecorder:
         document_id: UUID,
         operation: str,
         correlation: CorrelationSnapshot | None = None,
+        pipeline_phase: str = "statement_extraction",
     ) -> None:
         self._usage_recorder = NormalizedLlmUsageRecorder()
         self.document_id = document_id
@@ -55,11 +56,11 @@ class StatementLlmUsageRecorder:
             correlation
             or CorrelationSnapshot(
                 document_id=document_id,
-                pipeline_phase="statement_extraction",
+                pipeline_phase=pipeline_phase,
             )
         ).merge(
             document_id=document_id,
-            pipeline_phase="statement_extraction",
+            pipeline_phase=pipeline_phase,
         )
 
     @property

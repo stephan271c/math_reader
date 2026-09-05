@@ -25,6 +25,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
   stores canonical OCR, PDF line geometry, hashes, and alignment pages.
 - `ocr_providers/`: GLM-OCR and MinerU adapters and runtime management. See
   `ocr_providers/README.md`.
+- `document_metadata.py`: independently admitted and source-fenced first-chunk title,
+  key-term, and concept extraction, with retained symbolic retry provenance.
 - `statements.py`: `StatementExtractionService`, which loads OCR/layout input, runs
   extraction, optionally reconciles TeX evidence, and publishes app-valid statements.
 - `extraction_checkpoint.py`: temporary normalized per-chunk LLM results fenced by
@@ -105,3 +107,9 @@ their own sessions.
   app-owned persisted state and unexpected failures remain hard errors.
 - Diagnostics and task metadata must remain bounded and must not expose document
   content, provider output, or credentials.
+
+Metadata admission from already-persisted OCR runs through both extraction handoff
+publication methods, so resuming statement extraction cannot omit its metadata sibling.
+Metadata retains its own captured reference after statements settle. OCR replacement
+clears its lexical fields and filename-derived display enrichment in the same
+transaction as source replacement, while preserving the reference for explicit retry.

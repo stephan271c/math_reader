@@ -64,6 +64,12 @@ class TimestampBehavior:
 
 # Exact-cover annotations: tests prove there are neither omissions nor stale keys.
 TABLE_AUTHORITIES: dict[str, TableAuthority] = {
+    "document_search_metadata": TableAuthority(
+        "First coarse OCR chunk title, terms, concepts, and independent extraction state",
+        "project document search and metadata worker",
+        "generation-fenced metadata extraction admission and completion",
+        "document lifetime; replaced with current OCR generation",
+    ),
     "arxiv_document_sources": TableAuthority(
         "Exact imported arXiv identity",
         "arXiv repository",
@@ -271,6 +277,21 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
 }
 
 JSON_CONTRACTS: dict[str, JsonContract] = {
+    "document_search_metadata.key_terms": JsonContract(
+        "document metadata extraction",
+        "bounded source-supported term strings",
+        "current structured extraction contract",
+    ),
+    "document_search_metadata.concepts": JsonContract(
+        "document metadata extraction",
+        "bounded source-supported concept phrases",
+        "current structured extraction contract",
+    ),
+    "document_search_metadata.provenance": JsonContract(
+        "document metadata extraction",
+        "captured extraction reference and OCR/first-chunk/prompt fingerprints",
+        "prompt version plus input fingerprints",
+    ),
     "chat_messages.parts_json": JsonContract(
         "app.chat.message_parts",
         "ordered original Markdown/LaTeX product transcript",
@@ -344,6 +365,12 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
 }
 
 TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
+    "document_search_metadata.updated_at": TimestampBehavior(
+        "Metadata task/result last mutation", "metadata repository application clock"
+    ),
+    "document_search_metadata.lease_expires_at": TimestampBehavior(
+        "Metadata execution ownership expiration", "metadata admission and worker"
+    ),
     "arxiv_read_snapshots.fetched_at": TimestampBehavior(
         "successful renderer acquisition time", "arXiv research service"
     ),

@@ -102,7 +102,18 @@ function projectDocumentStatusLabel(
   }
 
   const statusLabel = documentStatusLabelForDocument(document);
-  return statusLabel === "Ready" ? null : statusLabel;
+  const metadataLabel =
+    document.metadata_status === "failed"
+      ? "Title and concept extraction failed"
+      : document.metadata_status === "pending" ||
+          document.metadata_status === "running"
+        ? "Extracting title and concepts"
+        : null;
+  return (
+    [statusLabel === "Ready" ? null : statusLabel, metadataLabel]
+      .filter(Boolean)
+      .join(" · ") || null
+  );
 }
 
 function projectDocumentRetryActions(options: {
@@ -127,6 +138,14 @@ function retryActionForIntent(
   },
 ): DocumentRetryAction {
   switch (intent.type) {
+    case "retry-metadata":
+      return {
+        disabled: options.retrying,
+        id: `${intent.documentId}:retry-metadata`,
+        label: "Retry metadata",
+        loading: options.retrying,
+        onClick: () => options.onRetryProcessing(intent),
+      };
     case "resume-statements":
       return {
         disabled: options.retrying,

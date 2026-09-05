@@ -24,6 +24,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_METADATA_TASK_NAME,
 )
 from app.db.types import validate_production_embedding_dimensions
 from app.external_sources.task_names import (
@@ -74,6 +75,7 @@ celery_app.conf.update(
     task_routes={
         DOCUMENT_OCR_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_STATEMENTS_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
+        DOCUMENT_METADATA_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_RAG_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         EXTERNAL_SOURCE_DISPATCH_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
         EXTERNAL_SOURCE_SYNC_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},

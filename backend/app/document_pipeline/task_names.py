@@ -8,7 +8,12 @@ DOCUMENT_STATEMENTS_TASK_NAME = (
 )
 DOCUMENT_RAG_TASK_NAME = "app.document_pipeline.tasks.process_document_rag_task"
 
+DOCUMENT_METADATA_TASK_NAME = (
+    "app.document_pipeline.tasks.process_document_metadata_task"
+)
+
 DOCUMENT_PIPELINE_TASK_NAMES = (
+    DOCUMENT_METADATA_TASK_NAME,
     DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,

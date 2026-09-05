@@ -297,6 +297,8 @@ async def test_enqueue_records_after_success_with_parent_request_header(
         "remote_model_id": "gpt-test",
         "chunk_limit": 10_000,
         "reasoning_effort": None,
+        "api_protocol": "chat_completions",
+        "reasoning_control_kind": None,
     }
     result = await _publisher(session_factory).dispatch_ocr(
         document_id,

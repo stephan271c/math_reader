@@ -43,6 +43,7 @@ test("status patches update only matching mutable summary fields", () => {
   const second = summaryFixture("document-2", "ready");
   const status = {
     id: first.id,
+    title: first.title,
     processing_status: {
       completed: 4,
       failure: null,
@@ -57,6 +58,27 @@ test("status patches update only matching mutable summary fields", () => {
   assert.equal(patched[0].title, first.title);
   assert.deepEqual(patched[0].processing_status, status.processing_status);
   assert.equal(patched[1], second);
+});
+
+test("metadata completion updates titles across loaded pages and stops polling without replacing other documents", () => {
+  const documents = Array.from({ length: 61 }, (_, index) =>
+    summaryFixture(`document-${index}`),
+  );
+  documents[60] = { ...documents[60], metadata_status: "running" };
+  assert.deepEqual(activeProjectDocumentIds(documents), ["document-60"]);
+  const patched = patchProjectDocumentStatuses(documents, [
+    {
+      ...documents[60],
+      title: "Category Theory",
+      metadata_status: "succeeded",
+    },
+  ]);
+  assert.ok(patched);
+  assert.equal(patched.length, 61);
+  assert.equal(patched[0], documents[0]);
+  assert.equal(patched[60].title, "Category Theory");
+  assert.deepEqual(activeProjectDocumentIds(patched), []);
+  assert.equal(patchProjectDocumentStatuses(patched, [patched[60]]), patched);
 });
 
 test("page merging updates duplicates and appends only new summaries", () => {

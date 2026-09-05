@@ -15,8 +15,13 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatThread
-from app.documents.enums import DocumentStatus, RAGIndexingState
-from app.documents.models import Document, DocumentArtifact
+from app.documents.enums import DocumentStatus, MetadataTaskStatus, RAGIndexingState
+from app.documents.models import (
+    Document,
+    DocumentArtifact,
+    DocumentSearchMetadata,
+    metadata_task_status_for_read,
+)
 from app.projects.models import Project, ProjectDocument
 from app.projects.snapshots import ProjectDocumentSnapshot
 
@@ -32,16 +37,33 @@ class ProjectDocumentSummaryRow:
     rag_indexing_state: RAGIndexingState | None
     statement_extraction_task_id: str | None
     statement_extraction_lease_expires_at: datetime | None
+    metadata_task_status: MetadataTaskStatus | None = None
+    metadata_lease_expires_at: datetime | None = None
+
+    @property
+    def metadata_status(self) -> MetadataTaskStatus | None:
+        return metadata_task_status_for_read(
+            self.metadata_task_status, self.metadata_lease_expires_at
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentStatusRow:
     id: UUID
+    title: str
     status: DocumentStatus
     processing_progress_json: dict[str, object] | None
     rag_indexing_state: RAGIndexingState | None
     statement_extraction_task_id: str | None
     statement_extraction_lease_expires_at: datetime | None
+    metadata_task_status: MetadataTaskStatus | None = None
+    metadata_lease_expires_at: datetime | None = None
+
+    @property
+    def metadata_status(self) -> MetadataTaskStatus | None:
+        return metadata_task_status_for_read(
+            self.metadata_task_status, self.metadata_lease_expires_at
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,8 +157,21 @@ class ProjectsRepository:
                 Document.rag_indexing_state,
                 Document.statement_extraction_task_id,
                 Document.statement_extraction_lease_expires_at,
+                DocumentSearchMetadata.status.label("metadata_task_status"),
+                DocumentSearchMetadata.lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .outerjoin(
+                DocumentSearchMetadata,
+                and_(
+                    DocumentSearchMetadata.document_id == Document.id,
+                    DocumentSearchMetadata.source_generation_id
+                    == Document.pipeline_generation_id,
+                    DocumentSearchMetadata.source_revision
+                    == DocumentArtifact.ocr_revision,
+                ),
+            )
             .where(ProjectDocument.project_id == project_id)
         )
         if cursor_created_at is not None and cursor is not None:
@@ -173,13 +208,27 @@ class ProjectsRepository:
         result = await self.session.execute(
             select(
                 Document.id,
+                Document.title,
                 Document.status,
                 Document.processing_progress_json,
                 Document.rag_indexing_state,
                 Document.statement_extraction_task_id,
                 Document.statement_extraction_lease_expires_at,
+                DocumentSearchMetadata.status.label("metadata_task_status"),
+                DocumentSearchMetadata.lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .outerjoin(
+                DocumentSearchMetadata,
+                and_(
+                    DocumentSearchMetadata.document_id == Document.id,
+                    DocumentSearchMetadata.source_generation_id
+                    == Document.pipeline_generation_id,
+                    DocumentSearchMetadata.source_revision
+                    == DocumentArtifact.ocr_revision,
+                ),
+            )
             .where(
                 ProjectDocument.project_id == project_id,
                 ProjectDocument.document_id.in_(document_ids),
@@ -210,8 +259,21 @@ class ProjectsRepository:
                 Document.rag_indexing_state,
                 Document.statement_extraction_task_id,
                 Document.statement_extraction_lease_expires_at,
+                DocumentSearchMetadata.status.label("metadata_task_status"),
+                DocumentSearchMetadata.lease_expires_at,
             )
             .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .outerjoin(
+                DocumentSearchMetadata,
+                and_(
+                    DocumentSearchMetadata.document_id == Document.id,
+                    DocumentSearchMetadata.source_generation_id
+                    == Document.pipeline_generation_id,
+                    DocumentSearchMetadata.source_revision
+                    == DocumentArtifact.ocr_revision,
+                ),
+            )
             .where(
                 ProjectDocument.project_id == project_id,
                 ProjectDocument.document_id.in_(document_ids),

@@ -10,7 +10,12 @@ export function activeProjectDocumentIds(
   if (!documents) return [];
   const ids = new Set<string>();
   for (const document of documents) {
-    if (isDocumentProcessing(document)) ids.add(document.id);
+    if (
+      isDocumentProcessing(document) ||
+      document.metadata_status === "pending" ||
+      document.metadata_status === "running"
+    )
+      ids.add(document.id);
   }
   return [...ids].slice(0, DOCUMENT_STATUS_REQUEST_MAX_IDS);
 }
@@ -59,13 +64,20 @@ export function patchProjectDocumentStatuses(
     const status = statusById.get(document.id);
     if (
       !status ||
-      sameProcessingStatus(document.processing_status, status.processing_status)
+      (sameProcessingStatus(
+        document.processing_status,
+        status.processing_status,
+      ) &&
+        document.title === status.title &&
+        document.metadata_status === status.metadata_status)
     ) {
       return document;
     }
     changed = true;
     return {
       ...document,
+      title: status.title,
+      metadata_status: status.metadata_status,
       processing_status: status.processing_status,
     };
   });

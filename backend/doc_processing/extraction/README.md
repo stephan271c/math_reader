@@ -122,3 +122,14 @@ which loads current OCR/layout and optional TeX data, implements
 - Progress callbacks and ordinary stage observer callbacks are contract-visible
   failures. A completed provider call that was durably cached is not repeated
   solely because its post-call diagnostic event failed.
+
+## First-chunk document metadata
+
+`document_metadata.py` uses `build_markdown_chunks` and sends only chunk zero's exact
+source text through the existing protocol-neutral LLM transport. Its dedicated
+versioned prompt requests the actual title (nullable, at most 255 characters), up to
+24 key terms (120 characters each), and up to 16 concept phrases (160 characters
+each). Strict typed admission rejects extra fields, malformed types, oversized lists,
+empty strings, and incomplete provider completions. Whitespace cleanup and case-folded
+deduplication preserve the original term spelling and phrase text. A null title and
+empty lists are successful results. No summary or description is generated.

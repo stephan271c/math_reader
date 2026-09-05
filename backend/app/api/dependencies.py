@@ -11,6 +11,8 @@ from app.ingestion.composition import (
 )
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
+from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
+from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -18,6 +20,14 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     session_factory = request.app.state.session_factory
     async with session_factory() as session:
         yield session
+
+
+def get_metadata_phase_publisher(request: Request) -> CeleryDocumentPipelinePublisher:
+    """Compose the independent metadata publication boundary."""
+    return build_celery_document_pipeline_publisher(
+        request.app.state.session_factory,
+        request.app.state.settings,
+    )
 
 
 def get_extraction_handoff_dispatcher(
