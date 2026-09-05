@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.context.assistant_metadata import AssistantTextPart
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
-    MessagePartsDocumentV2,
+    MessagePartsDocumentV1,
     StoredTextPart,
     assistant_message_parts,
     human_message_parts,
@@ -38,7 +38,7 @@ async def list_persisted_chat_messages(
     return list(rows.all())
 
 
-def decoded_chat_message_parts(message: ChatMessage) -> MessagePartsDocumentV2:
+def decoded_chat_message_parts(message: ChatMessage) -> MessagePartsDocumentV1:
     """Decode the application-owned transcript stored on one test row."""
 
     return message_parts_from_storage(message.parts_json, message_id=message.id)

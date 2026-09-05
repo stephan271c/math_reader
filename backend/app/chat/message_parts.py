@@ -22,10 +22,10 @@ from app.chat.context.assistant_metadata import (
     AssistantToolOutputPart,
     AssistantUiPart,
 )
-from app.chat.message_parts_v2 import (
+from app.chat.message_parts_v1 import (
     MESSAGE_PART_ADAPTER,
     MessagePart,
-    MessagePartsDocumentV2,
+    MessagePartsDocumentV1,
     StoredExternalSourceToolResultPart,
     StoredProjectDocumentsResultPart,
     StoredRagSourcesPart,
@@ -38,7 +38,7 @@ from app.chat.message_parts_v2 import (
     StoredToolOutputPart,
 )
 
-MESSAGE_PARTS_SCHEMA_VERSION = 2
+MESSAGE_PARTS_SCHEMA_VERSION = 1
 
 
 class MessagePartsDecodeError(ValueError):
@@ -46,7 +46,7 @@ class MessagePartsDecodeError(ValueError):
 
 
 def message_parts_to_storage(
-    document: MessagePartsDocumentV2,
+    document: MessagePartsDocumentV1,
 ) -> dict[str, object]:
     return cast(
         dict[str, object],
@@ -58,17 +58,17 @@ def message_parts_from_storage(
     raw: object,
     *,
     message_id: UUID,
-) -> MessagePartsDocumentV2:
+) -> MessagePartsDocumentV1:
     try:
-        return MessagePartsDocumentV2.model_validate(raw)
+        return MessagePartsDocumentV1.model_validate(raw)
     except (TypeError, ValueError, ValidationError) as exc:
         raise MessagePartsDecodeError(
             f"Stored chat message {message_id} parts are undecodable."
         ) from exc
 
 
-def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocumentV2:
-    return MessagePartsDocumentV2(
+def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocumentV1:
+    return MessagePartsDocumentV1(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
         parts=(
             StoredTextPart(
@@ -81,7 +81,7 @@ def human_message_parts(*, message_id: UUID, text: str) -> MessagePartsDocumentV
     )
 
 
-def human_text_from_message_parts(document: MessagePartsDocumentV2) -> str:
+def human_text_from_message_parts(document: MessagePartsDocumentV1) -> str:
     if len(document.parts) != 1 or not isinstance(document.parts[0], StoredTextPart):
         raise MessagePartsDecodeError(
             "Stored human message must contain exactly one terminal text part."
@@ -89,7 +89,7 @@ def human_text_from_message_parts(document: MessagePartsDocumentV2) -> str:
     return document.parts[0].text
 
 
-def validate_human_message_parts(document: MessagePartsDocumentV2) -> None:
+def validate_human_message_parts(document: MessagePartsDocumentV1) -> None:
     """Enforce the current exactly-one-text human transcript shape."""
 
     human_text_from_message_parts(document)
@@ -99,7 +99,7 @@ def assistant_message_parts(
     *,
     message_id: UUID,
     ui_parts: Sequence[AssistantUiPart],
-) -> MessagePartsDocumentV2:
+) -> MessagePartsDocumentV1:
     """Admit completed stream parts into the stable storage contract."""
 
     raw_parts: list[dict[str, object]] = []
@@ -142,7 +142,7 @@ def assistant_message_parts(
                 occurrences.append(occurrence_value)
             dumped["data"] = {"occurrences": occurrences}
         raw_parts.append(dumped)
-    document = MessagePartsDocumentV2(
+    document = MessagePartsDocumentV1(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
         parts=tuple(MESSAGE_PART_ADAPTER.validate_python(part) for part in raw_parts),
     )
@@ -161,7 +161,7 @@ __all__ = [
     "MESSAGE_PARTS_SCHEMA_VERSION",
     "MessagePart",
     "MessagePartsDecodeError",
-    "MessagePartsDocumentV2",
+    "MessagePartsDocumentV1",
     "StoredExternalSourceToolResultPart",
     "StoredProjectDocumentsResultPart",
     "StoredRagSourcesPart",

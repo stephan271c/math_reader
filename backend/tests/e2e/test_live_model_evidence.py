@@ -6,7 +6,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 import pytest
 
 from app.chat.agent.provider_retry import PROVIDER_RETRY_COUNT_METADATA_KEY
-from app.chat.message_parts_v2 import MessagePartsDocumentV2
+from app.chat.message_parts_v1 import MessagePartsDocumentV1
 from tests.e2e.live_model_evidence import (
     LiveModelEvidenceError,
     _attempt_sequence,
@@ -488,9 +488,9 @@ def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> 
         _successful_result("search-2", "external_source_search", _cech_content()),
     )
     calls, _ = _tool_calls(messages)
-    document = MessagePartsDocumentV2.model_validate(
+    document = MessagePartsDocumentV1.model_validate(
         {
-            "schema_version": 2,
+            "schema_version": 1,
             "parts": [
                 {
                     "id": "part-tool-1",

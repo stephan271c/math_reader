@@ -38,8 +38,8 @@ from app.chat.context.message_metadata_types import (
     human_metadata_from_storage,
 )
 from app.chat.enums import ChatMessageRole
-from app.chat import message_parts_v2 as stored
-from app.chat.message_parts import MessagePartsDocumentV2
+from app.chat import message_parts_v1 as stored
+from app.chat.message_parts import MessagePartsDocumentV1
 from app.documents.schemas import CitationRegionRead
 from app.selection.geometry import StrictSelectionRect
 from app.external_sources.citations import (
@@ -455,7 +455,7 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
 
 
 def project_public_message_parts(
-    document: MessagePartsDocumentV2,
+    document: MessagePartsDocumentV1,
 ) -> list[PublicUiPart]:
     """Project the stable storage contract through the public allowlist."""
 

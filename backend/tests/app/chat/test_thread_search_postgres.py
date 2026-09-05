@@ -10,7 +10,7 @@ from sqlalchemy.dialects import postgresql
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import (
     MESSAGE_PARTS_SCHEMA_VERSION,
-    MessagePartsDocumentV2,
+    MessagePartsDocumentV1,
     StoredReasoningPart,
     StoredTextPart,
     message_parts_to_storage,
@@ -56,7 +56,7 @@ def _message(
                 state="completed",
             ),
         )
-    document = MessagePartsDocumentV2(
+    document = MessagePartsDocumentV1(
         schema_version=MESSAGE_PARTS_SCHEMA_VERSION,
         parts=tuple(parts),
     )
@@ -751,7 +751,7 @@ async def test_production_shaped_thread_search_plans_use_message_fts_gin_index(
                     ])[1 + (series % 4)],
                     'human',
                     jsonb_build_object(
-                        'schema_version', 2,
+                        'schema_version', 1,
                         'parts', jsonb_build_array(jsonb_build_object(
                             'id', 'part-' || series,
                             'type', 'text',

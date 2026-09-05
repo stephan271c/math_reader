@@ -335,10 +335,10 @@ MessagePart = Annotated[
 ]
 
 
-class MessagePartsDocumentV2(StoredValue):
+class MessagePartsDocumentV1(StoredValue):
     """Current durable product transcript representation."""
 
-    schema_version: Literal[2]
+    schema_version: Literal[1]
     parts: tuple[MessagePart, ...] = Field(min_length=1)
 
     @model_validator(mode="before")
@@ -350,7 +350,7 @@ class MessagePartsDocumentV2(StoredValue):
                 raise TypeError("message parts schema version must be an integer")
         return value
 
-    def validate_owned_references(self) -> MessagePartsDocumentV2:
+    def validate_owned_references(self) -> MessagePartsDocumentV1:
         """Admit the stable IDs and annotation links allocated by the writer."""
 
         ids = [part.id for part in self.parts]

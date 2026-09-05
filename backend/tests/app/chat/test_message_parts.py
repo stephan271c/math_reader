@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 
-import app.chat.message_parts_v2 as message_parts_v2
+import app.chat.message_parts_v1 as message_parts_v1
 
 from app.chat.assistant_payloads import (
     AssistantCitationPdfTarget,
@@ -125,7 +125,7 @@ def test_human_message_strict_codec_round_trip_preserves_markdown_latex_bytes() 
     stored = message_parts_to_storage(admitted)
     hydrated = message_parts_from_storage(stored, message_id=HUMAN_MESSAGE_ID)
 
-    assert MESSAGE_PARTS_SCHEMA_VERSION == 2
+    assert MESSAGE_PARTS_SCHEMA_VERSION == 1
     assert stored == {
         "schema_version": MESSAGE_PARTS_SCHEMA_VERSION,
         "parts": [
@@ -206,7 +206,7 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
     "mutate",
     [
         pytest.param(
-            lambda raw: raw.update({"schema_version": 3}),
+            lambda raw: raw.update({"schema_version": 2}),
             id="unknown-schema-version",
         ),
         pytest.param(
@@ -214,7 +214,7 @@ def test_part_ids_tool_correlation_and_annotation_reference_survive_reload() -> 
             id="missing-schema-version",
         ),
         pytest.param(
-            lambda raw: raw.update({"schema_version": "2"}),
+            lambda raw: raw.update({"schema_version": "1"}),
             id="non-integer-schema-version",
         ),
         pytest.param(
@@ -285,9 +285,9 @@ def test_public_projection_contains_only_application_owned_fields() -> None:
         assert provider_field not in serialized
 
 
-def _representative_v2_document() -> dict[str, object]:
+def _representative_v1_document() -> dict[str, object]:
     return {
-        "schema_version": 2,
+        "schema_version": 1,
         "parts": [
             {
                 "id": "tool-part-1",
@@ -322,8 +322,8 @@ def _representative_v2_document() -> dict[str, object]:
     }
 
 
-def _representative_v2_statement_document(*, snippet: str) -> dict[str, object]:
-    stored = deepcopy(_representative_v2_document())
+def _representative_v1_statement_document(*, snippet: str) -> dict[str, object]:
+    stored = deepcopy(_representative_v1_document())
     stored["parts"][0]["tool_call_id"] = "  provider/call:" + ("x" * 600) + "  "
     stored["parts"][1]["data"].update(  # type: ignore[index]
         {
@@ -335,7 +335,7 @@ def _representative_v2_statement_document(*, snippet: str) -> dict[str, object]:
 
 
 def test_geometry_integer_overflow_fails_with_message_identity() -> None:
-    stored = _representative_v2_document()
+    stored = _representative_v1_document()
     stored["parts"][1]["data"]["target"]["regions"][0]["bbox_2d"][0] = 10**10_000
 
     with pytest.raises(
@@ -346,7 +346,7 @@ def test_geometry_integer_overflow_fails_with_message_identity() -> None:
 
 
 def test_stored_line_identity_without_geometry_survives_history_chain() -> None:
-    stored = _representative_v2_document()
+    stored = _representative_v1_document()
     stored["parts"][1]["data"]["target"] = {
         "kind": "lines",
         "regions": [
@@ -372,9 +372,9 @@ def test_stored_line_identity_without_geometry_survives_history_chain() -> None:
 
 def test_current_codec_does_not_inherit_or_declare_live_assistant_models() -> None:
     codec_types = (
-        message_parts_v2.MessagePartsDocumentV2,
-        message_parts_v2.StoredPart,
-        message_parts_v2.StoredStatementSearchSourceData,
+        message_parts_v1.MessagePartsDocumentV1,
+        message_parts_v1.StoredPart,
+        message_parts_v1.StoredStatementSearchSourceData,
     )
 
     assert all(
@@ -382,7 +382,7 @@ def test_current_codec_does_not_inherit_or_declare_live_assistant_models() -> No
         for codec_type in codec_types
     )
     assert "Assistant" not in repr(
-        message_parts_v2.MessagePartsDocumentV2.model_fields["parts"].annotation
+        message_parts_v1.MessagePartsDocumentV1.model_fields["parts"].annotation
     )
 
 
@@ -645,12 +645,12 @@ def test_complete_rag_provenance_survives_full_history_chain(
     assert replayed_source.rank == 1
     assert replayed_source.score == 0.75
     assert isinstance(
-        replayed_source.markdown_location, message_parts_v2.StoredMarkdownLocation
+        replayed_source.markdown_location, message_parts_v1.StoredMarkdownLocation
     )
     assert replayed_source.markdown_location.model_dump() == location
     assert replayed_source.companions[0].statement_index == 3
     assert isinstance(
-        replayed_source.companions[0], message_parts_v2.StoredRagCompanionTarget
+        replayed_source.companions[0], message_parts_v1.StoredRagCompanionTarget
     )
     assert (
         replayed_source.companions[0].markdown_location.model_dump()
@@ -701,7 +701,7 @@ def test_historical_rag_without_provenance_survives_history_and_fork(
         source.update(rank=None, score=None, markdownLocation=None)
         source["companions"][0]["markdownLocation"] = None
     stored = {
-        "schema_version": 2,
+        "schema_version": 1,
         "parts": [
             {
                 "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
@@ -802,7 +802,7 @@ def test_citation_target_omits_typed_degenerate_region() -> None:
     assert target.regions == ()
 
 
-def test_representative_v2_documents_decode_hydrate_and_project() -> None:
+def test_representative_v1_documents_decode_hydrate_and_project() -> None:
     stored_documents = (
         message_parts_to_storage(
             assistant_message_parts(
@@ -810,7 +810,7 @@ def test_representative_v2_documents_decode_hydrate_and_project() -> None:
                 ui_parts=_assistant_ui_parts(),
             )
         ),
-        _representative_v2_statement_document(snippet="supported source"),
+        _representative_v1_statement_document(snippet="supported source"),
     )
 
     for stored in stored_documents:
@@ -932,7 +932,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
     projected_ui = hydrated.parts
     public_parts = project_public_message_parts(hydrated)
 
-    assert stored["schema_version"] == 2
+    assert stored["schema_version"] == 1
     assert cloned == stored
     assert [part.type for part in projected_ui] == [part.type for part in ui_parts]
     assert [part.type for part in public_parts] == [part.type for part in ui_parts]

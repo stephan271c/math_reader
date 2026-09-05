@@ -38,8 +38,8 @@ from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 from app.chat.agent.provider_retry import PROVIDER_RETRY_COUNT_METADATA_KEY
 from app.chat.repository import ChatRepository
 from app.chat.message_parts import message_parts_from_storage
-from app.chat.message_parts_v2 import (
-    MessagePartsDocumentV2,
+from app.chat.message_parts_v1 import (
+    MessagePartsDocumentV1,
     StoredExternalSourceToolResultPart,
     StoredTextPart,
     StoredToolErrorPart,
@@ -648,7 +648,7 @@ def _scenario_classification(
 
 
 def _persisted_correlations(
-    document: MessagePartsDocumentV2,
+    document: MessagePartsDocumentV1,
     calls: Sequence[Mapping[str, Any]],
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Correlate every checkpoint attempt with its canonical SQL projection."""
@@ -735,7 +735,7 @@ def _persisted_correlations(
 
 
 def _require_persisted_final_answer(
-    document: MessagePartsDocumentV2,
+    document: MessagePartsDocumentV1,
     *,
     qualifying_tool_call_ids: Sequence[str],
     terminal_index_by_call: Mapping[str, int],
