@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -181,8 +182,18 @@ async function seedCase(
 ): Promise<{ projectId: string; threadId: string }> {
   const label = `Live ${liveCase.provider} ${liveCase.kind} ${randomUUID()}`;
   const threadTitle = `${label} Thread`;
+  const projectName = `${label} Project`;
+  const manifest = process.env.LIVE_MODEL_PROJECT_MANIFEST;
+  if (!manifest)
+    throw new Error("Run live scenarios through the bounded launcher.");
+  // Record ownership before the request, even if creation succeeds but its
+  // response or subsequent thread setup fails.
+  appendFileSync(manifest, `${projectName}\n`, {
+    encoding: "utf8",
+    flush: true,
+  });
   const projectResponse = await request.post(`${API_ORIGIN}/api/v1/projects`, {
-    data: { name: `${label} Project` },
+    data: { name: projectName },
   });
   expect(
     projectResponse.ok(),

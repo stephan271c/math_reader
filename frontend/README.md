@@ -128,6 +128,12 @@ Attention-Is-All-You-Need arXiv prompt once. A whole scenario is never retried,
 but the application's normal provider retries and agent tool recovery remain
 enabled.
 
+The web processes use dedicated ports (frontend `3102`, API `8102`), but
+PostgreSQL, Redis, provider configuration, and synchronized search data are the
+same as `scripts/dev.sh`. Stop the development stack first: the runner refuses
+an already-running repository Compose stack or occupied live-test ports.
+This lane is not a disposable database or a concurrently isolated environment.
+
 Each scenario reports `clean` when the required path succeeds without an
 intermediate failure, `recovered` when a provider/tool attempt fails or is
 corrected before the durable answer succeeds, and `failed` when the required
@@ -145,6 +151,30 @@ synchronized with the current index format, and searchable. The `arxiv` source
 must be enabled and its normal search/read boundary must have network access.
 The lane creates uniquely named projects and threads but does not change the
 saved `agent_chat` model selection.
+
+The launcher journals each exact project name before creation and deletes those
+projects through the normal API before stopping the stack, on success or failure.
+Project deletion settles active chats and removes their history and unshared
+document records. Reports remain available after cleanup. Existing projects
+from older runs are not automatically selected by name prefix.
+
+If cleanup fails, the command fails and prints a retained
+`.runtime/live-model-e2e.*/projects.txt` manifest. A hard interruption can also
+leave a manifest there. After starting `scripts/dev.sh`, retry cleanup without
+making any provider calls (replace the manifest path with the printed path):
+
+```bash
+cd backend
+source .venv/bin/activate
+uv run python -m tests.e2e.live_model_cleanup \
+  --manifest ../.runtime/live-model-e2e.EXAMPLE/projects.txt \
+  --api-origin http://127.0.0.1:8000
+```
+
+Successful cleanup empties the manifest; failed entries remain for retry.
+A fully isolated live lane would need its own database, Redis, file storage,
+and application configuration, plus provisioned provider routes and search
+corpora. Dedicated HTTP ports alone do not provide that isolation.
 
 Failures retain a trace, screenshot, scenario metadata, classification, and
 server-side evidence under `test-results-live-models/`, an HTML report under

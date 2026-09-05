@@ -26,6 +26,8 @@ runtime_root="$repository_root/.runtime"
 mkdir -p "$runtime_root"
 runner_runtime="$(mktemp -d "$runtime_root/live-model-e2e.XXXXXX")"
 launcher_output="$runner_runtime/launcher.log"
+export LIVE_MODEL_PROJECT_MANIFEST="$runner_runtime/projects.txt"
+: >"$LIVE_MODEL_PROJECT_MANIFEST"
 stack_pid=""
 cleaned_up=0
 
@@ -128,10 +130,24 @@ sanitize_logs() {
 }
 
 cleanup() {
+  local exit_status=$?
   if [ "$cleaned_up" -eq 1 ]; then
     return
   fi
   cleaned_up=1
+  # The API owns stream cancellation, document ownership, and checkpoint
+  # deletion. Clean projects before stopping that API, including on test failure.
+  if [ -s "$LIVE_MODEL_PROJECT_MANIFEST" ]; then
+    if ! (
+      cd "$backend_root"
+      source .venv/bin/activate
+      timeout --kill-after=10s 390s uv run python -m tests.e2e.live_model_cleanup \
+        --manifest "$LIVE_MODEL_PROJECT_MANIFEST" --api-origin "$api_origin"
+    ); then
+      echo "Live-project cleanup failed. Retained manifest: $LIVE_MODEL_PROJECT_MANIFEST" >&2
+      if [ "$exit_status" -eq 0 ]; then exit_status=1; fi
+    fi
+  fi
   if [ -n "$stack_pid" ] && kill -0 "$stack_pid" 2>/dev/null; then
     kill -TERM "$stack_pid" 2>/dev/null || true
     local deadline=$((SECONDS + 45))
@@ -143,11 +159,16 @@ cleanup() {
     fi
     wait "$stack_pid" 2>/dev/null || true
   fi
-  rm -rf "$runner_runtime"
+  if [ ! -s "$LIVE_MODEL_PROJECT_MANIFEST" ]; then
+    rm -rf "$runner_runtime"
+  else
+    # Retain only ownership metadata, not raw launcher/provider logs.
+    find "$runner_runtime" -type f ! -name projects.txt -delete
+  fi
+  return "$exit_status"
 }
 on_signal() {
   sanitize_logs
-  cleanup
   exit 130
 }
 trap cleanup EXIT

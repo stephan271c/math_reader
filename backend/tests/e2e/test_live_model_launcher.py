@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import shutil
 
 import pytest
 
@@ -15,6 +16,80 @@ pytestmark = [pytest.mark.domain, pytest.mark.fast]
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 FRONTEND_ROOT = REPOSITORY_ROOT / "frontend"
 LAUNCHER = FRONTEND_ROOT / "scripts" / "run-e2e-live-models-bounded.sh"
+
+
+@pytest.mark.parametrize(
+    ("test_status", "cleanup_status", "expected_status"),
+    [(0, 0, 0), (17, 0, 17), (0, 1, 1), (17, 1, 17)],
+)
+def test_exit_trap_cleans_before_shutdown_and_retains_failed_manifest(
+    tmp_path: Path, test_status: int, cleanup_status: int, expected_status: int
+) -> None:
+    # Exercise the actual wrapper's EXIT trap with no Docker or provider calls.
+    # Stop before startup, after the real trap and cleanup functions are defined.
+    setup = LAUNCHER.read_text().split("\nverify_redaction\n", 1)[0]
+    setup = setup.replace(
+        'repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"',
+        f'repository_root="{REPOSITORY_ROOT}"',
+    )
+    activate = tmp_path / ".venv" / "bin" / "activate"
+    activate.parent.mkdir(parents=True)
+    activate.write_text(":\n")
+    fake_uv = tmp_path / "uv"
+    fake_uv.write_text(
+        "#!/bin/sh\n"
+        'kill -0 "$TEST_STACK_PID" || exit 99\n'
+        'printf "%s\\n" "$*" > "$TEST_COMMAND_LOG"\n'
+        f'if [ {cleanup_status} -eq 0 ]; then : > "$LIVE_MODEL_PROJECT_MANIFEST"; fi\n'
+        f"exit {cleanup_status}\n"
+    )
+    fake_uv.chmod(0o755)
+    runtime_record = tmp_path / "runtime-path.txt"
+    command_log = tmp_path / "cleanup-command.txt"
+    environment = sanitized_subprocess_env()
+    environment.update(
+        MATH_READER_RUN_LIVE_MODEL_E2E="1",
+        PATH=f"{tmp_path}{os.pathsep}{environment['PATH']}",
+        TEST_COMMAND_LOG=str(command_log),
+    )
+    script = (
+        setup
+        + f'''
+backend_root="{tmp_path}"
+app_origin=http://127.0.0.1:3102
+api_origin=http://127.0.0.1:8102
+printf '%s' "$runner_runtime" > "{runtime_record}"
+printf 'owned project\\n' > "$LIVE_MODEL_PROJECT_MANIFEST"
+printf 'raw provider log\\n' > "$launcher_output"
+sleep 30 &
+stack_pid=$!
+export TEST_STACK_PID="$stack_pid"
+exit {test_status}
+'''
+    )
+    result = subprocess.run(
+        ["bash"],
+        input=script,
+        capture_output=True,
+        text=True,
+        cwd=FRONTEND_ROOT,
+        env=environment,
+        timeout=TEST_SUBPROCESS_TIMEOUT_SECONDS,
+    )
+    runtime = Path(runtime_record.read_text())
+    try:
+        assert result.returncode == expected_status, result.stderr
+        assert "tests.e2e.live_model_cleanup" in command_log.read_text()
+        assert "--api-origin http://127.0.0.1:8102" in command_log.read_text()
+        if cleanup_status:
+            assert "Retained manifest:" in result.stderr
+            assert [path.name for path in runtime.iterdir()] == ["projects.txt"]
+            assert (runtime / "projects.txt").read_text() == "owned project\n"
+        else:
+            assert not runtime.exists()
+    finally:
+        if runtime.exists():
+            shutil.rmtree(runtime)
 
 
 def test_launcher_refuses_ambient_repository_compose_services(
