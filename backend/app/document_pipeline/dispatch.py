@@ -6,7 +6,7 @@ before a payload leaves the application process.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from typing import Any
 from uuid import UUID
@@ -185,6 +185,7 @@ class CeleryDocumentPipelinePublisher:
         expected_generation_id: UUID,
         parent_request_id: str | None,
         regenerate: bool = False,
+        restart_before: datetime | None = None,
     ) -> EnqueuedPipelineTask | None:
         from app.ingestion.document_metadata import DocumentMetadataService
 
@@ -195,6 +196,7 @@ class CeleryDocumentPipelinePublisher:
             reference,
             expected_generation_id=expected_generation_id,
             regenerate=regenerate,
+            restart_before=restart_before,
         )
         if attempt_id is None:
             return None

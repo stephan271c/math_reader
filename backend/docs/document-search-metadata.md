@@ -22,13 +22,25 @@ the repository's normal schema setup; this is not an in-place upgrade migration.
 
 ## Retry
 
+Metadata retries automatically in the background when the document worker starts.
+Each startup considers at most 50 existing pending, interrupted, or failed attempts,
+oldest first, using their original captured extraction settings and current OCR.
+An interrupted attempt can restart immediately even if its previous lease has not
+expired. Work started or completed since this startup is left alone, and replacing
+the attempt ID prevents old deliveries/completions from publishing over the retry.
+The pass does not backfill untouched documents, regenerate successful metadata, or
+reschedule itself. Excess work waits for a later startup or the bounded maintenance
+command below. Missing configuration and per-document failures are logged; the
+existing title and filename remain usable. Provider request retries still apply
+within each attempt. There is no metadata retry button in the Documents UI.
+
+For explicit maintenance,
 `POST /api/v1/documents/{document_id}/metadata/retry` returns an empty `202` and
 reuses the retained extraction reference. It does not rerun OCR, statements, or
 embeddings. Current successful results and live attempts are no-ops. Failed work,
 or abandoned work after its bounded lease expires, can be queued again. Missing
 OCR or a missing/invalid captured reference returns `409`; broker rejection returns
-`503` while recording the metadata failure independently. The Documents UI exposes
-retry for failed metadata, including interrupted attempts after their lease expires.
+`503` while recording the metadata failure independently.
 
 ## Bounded backfill
 

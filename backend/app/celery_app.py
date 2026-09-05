@@ -7,6 +7,7 @@ registration happens after queue routing and logging hooks are configured.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 import logging
 
 from celery import Celery, bootsteps, signals
@@ -25,6 +26,7 @@ from app.document_pipeline.task_names import (
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
     DOCUMENT_METADATA_TASK_NAME,
+    DOCUMENT_METADATA_STARTUP_TASK_NAME,
 )
 from app.db.types import validate_production_embedding_dimensions
 from app.external_sources.task_names import (
@@ -76,6 +78,7 @@ celery_app.conf.update(
         DOCUMENT_OCR_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_STATEMENTS_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_METADATA_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
+        DOCUMENT_METADATA_STARTUP_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         DOCUMENT_RAG_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
         EXTERNAL_SOURCE_DISPATCH_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
         EXTERNAL_SOURCE_SYNC_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
@@ -100,6 +103,19 @@ def _publish_external_source_startup_dispatch(**_: object) -> None:
     celery_app.send_task(
         EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
         queue=EXTERNAL_SOURCE_QUEUE_NAME,
+    )
+
+
+@signals.worker_ready.connect
+def _publish_document_metadata_startup_retry(**_: object) -> None:
+    """Retry cheap metadata in the document worker, without delaying readiness."""
+
+    if settings.celery_worker_role is not CeleryWorkerRole.DOCUMENT:
+        return
+    celery_app.send_task(
+        DOCUMENT_METADATA_STARTUP_TASK_NAME,
+        args=[datetime.now(UTC).isoformat()],
+        queue=DOCUMENT_PIPELINE_QUEUE_NAME,
     )
 
 

@@ -18,7 +18,6 @@ import {
 import {
   getProjectDocumentStatuses,
   retryDocumentRag,
-  retryDocumentMetadataExtraction,
 } from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
 import { documentStatusRetryCategory } from "@/lib/document-status";
@@ -29,8 +28,7 @@ import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-c
 export type DocumentProcessingRetryIntent =
   | { type: "resume-statements"; documentId: string }
   | { type: "retry-ocr"; documentId: string }
-  | { type: "resume-indexing"; documentId: string }
-  | { type: "retry-metadata"; documentId: string };
+  | { type: "resume-indexing"; documentId: string };
 
 interface UseDocumentProcessingRetryOptions {
   apiUrl: string;
@@ -50,15 +48,6 @@ export function documentProcessingRetryIntentsForDocument(
     ProjectDocumentSummaryRead,
     "id" | "processing_status" | "metadata_status"
   >,
-): DocumentProcessingRetryIntent[] {
-  const processing = pipelineRetryIntentsForDocument(document);
-  return document.metadata_status === "failed"
-    ? [...processing, { type: "retry-metadata", documentId: document.id }]
-    : processing;
-}
-
-function pipelineRetryIntentsForDocument(
-  document: Pick<ProjectDocumentSummaryRead, "id" | "processing_status">,
 ): DocumentProcessingRetryIntent[] {
   const status = document.processing_status;
   if (status.phase === "embedding" && status.failure === "interrupted") {
@@ -155,28 +144,15 @@ export function useDocumentProcessingRetry(
       });
     },
     onSuccess: async (_data, variables) => {
-      if (variables.intent.type === "retry-metadata") {
-        queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
-          queryKeys.projectDocuments(variables.projectId),
-          (current) =>
-            current?.map((document) =>
-              document.id === variables.intent.documentId
-                ? { ...document, metadata_status: "pending" }
-                : document,
-            ),
-        );
-      }
       try {
         await refreshRetriedProjectDocumentStatus(queryClient, variables);
       } catch (error) {
         logApiError("Failed to observe retried document processing", error);
       }
-      if (variables.intent.type !== "retry-metadata") {
-        await queryClient.invalidateQueries({
-          exact: true,
-          queryKey: queryKeys.projectDocuments(variables.projectId),
-        });
-      }
+      await queryClient.invalidateQueries({
+        exact: true,
+        queryKey: queryKeys.projectDocuments(variables.projectId),
+      });
       const successToast = retrySuccessToast(variables.intent);
       toast.success(successToast.title, {
         description: successToast.description,
@@ -238,12 +214,6 @@ async function dispatchRetryIntent(
   intent: DocumentProcessingRetryIntent,
 ) {
   switch (intent.type) {
-    case "retry-metadata":
-      await retryDocumentMetadataExtraction({
-        client: backendClient(apiUrl),
-        path: { document_id: intent.documentId },
-      });
-      return;
     case "resume-statements":
       await resumeDocumentStatements(
         apiUrl,
@@ -272,11 +242,6 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
   title: string;
 } {
   switch (intent.type) {
-    case "retry-metadata":
-      return {
-        title: "Document metadata queued",
-        description: "Title and concept extraction has been queued.",
-      };
     case "resume-statements":
       return {
         title: "Statement extraction queued",
@@ -302,8 +267,6 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
 
 function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
-    case "retry-metadata":
-      return "Document metadata retry failed.";
     case "resume-statements":
       return "Statement extraction resume failed.";
     case "retry-ocr":
@@ -319,8 +282,6 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
 
 function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
-    case "retry-metadata":
-      return "Metadata retry failed";
     case "resume-statements":
       return "Resume extraction failed";
     case "retry-ocr":

@@ -118,4 +118,6 @@ Metadata admission from already-persisted OCR runs through both extraction hando
 publication methods, so resuming statement extraction cannot omit its metadata sibling.
 Metadata retains its own captured reference after statements settle. OCR replacement
 clears its lexical fields and filename-derived display enrichment in the same
-transaction as source replacement, while preserving the reference for explicit retry.
+transaction as source replacement, while preserving the reference for retry. A bounded
+document-worker startup pass retries existing current-source attempts in the background;
+see `app.document_pipeline` for the startup timestamp and attempt-ownership rules.

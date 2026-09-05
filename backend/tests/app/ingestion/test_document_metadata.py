@@ -6,6 +6,8 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import Settings
+from app.document_pipeline.metadata_startup import retry_document_metadata_on_startup
+from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact, DocumentSearchMetadata
 from app.ingestion.document_metadata import (
@@ -56,6 +58,146 @@ def provider(monkeypatch):
         "app.ingestion.document_metadata.extract_document_metadata", extract
     )
     return calls
+
+
+async def test_startup_retries_only_old_current_attempts_and_fences_late_results(
+    session_factory, app_factory, service, provider, captured_document_tasks, caplog
+):
+    started_at = datetime.now(UTC)
+    reference = emergency_extraction_reference(chunk_limit=7777)
+    records = {}
+    for name, status in (
+        ("failed", "failed"),
+        ("running", "running"),
+        ("pending", "pending"),
+        ("succeeded", "succeeded"),
+        ("new_work", "running"),
+        ("old_source", "failed"),
+        ("missing_config", "failed"),
+    ):
+        document_id = await app_factory.create_ocr_ready_document()
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            document.title_origin = "filename"
+            generation = document.pipeline_generation_id
+            await session.commit()
+        attempt = await service.admit(
+            document_id, reference, expected_generation_id=generation
+        )
+        async with session_factory() as session:
+            metadata = await session.get(DocumentSearchMetadata, document_id)
+            metadata.status = status
+            metadata.updated_at = started_at - timedelta(hours=1)
+            # The startup pass must bypass yesterday's ownership even before
+            # its five-hour deadline, without disturbing work from this boot.
+            if name == "new_work":
+                metadata.updated_at = started_at + timedelta(seconds=1)
+            if name == "old_source":
+                metadata.source_revision -= 1
+            if name == "missing_config":
+                metadata.provenance = {}
+            await session.commit()
+        records[name] = (document_id, generation, attempt)
+    await app_factory.create_ocr_ready_document()  # No automatic corpus backfill.
+    publisher = build_celery_document_pipeline_publisher(
+        session_factory, service.settings
+    )
+    await retry_document_metadata_on_startup(
+        session_factory, publisher=publisher, started_at=started_at
+    )
+    calls = captured_document_tasks.metadata_calls
+    assert {call.document_id for call in calls} == {
+        str(records[name][0]) for name in ("failed", "running", "pending")
+    }
+    assert all(
+        call.extraction_config_reference == reference.to_task_arg() for call in calls
+    )
+    assert "DocumentMetadataRetryNotAllowedError" in caplog.text
+    assert provider == []
+    document_id, generation, old_attempt = records["running"]
+    assert not await service.run(
+        document_id,
+        reference,
+        expected_generation_id=generation,
+        attempt_id=old_attempt,
+    )
+    async with session_factory() as session:
+        metadata = await session.get(DocumentSearchMetadata, document_id)
+        new_attempt = metadata.attempt_id
+        assert new_attempt != old_attempt
+        assert metadata.status == "pending"
+    assert await service.run(
+        document_id,
+        reference,
+        expected_generation_id=generation,
+        attempt_id=new_attempt,
+    )
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        assert document.title == "Yoneda Lemma"
+        assert document.status == DocumentStatus.ocr_ready
+    assert len(provider) == 1
+    # Repeated dispatch for the same startup cannot retry its own new attempts.
+    await retry_document_metadata_on_startup(
+        session_factory, publisher=publisher, started_at=started_at
+    )
+    assert len(calls) == 3
+    assert captured_document_tasks.ocr_calls == []
+    assert captured_document_tasks.statement_calls == []
+    assert captured_document_tasks.rag_calls == []
+
+
+async def test_startup_retry_is_bounded_and_isolates_broker_failure(
+    session_factory, app_factory, service, captured_document_tasks, monkeypatch
+):
+    from celery.exceptions import OperationalError
+    import app.document_pipeline.metadata_startup as startup
+    from app.document_pipeline.tasks import process_document_metadata_task
+
+    started_at = datetime.now(UTC)
+    reference = emergency_extraction_reference()
+    ids = []
+    for index in range(3):
+        document_id = await app_factory.create_ocr_ready_document()
+        ids.append(document_id)
+        async with session_factory() as session:
+            generation = (
+                await session.get(Document, document_id)
+            ).pipeline_generation_id
+        await service.admit(document_id, reference, expected_generation_id=generation)
+        async with session_factory() as session:
+            metadata = await session.get(DocumentSearchMetadata, document_id)
+            metadata.status = "failed"
+            metadata.updated_at = (
+                started_at - timedelta(hours=1) + timedelta(seconds=index)
+            )
+            await session.commit()
+    monkeypatch.setattr(startup, "METADATA_STARTUP_RETRY_LIMIT", 2)
+    enqueue = process_document_metadata_task.apply_async
+
+    def publish(**kwargs):
+        if str(kwargs["args"][0]) == str(ids[0]):
+            raise OperationalError("broker unavailable")
+        return enqueue(**kwargs)
+
+    monkeypatch.setattr(process_document_metadata_task, "apply_async", publish)
+    await retry_document_metadata_on_startup(
+        session_factory,
+        publisher=build_celery_document_pipeline_publisher(
+            session_factory, service.settings
+        ),
+        started_at=started_at,
+    )
+    assert [call.document_id for call in captured_document_tasks.metadata_calls] == [
+        str(ids[1])
+    ]
+    async with session_factory() as session:
+        failed = await session.get(DocumentSearchMetadata, ids[0])
+        assert failed.status == "failed"
+        assert failed.error == "enqueue_failed"
+        assert failed.updated_at >= started_at
+        untouched = await session.get(DocumentSearchMetadata, ids[2])
+        assert untouched.updated_at < started_at
 
 
 @pytest.mark.parametrize(

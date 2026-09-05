@@ -99,8 +99,9 @@ result adds a hydration-only summary to the project cache before opening it, so
 workspace capture and persistence retain its backend identity.
 
 Metadata status polling patches titles and extraction state in place across
-loaded document pages. Failed metadata offers **Retry metadata**, which reuses
-the captured extraction configuration without retrying OCR or statements.
+loaded document pages. Metadata recovery runs in the background on document-worker
+startup; it has no user-facing retry action. Statement/OCR/indexing actions remain
+available independently.
 The open-document navigation above the PDF viewer reads those same titles;
 enrichment never reopens PDFs or changes the selected document or page.
 

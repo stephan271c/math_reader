@@ -128,6 +128,13 @@ attempt IDs, the generation header, and the secret-free reference.
 Metadata owns pending/running/succeeded/failed state separately from Document.status.
 A document lock serializes admission, source replacement, and final publication; the
 OCR revision, pipeline generation, and attempt ID must all still match. Duplicate
-running delivery is a no-op. A finite queue/execution lease makes lost work explicitly
-retryable after expiry; there is no hidden task retry loop. The standard statement
-task time limits and document pipeline queue also apply to metadata work.
+running delivery is a no-op. Each document-worker startup queues one background
+pass over at most 50 current pending/running/failed metadata attempts, oldest first.
+It reuses their captured configuration and may replace pre-start ownership without
+waiting for its lease to expire. The startup timestamp is rechecked under the
+document lock: new work and successful results cannot be replaced. Fresh attempt
+IDs fence late results and old broker deliveries. This is not a corpus backfill or
+a repeating retry loop; absent OCR/configuration and individual publication failures
+are skipped/logged. The standard statement task time limits and document pipeline
+queue also apply to metadata work. Only the single document-worker lifecycle owns
+this startup recovery; API and external-source-worker startup do not enqueue it.

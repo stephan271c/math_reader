@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db import models as _db_models  # noqa: F401 - registers ORM relationships
 from app.external_sources.contracts import (
+    EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
     ExternalSourceLinkOccurrence,
     ExternalSourceReference,
 )
@@ -14,9 +19,27 @@ from app.external_sources.display_markdown import (
     _markdown_inline_code_spans,
     render_external_source_display_markdown,
 )
+from app.external_sources.errors import (
+    ExternalSourceInvariantError,
+)
+from app.external_sources.models import (
+    ExternalSource,
+    ExternalSourceDocument,
+)
+from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
 from app.external_sources.references import (
     extract_nlab_link_occurrences,
     extract_stacks_link_occurrences,
+)
+from app.external_sources.service import (
+    EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS,
+    _bounded_display_markdown,
+    _bounded_search_display_markdown,
+    _line_window_character_span,
+    _markdown_fence_spans,
+    _markdown_math_spans,
+    _markdown_protected_spans,
+    _render_fetch_display_markdown,
 )
 
 
@@ -703,3 +726,335 @@ def test_renderer_is_deterministic_versioned_and_rejects_invalid_inputs() -> Non
         render_external_source_display_markdown("wikipedia", "text")
     with pytest.raises(ValueError, match="non-negative"):
         render_external_source_display_markdown("nlab", "text", -1)
+
+
+def test_fetch_line_window_span_preserves_crlf_and_truncated_prefixes() -> None:
+    markdown = "first\r\nsecond\r\nthird"
+
+    assert _line_window_character_span(
+        markdown,
+        start_line=1,
+        end_line=2,
+        truncated_by="line_limit",
+        canonical_text="first\nsecond",
+    ) == (0, 13)
+    assert _line_window_character_span(
+        markdown,
+        start_line=2,
+        end_line=2,
+        truncated_by="total_chars",
+        canonical_text="sec",
+    ) == (7, 10)
+
+
+def test_markdown_fence_scanner_uses_line_state_for_renderer_labels() -> None:
+    class PrefixSliceRejectingString(str):
+        def __getitem__(self, key: int | slice) -> str:
+            if isinstance(key, slice) and key.start is None:
+                raise AssertionError("fence labels must not rescan a text prefix")
+            return super().__getitem__(key)
+
+    labels = ("*Code example:*", "*Diagram:*", "*TeX definition:*")
+    parts: list[str] = []
+    expected: list[tuple[int, int]] = []
+    offset = 0
+    for index in range(250):
+        line_ending = "\r\n" if index % 2 else "\n"
+        label = labels[index % len(labels)]
+        if index % 4 == 3:
+            prefix = f"{label}{line_ending}ordinary line{line_ending}"
+            owned_label_length = 0
+        else:
+            blank_line = line_ending if index % 5 == 0 else ""
+            prefix = f"  {label}  {line_ending}{blank_line}"
+            owned_label_length = len(prefix)
+        fence = f"```tex{line_ending}body {index}{line_ending}```{line_ending}"
+        parts.extend((prefix, fence))
+        fence_start = offset + len(prefix)
+        expected.append(
+            (
+                fence_start - owned_label_length,
+                fence_start + len(fence),
+            )
+        )
+        offset += len(prefix) + len(fence)
+
+    markdown = PrefixSliceRejectingString("".join(parts))
+
+    assert _markdown_fence_spans(markdown) == tuple(expected)
+
+
+def test_markdown_math_scanner_advances_through_ordered_code_spans() -> None:
+    class CountingBlockedSpans(tuple[tuple[int, int], ...]):
+        accessed_indices: list[int]
+
+        def __new__(cls, spans: list[tuple[int, int]]):
+            instance = super().__new__(cls, spans)
+            instance.accessed_indices = []
+            return instance
+
+        def __iter__(self):
+            raise AssertionError("ordered blocked spans must not be rescanned")
+
+        def __getitem__(self, index: int):
+            self.accessed_indices.append(index)
+            return super().__getitem__(index)
+
+    parts = ["$before "]
+    blocked_spans: list[tuple[int, int]] = []
+    offset = len(parts[0])
+    for index in range(250):
+        code = f"`protected ${index}$`"
+        parts.append(code)
+        blocked_spans.append((offset, offset + len(code)))
+        offset += len(code)
+        separator = f" ordinary \\$ {index} "
+        parts.append(separator)
+        offset += len(separator)
+    parts.append("after$")
+    markdown = "".join(parts)
+    blocked = CountingBlockedSpans(blocked_spans)
+
+    assert _markdown_math_spans(markdown, blocked=blocked) == ((0, len(markdown)),)
+    assert len(blocked.accessed_indices) < 12 * len(blocked_spans)
+    assert set(blocked.accessed_indices) == set(range(len(blocked_spans)))
+
+
+def test_markdown_protected_scanner_keeps_code_dollars_inert() -> None:
+    inline = "`inline $5 and $$display$$`"
+    fence = "```tex\n$fenced$ and $$also fenced$$\n```\n"
+    markdown = f"{inline}\n{fence}$real$ and $$display$$"
+    inline_end = len(inline)
+    fence_start = inline_end + 1
+    fence_end = fence_start + len(fence)
+    real_start = fence_end
+    display_start = markdown.index("$$display$$", real_start)
+
+    assert _markdown_protected_spans(markdown) == (
+        (0, inline_end),
+        (fence_start, fence_end),
+        (real_start, real_start + len("$real$")),
+        (display_start, display_start + len("$$display$$")),
+    )
+
+
+def test_search_display_bound_does_not_slice_through_math() -> None:
+    prose = "ordinary 100% prose "
+    prefix = prose + "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(prose) - 3)
+    display = f"{prefix}$abcdef$ trailing"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert bounded == prefix
+    assert len(bounded) <= EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS
+
+
+@pytest.mark.parametrize("delimiter", ["$", "$$"])
+def test_search_display_bound_retreats_before_complete_math(delimiter: str) -> None:
+    prefix = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - 2)
+    display = f"{prefix}{delimiter}abcdef{delimiter} trailing"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert bounded == prefix
+
+
+def test_search_display_bound_marks_oversized_leading_math() -> None:
+    display = f"${'x' * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS}$ trailing"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert "Preview omitted" in bounded
+    assert len(bounded) <= EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "\\unknown{" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "}",
+        "\\unknown{before ````` "
+        + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS)
+        + " after}",
+    ],
+)
+def test_search_display_bound_does_not_slice_renderer_tex_fallback(source: str) -> None:
+    display = render_external_source_display_markdown("stacks", source)
+    assert len(display) > EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert "Preview omitted" in bounded
+    assert "`" not in bounded
+
+
+def test_search_display_bound_does_not_slice_ordinary_inline_code() -> None:
+    prefix = "Visible preview. "
+    code = "`" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "`"
+
+    bounded = _bounded_search_display_markdown(prefix + code)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_ignores_escaped_literal_before_inline_code() -> None:
+    prefix = r"Visible escaped \` literal. "
+    code = "`" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "`"
+
+    bounded = _bounded_search_display_markdown(prefix + code)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_accepts_escaped_looking_inline_closer() -> None:
+    prefix = "Visible preview. "
+    code = "`" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + r"\`"
+
+    bounded = _bounded_search_display_markdown(prefix + code)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_protects_tex_fallback_after_escaped_backtick() -> None:
+    prefix = r"Visible escaped \` literal. "
+    source = r"\unknown{" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "}"
+    fallback = render_external_source_display_markdown("stacks", source)
+    assert fallback.startswith("`")
+
+    bounded = _bounded_search_display_markdown(prefix + fallback)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_keeps_code_dollars_inert_for_following_math() -> None:
+    code = "`price is $5` "
+    prose = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(code) - 10)
+    display = code + prose + "$formula crossing the bound$"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert bounded == (code + prose).rstrip()
+
+
+def test_search_display_bound_keeps_dollars_in_code_inert_after_escaped_tick() -> None:
+    prefix = r"Escaped \` literal and `price is $5` "
+    prose = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(prefix) - 10)
+    display = prefix + prose + "$formula crossing the bound$"
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert bounded == (prefix + prose).rstrip()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "protected"),
+    [
+        ("$math$ ", "`code`"),
+        ("`code` ", "$math$"),
+    ],
+)
+def test_search_display_bound_preserves_adjacent_code_and_math(
+    prefix: str, protected: str
+) -> None:
+    filler = "x" * (
+        EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(prefix) - len(protected) + 1
+    )
+
+    bounded = _bounded_search_display_markdown(prefix + filler + protected)
+
+    assert bounded == (prefix + filler).rstrip()
+
+
+def test_search_display_bound_keeps_inline_code_ending_at_bound() -> None:
+    code = "`complete`"
+    prefix = "x" * (EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS - len(code))
+
+    bounded = _bounded_search_display_markdown(prefix + code + " trailing")
+
+    assert bounded == prefix + code
+
+
+def test_fetch_display_bound_does_not_slice_inline_code() -> None:
+    fetch_bound = EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS
+    prefix = r"Visible fetch preview with escaped \` literal. "
+    code = "`` " + ("x" * fetch_bound) + "` ``"
+
+    bounded = _bounded_display_markdown(prefix + code, max_code_points=fetch_bound)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_search_display_bound_replaces_labeled_leading_fallback() -> None:
+    source = (
+        "\\begin{verbatim}"
+        + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS)
+        + "\\end{verbatim}"
+    )
+    display = render_external_source_display_markdown("stacks", source)
+    assert display.startswith("*Code example:*\n```tex")
+
+    bounded = _bounded_search_display_markdown(display)
+
+    assert "Preview omitted" in bounded
+    assert "Code example" not in bounded
+
+
+def test_search_display_bound_retreats_before_long_tilde_fence() -> None:
+    prefix = "Visible preview.\n\n"
+    fence = "~~~~~tex\n" + ("x" * EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS) + "\n~~~~~"
+
+    bounded = _bounded_search_display_markdown(prefix + fence)
+
+    assert bounded == prefix.rstrip()
+
+
+def test_fetch_preview_limit_matches_line_window_public_contract() -> None:
+    assert EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS == (
+        EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
+    )
+
+
+async def test_fetch_display_projection_composes_persisted_chunk_rows() -> None:
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="page.md",
+        title="Page",
+        canonical_url="https://ncatlab.org/nlab/show/Page",
+        markdown="exact",
+        sections=[],
+    )
+    session = AsyncMock(spec=AsyncSession)
+    session.execute.return_value = SimpleNamespace(
+        all=lambda: [("first", "FIRST"), ("second", "SECOND")]
+    )
+
+    display = await _render_fetch_display_markdown(
+        session,
+        document=document,
+        source=ExternalSource.NLAB,
+        start_offset=1,
+        canonical_text="xac",
+    )
+
+    assert display == "FIRST\n\nSECOND"
+
+
+async def test_fetch_display_projection_rejects_blank_persisted_chunk() -> None:
+    document = ExternalSourceDocument(
+        source="nlab",
+        source_key="page.md",
+        title="Page",
+        canonical_url="https://ncatlab.org/nlab/show/Page",
+        markdown="exact",
+        sections=[],
+    )
+    session = AsyncMock(spec=AsyncSession)
+    session.execute.return_value = SimpleNamespace(all=lambda: [("corrupt", "  ")])
+
+    with pytest.raises(ExternalSourceInvariantError, match="blank display Markdown"):
+        await _render_fetch_display_markdown(
+            session,
+            document=document,
+            source=ExternalSource.NLAB,
+            start_offset=0,
+            canonical_text="exact",
+        )

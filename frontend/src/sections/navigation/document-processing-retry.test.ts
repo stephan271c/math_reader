@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 import { documentProcessingRetryIntentsForDocument } from "./document-processing-retry";
 
-test("metadata failures remain independently retryable after successful processing", () => {
+test("metadata recovery stays in the background without changing statement retry", () => {
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
       id: "enriched-document",
@@ -15,7 +15,7 @@ test("metadata failures remain independently retryable after successful processi
         failure: null,
       },
     }),
-    [{ type: "retry-metadata", documentId: "enriched-document" }],
+    [],
   );
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
@@ -28,10 +28,7 @@ test("metadata failures remain independently retryable after successful processi
         failure: "failed",
       },
     }),
-    [
-      { type: "resume-statements", documentId: "both-failed" },
-      { type: "retry-metadata", documentId: "both-failed" },
-    ],
+    [{ type: "resume-statements", documentId: "both-failed" }],
   );
 });
 

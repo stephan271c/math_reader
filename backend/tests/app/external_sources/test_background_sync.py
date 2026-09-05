@@ -300,7 +300,9 @@ def test_worker_ready_dispatch_is_explicitly_role_scoped_and_queue_preserving(
 
     signals.worker_ready.send(sender=object())
 
-    assert calls == expected_calls
+    assert [
+        call for call in calls if call[0] == EXTERNAL_SOURCE_DISPATCH_TASK_NAME
+    ] == expected_calls
 
 
 def test_invalid_celery_worker_role_fails_configuration_validation() -> None:

@@ -172,11 +172,11 @@ test("Documents search opens a result beyond the first 50 and preserves list pag
   ).toBeVisible();
 });
 
-test("metadata retry refreshes an open title while preserving selection and loaded documents", async ({
+test("background metadata refreshes an open title while preserving selection and loaded documents", async ({
   page,
 }) => {
   await setupWorkspacePersistenceMocks(page);
-  let metadataStatus = "failed";
+  let metadataStatus = "pending";
   let title = "1234.56789v2.pdf";
   const document = () => ({
     ...documentFixture(DOC_ALPHA_FIRST_ID, title, "indexed"),
@@ -217,18 +217,6 @@ test("metadata retry refreshes an open title while preserving selection and load
       await fulfillJson(route, [document()]);
     },
   );
-  await page.route(
-    `${API_ORIGIN}${buildApiPath(apiRoutes.retryDocumentMetadataExtraction, { document_id: DOC_ALPHA_FIRST_ID })}`,
-    async (route) => {
-      if (route.request().method() === "OPTIONS") {
-        await fulfillJson(route, {});
-        return;
-      }
-      expect(route.request().method()).toBe("POST");
-      metadataStatus = "pending";
-      await fulfillJson(route, {}, 202);
-    },
-  );
   await page.goto("/");
   await openSelectedProjectDetail(page, "Alpha Persisted Project");
   await openProjectDocumentsView(page, "Alpha Persisted Project");
@@ -242,9 +230,9 @@ test("metadata retry refreshes an open title while preserving selection and load
     .getByRole("button", { name: `Open ${title}`, exact: true })
     .click();
   await expectProjectDocumentActive(page, DOC_ALPHA_FIRST_ID, title);
-  await page
-    .getByRole("button", { name: "Retry metadata", exact: true })
-    .click();
+  await expect(
+    page.getByRole("button", { name: "Retry metadata", exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Extracting title and concepts", { exact: true }),
   ).toBeVisible();

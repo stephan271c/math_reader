@@ -85,8 +85,9 @@ class DocumentMetadataService:
         *,
         expected_generation_id: UUID,
         regenerate: bool = False,
+        restart_before: datetime | None = None,
     ) -> UUID | None:
-        """Reserve before broker publication; live ownership is never superseded."""
+        """Reserve before publication; only startup may replace pre-start ownership."""
         async with self.session_factory() as session:
             document = await session.scalar(
                 select(Document).where(Document.id == document_id).with_for_update()
@@ -100,13 +101,23 @@ class DocumentMetadataService:
             if artifact is None or not artifact.ocr_markdown:
                 return None
             metadata = await session.get(DocumentSearchMetadata, document_id)
+            # One worker-startup pass may replace abandoned ownership, but must
+            # not restart work admitted or completed since that worker started.
+            if restart_before is not None and (
+                metadata is None
+                or metadata.updated_at >= restart_before
+                or metadata.status == "succeeded"
+                or metadata.source_generation_id != expected_generation_id
+                or metadata.source_revision != artifact.ocr_revision
+            ):
+                return None
             if metadata is not None:
                 current = (
                     metadata.source_generation_id == expected_generation_id
                     and metadata.source_revision == artifact.ocr_revision
                 )
                 if current and (
-                    metadata_lease_active(metadata)
+                    (restart_before is None and metadata_lease_active(metadata))
                     or (metadata.status == "succeeded" and not regenerate)
                 ):
                     return None

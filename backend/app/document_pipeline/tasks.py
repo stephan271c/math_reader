@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 from uuid import UUID
 
@@ -39,6 +39,7 @@ from app.document_pipeline.state import (
 from app.document_pipeline.task_names import (
     DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_METADATA_TASK_NAME,
+    DOCUMENT_METADATA_STARTUP_TASK_NAME,
     DOCUMENT_RAG_TASK_NAME,
     DOCUMENT_STATEMENTS_TASK_NAME,
 )
@@ -116,6 +117,26 @@ def build_celery_document_pipeline_publisher(
         rag_task=process_document_rag_task,
         metadata_task=process_document_metadata_task,
     )
+
+
+@celery_app.task(name=DOCUMENT_METADATA_STARTUP_TASK_NAME, lazy=False)
+def retry_document_metadata_on_startup_task(started_at: str) -> None:
+    """One bounded background pass; failures wait for a later worker startup."""
+    from app.document_pipeline.metadata_startup import (
+        retry_document_metadata_on_startup,
+    )
+
+    async def retry() -> None:
+        async with task_session_factory_context() as session_factory:
+            await retry_document_metadata_on_startup(
+                session_factory,
+                publisher=build_celery_document_pipeline_publisher(
+                    session_factory, settings
+                ),
+                started_at=datetime.fromisoformat(started_at),
+            )
+
+    asyncio.run(retry())
 
 
 async def _run_document_metadata_task(
