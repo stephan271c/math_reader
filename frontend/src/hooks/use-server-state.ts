@@ -54,7 +54,7 @@ import {
   type CanonicalChatHistory,
 } from "@/lib/chat/threads/history-cache";
 import {
-  PROJECT_DOCUMENT_PAGE_SIZE,
+  PROJECT_DOCUMENT_APPEND_SIZE,
   projectDocumentsQueryOptions,
   projectsQueryOptions,
   projectThreadsInfiniteQueryOptions,
@@ -187,7 +187,7 @@ export function useProjectDocuments(
       const page = await listProjectDocuments({
         client: backendClient(apiUrl),
         path: { project_id: projectId },
-        query: { cursor, limit: PROJECT_DOCUMENT_PAGE_SIZE },
+        query: { cursor, limit: PROJECT_DOCUMENT_APPEND_SIZE },
       });
       const hydrationIdsKey = queryKeys.projectDocumentHydrationIds(projectId);
       const hydrationIds =

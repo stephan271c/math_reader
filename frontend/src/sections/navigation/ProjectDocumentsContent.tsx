@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { InfiniteScrollArea } from "@/components/ui/infinite-scroll-area";
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectDocuments } from "@/hooks/use-server-state";
@@ -80,7 +81,22 @@ export function ProjectDocumentsContent({
 
   return (
     <>
-      <div className={className}>
+      <InfiniteScrollArea
+        key={projectId}
+        className={className}
+        data-testid="selected-project-documents"
+        hasMore={projectDocumentsQuery.hasMore}
+        isFetchingMore={projectDocumentsQuery.isFetchingMore}
+        itemCount={projectDocuments.length}
+        loadMore={projectDocumentsQuery.loadMore}
+        errorMessage={
+          projectDocumentsQuery.loadMoreError
+            ? "Could not load more documents. Try again."
+            : null
+        }
+        loadingLabel="Loading documents…"
+        loadMoreLabel="Load more documents"
+      >
         <DocumentUpload
           onFileSelected={(file) => {
             void openLocalDocument(file);
@@ -98,10 +114,6 @@ export function ProjectDocumentsContent({
         <ProjectDocumentList
           activateDocument={activateDocument}
           closeDocument={closeDocument}
-          hasMore={projectDocumentsQuery.hasMore}
-          isFetchingMore={projectDocumentsQuery.isFetchingMore}
-          loadMore={projectDocumentsQuery.loadMore}
-          loadMoreError={projectDocumentsQuery.loadMoreError}
           localUploadRowStateByViewerId={localUploadRowStateByViewerId}
           openDocument={openDocument}
           pendingArxivImports={pendingArxivImports}
@@ -116,7 +128,7 @@ export function ProjectDocumentsContent({
           viewerState={viewerState}
           onRetryProcessing={retryProcessing}
         />
-      </div>
+      </InfiniteScrollArea>
 
       <DocumentRemoveDialog
         document={visiblePendingRemoval?.document ?? null}

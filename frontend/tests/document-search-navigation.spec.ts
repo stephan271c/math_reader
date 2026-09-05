@@ -12,6 +12,61 @@ import {
 } from "./fixtures/workspace-persistence";
 import { expectProjectDocumentActive } from "./fixtures/project-document-navigation";
 
+test("Documents automatically append twenty at a time when their pane scrolls near the bottom", async ({
+  page,
+}) => {
+  await setupWorkspacePersistenceMocks(page);
+  const documents = Array.from({ length: 75 }, (_, index) =>
+    documentFixture(
+      `scroll-document-${index}`,
+      `Scroll Paper ${index}`,
+      "indexed",
+    ),
+  );
+  const requests: URL[] = [];
+  await page.route(
+    `${API_ORIGIN}${buildApiPath(apiRoutes.listProjectDocuments, { project_id: PROJECT_ALPHA_ID })}?*`,
+    async (route) => {
+      const url = new URL(route.request().url());
+      requests.push(url);
+      const offset = Number(url.searchParams.get("cursor") ?? 0);
+      const limit = Number(url.searchParams.get("limit"));
+      await fulfillJson(route, {
+        items: documents.slice(offset, offset + limit),
+        next_cursor:
+          offset + limit < documents.length ? String(offset + limit) : null,
+      });
+    },
+  );
+  await page.goto("/");
+  await openSelectedProjectDetail(page, "Alpha Persisted Project");
+  await openProjectDocumentsView(page, "Alpha Persisted Project");
+  const pane = page.getByTestId("selected-project-documents");
+  const rows = pane.getByRole("group", { name: /^Document: Scroll Paper/ });
+  await expect(rows).toHaveCount(50);
+  expect(requests.every((url) => url.searchParams.get("cursor") === null)).toBe(
+    true,
+  );
+  expect(requests.at(-1)?.searchParams.get("limit")).toBe("50");
+  await pane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(rows).toHaveCount(70);
+  expect(requests.at(-1)?.searchParams.get("cursor")).toBe("50");
+  expect(requests.at(-1)?.searchParams.get("limit")).toBe("20");
+  await pane.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(rows).toHaveCount(75);
+  expect(requests.at(-1)?.searchParams.get("cursor")).toBe("70");
+  expect(requests.at(-1)?.searchParams.get("limit")).toBe("20");
+  await expect(
+    pane.getByRole("button", { name: "Load more documents" }),
+  ).toHaveCount(0);
+  await expect(rows.first()).toHaveAccessibleName("Document: Scroll Paper 0");
+  await expect(rows.last()).toHaveAccessibleName("Document: Scroll Paper 74");
+});
+
 test("Documents search opens a result beyond the first 50 and preserves list pagination", async ({
   page,
 }) => {
@@ -102,9 +157,9 @@ test("Documents search opens a result beyond the first 50 and preserves list pag
   await expect(
     page.getByRole("group", { name: "Document: Loaded Paper 49", exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Load more documents", exact: true })
-    .click();
+  await page.getByTestId("selected-project-documents").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await expect
     .poll(() => listRequests.at(-1)?.searchParams.get("cursor"))
     .toBe("ordinary-next");
@@ -151,7 +206,8 @@ test("metadata retry refreshes an open title while preserving selection and load
                 ),
               ),
             ],
-        next_cursor: cursor ? "after-tail" : "next-page",
+        next_cursor:
+          cursor === "after-tail" ? null : cursor ? "after-tail" : "next-page",
       });
     },
   );
@@ -176,9 +232,9 @@ test("metadata retry refreshes an open title while preserving selection and load
   await page.goto("/");
   await openSelectedProjectDetail(page, "Alpha Persisted Project");
   await openProjectDocumentsView(page, "Alpha Persisted Project");
-  await page
-    .getByRole("button", { name: "Load more documents", exact: true })
-    .click();
+  await page.getByTestId("selected-project-documents").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await expect(
     page.getByRole("group", { name: `Document: ${tail.title}`, exact: true }),
   ).toBeVisible();
@@ -203,11 +259,8 @@ test("metadata retry refreshes an open title while preserving selection and load
   await expect(
     page.getByRole("group", { name: `Document: ${tail.title}`, exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Load more documents", exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: "Load more documents", exact: true })
-    .click();
+  await page.getByTestId("selected-project-documents").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
   await expect.poll(() => listCursors.at(-1)).toBe("after-tail");
 });

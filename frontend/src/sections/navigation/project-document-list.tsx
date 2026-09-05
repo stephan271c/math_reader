@@ -1,7 +1,6 @@
 "use client";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
-import { Button } from "@/components/ui/button";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
 import type { LocalDocumentUploadListStateByViewerId } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import type { DocumentProcessingRetryIntent } from "@/sections/navigation/document-processing-retry";
@@ -17,10 +16,6 @@ import { PendingArxivDocumentCard } from "./pending-arxiv-document-card";
 import { ProjectDocumentCard } from "./project-document-card";
 
 interface ProjectDocumentListProps {
-  hasMore: boolean;
-  isFetchingMore: boolean;
-  loadMore: () => Promise<void>;
-  loadMoreError: Error | null;
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   pendingArxivImports: PendingArxivImport[];
   projectDocuments: ProjectDocumentSummaryRead[];
@@ -87,25 +82,6 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
       {projectItems.map((item) => (
         <ProjectDocumentCard key={item.id} item={item} />
       ))}
-
-      {props.hasMore ? (
-        <Button
-          type="button"
-          variant="outline"
-          disabled={props.isFetchingMore}
-          onClick={() => {
-            void props.loadMore();
-          }}
-        >
-          {props.isFetchingMore ? "Loading documents…" : "Load more documents"}
-        </Button>
-      ) : null}
-
-      {props.loadMoreError ? (
-        <p role="alert" className="text-sm text-destructive">
-          Could not load more documents. Try again.
-        </p>
-      ) : null}
 
       {localItems.map((item) => (
         <LocalDocumentCard key={item.id} item={item} />

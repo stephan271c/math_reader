@@ -80,6 +80,7 @@ test("load more preserves its cursor across failure and advances after retry", a
     assert.equal(url.pathname, "/api/v1/projects/project-1/documents");
     const cursor = url.searchParams.get("cursor");
     cursors.push(cursor);
+    assert.equal(url.searchParams.get("limit"), cursor ? "20" : "50");
     if (!cursor) {
       return Response.json({ items: [first], next_cursor: first.id });
     }

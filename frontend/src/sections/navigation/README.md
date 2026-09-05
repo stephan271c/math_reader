@@ -123,3 +123,7 @@ for tests. There is intentionally no barrel export for the directory.
 - Project-folder previews and full selected-project history use separate
   pagination profiles; preview expansion must not redefine full-history
   loading behavior.
+- Main chat and document lists show 50 items initially and use the shared
+  `InfiniteScrollArea` to append 20 near the bottom of their own scroll viewport.
+  Loading pauses after a pagination error until the user retries. Folder chat
+  previews still show 5 initially and expand by 10 through **Show more**.

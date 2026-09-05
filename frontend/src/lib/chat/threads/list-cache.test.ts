@@ -1030,15 +1030,15 @@ test("upsertProjectThread reflows production profiles and boundary duplicates", 
     scope.projectId,
     "folderPreview",
   );
-  const threads = Array.from({ length: 62 }, (_, index) =>
+  const threads = Array.from({ length: 72 }, (_, index) =>
     threadFixture(`thread-${index.toString().padStart(2, "0")}`),
   );
   queryClient.setQueryData<ProjectThreadInfiniteData>(selectedKey, {
     pageParams: [
       { limit: 51, offset: 0 },
-      { limit: 11, offset: 50 },
+      { limit: 21, offset: 50 },
     ],
-    pages: [threads.slice(0, 51), threads.slice(50, 61)],
+    pages: [threads.slice(0, 51), threads.slice(50, 71)],
   });
   queryClient.setQueryData<ProjectThreadInfiniteData>(previewKey, {
     pageParams: [
@@ -1066,7 +1066,7 @@ test("upsertProjectThread reflows production profiles and boundary duplicates", 
       "thread-fork",
       "thread-05",
       ...threads
-        .slice(0, 59)
+        .slice(0, 69)
         .filter(({ id }) => id !== "thread-05")
         .map(({ id }) => id),
     ],

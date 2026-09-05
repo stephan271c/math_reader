@@ -88,7 +88,7 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
       queries: { gcTime: Infinity, retry: false, staleTime: 0 },
     },
   });
-  const threads = Array.from({ length: 62 }, (_, index) =>
+  const threads = Array.from({ length: 72 }, (_, index) =>
     threadFixture(
       `Thread ${index}`,
       `thread-${index.toString().padStart(2, "0")}`,
@@ -116,9 +116,9 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   const selectedBefore: ProjectThreadInfiniteData = {
     pageParams: [
       { limit: 51, offset: 0 },
-      { limit: 11, offset: 50 },
+      { limit: 21, offset: 50 },
     ],
-    pages: [summaries.slice(0, 51), summaries.slice(50, 61)],
+    pages: [summaries.slice(0, 51), summaries.slice(50, 71)],
   };
   const previewBefore: ProjectThreadInfiniteData = {
     pageParams: [
@@ -228,7 +228,7 @@ test("useThreadRename fences stale list reads and reflows every scoped paginatio
   ];
   assert.deepEqual(
     renderIds(SELECTED_PROJECT_THREAD_HISTORY_PAGINATION, selected),
-    canonicalOrder.slice(0, 60),
+    canonicalOrder.slice(0, 70),
   );
   assert.deepEqual(
     renderIds(PROJECT_FOLDER_THREAD_PREVIEW_PAGINATION, preview),

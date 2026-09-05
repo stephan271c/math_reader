@@ -29,10 +29,10 @@ test("useProjectThreadsInfinite folder profile fetches 6 then appends 10 from re
   });
 });
 
-test("useProjectThreadsInfinite selected history profile fetches 51 then appends 10 from rendered offset", async (t) => {
+test("useProjectThreadsInfinite selected history profile fetches 51 then appends 20 from rendered offset", async (t) => {
   await assertProjectThreadsInfiniteProfile(t, {
-    appendLimit: 11,
-    expectedFinalThreadCount: 60,
+    appendLimit: 21,
+    expectedFinalThreadCount: 70,
     expectedInitialThreadCount: 50,
     initialLimit: 51,
     profile: SELECTED_PROJECT_THREAD_HISTORY_PROFILE,

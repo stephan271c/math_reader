@@ -20,6 +20,7 @@ import {
 import { queryKeys } from "@/lib/query-keys";
 
 export const PROJECT_DOCUMENT_PAGE_SIZE = 50;
+export const PROJECT_DOCUMENT_APPEND_SIZE = 20;
 
 export type WorkspaceQueryRequestOptions = Pick<RequestInit, "cache"> & {
   transportApiUrl?: string;

@@ -319,7 +319,7 @@ test("documents toggle renders upload and selected project document rows", async
   assert.equal(latestSearchParams.get("documentIds"), null);
 });
 
-test("selected project history fetches fifty then appends ten near the bottom", async (t) => {
+test("selected project history fetches fifty then appends twenty near the bottom", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const originalIntersectionObserver = globalThis.IntersectionObserver;
   const intersectionTriggers: Array<() => void> = [];
@@ -367,7 +367,7 @@ test("selected project history fetches fifty then appends ten near the bottom", 
   const restoreFetch = installSidebarFetchMock({
     projects: data.projects,
     threadsByProject: {
-      "project-1": Array.from({ length: 60 }, (_, index) =>
+      "project-1": Array.from({ length: 75 }, (_, index) =>
         threadFixture("project-1", index),
       ),
     },
@@ -392,16 +392,23 @@ test("selected project history fetches fifty then appends ten near the bottom", 
   await view.findByText("Thread project-1 49");
   assert.equal(view.queryAllByText("Thread project-1 50").length, 0);
   await act(async () => {
-    for (const trigger of intersectionTriggers) {
+    for (const trigger of [...intersectionTriggers]) {
       trigger();
     }
   });
-  await view.findByText("Thread project-1 59");
+  await view.findByText("Thread project-1 69");
   assert.equal(threadRequests[0].searchParams.get("offset"), "0");
   assert.equal(threadRequests[0].searchParams.get("limit"), "51");
   assert.equal(threadRequests[1].searchParams.get("offset"), "50");
-  assert.equal(threadRequests[1].searchParams.get("limit"), "11");
-  assert.equal(view.queryAllByText("Thread project-1 60").length, 0);
+  assert.equal(threadRequests[1].searchParams.get("limit"), "21");
+  assert.equal(view.queryAllByText("Thread project-1 70").length, 0);
+  await act(async () => {
+    for (const trigger of [...intersectionTriggers]) trigger();
+  });
+  await view.findByText("Thread project-1 74");
+  assert.equal(threadRequests[2].searchParams.get("offset"), "70");
+  assert.equal(threadRequests[2].searchParams.get("limit"), "21");
+  assert.equal(view.queryByRole("button", { name: "Load more chats" }), null);
 });
 
 test("cross-project project plus writes the target new-thread route atomically", async (t) => {

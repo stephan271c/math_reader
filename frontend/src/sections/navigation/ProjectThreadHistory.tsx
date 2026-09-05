@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 
+import { InfiniteScrollArea } from "@/components/ui/infinite-scroll-area";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
@@ -37,15 +38,19 @@ export function ProjectThreadHistory({
 }) {
   const [threadPendingDelete, setThreadPendingDelete] =
     useState<PendingThreadDelete | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const loadMoreMarkerRef = useRef<HTMLDivElement>(null);
   const { clearThreadForDeletedThread } = useWorkspaceNavigation();
-  const { hasMore, isLoadingInitial, loadMore, threads } =
-    useProjectThreadsInfinite(
-      apiUrl,
-      projectId,
-      SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
-    );
+  const {
+    error,
+    hasMore,
+    isFetchingMore,
+    isLoadingInitial,
+    loadMore,
+    threads,
+  } = useProjectThreadsInfinite(
+    apiUrl,
+    projectId,
+    SELECTED_PROJECT_THREAD_HISTORY_PROFILE,
+  );
   const { deleteThread, deletingThreadId } = useThreadDelete({
     apiUrl,
     clearActiveThreadId: clearThreadForDeletedThread,
@@ -59,30 +64,6 @@ export function ProjectThreadHistory({
       ? threadPendingDelete
       : null;
 
-  useEffect(() => {
-    const root = scrollContainerRef.current;
-    const target = loadMoreMarkerRef.current;
-    if (
-      !root ||
-      !target ||
-      !hasMore ||
-      typeof IntersectionObserver === "undefined"
-    ) {
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          loadMore();
-        }
-      },
-      { root, rootMargin: "120px 0px" },
-    );
-    observer.observe(target);
-    return () => observer.disconnect();
-  }, [hasMore, loadMore]);
-
   const handleDeleteThread = async () => {
     if (!visibleThreadPendingDelete || deletingThreadId) return;
     try {
@@ -95,8 +76,15 @@ export function ProjectThreadHistory({
 
   return (
     <>
-      <div
-        ref={scrollContainerRef}
+      <InfiniteScrollArea
+        key={projectId}
+        hasMore={hasMore}
+        isFetchingMore={isFetchingMore}
+        itemCount={threads.length}
+        loadMore={loadMore}
+        errorMessage={error ? "Could not load chats. Try again." : null}
+        loadingLabel="Loading chats…"
+        loadMoreLabel="Load more chats"
         className={className}
         data-testid="selected-project-thread-history"
       >
@@ -127,8 +115,7 @@ export function ProjectThreadHistory({
             void onSelectThread(nextThreadId);
           }}
         />
-        <div ref={loadMoreMarkerRef} aria-hidden="true" className="h-1" />
-      </div>
+      </InfiniteScrollArea>
 
       <ThreadDeleteDialog
         deletingThreadId={deletingThreadId}

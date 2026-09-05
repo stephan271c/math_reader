@@ -78,10 +78,6 @@ function projectDocumentListProps(
   return {
     activateDocument: () => {},
     closeDocument: async () => {},
-    hasMore: false,
-    isFetchingMore: false,
-    loadMore: async () => {},
-    loadMoreError: null,
     onRetryProcessing: async () => {},
     openDocument: async () => {},
     pendingArxivImports: [],

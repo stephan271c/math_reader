@@ -219,12 +219,11 @@ export function SelectedProjectNavigationPane({
           Project no longer exists.
         </div>
       ) : showingDocuments && selectedProject ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-          <ProjectDocumentsContent
-            apiUrl={apiUrl}
-            projectId={selectedProject.id}
-          />
-        </div>
+        <ProjectDocumentsContent
+          apiUrl={apiUrl}
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+          projectId={selectedProject.id}
+        />
       ) : selectedProject ? (
         <ProjectThreadHistory
           activeThreadId={threadId ?? null}
