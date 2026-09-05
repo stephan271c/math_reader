@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 
 
 _MAX_DISCOVERED_MODELS = 1_000
+_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +74,7 @@ def encode_discovery_overlay(observation: DiscoveryObservation) -> dict[str, obj
     """Encode complete membership and sparse capabilities independently."""
 
     encoded: dict[str, object] = {
-        "schema_version": 5,
+        "schema_version": _SCHEMA_VERSION,
         "membership": [
             {
                 "remote_model_id": model.remote_model_id,
@@ -103,7 +104,7 @@ def decode_discovery_observation(value: object) -> DiscoveryObservation | None:
     if value is None:
         return None
     schema_version, raw = _observation_document(value)
-    if schema_version != 5:
+    if schema_version != _SCHEMA_VERSION:
         raise ConflictError("Stored model discovery observation is invalid.")
     fields = set(raw)
     required_fields = {

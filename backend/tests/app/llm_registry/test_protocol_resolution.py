@@ -201,7 +201,7 @@ def test_discovery_overlay_round_trips_provisional_protocol_authority() -> None:
     )
     encoded = encode_discovery_overlay(observation)
 
-    assert encoded["schema_version"] == 5
+    assert encoded["schema_version"] == 1
     assert decode_discovery_observation(encoded) == observation
 
 

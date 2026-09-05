@@ -111,7 +111,7 @@ LangChain output through that same product-part boundary.
   lazy context-preference materialization for admitted routes;
 - route authority is selected once: a captured concrete protocol wins for admitted
   work, otherwise current revisioned capabilities choose the preferred protocol;
-- the discovery-overlay V5 codec stores complete connection-scoped membership, a
+- the discovery-overlay V1 codec stores complete connection-scoped membership, a
   sparse positive capability list, bounded explicitly unsupported model IDs, and the
   latest successful refresh time in one document and one publish transaction; `NULL`
   means no successful observation while an encoded empty membership is authoritative;
@@ -183,7 +183,7 @@ are informative LiteLLM metadata, not account-specific or billing-authoritative.
 
 For a retained database with obsolete discovery cache documents, explicitly invalidate
 those caches once before running the current application, then refresh the affected
-providers through Settings. The current schema is V5 with `membership`, `capabilities`,
+providers through Settings. The current schema is V1 with `membership`, `capabilities`,
 and `unsupported_model_ids`; `refreshed_at` is optional for observations without a
 known refresh timestamp. This is a cache rebuild, not a normal-read compatibility path:
 
@@ -191,6 +191,6 @@ known refresh timestamp. This is a cache rebuild, not a normal-read compatibilit
 UPDATE llm_provider_connections
 SET discovery_overlay_json = NULL
 WHERE discovery_overlay_json IS NOT NULL
-  AND (discovery_overlay_json->>'schema_version' IS DISTINCT FROM '5'
+  AND (discovery_overlay_json->>'schema_version' IS DISTINCT FROM '1'
        OR NOT (discovery_overlay_json::jsonb ? 'unsupported_model_ids'));
 ```

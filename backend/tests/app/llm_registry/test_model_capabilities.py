@@ -50,11 +50,11 @@ def test_capabilities_round_trip_with_canonical_protocol_and_source_order() -> N
     "mutation",
     [
         pytest.param(
-            lambda stored: stored.update(schema_version=1),
+            lambda stored: stored.update(schema_version=2),
             id="stale-schema",
         ),
         pytest.param(
-            lambda stored: stored.update(revision="capability-v3:tampered"),
+            lambda stored: stored.update(revision="capability-v1:tampered"),
             id="tampered-revision",
         ),
         pytest.param(

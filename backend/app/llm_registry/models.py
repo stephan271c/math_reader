@@ -8,7 +8,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from app.db.base import Base
 from app.db.types import NulStrippingJSON, NulStrippingString, NulStrippingText
 from app.llm_registry.contracts import ApiProtocol, admit_api_protocol
-from app.llm_registry.model_capabilities import StoredModelCapabilitiesV3
+from app.llm_registry.model_capabilities import StoredModelCapabilitiesV1
 from app.llm_registry.model_context import validate_context_limit_tokens
 from doc_processing.llm_io.reasoning import ReasoningEffort
 
@@ -84,7 +84,7 @@ class LlmProviderModel(Base):
         default="chat_completions",
         server_default=text("'chat_completions'"),
     )
-    capability_hints: Mapped[StoredModelCapabilitiesV3 | dict[str, object]] = (
+    capability_hints: Mapped[StoredModelCapabilitiesV1 | dict[str, object]] = (
         mapped_column(
             NulStrippingJSON(),
             default=lambda: {"schema_version": 1, "reasoning_control": None},

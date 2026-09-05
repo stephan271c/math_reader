@@ -29,7 +29,7 @@ CapabilitySourceKind = Literal[
     "provisional_fallback",
 ]
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 1
 _MAX_SOURCES = 8
 _MAX_SOURCE_REVISION_LENGTH = 256
 _PROTOCOL_ORDER: tuple[ApiProtocol, ...] = ("chat_completions", "responses")
@@ -44,18 +44,18 @@ _SOURCE_ORDER: tuple[CapabilitySourceKind, ...] = (
 _SOURCE_ORDER_INDEX = {kind: index for index, kind in enumerate(_SOURCE_ORDER)}
 
 
-class StoredCapabilitySourceV3(TypedDict):
+class StoredCapabilitySourceV1(TypedDict):
     kind: CapabilitySourceKind
     revision: str
 
 
-class StoredModelCapabilitiesV3(TypedDict):
+class StoredModelCapabilitiesV1(TypedDict):
     schema_version: int
     revision: str
     supported_protocols: list[ApiProtocol]
     preferred_protocol: ApiProtocol
     reasoning_control: StoredReasoningControlV1 | None
-    sources: list[StoredCapabilitySourceV3]
+    sources: list[StoredCapabilitySourceV1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,7 +114,7 @@ def build_model_capabilities(
     reasoning_control: ModelReasoningControl | None,
     sources: Sequence[CapabilitySourceRef],
 ) -> ModelCapabilities:
-    """Build canonical V3 facts and their deterministic content revision."""
+    """Build canonical V1 facts and their deterministic content revision."""
 
     protocols = _canonical_protocols(supported_protocols)
     preferred = admit_api_protocol(preferred_protocol)
@@ -137,8 +137,8 @@ def build_model_capabilities(
 
 def encode_model_capabilities(
     capabilities: ModelCapabilities,
-) -> StoredModelCapabilitiesV3:
-    """Encode the exact JSON-safe V3 persistence contract."""
+) -> StoredModelCapabilitiesV1:
+    """Encode the exact JSON-safe V1 persistence contract."""
 
     control = capabilities.reasoning_control
     return {
@@ -163,7 +163,7 @@ def encode_model_capabilities(
 
 
 def decode_model_capabilities(value: object) -> ModelCapabilities:
-    """Strictly decode V3 facts, rejecting stale or internally mixed caches."""
+    """Strictly decode V1 facts, rejecting stale or internally mixed caches."""
 
     if not isinstance(value, Mapping) or set(value) != {
         "schema_version",
@@ -173,7 +173,7 @@ def decode_model_capabilities(value: object) -> ModelCapabilities:
         "reasoning_control",
         "sources",
     }:
-        raise ValueError("Model capabilities must have the exact V3 fields.")
+        raise ValueError("Model capabilities must have the exact V1 fields.")
     version = value["schema_version"]
     if isinstance(version, bool) or version != _SCHEMA_VERSION:
         raise ValueError("Model capabilities have an unsupported schema version.")
@@ -203,7 +203,7 @@ def decode_model_capabilities(value: object) -> ModelCapabilities:
             revision=revision,
         )
     except (TypeError, ValueError):
-        raise ValueError("Model capabilities contain invalid V3 facts.") from None
+        raise ValueError("Model capabilities contain invalid V1 facts.") from None
 
 
 def stable_capability_source_revision(prefix: str, value: object) -> str:
@@ -228,7 +228,7 @@ def stable_capability_source_revision(prefix: str, value: object) -> str:
 def cached_model_capabilities(
     value: object, *, mirrored_protocol: ApiProtocol
 ) -> ModelCapabilities | None:
-    """Return a synchronized V3 row cache, or ``None`` for stale/mixed data."""
+    """Return a synchronized V1 row cache, or ``None`` for stale/mixed data."""
 
     try:
         capabilities = decode_model_capabilities(value)
@@ -351,7 +351,7 @@ def manual_capability_source_revision(
     """Revision one manual validation against its exact saved connection."""
 
     return stable_capability_source_revision(
-        "manual-validation-v2",
+        "manual-validation-v1",
         {
             "provider_slug": provider_slug,
             "remote_model_id": remote_model_id,
@@ -429,7 +429,7 @@ def validated_manual_capabilities(
 
 def _decode_source(value: object) -> CapabilitySourceRef:
     if not isinstance(value, Mapping) or set(value) != {"kind", "revision"}:
-        raise ValueError("Capability source must have the exact V3 fields.")
+        raise ValueError("Capability source must have the exact V1 fields.")
     kind = value["kind"]
     if not isinstance(kind, str):
         raise ValueError("Capability source kind is invalid.")
@@ -447,12 +447,12 @@ def _decode_reasoning_control(value: object) -> ModelReasoningControl | None:
         "options",
         "default",
     }:
-        raise ValueError("Reasoning control must have the exact V3 fields.")
+        raise ValueError("Reasoning control must have the exact V1 fields.")
     kind = value["kind"]
     raw_options = value["options"]
     raw_default = value["default"]
     if kind not in {"effort", "toggle"} or not isinstance(raw_options, list):
-        raise ValueError("Reasoning control contains invalid V3 facts.")
+        raise ValueError("Reasoning control contains invalid V1 facts.")
     options = tuple(validate_reasoning_effort(option) for option in raw_options)
     default = validate_reasoning_effort(raw_default)
     if default is None or any(option is None for option in options):
@@ -495,7 +495,7 @@ def _capability_revision(
 ) -> str:
     control = reasoning_control
     return stable_capability_source_revision(
-        "capability-v3",
+        "capability-v1",
         {
             "supported_protocols": list(supported_protocols),
             "preferred_protocol": preferred_protocol,
@@ -519,7 +519,7 @@ __all__ = [
     "CapabilitySourceKind",
     "CapabilitySourceRef",
     "ModelCapabilities",
-    "StoredModelCapabilitiesV3",
+    "StoredModelCapabilitiesV1",
     "build_model_capabilities",
     "cached_model_capabilities",
     "capabilities_are_provisional",

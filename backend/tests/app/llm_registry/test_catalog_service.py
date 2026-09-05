@@ -214,7 +214,7 @@ async def test_invalid_provider_catalog_is_isolated_from_summaries_and_routes(
         )
         connection = await service.get_connection("openai-compatible")
         connection.discovery_overlay_json = {
-            "schema_version": 5,
+            "schema_version": 1,
             "membership": [
                 {"remote_model_id": invalid_model_id, "display_name": "Invalid model"}
             ],
@@ -275,7 +275,7 @@ async def test_put_replaces_unreadable_provider_secret_without_decrypting_it(
                 base_url_override=None,
                 api_key_ciphertext="unreadable-secret-sentinel",
                 discovery_overlay_json={
-                    "schema_version": 5,
+                    "schema_version": 1,
                     "membership": [],
                     "capabilities": [],
                     "unsupported_model_ids": [],
