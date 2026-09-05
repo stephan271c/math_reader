@@ -170,7 +170,7 @@ test("OCR settings come from the API and saves preserve typed payloads", async (
     "lg:chat:settings",
     JSON.stringify({
       state: { ocrProvider: "mineru", mineruPath: "/wrong/local/path" },
-      version: 3,
+      version: 1,
     }),
   );
   t.after(() => window.localStorage.clear());

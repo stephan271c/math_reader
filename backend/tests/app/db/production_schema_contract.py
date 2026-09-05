@@ -295,7 +295,7 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
     "chat_messages.parts_json": JsonContract(
         "app.chat.message_parts",
         "ordered original Markdown/LaTeX product transcript",
-        "strict schema_version 2 codec; search_text is its derived math_english_v1 projection",
+        "strict schema_version 1 codec; search_text is its derived math_english_v1 projection",
     ),
     "chat_messages.metadata_json": JsonContract(
         "app.chat.context.message_metadata_types and app.chat.context.assistant_metadata",
@@ -353,14 +353,14 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
         "closed queue payload; cleared when pending statement work settles",
     ),
     "llm_provider_models.capability_hints": JsonContract(
-        "app.llm_registry.model_capabilities.StoredModelCapabilitiesV3",
+        "app.llm_registry.model_capabilities.StoredModelCapabilitiesV1",
         "revisioned supported protocols, preferred protocol, reasoning control, and bounded source revisions",
-        "strict V3 cache decoded with its mirrored api_protocol; replaced atomically on current publication",
+        "strict V1 cache decoded with its mirrored api_protocol; replaced atomically on current publication",
     ),
     "llm_provider_connections.discovery_overlay_json": JsonContract(
-        "app.llm_registry.discovery_overlay V4",
+        "app.llm_registry.discovery_overlay V1",
         "bounded secret-free account model identity/display plus revisioned capability observation",
-        "strict V4 document; stale versions decode empty and connection identity changes clear it",
+        "strict V1 document; stale versions decode empty and connection identity changes clear it",
     ),
 }
 
