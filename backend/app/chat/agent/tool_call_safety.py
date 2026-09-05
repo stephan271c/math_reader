@@ -246,6 +246,15 @@ def _pdf_tool_validation_error(request: ToolCallRequest) -> ToolMessage | None:
             tool_name,
             exc.error_count(),
         )
+        if tool_name == "read_source":
+            fields = {error["loc"][0] for error in exc.errors() if error["loc"]}
+            if fields & {"offset", "limit"}:
+                guidance = "Use a one-based offset >= 1 and limit from 1 to 2000, or restart at offset 1."
+            else:
+                guidance = "Copy the matching source/reference pair from document context, listing, or search; remove unknown fields."
+            return _error_tool_message(
+                request, f"Invalid read_source arguments. {guidance}"
+            )
         return _error_tool_message(
             request,
             (

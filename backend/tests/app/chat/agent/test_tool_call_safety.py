@@ -19,6 +19,23 @@ from app.chat.agent.tool_call_safety import (
 )
 
 
+def test_recoverable_guidance_preserves_exact_filename_whitespace() -> None:
+    request = _tool_call_request(
+        "retrieve_project_context", {"query": "descent", "scope": "project"}
+    )
+    guidance = (
+        'Use read_source with {"source": "project", '
+        '"reference": "Notes  on descent.pdf"}.'
+    )
+
+    def unavailable(_request):
+        raise ModelToolUnavailableError(guidance)
+
+    result = RecoverableToolErrorMiddleware().wrap_tool_call(request, unavailable)
+    assert result.status == "error"
+    assert result.content == guidance
+
+
 @pytest.mark.parametrize(
     "tool_name, invalid_args, sentinel",
     [
@@ -33,8 +50,8 @@ from app.chat.agent.tool_call_safety import (
             "wrong-type-secret",
         ),
         (
-            "arxiv_read",
-            {"versioned_arxiv_id": "https://private.example/malformed-ref-secret"},
+            "read_source",
+            {"source": "arxiv", "reference": {"private": "malformed-ref-secret"}},
             "malformed-ref-secret",
         ),
     ],
@@ -54,7 +71,12 @@ def test_recoverable_validation_logs_only_input_free_structure(
         )
 
     assert result.status == "error"
-    assert f"Invalid arguments for {tool_name}" in str(result.content)
+    expected_guidance = (
+        "Invalid read_source arguments"
+        if tool_name == "read_source"
+        else f"Invalid arguments for {tool_name}"
+    )
+    assert expected_guidance in str(result.content)
     assert sentinel not in caplog.text
     assert repr(invalid_args) not in caplog.text
     assert "validation errors" in caplog.text
@@ -76,8 +98,8 @@ def test_recoverable_exception_log_omits_private_chained_cause(
     with caplog.at_level("INFO", logger=safety_module.__name__):
         result = RecoverableToolErrorMiddleware().wrap_tool_call(
             _tool_call_request(
-                "read_file",
-                {"document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"},
+                "read_source",
+                {"source": "project", "reference": "paper.pdf"},
             ),
             unavailable,
         )
@@ -100,8 +122,8 @@ def test_unexpected_tool_exception_still_propagates() -> None:
     with pytest.raises(RuntimeError) as exc_info:
         RecoverableToolErrorMiddleware().wrap_tool_call(
             _tool_call_request(
-                "read_file",
-                {"document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733"},
+                "read_source",
+                {"source": "project", "reference": "paper.pdf"},
             ),
             fail,
         )
@@ -150,9 +172,10 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
                 "type": "tool_call",
             },
             {
-                "name": "read_file",
+                "name": "read_source",
                 "args": {
-                    "document_id": "{E0A5A4A8-6F71-48C8-B91D-33AC8D004733}",
+                    "source": "project",
+                    "reference": "paper.pdf",
                     "offset": 1,
                     "limit": 200,
                 },
@@ -170,7 +193,8 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
         "scope": "project",
     }
     assert canonical.tool_calls[1]["args"] == {
-        "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+        "source": "project",
+        "reference": "paper.pdf",
     }
     assert canonical.content[0]["arguments"] == '{"query":"descent","scope":"project"}'
     assert canonical.additional_kwargs["tool_calls"][0]["function"]["arguments"] == (
@@ -287,7 +311,11 @@ def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) ->
         lambda: {"configurable": {"thread_id": "thread-a"}},
     )
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call("read_file", {"offset": 1, "limit": 10}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 10},
+        "call-read",
+    )
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
@@ -308,9 +336,21 @@ def test_repeated_tool_call_allows_different_args(monkeypatch) -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     messages = [
-        _ai_tool_call("read_file", {"offset": 1}, "call-1"),
-        _ai_tool_call("read_file", {"offset": 2}, "call-2"),
-        _ai_tool_call("read_file", {"offset": 1}, "call-3"),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1},
+            "call-1",
+        ),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 2},
+            "call-2",
+        ),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1},
+            "call-3",
+        ),
     ]
 
     for message in messages:
@@ -326,9 +366,17 @@ def test_repeated_tool_call_allows_different_tools(monkeypatch) -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     messages = [
-        _ai_tool_call("read_file", {"offset": 1}, "call-1"),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1},
+            "call-1",
+        ),
         _ai_tool_call("retrieve_project_context", {"offset": 1}, "call-2"),
-        _ai_tool_call("read_file", {"offset": 1}, "call-3"),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1},
+            "call-3",
+        ),
     ]
 
     for message in messages:
@@ -344,9 +392,21 @@ def test_repeated_tool_call_canonicalizes_argument_key_order(monkeypatch) -> Non
     middleware = RepeatedToolCallMiddleware(threshold=3)
 
     calls = [
-        _ai_tool_call("read_file", {"offset": 1, "limit": 5}, "call-1"),
-        _ai_tool_call("read_file", {"limit": 5, "offset": 1}, "call-2"),
-        _ai_tool_call("read_file", {"offset": 1, "limit": 5}, "call-3"),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 5},
+            "call-1",
+        ),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "limit": 5, "offset": 1},
+            "call-2",
+        ),
+        _ai_tool_call(
+            "read_source",
+            {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 5},
+            "call-3",
+        ),
     ]
 
     assert middleware.after_model({"messages": [calls[0]]}, runtime=None) is None
@@ -364,7 +424,11 @@ def test_repeated_tool_call_state_is_thread_isolated(monkeypatch) -> None:
         lambda: {"configurable": {"thread_id": current_thread}},
     )
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
@@ -389,7 +453,11 @@ def test_repeated_tool_call_before_agent_clears_stale_thread_window(
         lambda: {"configurable": {"thread_id": current_thread}},
     )
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
@@ -415,7 +483,11 @@ def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> Non
         lambda: {"configurable": {"thread_id": "thread-a"}},
     )
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
     assert middleware.after_model({"messages": [message]}, runtime=None) is None
@@ -445,7 +517,11 @@ def test_build_tool_call_safety_middleware_rejects_invalid_limits(
 
 def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:
     middleware = PatchToolCallsMiddleware()
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
     result = middleware.before_agent({"messages": [message]}, runtime=None)
 
@@ -455,17 +531,21 @@ def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:
     assert len(patched_messages) == 2
     patched_tool_message = patched_messages[1]
     assert isinstance(patched_tool_message, ToolMessage)
-    assert patched_tool_message.name == "read_file"
+    assert patched_tool_message.name == "read_source"
     assert patched_tool_message.tool_call_id == "call-read"
     assert "cancelled" in str(patched_tool_message.content)
 
 
 def test_patch_tool_calls_does_not_duplicate_existing_tool_message() -> None:
     middleware = PatchToolCallsMiddleware()
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
     tool_message = ToolMessage(
         content="done",
-        name="read_file",
+        name="read_source",
         tool_call_id="call-read",
     )
 
@@ -479,13 +559,21 @@ def test_patch_tool_calls_does_not_duplicate_existing_tool_message() -> None:
 
 def test_patch_tool_calls_keeps_duplicate_ids_positional() -> None:
     middleware = PatchToolCallsMiddleware()
-    first_call = _ai_tool_call("read_file", {"offset": 1}, "duplicate-id")
+    first_call = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "duplicate-id",
+    )
     first_result = ToolMessage(
         content="first call done",
-        name="read_file",
+        name="read_source",
         tool_call_id="duplicate-id",
     )
-    repeated_call = _ai_tool_call("read_file", {"offset": 2}, "duplicate-id")
+    repeated_call = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 2},
+        "duplicate-id",
+    )
 
     result = middleware.before_agent(
         {"messages": [first_call, first_result, repeated_call]},
@@ -558,7 +646,11 @@ def test_patch_tool_calls_skips_malformed_calls() -> None:
 
 async def test_patch_tool_calls_async_matches_sync_repair() -> None:
     middleware = PatchToolCallsMiddleware()
-    message = _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    message = _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
     sync_result = middleware.before_agent({"messages": [message]}, runtime=None)
     async_result = await middleware.abefore_agent(
@@ -671,7 +763,11 @@ def _tool_call_request(
 
 
 def _repeated_call() -> AIMessage:
-    return _ai_tool_call("read_file", {"offset": 1}, "call-read")
+    return _ai_tool_call(
+        "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "call-read",
+    )
 
 
 def _record_repeated_call(

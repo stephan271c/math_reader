@@ -569,8 +569,8 @@ async def test_model_selector_retains_compatible_zai_tool_continuation_metadata(
             tool_calls=[
                 {
                     "id": "call-read",
-                    "name": "read_file",
-                    "args": {"document_id": "doc-1"},
+                    "name": "read_source",
+                    "args": {"source": "project", "reference": "paper.pdf"},
                 }
             ],
             additional_kwargs={
@@ -587,7 +587,7 @@ async def test_model_selector_retains_compatible_zai_tool_continuation_metadata(
     tool_result = ToolMessage(
         content="document contents",
         tool_call_id="call-read",
-        name="read_file",
+        name="read_source",
         artifact={"provider_hosted_result": {"id": "hosted-result"}},
         additional_kwargs={"provider_hosted_result_id": "hosted-result"},
         response_metadata={"provider_transport_id": "transport-result"},
@@ -627,8 +627,8 @@ async def test_model_selector_retains_compatible_zai_tool_continuation_metadata(
                     "id": "call-read",
                     "type": "function",
                     "function": {
-                        "name": "read_file",
-                        "arguments": '{"document_id":"doc-1"}',
+                        "name": "read_source",
+                        "arguments": '{"source":"project","reference":"paper.pdf"}',
                     },
                 }
             ],

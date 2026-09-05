@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -24,14 +25,12 @@ from app.chat.agent.tool.read_file import (
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.core.config import get_settings
-from app.external_sources.contracts import ExternalSourceReadReference
+from app.documents.models import Document
 from app.external_sources.errors import (
-    ExternalSourceHandleError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
 )
 from app.external_sources.models import ExternalSourcePreferenceSource
-from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
@@ -44,10 +43,12 @@ def _pdf_chat_tools(session_factory):
     )
 
 
-def _external_source_tool_call(name: str, **arguments: object) -> dict[str, object]:
+def _external_source_tool_call(
+    name: str, *, project_id=None, **arguments: object
+) -> dict[str, object]:
     runtime = ToolRuntime(
         state={},
-        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+        context=_pdf_chat_model_call_context(project_id=str(project_id or uuid4())),
         config={},
         stream_writer=lambda _: None,
         tool_call_id=f"call-{name}",
@@ -59,18 +60,6 @@ def _external_source_tool_call(name: str, **arguments: object) -> dict[str, obje
         "id": f"call-{name}",
         "type": "tool_call",
     }
-
-
-def _read_ref(source: str = "nlab") -> str:
-    settings = get_settings()
-    return ExternalSourceReadRefCodec(settings.llm_secret_encryption_key).seal(
-        ExternalSourceReadReference(
-            source=source,  # type: ignore[arg-type]
-            document_id=uuid4(),
-            content_hash="a" * 64,
-            first_line=1,
-        )
-    )
 
 
 def test_registered_tool_names_includes_base_tool_middleware_tools() -> None:
@@ -167,6 +156,9 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
         for tool in tools
     }
 
+    for field in schemas["read_source"]["properties"].values():
+        assert field.pop("description").strip()
+
     nullable_string = {"anyOf": [{"type": "string"}, {"type": "null"}]}
     nullable_date = {
         "anyOf": [
@@ -203,23 +195,23 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "required": ["query", "document_id"],
             "type": "object",
         },
-        "read_file": {
+        "read_source": {
             "additionalProperties": False,
             "properties": {
-                "document_id": {"type": "string"},
+                "source": {
+                    "enum": ["project", "arxiv", "nlab", "stacks", "wikipedia"],
+                    "type": "string",
+                },
+                "reference": {"minLength": 1, "type": "string"},
                 "limit": {
                     "default": 200,
                     "maximum": 2000,
                     "minimum": 1,
                     "type": "integer",
                 },
-                "offset": {
-                    "default": 1,
-                    "minimum": 1,
-                    "type": "integer",
-                },
+                "offset": {"default": 1, "minimum": 1, "type": "integer"},
             },
-            "required": ["document_id"],
+            "required": ["source", "reference"],
             "type": "object",
         },
         "external_source_search": {
@@ -238,18 +230,6 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
                 },
             },
             "required": ["query"],
-            "type": "object",
-        },
-        "external_source_fetch": {
-            "additionalProperties": False,
-            "properties": {
-                "read_ref": {
-                    "maxLength": 512,
-                    "minLength": 1,
-                    "type": "string",
-                }
-            },
-            "required": ["read_ref"],
             "type": "object",
         },
         "arxiv_search": {
@@ -282,29 +262,6 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "required": ["query"],
             "type": "object",
         },
-        "arxiv_read": {
-            "additionalProperties": False,
-            "properties": {
-                "limit": {
-                    "default": 200,
-                    "maximum": 2000,
-                    "minimum": 1,
-                    "type": "integer",
-                },
-                "offset": {
-                    "default": 1,
-                    "minimum": 1,
-                    "type": "integer",
-                },
-                "versioned_arxiv_id": {
-                    "maxLength": 72,
-                    "minLength": 1,
-                    "type": "string",
-                },
-            },
-            "required": ["versioned_arxiv_id"],
-            "type": "object",
-        },
     }
 
 
@@ -322,6 +279,11 @@ def test_tool_descriptions_exclude_deleted_contract_vocabulary() -> None:
     descriptions = "\n".join(tool.description for tool in tools)
 
     for deleted_name in (
+        "read_file",
+        "arxiv_read",
+        "external_source_fetch",
+        "read_ref",
+        "next_read_ref",
         "current_pdf",
         "limit_per_source",
         "section_id",
@@ -361,11 +323,9 @@ def test_tool_descriptions_exclude_deleted_contract_vocabulary() -> None:
             "statement_search",
             {"query": "Theorem 1", "document_id": "doc-1"},
         ),
-        ("read_file", {"document_id": "doc-1"}),
+        ("read_source", {"source": "project", "reference": "paper.pdf"}),
         ("external_source_search", {"query": "q"}),
-        ("external_source_fetch", {"read_ref": "opaque"}),
         ("arxiv_search", {"query": "q"}),
-        ("arxiv_read", {"versioned_arxiv_id": "2012.40076v2"}),
     ],
 )
 def test_every_canonical_tool_input_rejects_unknown_properties(
@@ -407,31 +367,37 @@ def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
         )
 
 
-def test_external_source_fetch_accepts_only_one_opaque_read_ref(
+def test_read_source_accepts_only_source_native_reference_and_window(
     session_factory,
 ) -> None:
-    fetch_tool = next(
-        item
-        for item in _pdf_chat_tools(session_factory)
-        if item.name == "external_source_fetch"
+    reader = next(
+        item for item in _pdf_chat_tools(session_factory) if item.name == "read_source"
     )
-
-    assert set(fetch_tool.args) == {"read_ref"}
-    read_ref = _read_ref()
-    admitted = canonicalize_pdf_chat_tool_input(
-        tool_name="external_source_fetch",
-        tool_input={"read_ref": read_ref},
-    )
-    assert admitted.read_ref == read_ref
+    assert set(reader.args) == {"source", "reference", "offset", "limit"}
+    # Source-native references are synthetic and deliberately non-resolving.
+    for source, reference in (
+        ("project", "Éléments – volume 1 (revised).pdf"),
+        ("arxiv", "math/0312999"),
+        ("arxiv", "2012.40076v2"),
+        ("nlab", "Fixture Čech topic"),
+        ("stacks", "Z0A1"),
+        ("wikipedia", "Fixture Author's theorem"),
+    ):
+        admitted = canonicalize_pdf_chat_tool_input(
+            tool_name="read_source",
+            tool_input={"source": source, "reference": reference},
+        )
+        assert admitted.reference == reference
+        assert admitted.offset == 1
+        assert admitted.limit == 200
 
 
 @pytest.mark.parametrize(
     ("error", "expected_text"),
     (
-        (ExternalSourceHandleError("private page title"), "invalid, expired, or stale"),
         (
             ExternalSourceNotFoundError("private stale key"),
-            "invalid, expired, or stale",
+            "Source reference was not found",
         ),
         (
             ExternalSourceUnavailableError("private SQL and credential"),
@@ -439,7 +405,7 @@ def test_external_source_fetch_accepts_only_one_opaque_read_ref(
         ),
     ),
 )
-async def test_registered_external_source_fetch_classifies_recoverable_errors(
+async def test_registered_external_source_read_classifies_recoverable_errors(
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
     expected_text: str,
@@ -456,7 +422,7 @@ async def test_registered_external_source_fetch_classifies_recoverable_errors(
         authorize,
     )
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        "app.chat.agent.tool.registration.external_source_read_impl",
         fail_fetch,
     )
     fetch = next(
@@ -466,7 +432,7 @@ async def test_registered_external_source_fetch_classifies_recoverable_errors(
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
         )
-        if tool.name == "external_source_fetch"
+        if tool.name == "read_source"
     )
 
     expected_error = (
@@ -477,11 +443,13 @@ async def test_registered_external_source_fetch_classifies_recoverable_errors(
     with pytest.raises(expected_error, match=expected_text) as exc_info:
         await fetch.ainvoke(
             _external_source_tool_call(
-                "external_source_fetch",
-                read_ref=_read_ref(),
+                "read_source",
+                source="nlab",
+                reference="homotopy",
             )
         )
-    assert "external_source_search" in str(exc_info.value)
+    if isinstance(error, ExternalSourceNotFoundError):
+        assert "external_source_search" in str(exc_info.value)
     assert "fabricated" not in str(exc_info.value)
     assert "private" not in str(exc_info.value)
 
@@ -493,7 +461,7 @@ async def test_registered_external_source_validation_uses_pydantic_boundary() ->
         embedding_runtime=StubEmbeddingRuntime(),
     )
     search = next(tool for tool in tools if tool.name == "external_source_search")
-    fetch = next(tool for tool in tools if tool.name == "external_source_fetch")
+    fetch = next(tool for tool in tools if tool.name == "read_source")
 
     with pytest.raises(ValidationError):
         await search.ainvoke(
@@ -506,15 +474,20 @@ async def test_registered_external_source_validation_uses_pydantic_boundary() ->
     with pytest.raises(ValidationError):
         await fetch.ainvoke(
             _external_source_tool_call(
-                "external_source_fetch",
-                read_ref="",
+                "read_source",
+                source="nlab",
+                reference="",
             )
         )
 
 
-async def test_registered_read_file_unavailability_is_classified(
+async def test_registered_project_read_unavailability_is_classified(
+    app_factory,
+    session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    project_id, _document_id = await app_factory.create_project_with_document()
+
     async def unavailable(**kwargs):
         del kwargs
         raise DocumentTextUnavailableError("private PDF parser details")
@@ -526,20 +499,25 @@ async def test_registered_read_file_unavailability_is_classified(
     read_file = next(
         tool
         for tool in build_pdf_chat_tools(
-            session_factory=object(),  # type: ignore[arg-type]
+            session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
         )
-        if tool.name == "read_file"
+        if tool.name == "read_source"
     )
 
     with pytest.raises(ModelToolUnavailableError):
         await read_file.ainvoke(
-            _external_source_tool_call("read_file", document_id=str(uuid4()))
+            _external_source_tool_call(
+                "read_source",
+                project_id=project_id,
+                source="project",
+                reference="scoped.pdf",
+            )
         )
 
 
-def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
+def test_arxiv_search_filters_and_read_source_bounds() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
         tool_name="arxiv_search",
         tool_input={
@@ -550,41 +528,25 @@ def test_arxiv_tool_inputs_require_versioned_ids_and_bounded_windows() -> None:
             "submitted_until": "2024-12-31",
         },
     )
-    assert admitted.authors == ("Noether",)
+    assert admitted.authors == ("Fixture Author",)
     assert admitted.categories == ("math.AG",)
-
-    canonicalize_pdf_chat_tool_input(
-        tool_name="arxiv_read",
-        tool_input={"versioned_arxiv_id": "2012.40076v2", "limit": 2_000},
-    )
-    with pytest.raises(ValueError):
+    for reference in ("2012.40076", "2012.40076v2", "math/0312999"):
         canonicalize_pdf_chat_tool_input(
-            tool_name="arxiv_read",
-            tool_input={"versioned_arxiv_id": "2012.40076"},
+            tool_name="read_source",
+            tool_input={"source": "arxiv", "reference": reference, "limit": 2_000},
         )
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
-            tool_name="arxiv_read",
-            tool_input={
-                "versioned_arxiv_id": "2012.40076v2",
-                "limit": 2_001,
-            },
+            tool_name="read_source",
+            tool_input={"source": "arxiv", "reference": "2012.40076", "limit": 2_001},
         )
     with pytest.raises(ValueError, match="unexpected fields"):
         canonicalize_pdf_chat_tool_input(
-            tool_name="arxiv_read",
+            tool_name="read_source",
             tool_input={
-                "versioned_arxiv_id": "2012.40076v2",
+                "source": "arxiv",
+                "reference": "2012.40076",
                 "cursor": "cursor",
-            },
-        )
-    with pytest.raises(ValueError):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="external_source_fetch",
-            tool_input={
-                "source": "stacks",
-                "article": "descent.tex",
-                "limit": 2_001,
             },
         )
 
@@ -661,7 +623,6 @@ def test_retrieve_project_context_normalizes_project_scope_and_rejects_limit() -
     [
         ("retrieve_project_context", {"query": "bounded", "scope": "document"}),
         ("statement_search", {"query": "Theorem 1"}),
-        ("read_file", {}),
     ],
 )
 def test_project_document_tool_inputs_canonicalize_uuid_spellings(
@@ -682,7 +643,6 @@ def test_project_document_tool_inputs_canonicalize_uuid_spellings(
     [
         ("retrieve_project_context", {"query": "bounded", "scope": "document"}),
         ("statement_search", {"query": "Theorem 1"}),
-        ("read_file", {}),
     ],
 )
 def test_project_document_tool_inputs_reject_surrounding_whitespace(
@@ -699,40 +659,27 @@ def test_project_document_tool_inputs_reject_surrounding_whitespace(
         )
 
 
-def test_read_file_tool_requires_document_and_rejects_limit_above_public_maximum() -> (
-    None
-):
-    document_id = str(uuid4())
-    assert (
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_file",
-            tool_input={"document_id": document_id, "limit": MAX_READ_FILE_LIMIT},
-        ).limit
-        == MAX_READ_FILE_LIMIT
-    )
-
-    with pytest.raises(
-        ValueError, match=f"less than or equal to {MAX_READ_FILE_LIMIT}"
-    ):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_file",
-            tool_input={
-                "document_id": document_id,
-                "limit": MAX_READ_FILE_LIMIT + 1,
-            },
-        )
-
-    with pytest.raises(ValidationError, match="document_id"):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_file",
-            tool_input={},
-        )
-
-    with pytest.raises(ValidationError, match="document_id"):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="statement_search",
-            tool_input={"query": "Theorem 1"},
-        )
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {},
+        {"source": "project"},
+        {"reference": "paper.pdf"},
+        {"source": "unknown", "reference": "paper.pdf"},
+        {"source": "project", "reference": "   "},
+        {"source": "project", "reference": "paper.pdf", "offset": 0},
+        {"source": "project", "reference": "paper.pdf", "offset": True},
+        {"source": "project", "reference": "paper.pdf", "limit": 0},
+        {
+            "source": "project",
+            "reference": "paper.pdf",
+            "limit": MAX_READ_FILE_LIMIT + 1,
+        },
+    ],
+)
+def test_read_source_rejects_invalid_public_arguments(arguments) -> None:
+    with pytest.raises(ValidationError):
+        canonicalize_pdf_chat_tool_input(tool_name="read_source", tool_input=arguments)
 
 
 def test_retrieve_project_context_tool_guides_query_rewriting(session_factory) -> None:
@@ -748,3 +695,112 @@ def test_retrieve_project_context_tool_guides_query_rewriting(session_factory) -
     assert "concise and retrieval-focused" in description
     assert "do not include" in description
     assert "markdown, prose, or explanations" in description
+
+
+async def test_registered_reader_resolves_exact_project_filename_without_discovery(
+    app_factory,
+    session_factory,
+) -> None:
+    filename = "Éléments – notes (α).pdf"
+    project_id, _document_id = await app_factory.create_project_with_ocr_document(
+        title="Mutable display title",
+        original_filename=filename,
+        ocr_markdown="First line.\nSecond line.\nThird line.",
+    )
+    (
+        other_project_id,
+        _other_document_id,
+    ) = await app_factory.create_project_with_ocr_document(
+        title="Other project's title",
+        original_filename=filename,
+        ocr_markdown="Other project evidence.",
+    )
+    reader = next(
+        tool for tool in _pdf_chat_tools(session_factory) if tool.name == "read_source"
+    )
+    first = await reader.ainvoke(
+        _external_source_tool_call(
+            "read_source",
+            project_id=project_id,
+            source="project",
+            reference=filename,
+            limit=1,
+        )
+    )
+    assert json.loads(first.content) == {
+        "source": "project",
+        "title": "Mutable display title",
+        "text": "First line.",
+        "next_offset": 2,
+    }
+    continued = await reader.ainvoke(
+        _external_source_tool_call(
+            "read_source",
+            project_id=project_id,
+            source="project",
+            reference=filename,
+            offset=json.loads(first.content)["next_offset"],
+            limit=2,
+        )
+    )
+    assert json.loads(continued.content)["text"] == "Second line.\nThird line."
+    assert json.loads(continued.content)["next_offset"] is None
+    backward = await reader.ainvoke(
+        _external_source_tool_call(
+            "read_source",
+            project_id=project_id,
+            source="project",
+            reference=filename,
+            offset=1,
+            limit=2,
+        )
+    )
+    assert json.loads(backward.content)["text"] == "First line.\nSecond line."
+    async with session_factory() as session:
+        document = await session.get(Document, _document_id)
+        document.title = "Updated display title"
+        await session.commit()
+    renamed = await reader.ainvoke(
+        _external_source_tool_call(
+            "read_source", project_id=project_id, source="project", reference=filename
+        )
+    )
+    assert json.loads(renamed.content)["title"] == "Updated display title"
+    assert (
+        json.loads(renamed.content)["text"] == "First line.\nSecond line.\nThird line."
+    )
+    other = await reader.ainvoke(
+        _external_source_tool_call(
+            "read_source",
+            project_id=other_project_id,
+            source="project",
+            reference=filename,
+        )
+    )
+    assert json.loads(other.content)["text"] == "Other project evidence."
+    for wrong_reference in (
+        "Mutable display title",
+        "Updated display title",
+        filename.lower(),
+        str(_other_document_id),
+        "/tmp/source.pdf",
+    ):
+        with pytest.raises(ModelToolInputError, match="exact source/reference"):
+            await reader.ainvoke(
+                _external_source_tool_call(
+                    "read_source",
+                    project_id=project_id,
+                    source="project",
+                    reference=wrong_reference,
+                )
+            )
+    empty_project_id = await app_factory.create_project()
+    with pytest.raises(ModelToolInputError, match="Project filename was not found"):
+        await reader.ainvoke(
+            _external_source_tool_call(
+                "read_source",
+                project_id=empty_project_id,
+                source="project",
+                reference=filename,
+            )
+        )

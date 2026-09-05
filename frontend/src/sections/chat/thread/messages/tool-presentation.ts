@@ -70,12 +70,16 @@ export function buildToolPresentation(
     };
   }
 
-  if (part.type === "tool-read_file") {
+  if (part.type === "tool-read_source") {
     const resultPart = message.parts.find(
       (candidate) =>
-        candidate.type === "data-read-file-result" &&
+        (candidate.type === "data-read-file-result" ||
+          candidate.type === "data-external-source-tool-result") &&
         dataPartMatchesTool(candidate, part.toolCallId),
     );
+    if (resultPart?.type === "data-external-source-tool-result") {
+      return { kind: "external-source", result: resultPart.data };
+    }
     if (!resultPart || resultPart.type !== "data-read-file-result") return null;
     return {
       kind: "read",
@@ -120,9 +124,7 @@ export function buildToolPresentation(
 
   if (
     part.type === "tool-external_source_search" ||
-    part.type === "tool-external_source_fetch" ||
-    part.type === "tool-arxiv_search" ||
-    part.type === "tool-arxiv_read"
+    part.type === "tool-arxiv_search"
   ) {
     const resultPart = message.parts.find(
       (candidate) =>

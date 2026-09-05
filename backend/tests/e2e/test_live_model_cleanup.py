@@ -13,7 +13,7 @@ from tests.e2e.live_model_cleanup import cleanup_projects
 
 pytestmark = [pytest.mark.component, pytest.mark.fast, pytest.mark.loopback]
 
-NAME = "Live zai cech 11111111-1111-4111-8111-111111111111 Project"
+NAME = "Live zai sources 11111111-1111-4111-8111-111111111111 Project"
 OTHER_NAME = "Live openrouter arxiv 22222222-2222-4222-8222-222222222222 Project"
 PROJECT_ID = "33333333-3333-4333-8333-333333333333"
 OTHER_ID = "44444444-4444-4444-8444-444444444444"
@@ -80,12 +80,15 @@ def project_api():
         thread.join(timeout=5)
 
 
+@pytest.mark.parametrize("scenario", ["sources", "cech"])
 def test_cleanup_deletes_only_journaled_project_and_can_repeat(
-    tmp_path: Path, project_api
+    tmp_path: Path, project_api, scenario: str
 ):
     origin, projects, requests, _, _ = project_api
+    name = NAME.replace("sources", scenario)
+    projects[name] = projects.pop(NAME)
     manifest = tmp_path / "projects.txt"
-    manifest.write_text(f"{NAME}\n")
+    manifest.write_text(f"{name}\n")
 
     assert cleanup_projects(manifest, origin) == 0
     assert projects == {OTHER_NAME: OTHER_ID, "My project": "untouched"}

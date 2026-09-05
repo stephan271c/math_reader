@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from uuid import UUID
 
 from sqlalchemy import select
@@ -13,7 +14,10 @@ from app.chat.agent.tool.artifacts import (
     retrieval_source_artifact,
 )
 from app.chat.agent.tool.document_access import require_project_document
-from app.chat.agent.tool.errors import ModelToolUnavailableError
+from app.chat.agent.tool.errors import (
+    MAX_MODEL_TOOL_ERROR_CHARS,
+    ModelToolUnavailableError,
+)
 from app.chat.agent.tool.types import (
     RetrievalModelResult,
     RetrievalSourceArtifact,
@@ -34,16 +38,13 @@ from app.statement_index.queries import StatementIndexQueries
 
 
 PROJECT_RETRIEVAL_RESULT_LIMIT = 5
-DOCUMENT_NOT_INDEXED_MESSAGE = (
-    "This document is not indexed for retrieval yet. Use read_file with the same "
-    "document_id, or retry retrieval after indexing completes."
-)
 DOCUMENT_TEXT_UNAVAILABLE_MESSAGE = (
     "This document has no searchable text yet. Retry after OCR completes."
 )
 PROJECT_RETRIEVAL_UNAVAILABLE_MESSAGE = (
-    "No project documents are searchable yet. Use read_file with a document_id "
-    "from list_project_documents, or retry after indexing completes."
+    "No project documents are searchable yet. Use read_source with the source and "
+    "reference from document context or list_project_documents, or retry after "
+    "indexing completes."
 )
 
 
@@ -82,10 +83,14 @@ async def retrieve_project_context_impl(
             document_id=scoped_document_id,
             limit=limit,
         )
-        document_titles = await _document_titles_for_retrieval_results(
+        document_names = await _document_names_for_retrieval_results(
             session=session,
             results=retrieval_results,
         )
+        document_titles = {
+            document_id: title
+            for document_id, (title, _reference) in document_names.items()
+        }
         statement_queries = StatementIndexQueries(session)
         statement_contexts = await statement_metadata_for_retrieval_results(
             queries=statement_queries,
@@ -101,7 +106,8 @@ async def retrieve_project_context_impl(
         model_result = [
             retrieval_model_result(
                 item,
-                document_title=document_titles.get(item.document_id, "Untitled"),
+                document_title=document_names[item.document_id][0],
+                document_reference=document_names[item.document_id][1],
                 citation_ref=citation_refs[(item.document_id, item.chunk_id)],
                 statements=statement_contexts.get(
                     (item.document_id, item.chunk_id),
@@ -153,6 +159,7 @@ async def _require_searchable_scope(
                 Document.status,
                 DocumentArtifact.ocr_markdown,
                 DocumentArtifact.source_pdf,
+                Document.original_filename,
             )
             .outerjoin(
                 DocumentArtifact,
@@ -161,7 +168,7 @@ async def _require_searchable_scope(
             .where(Document.id == document_id)
         )
     ).one()
-    status, ocr_markdown, source_pdf = row
+    status, ocr_markdown, source_pdf, filename = row
     searchable_chunk_id = await session.scalar(
         select(DocumentChunk.id)
         .where(
@@ -172,27 +179,41 @@ async def _require_searchable_scope(
     )
     if status == DocumentStatus.indexed and searchable_chunk_id is not None:
         return
+    read_call = json.dumps(
+        {"source": "project", "reference": filename}, ensure_ascii=False
+    )
     if isinstance(ocr_markdown, str) and ocr_markdown.strip():
-        raise ModelToolUnavailableError(DOCUMENT_NOT_INDEXED_MESSAGE)
-    if source_pdf:
-        raise ModelToolUnavailableError(
-            "This document has no searchable text. Use read_file with the same "
-            "document_id to inspect available PDF text."
+        reason = "This document is not indexed for retrieval yet."
+    elif source_pdf:
+        reason = "This document has no searchable text."
+    else:
+        reason = DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
+    message = f"{reason} Use read_source with {read_call}."
+    if len(message) > MAX_MODEL_TOOL_ERROR_CHARS:
+        # Keep long accepted names intact in discovery instead of emitting a
+        # truncated locator that the model cannot successfully copy.
+        message = (
+            f'{reason} Use read_source with source="project" and the exact reference '
+            "from document context or list_project_documents."
         )
-    raise ModelToolUnavailableError(DOCUMENT_TEXT_UNAVAILABLE_MESSAGE)
+    raise ModelToolUnavailableError(message)
 
 
-async def _document_titles_for_retrieval_results(
+async def _document_names_for_retrieval_results(
     *,
     session: AsyncSession,
     results: list[RetrievalResult],
-) -> dict[UUID, str]:
-    """Load display titles for already project-scoped retrieval results."""
+) -> dict[UUID, tuple[str, str]]:
+    """Load distinct display titles and stored lookup names for scoped hits."""
 
     document_ids = list(dict.fromkeys(item.document_id for item in results))
     if not document_ids:
         return {}
     rows = await session.execute(
-        select(Document.id, Document.title).where(Document.id.in_(document_ids))
+        select(Document.id, Document.title, Document.original_filename).where(
+            Document.id.in_(document_ids)
+        )
     )
-    return {document_id: title for document_id, title in rows.all()}
+    return {
+        document_id: (title, filename) for document_id, title, filename in rows.all()
+    }

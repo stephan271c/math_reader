@@ -1258,6 +1258,9 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
             {
                 "name": "Theorem 2",
                 "statement": "Theorem 2. Spectral gap.",
+                "source": "project",
+                "reference": "alpha.pdf",
+                "offset": 4,
                 "proof": "Proof uses compactness from Lemma 1.",
                 "references": ["Lemma 1"],
                 "used_by": ["Corollary 3"],

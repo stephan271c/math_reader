@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
-from urllib.parse import quote
+from urllib.parse import quote_plus
 
 from app.external_sources.contracts import (
     ExternalSourceIdentityProjection,
@@ -1335,7 +1335,7 @@ def _title_from_source_key(source_key: str) -> str:
 
 
 def _nlab_url(title: str) -> str:
-    return "https://ncatlab.org/nlab/show/" + quote(title.replace(" ", "+"), safe="+")
+    return "https://ncatlab.org/nlab/show/" + quote_plus(title)
 
 
 __all__ = [

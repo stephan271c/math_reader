@@ -71,11 +71,9 @@ test("getDocumentPdfBuffer forwards cancellation to the direct request", async (
       });
     },
     async () => {
-      const request = getDocumentPdfBuffer(
-        "document-1",
-        "http://api.test",
-        { signal: controller.signal },
-      );
+      const request = getDocumentPdfBuffer("document-1", "http://api.test", {
+        signal: controller.signal,
+      });
       controller.abort(new DOMException("cancelled", "AbortError"));
 
       await assert.rejects(
@@ -174,6 +172,49 @@ test("importArxivProjectDocument omits extraction config when untouched", async 
       assert.deepEqual(calls[0].jsonBody, {
         arxiv_identifier: "https://arxiv.org/pdf/2012.40013",
       });
+    },
+  );
+});
+
+test("upload and arXiv import retain actionable filename-conflict errors", async () => {
+  const message =
+    "A document with this filename already exists in this project.";
+  await withMockFetch(
+    async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "document_filename_conflict",
+            message,
+            request_id: "req_filename_conflict",
+          },
+        }),
+        { status: 409, headers: { "content-type": "application/json" } },
+      ),
+    async () => {
+      const admissions = [
+        () =>
+          uploadProjectDocument(
+            "http://api.test",
+            "project-1",
+            new File(["pdf"], "paper.pdf", { type: "application/pdf" }),
+          ),
+        () =>
+          importArxivProjectDocument(
+            "http://api.test",
+            "project-1",
+            "2012.40013",
+          ),
+      ];
+      for (const admit of admissions) {
+        await assert.rejects(admit, (error) => {
+          assert.ok(error instanceof StructuredApiError);
+          assert.equal(error.message, message);
+          assert.equal(error.code, "document_filename_conflict");
+          assert.equal(error.status, 409);
+          return true;
+        });
+      }
     },
   );
 });

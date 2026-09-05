@@ -17,9 +17,10 @@ network, PostgreSQL, compiler, or subprocess contracts run only in explicit lane
 - `app/` covers FastAPI composition, application services and repositories,
   PostgreSQL state, ingestion and worker handoffs, documents, chat, statement indexing,
   RAG, observability, settings, migrations, and PostgreSQL-only contracts.
-- `fixtures/` contains tracked real-world excerpts, provider outputs, wire samples,
-  and deterministic goldens. Only families with non-obvious generation or
-  compatibility contracts carry their own README.
+- `fixtures/` contains synthetic document text, provider responses, wire samples,
+  and deterministic goldens. Fixture families document non-obvious generation or
+  compatibility contracts. See [fixture provenance](../../TEST_FIXTURES.md) before
+  adding document examples.
 - `conftest.py` installs process-wide safety before application imports, provides the
   PostgreSQL fixtures, denies unregistered network access, and assigns every test to
   an execution tier.

@@ -111,7 +111,9 @@ def upgrade() -> None:
         sa.Column(
             "title_origin", sa.String(length=16), server_default="user", nullable=False
         ),
-        sa.Column("original_filename", sa.String(length=255), nullable=False),
+        sa.Column(
+            "original_filename", sa.String(length=255, collation="C"), nullable=False
+        ),
         sa.Column(
             "media_type",
             sa.String(length=255),
@@ -179,6 +181,7 @@ def upgrade() -> None:
             name="ck_documents_statement_extraction_protocol",
         ),
         sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("id", "original_filename", name="uq_documents_id_filename"),
     )
     op.create_index("ix_documents_status", "documents", ["status"], unique=False)
     op.create_index(
@@ -186,7 +189,7 @@ def upgrade() -> None:
         "documents",
         [
             sa.text(
-                "to_tsvector('simple', regexp_replace(lower(title || ' ' || original_filename), '[^[:alnum:]]+', ' ', 'g'))"
+                "to_tsvector('simple', regexp_replace(lower((title || ' ' || original_filename) COLLATE \"default\"), '[^[:alnum:]]+', ' ', 'g'))"
             )
         ],
         postgresql_using="gin",
@@ -194,7 +197,7 @@ def upgrade() -> None:
     op.create_index(
         "ix_documents_filename_lower",
         "documents",
-        [sa.text("lower(original_filename)")],
+        [sa.text('lower(original_filename COLLATE "default")')],
     )
     op.create_table(
         "document_search_metadata",
@@ -253,6 +256,13 @@ def upgrade() -> None:
         "external_source_documents",
         ["source", "normalized_title"],
         unique=False,
+    )
+    op.create_index(
+        "uq_external_source_nlab_canonical_url",
+        "external_source_documents",
+        ["canonical_url"],
+        unique=True,
+        postgresql_where=sa.text("source = 'nlab'"),
     )
     op.create_table(
         "arxiv_read_snapshots",
@@ -818,14 +828,26 @@ def upgrade() -> None:
         sa.Column("project_id", sa.Uuid(), nullable=False),
         sa.Column("document_id", sa.Uuid(), nullable=False),
         sa.Column(
+            "original_filename", sa.String(length=255, collation="C"), nullable=False
+        ),
+        sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("CURRENT_TIMESTAMP"),
             nullable=False,
         ),
-        sa.ForeignKeyConstraint(["document_id"], ["documents.id"], ondelete="CASCADE"),
+        sa.ForeignKeyConstraint(
+            ["document_id", "original_filename"],
+            ["documents.id", "documents.original_filename"],
+            name="fk_project_documents_document_filename",
+            ondelete="CASCADE",
+            onupdate="CASCADE",
+        ),
         sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
         sa.PrimaryKeyConstraint("project_id", "document_id"),
+        sa.UniqueConstraint(
+            "project_id", "original_filename", name="uq_project_documents_filename"
+        ),
     )
     op.create_table(
         "chat_messages",
@@ -1240,6 +1262,10 @@ def downgrade() -> None:
     op.drop_table("external_source_projection_generations")
     op.drop_index(
         "ix_external_source_documents_source_normalized_title",
+        table_name="external_source_documents",
+    )
+    op.drop_index(
+        "uq_external_source_nlab_canonical_url",
         table_name="external_source_documents",
     )
     op.drop_table("external_source_documents")

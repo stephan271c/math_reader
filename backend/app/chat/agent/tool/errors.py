@@ -21,7 +21,9 @@ class ModelToolUnavailableError(RecoverableToolError, RuntimeError):
 def bounded_model_tool_error(message: str) -> str:
     """Normalize a classified model-facing failure to the persistence bound."""
 
-    normalized = " ".join(message.split())
+    # Recovery guidance may contain an exact filename. Interior whitespace is
+    # part of that locator, so only trim the surrounding message whitespace.
+    normalized = message.strip()
     if not normalized:
         normalized = "This tool is temporarily unavailable. Try another tool."
     if len(normalized) > MAX_MODEL_TOOL_ERROR_CHARS:

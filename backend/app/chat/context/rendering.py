@@ -109,6 +109,8 @@ def render_project_document_item_line(
     attrs = [
         f'title="{_xml_attr(item["title"])}"',
         f'document_id="{_xml_attr(item["id"])}"',
+        f'source="{item["source"]}"',
+        f'reference="{_xml_attr(item["reference"])}"',
     ]
     if item["is_current"]:
         attrs.append('current="true"')
@@ -218,7 +220,8 @@ def _render_project_document_event(
 ) -> str:
     return (
         f'- title="{_xml_attr(event.snapshot.title)}" '
-        f'document_id="{_xml_attr(event.snapshot.id)}"'
+        f'document_id="{_xml_attr(event.snapshot.id)}" '
+        f'source="project" reference="{_xml_attr(event.snapshot.original_filename)}"'
     )
 
 
@@ -259,12 +262,14 @@ def render_mentioned_statements_context(
     *,
     document_id: str,
     document_title: str,
+    document_reference: str,
     statements: Sequence[MentionedStatementSnapshot],
 ) -> str:
     lines = [
         (
             f'<mentioned_statements document_id="{escape(document_id, quote=True)}" '
-            f'document_title="{_render_mention_document_title(document_title)}">'
+            f'document_title="{_render_mention_document_title(document_title)}" '
+            f'source="project" reference="{_xml_attr(document_reference)}">'
         ),
         "Statements explicitly mentioned by the user:",
     ]
@@ -276,6 +281,8 @@ def render_mentioned_statements_context(
         )
         if line_range is not None:
             lines.append(f"  markdown_lines: {line_range}")
+        if statement.markdown_start_line is not None:
+            lines.append(f"  offset: {statement.markdown_start_line}")
         proof_line_range = _format_line_range(
             statement.proof_markdown_start_line,
             statement.proof_markdown_end_line,
@@ -312,6 +319,10 @@ def _render_current_pdf_context(
             f"Current open PDF: {_clean_text(current_pdf.name) or 'unknown'}",
             f"Document id: {document_id}",
         ]
+        if current_pdf.reference is not None:
+            lines.append(
+                f'source="project" reference="{_xml_attr(current_pdf.reference)}"'
+            )
         lines.append(f"</{tag}>")
         return "\n".join(lines)
 
@@ -331,6 +342,10 @@ def _render_current_pdf_context(
         f"Document id: {document_id}",
         f"OCR markdown line window for this page: {line_window}",
     ]
+    if current_pdf.reference is not None:
+        lines.append(f'source="project" reference="{_xml_attr(current_pdf.reference)}"')
+        if start_line is not None:
+            lines.append(f"offset: {start_line}")
     lines.append(f"</{tag}>")
     return "\n".join(lines)
 

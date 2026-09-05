@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self, TypedDict
+from typing import Literal, Self, TypedDict
 
 from app.chat.context.model_document_status import (
     ModelDocumentStatus,
@@ -19,6 +19,8 @@ from app.projects.snapshots import (
 class ProjectDocumentContextItem(TypedDict):
     id: str
     title: str
+    source: Literal["project"]
+    reference: str
     is_current: bool
 
 

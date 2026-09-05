@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -10,6 +11,8 @@ from app.arxiv.client import ArxivClient
 from app.arxiv.models import ArxivReadSnapshot
 from app.arxiv.research import (
     ArxivHtmlUnavailableError,
+    ArxivMetadataResponseError,
+    ArxivMetadataUnavailableError,
     ArxivRendererIdentityError,
     ArxivRequestGate,
     ArxivResearchRateLimitedError,
@@ -27,16 +30,16 @@ from doc_processing.arxiv.research import (
 )
 
 
-def _atom() -> bytes:
-    return b"""<feed xmlns="http://www.w3.org/2005/Atom">
+def _atom(versioned_arxiv_id: str = "2012.40076v2") -> bytes:
+    return f"""<feed xmlns="http://www.w3.org/2005/Atom">
       <entry>
-        <id>https://arxiv.org/abs/2012.40076v2</id>
+        <id>https://arxiv.org/abs/{versioned_arxiv_id}</id>
         <updated>2024-02-03T04:05:06Z</updated>
         <published>2024-01-02T03:04:05Z</published>
         <title>Paper</title><summary>Abstract.</summary>
         <author><name>Author</name></author><category term="math.CT"/>
       </entry>
-    </feed>"""
+    </feed>""".encode()
 
 
 def _html(
@@ -525,6 +528,8 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
         )
         first = await service.read("2012.40076v2", limit=1)
         second = await service.read("2012.40076v2", offset=2, limit=1)
+        assert second.next_offset is not None
+        third = await service.read("2012.40076v2", offset=second.next_offset, limit=1)
 
     async with session_factory() as session:
         snapshot = await session.get(ArxivReadSnapshot, "2012.40076v2")
@@ -534,11 +539,48 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
     assert snapshot.markdown == f"# Introduction\n\n{('word ' * 100).strip()}"
     assert snapshot.content_hash == first.content_hash
     assert first.renderer is ArxivRenderer.official
-    assert first.text == "00001 | # Introduction"
+    assert first.text == "# Introduction"
     assert first.next_offset == 2
-    assert second.text == "00002 | "
+    assert second.text == ""
+    assert second.canonical_text == ""
     assert second.next_offset == 3
+    assert third.text == ("word " * 100).strip()
+    assert third.next_offset is None
     assert first.content_hash == second.content_hash
+
+
+async def test_read_reports_whitespace_only_snapshot_as_unavailable(
+    session_factory,
+) -> None:
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        session.add(
+            ArxivReadSnapshot(
+                versioned_arxiv_id="2012.40076v2",
+                title="Empty paper",
+                markdown=" \n\t\n",
+                content_hash="a" * 64,
+                renderer="official",
+                converter_fingerprint="test-converter-v1",
+                fetched_at=now,
+                last_read_at=now,
+            )
+        )
+        await session.commit()
+
+    async def reject_network(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected persisted-snapshot request: {request.url}")
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(reject_network)
+    ) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(),
+            session_factory=session_factory,
+        )
+        with pytest.raises(ArxivResearchServiceError, match="no readable text"):
+            await service.read("2012.40076v2")
 
 
 async def test_read_falls_back_to_ar5iv_but_keeps_arxiv_identity(
@@ -571,7 +613,7 @@ async def test_read_falls_back_to_ar5iv_but_keeps_arxiv_identity(
     assert result.renderer is ArxivRenderer.ar5iv
     assert result.versioned_arxiv_id == "math/0312999v2"
     assert result.canonical_text == "# Introduction\n\nBody"
-    assert result.text == "00001 | # Introduction\n00002 | \n00003 | Body"
+    assert result.text == "# Introduction\n\nBody"
 
 
 @pytest.mark.parametrize("declared_size", [None, "1000"])
@@ -664,7 +706,7 @@ async def test_later_process_reads_persisted_fallback_without_body_request(
     assert first.renderer is ArxivRenderer.ar5iv
     assert second.renderer is ArxivRenderer.ar5iv
     assert first.content_hash == second.content_hash
-    assert second.text.startswith("00003 |")
+    assert second.text == ar5iv_body.strip()
 
 
 async def test_concurrent_reads_in_one_process_acquire_the_body_once(
@@ -963,3 +1005,239 @@ async def test_read_response_byte_limit_fails_before_conversion(
         )
         with pytest.raises(ArxivResponseTooLargeError):
             await service.read("2012.40076v2")
+
+
+@pytest.mark.parametrize(
+    ("reference", "base_id"),
+    (
+        ("2012.40076", "2012.40076"),
+        ("2012.40076v1", "2012.40076"),
+        ("math/0312999", "math/0312999"),
+        ("math/0312999v1", "math/0312999"),
+    ),
+)
+async def test_current_read_resolves_base_identity_and_seeks_latest_snapshot(
+    reference: str,
+    base_id: str,
+    session_factory,
+) -> None:
+    requests: list[httpx.Request] = []
+    exact_id = f"{base_id}v2"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(exact_id), request=request)
+        return httpx.Response(
+            200, content=_html(request=request, content="Latest body"), request=request
+        )
+
+    clock = _Clock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+            session_factory=session_factory,
+        )
+        first = await service.read_current(reference, limit=1)
+        assert first.next_offset == 2
+        second = await service.read_current(
+            reference, offset=first.next_offset, limit=2
+        )
+        backward = await service.read_current(reference, offset=1, limit=2)
+        forward = await service.read_current(reference, offset=3, limit=1)
+        with pytest.raises(ArxivResearchContractError, match="restart at 1"):
+            await service.read_current(reference, offset=4, limit=1)
+
+    assert len(requests) == 2
+    assert requests[0].url.params["id_list"] == base_id
+    assert str(requests[1].url) == f"https://arxiv.org/html/{exact_id}"
+    assert first.versioned_arxiv_id == exact_id
+    assert first.text == "# Introduction"
+    assert second.text == "\nLatest body"
+    assert second.next_offset is None
+    assert backward.text == "# Introduction\n"
+    assert backward.next_offset == 3
+    assert forward.text == "Latest body"
+    assert forward.next_offset is None
+    assert {item.content_hash for item in (first, second, backward, forward)} == {
+        first.content_hash
+    }
+    async with session_factory() as session:
+        assert await session.get(ArxivReadSnapshot, exact_id) is not None
+        assert await session.get(ArxivReadSnapshot, f"{base_id}v1") is None
+
+
+async def test_current_read_refreshes_metadata_after_existing_cache_ttl(
+    session_factory,
+) -> None:
+    clock = _Clock()
+    metadata_versions = iter(("2012.40076v2", "2012.40076v3"))
+    requests: list[httpx.Request] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(
+                200, content=_atom(next(metadata_versions)), request=request
+            )
+        if request.url.host == "arxiv.org":
+            return httpx.Response(404, request=request)
+        return httpx.Response(
+            200,
+            content=_html(request=request, content=request.url.path),
+            request=request,
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+            session_factory=session_factory,
+            metadata_cache=BoundedTtlCache(clock=clock),
+        )
+        first = await service.read_current("2012.40076v1", limit=1)
+        clock.value = 899
+        cached = await service.read_current("2012.40076", offset=3, limit=1)
+        assert len(requests) == 3
+        clock.value = 900
+        refreshed = await service.read_current("2012.40076v1", offset=3, limit=1)
+
+    assert first.versioned_arxiv_id == cached.versioned_arxiv_id == "2012.40076v2"
+    assert first.content_hash == cached.content_hash
+    assert cached.text == "/html/2012.40076v2"
+    assert refreshed.versioned_arxiv_id == "2012.40076v3"
+    assert refreshed.text == "/html/2012.40076v3"
+    assert refreshed.content_hash != cached.content_hash
+    assert refreshed.renderer is ArxivRenderer.ar5iv
+    assert len(requests) == 6
+    async with session_factory() as session:
+        previous = await session.get(ArxivReadSnapshot, "2012.40076v2")
+        current = await session.get(ArxivReadSnapshot, "2012.40076v3")
+        assert previous is not None and current is not None
+        assert previous.content_hash == first.content_hash
+        assert current.content_hash == refreshed.content_hash
+        assert current.renderer == "ar5iv"
+
+
+@pytest.mark.parametrize(
+    ("status_code", "metadata", "expected_error"),
+    (
+        (503, b"temporarily unavailable", ArxivMetadataUnavailableError),
+        (
+            200,
+            b'<feed xmlns="http://www.w3.org/2005/Atom"></feed>',
+            ArxivMetadataUnavailableError,
+        ),
+        (200, _atom("2012.40075v3"), ArxivMetadataResponseError),
+    ),
+)
+async def test_current_read_never_uses_expired_resolution_when_metadata_fails(
+    status_code: int,
+    metadata: bytes,
+    expected_error: type[Exception],
+    session_factory,
+) -> None:
+    clock = _Clock()
+    metadata_calls = 0
+    renderer_calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal metadata_calls, renderer_calls
+        if request.url.host == "export.arxiv.org":
+            metadata_calls += 1
+            if metadata_calls > 1:
+                return httpx.Response(status_code, content=metadata, request=request)
+            return httpx.Response(200, content=_atom(), request=request)
+        renderer_calls += 1
+        return httpx.Response(200, content=_html(request=request), request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+            session_factory=session_factory,
+            metadata_cache=BoundedTtlCache(clock=clock),
+        )
+        previous = await service.read_current("2012.40076")
+        assert previous.versioned_arxiv_id == "2012.40076v2"
+        clock.value = 900
+        with pytest.raises(expected_error):
+            await service.read_current("2012.40076v2")
+
+    assert metadata_calls == 2
+    assert renderer_calls == 1
+    async with session_factory() as session:
+        assert await session.get(ArxivReadSnapshot, "2012.40076v2") is not None
+
+
+async def test_current_read_does_not_fall_back_to_an_older_available_snapshot(
+    session_factory,
+) -> None:
+    urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(200, content=_atom(), request=request)
+        if request.url.path.endswith("v1"):
+            return httpx.Response(200, content=_html(request=request), request=request)
+        return httpx.Response(404, request=request)
+
+    clock = _Clock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+            session_factory=session_factory,
+        )
+        await service.read("2012.40076v1")
+        with pytest.raises(ArxivHtmlUnavailableError):
+            await service.read_current("2012.40076v1")
+
+    assert urls[-2:] == [
+        "https://arxiv.org/html/2012.40076v2",
+        "https://ar5iv.labs.arxiv.org/html/2012.40076v2",
+    ]
+    async with session_factory() as session:
+        assert await session.get(ArxivReadSnapshot, "2012.40076v1") is not None
+        assert await session.get(ArxivReadSnapshot, "2012.40076v2") is None
+
+
+async def test_current_read_can_restart_when_an_update_shortens_continuation(
+    session_factory,
+) -> None:
+    clock = _Clock()
+    metadata_versions = iter(("2012.40076v2", "2012.40076v3"))
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "export.arxiv.org":
+            return httpx.Response(
+                200, content=_atom(next(metadata_versions)), request=request
+            )
+        content = (
+            "First paragraph.</p><p>Second paragraph."
+            if request.url.path.endswith("v2")
+            else "Replacement body."
+        )
+        return httpx.Response(
+            200, content=_html(request=request, content=content), request=request
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        service = ArxivResearchService(
+            client,
+            request_gate=ArxivRequestGate(clock=clock, sleeper=clock.sleep),
+            session_factory=session_factory,
+            metadata_cache=BoundedTtlCache(clock=clock),
+        )
+        first = await service.read_current("2012.40076", limit=3)
+        assert first.next_offset == 4
+        clock.value = 900
+        with pytest.raises(ArxivResearchContractError, match="from 1 to 3"):
+            await service.read_current("2012.40076", offset=first.next_offset)
+        restarted = await service.read_current("2012.40076", offset=1)
+
+    assert restarted.versioned_arxiv_id == "2012.40076v3"
+    assert restarted.text == "# Introduction\n\nReplacement body."
+    assert restarted.next_offset is None

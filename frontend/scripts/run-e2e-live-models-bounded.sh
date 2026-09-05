@@ -222,9 +222,9 @@ fi
 echo "Starting the real Math Reader stack for the explicitly requested live-model scenario lane." >&2
 echo "Live-model scenarios (four sequential, no whole-scenario retries; provider cost may apply):" >&2
 echo "  1. zai/glm-5.3 — Search both nLab and the Stacks Project for information about category theory." >&2
-echo "  2. zai/glm-5.3 — Find \"Synthetic Lantern Graph Notes\" on arXiv and read the paper to determine whether it mentions machine translation." >&2
+echo "  2. zai/glm-5.3 — Search arXiv for papers about graph theory, choose any result, read it, and summarize one point from the paper." >&2
 echo "  3. openrouter/nvidia/nemotron-3-ultra-550b-a55b:free — Search both nLab and the Stacks Project for information about category theory." >&2
-echo "  4. openrouter/nvidia/nemotron-3-ultra-550b-a55b:free — Find \"Synthetic Lantern Graph Notes\" on arXiv and read the paper to determine whether it mentions machine translation." >&2
+echo "  4. openrouter/nvidia/nemotron-3-ultra-550b-a55b:free — Search arXiv for papers about graph theory, choose any result, read it, and summarize one point from the paper." >&2
 (
   cd "$repository_root"
   export BACKEND_PORT="$api_port"

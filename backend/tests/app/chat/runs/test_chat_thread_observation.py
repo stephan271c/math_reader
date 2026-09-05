@@ -45,8 +45,6 @@ _CONTRACT_FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "chat_ui
 
 
 def _public_history_content(message: dict[str, Any]) -> str:
-    if message["role"] == ChatMessageRole.human:
-        return cast(str, message["text"])
     return "".join(
         cast(str, part["text"]) for part in message["parts"] if part["type"] == "text"
     )
@@ -76,9 +74,9 @@ async def test_checkpoint_preflight_degradation_keeps_history_readable(
     )
 
     assert history.status_code == 200
-    assert [message["text"] for message in history.json()["messages"]] == [
-        "Persisted readable question"
-    ]
+    assert [
+        _public_history_content(message) for message in history.json()["messages"]
+    ] == ["Persisted readable question"]
     assert mutation.status_code == 409
     assert mutation.json()["error"]["code"] == "chat_checkpoint_unavailable"
     assert "Stored chat history remains readable" in mutation.json()["error"]["message"]

@@ -79,14 +79,23 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   tuple/list transformations and must not leak mutable aliases.
 - Persisted message shapes are compact current-baseline contracts. Canonical codecs
   decode strictly; assistant metadata rejects unknown fields.
-- PDF page indexes are zero-based, while OCR markdown lines and `read_file`
+- PDF page indexes are zero-based, while OCR markdown lines and `read_source`
   offsets are one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed
   documents, reading position, mentioned statements, then active selections.
-- Model-facing manifests contain document IDs, titles, and the current-document
+- Model-facing manifests contain document IDs, display titles, exact filename
+  references with `source="project"`, and the current-document
   flag without lifecycle status or tool tutorials. Manifests and selection
   auxiliaries are escaped and bounded; truncation is explicit, while admitted
   selection text itself is preserved.
+- Initial/current PDF positions, document changes, and mentioned statements carry
+  the same stored filename reference. An aligned reading position also supplies
+  its canonical one-based starting `offset`, so an already-open document can be
+  read directly. A filename is distinct from the mutable display title and from
+  an evidence `source_ref` used in citation markers.
+- Source reads use current content; OCR updates can move continuation positions.
+  The current metadata codecs require filenames directly, with no old-message
+  conversion or document alias lookup.
 - `PreparedPdfChatContext` contains an invocation-owned baseline, but
   `project_pdf_chat_context` exposes only project ID, current PDF metadata, and
   runtime override to LangGraph.

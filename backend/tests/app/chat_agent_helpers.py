@@ -11,9 +11,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
 
 from app.chat.agent.pdf_chat import (
     FixedPdfChatModelResolver,
@@ -32,17 +30,16 @@ from app.chat.context.types import (
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.projects.snapshots import ProjectDocumentSnapshot
-from app.documents.enums import DocumentStatus
-from app.documents.models import Document, DocumentArtifact
 from app.core.config import get_settings
 from app.db.session import get_session_factory
 from app.db.types import PRODUCTION_EMBEDDING_DIMENSIONS
+from app.documents.enums import DocumentStatus
+from app.documents.models import Document
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
-from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.rag.models import DocumentChunk
 from app.llm_registry.contracts import ApiKeySecret
 from app.llm_registry.task_routing import ResolvedLlmRoute
-from tests.ocr_fixtures import canonical_ocr_payload
+from tests.app.factories import AppTestFactory
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
@@ -187,6 +184,7 @@ def _pdf_chat_context_baseline(
             ProjectDocumentSnapshot(
                 id=baseline_document_id,
                 title=title,
+                original_filename=title,
                 status="uploaded",
                 pipeline_generation_id="test-generation",
                 ocr_revision=0,
@@ -250,7 +248,6 @@ def _pdf_chat_model_call_context(
         ),
         "correlationChatTurnId": _correlation_uuid_or_default(correlation_chat_turn_id),
         "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
-        "readFileSources": ReadFileSourceRegistry(),
     }
     return context
 
@@ -268,31 +265,26 @@ async def _seed_ready_document(
     document_id: str,
     markdown: str | None = None,
 ) -> None:
+    canonical_markdown = markdown or (
+        "Selected text appears in markdown.\n"
+        "This theorem statement is stored for retrieval."
+    )
+    await AppTestFactory(session_factory).mark_alignment_ready(
+        UUID(document_id),
+        markdown_text=canonical_markdown,
+    )
     async with session_factory() as session:
-        document = await session.scalar(
-            select(Document)
-            .options(selectinload(Document.artifact), selectinload(Document.chunks))
-            .where(Document.id == UUID(document_id))
-        )
+        document = await session.get(Document, UUID(document_id))
         assert document is not None
-        document.status = DocumentStatus.ocr_ready
-        artifact = document.artifact
-        if artifact is None:
-            artifact = DocumentArtifact(document_id=document.id)
-            session.add(artifact)
-        artifact.ocr_markdown = markdown or (
-            "Selected text appears in markdown.\n"
-            "This theorem statement is stored for retrieval."
-        )
-        artifact.ocr_blocks_json = canonical_ocr_payload("Selected text", index=3)
+        document.status = DocumentStatus.indexed
         session.add(
             DocumentChunk(
-                document_id=document.id,
+                document_id=UUID(document_id),
                 chunk_id="chunk-1",
-                text="This theorem statement is stored for retrieval.",
-                search_text="this theorem statement is stored for retrieval",
+                text=canonical_markdown,
+                search_text=canonical_markdown.lower(),
                 markdown_start_offset=0,
-                markdown_end_offset=41,
+                markdown_end_offset=len(canonical_markdown),
                 statement_part_memberships_json=[],
                 embedding=[1.0] + [0.0] * (PRODUCTION_EMBEDDING_DIMENSIONS - 1),
             )

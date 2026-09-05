@@ -15,11 +15,12 @@ import { API_ORIGIN } from "./fixtures/api-core";
 
 const execFileAsync = promisify(execFile);
 const BACKEND_ROOT = fileURLToPath(new URL("../../backend/", import.meta.url));
-const CECH_PROMPT = "Search both nLab and the Stacks Project for information about category theory.";
+const SOURCES_PROMPT =
+  "Search both nLab and the Stacks Project for information about category theory.";
 const ARXIV_PROMPT =
-  'Find "Synthetic Lantern Graph Notes" on arXiv and read the paper to determine whether it mentions machine translation.';
+  "Search arXiv for papers about graph theory, choose any result, read it, and summarize one point from the paper.";
 
-type CaseKind = "cech" | "arxiv";
+type CaseKind = "sources" | "arxiv";
 type FailurePhase =
   | "setup"
   | "provider_stream"
@@ -73,13 +74,18 @@ let unsettledThreadId: string | undefined;
 test.describe.configure({ mode: "serial", retries: 0 });
 
 const LIVE_CASES: readonly LiveCase[] = [
-  { kind: "cech", provider: "zai", model: "glm-5.3", prompt: CECH_PROMPT },
+  {
+    kind: "sources",
+    provider: "zai",
+    model: "glm-5.3",
+    prompt: SOURCES_PROMPT,
+  },
   { kind: "arxiv", provider: "zai", model: "glm-5.3", prompt: ARXIV_PROMPT },
   {
-    kind: "cech",
+    kind: "sources",
     provider: "openrouter",
     model: "nvidia/nemotron-3-ultra-550b-a55b:free",
-    prompt: CECH_PROMPT,
+    prompt: SOURCES_PROMPT,
   },
   {
     kind: "arxiv",
@@ -645,7 +651,7 @@ async function assertUiEvidence(
     }
   }
   const expectedSourceLabels =
-    liveCase.kind === "cech" ? ["nLab", "Stacks Project"] : ["arXiv"];
+    liveCase.kind === "sources" ? ["nLab", "Stacks Project"] : ["arXiv"];
   for (const label of expectedSourceLabels) {
     await expect(
       assistantBody
@@ -773,7 +779,7 @@ for (const [index, liveCase] of LIVE_CASES.entries()) {
         description: serverEvidence.classification,
       });
       if (
-        liveCase.kind === "cech" &&
+        liveCase.kind === "sources" &&
         Array.isArray(serverEvidence.observed_fetch_sources) &&
         serverEvidence.observed_fetch_sources.length < 2
       ) {
@@ -785,7 +791,7 @@ for (const [index, liveCase] of LIVE_CASES.entries()) {
       }
 
       const requiredStatuses =
-        liveCase.kind === "cech"
+        liveCase.kind === "sources"
           ? ["Searching external sources: Completed"]
           : ["Searching arXiv: Completed", "Reading arXiv paper: Completed"];
       failurePhase = "ui";

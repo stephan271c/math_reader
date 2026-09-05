@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, date, datetime
+from uuid import uuid4
 
 import pytest
 from langchain.tools import ToolRuntime
@@ -13,6 +15,7 @@ from app.arxiv.research import (
     ArxivMetadataResponseError,
     ArxivMetadataUnavailableError,
     ArxivRendererIdentityError,
+    ArxivReadPositionError,
     ArxivResearchRateLimitedError,
     ArxivResearchServiceError,
     ArxivResponseTooLargeError,
@@ -29,6 +32,7 @@ from doc_processing.arxiv.research import (
     ArxivResearchContractError,
     ArxivSearchQuery,
 )
+from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
@@ -52,14 +56,14 @@ class _Service:
             ),
         )
 
-    async def read(
+    async def read_current(
         self,
-        versioned_arxiv_id: str,
+        reference: str,
         *,
         offset: int,
         limit: int,
     ) -> ArxivReadWindow:
-        self.read_args = (versioned_arxiv_id, offset, limit)
+        self.read_args = (reference, offset, limit)
         return ArxivReadWindow(
             versioned_arxiv_id="2012.40076v2",
             title="Exact Paper",
@@ -67,7 +71,7 @@ class _Service:
             content_hash="a" * 64,
             converter_fingerprint="test-converter-v1",
             fetched_at=datetime(2024, 2, 3, tzinfo=UTC),
-            text="00002 | ## Main theorem\n00003 | Exact $x+y$ window.",
+            text="## Main theorem\nExact $x+y$ window.",
             canonical_text="## Main theorem\nExact $x+y$ window.",
             next_offset=4,
         )
@@ -81,21 +85,21 @@ class _FailingService:
         del query
         raise self.error
 
-    async def read(
+    async def read_current(
         self,
-        versioned_arxiv_id: str,
+        reference: str,
         *,
         offset: int,
         limit: int,
     ) -> ArxivReadWindow:
-        del versioned_arxiv_id, offset, limit
+        del reference, offset, limit
         raise self.error
 
 
 def _tool_call(tool_name: str) -> dict[str, object]:
     runtime = ToolRuntime(
         state={},
-        context=None,
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
         config={},
         stream_writer=lambda _: None,
         tool_call_id=f"call-{tool_name}",
@@ -105,7 +109,8 @@ def _tool_call(tool_name: str) -> dict[str, object]:
     if tool_name == "arxiv_search":
         args["query"] = "derived categories"
     else:
-        args["versioned_arxiv_id"] = "2012.40076v2"
+        args["source"] = "arxiv"
+        args["reference"] = "2012.40076v1"
     return {
         "name": tool_name,
         "args": args,
@@ -136,9 +141,10 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
     assert content == {
         "results": [
             {
-                "versioned_arxiv_id": "2012.40076v2",
+                "source": "arxiv",
+                "reference": "2012.40076v2",
                 "title": "Exact Paper",
-                "authors": ["Zara Fixture", "Niko Example"],
+                "authors": ["Ada Example", "Emmy Fixture"],
                 "abstract": "Exact abstract with $x$.",
                 "categories": ["math.CT"],
                 "published": "2024-01-02T00:00:00+00:00",
@@ -164,7 +170,7 @@ async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> Non
         ]
     }
     forbidden_model_keys = {
-        "source",
+        "versioned_arxiv_id",
         "upstream_source_key",
         "section_label_or_tag",
         "result_kind",
@@ -178,25 +184,62 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
     service = _Service()
     content, artifact = await arxiv_read_impl(
         service=service,  # type: ignore[arg-type]
-        versioned_arxiv_id="2012.40076v2",
+        reference="2012.40076v1",
         offset=2,
         limit=900,
     )
 
-    assert service.read_args == ("2012.40076v2", 2, 900)
+    assert service.read_args == ("2012.40076v1", 2, 900)
     assert content == {
+        "source": "arxiv",
         "title": "Exact Paper",
-        "text": "00002 | ## Main theorem\n00003 | Exact $x+y$ window.",
+        "text": "## Main theorem\nExact $x+y$ window.",
         "next_offset": 4,
     }
+    assert artifact["kind"] == "external"
     assert artifact["entries"][0]["exact_model_visible_text"] == content["text"]
     assert artifact["entries"][0]["display_markdown"] == (
         "## Main theorem\nExact $x+y$ window."
     )
     assert artifact["entries"][0]["source"] == "arxiv"
+    assert artifact["entries"][0]["article_id"] == "2012.40076v2"
+    assert artifact["entries"][0]["renderer"] == "ar5iv"
     assert artifact["entries"][0]["canonical_url"] == (
         "https://arxiv.org/abs/2012.40076v2"
     )
+
+
+async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> None:
+    class BlankLineService(_Service):
+        async def read_current(
+            self,
+            reference: str,
+            *,
+            offset: int,
+            limit: int,
+        ) -> ArxivReadWindow:
+            result = await super().read_current(reference, offset=offset, limit=limit)
+            return replace(result, text="", canonical_text="", next_offset=3)
+
+    content, artifact = await arxiv_read_impl(
+        service=BlankLineService(),  # type: ignore[arg-type]
+        reference="2012.40076",
+        offset=2,
+        limit=1,
+    )
+
+    assert content == {
+        "source": "arxiv",
+        "title": "Exact Paper",
+        "text": "",
+        "next_offset": 3,
+    }
+    assert artifact["kind"] == "external"
+    entry = artifact["entries"][0]
+    assert entry["exact_model_visible_text"] == ""
+    assert entry["canonical_text"] == ""
+    assert entry["display_markdown"] == "(Blank source lines)"
+    assert entry["article_id"] == "2012.40076v2"
 
 
 @pytest.mark.parametrize(
@@ -228,31 +271,49 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
             "safe size limit",
         ),
         (
-            "arxiv_read",
+            "read_source",
+            ArxivMetadataUnavailableError("secret metadata URL"),
+            "metadata is temporarily unavailable",
+        ),
+        (
+            "read_source",
+            ArxivMetadataResponseError("secret metadata body"),
+            "metadata is temporarily unavailable",
+        ),
+        (
+            "read_source",
             ArxivHtmlUnavailableError(
                 ((ArxivRenderer.official, "secret renderer URL"),)
             ),
-            "HTML is unavailable",
+            "paper text is unavailable",
         ),
         (
-            "arxiv_read",
+            "read_source",
             ArxivHtmlResponseError("secret renderer body"),
-            "HTML is unavailable",
+            "paper text is unavailable",
         ),
         (
-            "arxiv_read",
+            "read_source",
             ArxivHtmlConversionError("secret converted payload"),
-            "HTML is unavailable",
+            "paper text is unavailable",
         ),
         (
-            "arxiv_read",
+            "read_source",
             ArxivRendererIdentityError("secret redirect URL"),
             "could not be verified",
         ),
         (
-            "arxiv_read",
+            "read_source",
             ArxivResearchContractError("secret line-window payload"),
             "request is invalid",
+        ),
+        (
+            "read_source",
+            ArxivReadPositionError(
+                "arXiv offset 4 is beyond the paper. Choose a one-based offset "
+                "from 1 to 3, or restart at 1."
+            ),
+            "from 1 to 3",
         ),
     ),
 )
@@ -284,7 +345,7 @@ async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
     assert len(message) <= 180
 
 
-async def test_registered_arxiv_read_rejects_schema_invalid_input(
+async def test_registered_arxiv_source_read_rejects_schema_invalid_input(
     session_factory,
 ) -> None:
     tools = build_pdf_chat_tools(
@@ -293,14 +354,14 @@ async def test_registered_arxiv_read_rejects_schema_invalid_input(
         embedding_runtime=StubEmbeddingRuntime(),
         arxiv_research_service=_Service(),  # type: ignore[arg-type]
     )
-    arxiv_read = next(tool for tool in tools if tool.name == "arxiv_read")
-    tool_call = _tool_call("arxiv_read")
+    source_read = next(tool for tool in tools if tool.name == "read_source")
+    tool_call = _tool_call("read_source")
     args = tool_call["args"]
     assert isinstance(args, dict)
-    args["versioned_arxiv_id"] = "https://arxiv.org/abs/2012.40076"
+    args["offset"] = 0
 
     with pytest.raises(ValidationError):
-        await arxiv_read.ainvoke(tool_call)  # type: ignore[arg-type]
+        await source_read.ainvoke(tool_call)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("error", (RuntimeError("defect"), asyncio.CancelledError()))
@@ -314,9 +375,9 @@ async def test_registered_arxiv_tools_do_not_hide_unexpected_or_cancelled_errors
         embedding_runtime=StubEmbeddingRuntime(),
         arxiv_research_service=_FailingService(error),  # type: ignore[arg-type]
     )
-    arxiv_tool = next(tool for tool in tools if tool.name == "arxiv_read")
+    arxiv_tool = next(tool for tool in tools if tool.name == "read_source")
 
     with pytest.raises(
         type(error), match="defect" if isinstance(error, RuntimeError) else None
     ):
-        await arxiv_tool.ainvoke(_tool_call("arxiv_read"))  # type: ignore[arg-type]
+        await arxiv_tool.ainvoke(_tool_call("read_source"))  # type: ignore[arg-type]

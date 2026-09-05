@@ -48,20 +48,18 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
-from app.external_sources.read_refs import EXTERNAL_SOURCE_READ_REF_MAX_CHARS
-from app.line_window import DEFAULT_LINE_WINDOW_LIMIT, MAX_LINE_WINDOW_LIMIT
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
 )
-from doc_processing.arxiv.research import admit_versioned_arxiv_id
 
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
-ReadFileLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
+ReadSourceLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "document"]
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
+SourceName = Literal["project", "arxiv", "nlab", "stacks", "wikipedia"]
 
 EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
 EXTERNAL_SOURCE_SEARCH_MAX_SOURCES = 3
@@ -69,10 +67,19 @@ EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES = max(
     20,
     EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE * EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
 )
-ExternalSourceReadRef = Annotated[
-    StrictStr, Field(min_length=1, max_length=EXTERNAL_SOURCE_READ_REF_MAX_CHARS)
+
+
+def _require_nonblank_reference(value: str) -> str:
+    if not value.strip():
+        raise ValueError(
+            "reference must not be blank; use a reference from source discovery"
+        )
+    return value
+
+
+SourceReference = Annotated[
+    StrictStr, Field(min_length=1), AfterValidator(_require_nonblank_reference)
 ]
-ArxivReadLimit = Annotated[StrictInt, Field(ge=1, le=MAX_LINE_WINDOW_LIMIT)]
 
 
 def _canonicalize_document_id(value: str) -> str:
@@ -126,10 +133,22 @@ class AssistantRetrieveProjectContextInput(AssistantPayload):
         return self
 
 
-class AssistantReadFileInput(AssistantPayload):
-    document_id: CanonicalDocumentId
-    offset: PositiveStrictInt = 1
-    limit: ReadFileLimit = DEFAULT_READ_FILE_LIMIT
+class AssistantReadSourceInput(AssistantPayload):
+    source: SourceName = Field(description="Collection containing the source.")
+    reference: SourceReference = Field(
+        description=(
+            "Exact stored project filename, arXiv identifier, canonical nLab page name, "
+            "Stacks tag/article key, or canonical Wikipedia article title from discovery."
+        )
+    )
+    offset: PositiveStrictInt = Field(
+        default=1,
+        description="One-based line in the current readable source; use next_offset to continue.",
+    )
+    limit: ReadSourceLimit = Field(
+        default=DEFAULT_READ_FILE_LIMIT,
+        description="Maximum source lines requested, up to 2,000, subject to output-size bounds.",
+    )
 
 
 class AssistantStatementSearchInput(AssistantPayload):
@@ -162,10 +181,6 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
         return value
 
 
-class AssistantExternalSourceFetchInput(AssistantPayload):
-    read_ref: ExternalSourceReadRef
-
-
 class AssistantArxivSearchInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1, max_length=512)]
     authors: tuple[Annotated[StrictStr, Field(min_length=1, max_length=160)], ...] = (
@@ -188,36 +203,21 @@ class AssistantArxivSearchInput(AssistantPayload):
         return self
 
 
-class AssistantArxivReadInput(AssistantPayload):
-    versioned_arxiv_id: Annotated[StrictStr, Field(min_length=1, max_length=72)]
-    offset: PositiveStrictInt = 1
-    limit: ArxivReadLimit = DEFAULT_LINE_WINDOW_LIMIT
-
-    @model_validator(mode="after")
-    def require_exact_version(self) -> AssistantArxivReadInput:
-        admit_versioned_arxiv_id(self.versioned_arxiv_id)
-        return self
-
-
 type AssistantToolInput = (
     AssistantNoToolInput
     | AssistantRetrieveProjectContextInput
-    | AssistantReadFileInput
+    | AssistantReadSourceInput
     | AssistantStatementSearchInput
     | AssistantExternalSourceSearchInput
-    | AssistantExternalSourceFetchInput
     | AssistantArxivSearchInput
-    | AssistantArxivReadInput
 )
 PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
     "list_project_documents": AssistantNoToolInput,
     "retrieve_project_context": AssistantRetrieveProjectContextInput,
-    "read_file": AssistantReadFileInput,
+    "read_source": AssistantReadSourceInput,
     "statement_search": AssistantStatementSearchInput,
     "external_source_search": AssistantExternalSourceSearchInput,
-    "external_source_fetch": AssistantExternalSourceFetchInput,
     "arxiv_search": AssistantArxivSearchInput,
-    "arxiv_read": AssistantArxivReadInput,
 }
 
 
@@ -239,8 +239,11 @@ def compact_tool_input_summary(
         text = "All project documents"
     elif isinstance(tool_input, AssistantRetrieveProjectContextInput):
         text = f"Query: {tool_input.query}"
-    elif isinstance(tool_input, AssistantReadFileInput):
-        text = f"Starting at line {tool_input.offset}, up to {tool_input.limit} lines"
+    elif isinstance(tool_input, AssistantReadSourceInput):
+        text = (
+            f"{tool_input.reference} ({tool_input.source}), starting at line "
+            f"{tool_input.offset}, up to {tool_input.limit} lines"
+        )
     elif isinstance(tool_input, AssistantStatementSearchInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantExternalSourceSearchInput):
@@ -250,15 +253,8 @@ def compact_tool_input_summary(
             else "enabled external sources"
         )
         text = f"Query: {tool_input.query} ({source_text})"
-    elif isinstance(tool_input, AssistantExternalSourceFetchInput):
-        text = "Reading an external-source article"
-    elif isinstance(tool_input, AssistantArxivSearchInput):
-        text = f"Query: {tool_input.query}"
     else:
-        text = (
-            f"arXiv: {tool_input.versioned_arxiv_id}, starting at line "
-            f"{tool_input.offset}, up to {tool_input.limit} lines"
-        )
+        text = f"Query: {tool_input.query}"
     normalized = (
         text
         if isinstance(
@@ -289,6 +285,8 @@ def safe_tool_error_text(error_text: str | None = None) -> str:
 
 
 class AssistantProjectDocumentSummary(AssistantPayload):
+    source: Literal["project"]
+    reference: SourceReference
     id: StrictStr
     title: StrictStr
 
@@ -359,6 +357,9 @@ class AssistantRetrievalAdditionalStatementPart(AssistantPayload):
 
 
 class AssistantRetrievalResult(AssistantPayload):
+    source: Literal["project"]
+    reference: SourceReference
+    offset: PositiveStrictInt | None = None
     document_id: StrictStr
     document_title: StrictStr
     source_ref: StrictStr
@@ -369,9 +370,12 @@ class AssistantRetrievalResult(AssistantPayload):
     ] = ()
 
 
-class AssistantDocumentMarkdownRead(AssistantPayload):
+class AssistantReadSourceOutput(AssistantPayload):
+    source: SourceName
+    title: StrictStr
     next_offset: PositiveStrictInt | None
     text: StrictStr
+    source_ref: Annotated[StrictStr, Field(min_length=1)] | None = None
 
 
 class AssistantStatementSearchNameResolution(AssistantPayload):
@@ -419,6 +423,9 @@ class AssistantStatementMentionAnnotationsData(AssistantPayload):
 
 
 class AssistantStatementSearchMatch(AssistantPayload):
+    source: Literal["project"]
+    reference: SourceReference
+    offset: PositiveStrictInt | None = None
     name: StrictStr
     statement: StrictStr
     proof: StrictStr | None
@@ -432,14 +439,18 @@ class AssistantStatementSearchResult(AssistantPayload):
 
 
 class AssistantExternalSourceLinkedArticle(AssistantPayload):
+    source: ExternalSourceSearchSourceName
+    reference: SourceReference
+    offset: PositiveStrictInt | None = None
     title: StrictStr
-    read_ref: ExternalSourceReadRef
 
 
 class AssistantExternalSourceSearchResult(AssistantPayload):
+    source: ExternalSourceSearchSourceName
+    reference: SourceReference
+    offset: PositiveStrictInt | None = None
     title: StrictStr
     text: StrictStr
-    read_ref: ExternalSourceReadRef
     linked_articles: tuple[AssistantExternalSourceLinkedArticle, ...] = ()
     source_ref: StrictStr | None = None
 
@@ -459,6 +470,8 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
             raise ValueError("successful external source requires results")
         if self.status != "success" and self.results:
             raise ValueError("empty or failed external source cannot contain results")
+        if any(result.source != self.source for result in self.results):
+            raise ValueError("external discovery result source must match its group")
         if self.source in {"nlab", "stacks"} and any(
             result.source_ref is None or not result.source_ref.strip()
             for result in self.results
@@ -476,13 +489,6 @@ class AssistantExternalSourceSearchOutput(AssistantPayload):
         min_length=1,
         max_length=EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
     )
-
-
-class AssistantExternalSourceFetchOutput(AssistantPayload):
-    title: StrictStr
-    text: StrictStr
-    next_read_ref: ExternalSourceReadRef | None
-    source_ref: StrictStr | None = None
 
 
 class AssistantExternalSourceArtifactEntry(AssistantPayload):
@@ -555,6 +561,10 @@ class AssistantExternalSourceToolArtifact(AssistantPayload):
     )
 
 
+class AssistantExternalReadSourceToolArtifact(AssistantExternalSourceToolArtifact):
+    kind: Literal["external"]
+
+
 class AssistantExternalSourceStatus(AssistantPayload):
     source: ExternalSourceSearchSourceName
     status: Literal["success", "no_results", "error"]
@@ -572,7 +582,9 @@ class AssistantExternalSourceToolDisplayData(AssistantPayload):
 
 
 class AssistantArxivSearchResult(AssistantPayload):
-    versioned_arxiv_id: StrictStr
+    source: Literal["arxiv"]
+    reference: SourceReference
+    offset: PositiveStrictInt | None = None
     title: StrictStr
     authors: tuple[StrictStr, ...]
     abstract: StrictStr
@@ -583,12 +595,6 @@ class AssistantArxivSearchResult(AssistantPayload):
 
 class AssistantArxivSearchOutput(AssistantPayload):
     results: tuple[AssistantArxivSearchResult, ...] = Field(max_length=20)
-
-
-class AssistantArxivReadOutput(AssistantPayload):
-    title: StrictStr
-    text: StrictStr
-    next_offset: PositiveStrictInt | None
 
 
 class AssistantPdfRegion(AssistantPayload):
@@ -733,7 +739,7 @@ type AssistantCitationPreferredTarget = Annotated[
 
 
 class AssistantReadFileCitationSource(AssistantPayload):
-    """Exact drawable range returned by one ``read_file`` call."""
+    """Exact drawable range returned by a project ``read_source`` call."""
 
     citation_id: StrictStr = Field(alias="citationId")
     document_id: StrictStr = Field(alias="documentId")
@@ -754,6 +760,7 @@ class AssistantReadFileCitationSource(AssistantPayload):
 class AssistantReadFileArtifact(AssistantPayload):
     """Internal source and display metadata for one successful file read."""
 
+    kind: Literal["project"]
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
     requested_offset: PositiveStrictInt = Field(alias="requestedOffset")
@@ -780,8 +787,14 @@ class AssistantReadFileArtifact(AssistantPayload):
         return self
 
 
+type AssistantReadSourceArtifact = Annotated[
+    AssistantReadFileArtifact | AssistantExternalReadSourceToolArtifact,
+    Field(discriminator="kind"),
+]
+
+
 class AssistantReadFileDisplayData(AssistantPayload):
-    """Bounded actual-result projection for ``read_file``."""
+    """Bounded actual-result projection for project ``read_source`` calls."""
 
     tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     document_title: Annotated[
@@ -901,11 +914,9 @@ class AssistantRagSourcesData(AssistantRagSourcesPayload):
 type AssistantToolOutput = (
     AssistantProjectDocumentsResult
     | tuple[AssistantRetrievalResult, ...]
-    | AssistantDocumentMarkdownRead
+    | AssistantReadSourceOutput
     | AssistantStatementSearchResult
     | AssistantExternalSourceSearchOutput
-    | AssistantExternalSourceFetchOutput
     | AssistantArxivSearchOutput
-    | AssistantArxivReadOutput
     | None
 )

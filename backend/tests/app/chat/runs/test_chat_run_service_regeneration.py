@@ -614,6 +614,7 @@ async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_cha
 
     assert regenerated.context.current_pdf.to_metadata() == {
         "name": "later.pdf",
+        "reference": "later.pdf.pdf",
         "document_id": str(later_document_id),
         "page": {"page_index": 6, "markdown_window": None},
     }

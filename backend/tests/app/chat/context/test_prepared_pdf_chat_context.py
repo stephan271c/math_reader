@@ -15,10 +15,13 @@ from app.projects.snapshots import ProjectDocumentSnapshot
 def test_prepared_pdf_chat_context_retains_typed_immutable_values() -> None:
     project_id = uuid4()
     document_id = uuid4()
-    current_pdf = CurrentPdfContext(name="Paper.pdf", document_id=str(document_id))
+    current_pdf = CurrentPdfContext(
+        name="Paper.pdf", reference="Paper.pdf", document_id=str(document_id)
+    )
     document = ProjectDocumentSnapshot(
         id=str(document_id),
         title="Paper.pdf",
+        original_filename="Paper.pdf",
         status="uploaded",
         pipeline_generation_id="generation-1",
         ocr_revision=0,
@@ -44,7 +47,9 @@ def test_prepared_pdf_chat_context_retains_typed_immutable_values() -> None:
 def test_projector_preserves_exact_langgraph_payload_shape() -> None:
     project_id = uuid4()
     document_id = uuid4()
-    current_pdf = CurrentPdfContext(name="Paper.pdf", document_id=str(document_id))
+    current_pdf = CurrentPdfContext(
+        name="Paper.pdf", reference="Paper.pdf", document_id=str(document_id)
+    )
     baseline = PdfChatContextBaseline(
         project_document_snapshots=(),
         initial_current_pdf=current_pdf,

@@ -8,7 +8,7 @@ from app.line_window import MAX_LINE_WINDOW_TOTAL_CHARS, render_line_window
 def test_line_window_preserves_blank_and_final_lines() -> None:
     window = render_line_window(["Alpha", "", "Omega"], offset=2, limit=2)
 
-    assert window.text == "00002 | \n00003 | Omega"
+    assert window.text == "\nOmega"
     assert window.canonical_text == "\nOmega"
     assert window.end_line == 3
     assert window.has_more is False
@@ -18,7 +18,7 @@ def test_line_window_preserves_blank_and_final_lines() -> None:
 
 def test_line_window_reports_line_and_total_character_limits() -> None:
     line_limited = render_line_window(["A", "B", "C"], offset=1, limit=2)
-    assert line_limited.text == "00001 | A\n00002 | B"
+    assert line_limited.text == "A\nB"
     assert line_limited.canonical_text == "A\nB"
     assert line_limited.next_offset == 3
     assert line_limited.truncated_by == "line_limit"

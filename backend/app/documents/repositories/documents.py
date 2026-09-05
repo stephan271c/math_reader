@@ -134,6 +134,21 @@ class DocumentsRepository:
     async def get_basic(self, document_id: UUID) -> Document | None:
         return await self.session.get(Document, document_id)
 
+    async def get_id_by_project_filename(
+        self, project_id: UUID, filename: str
+    ) -> UUID | None:
+        """Resolve an exact stored name within the authorized project collection."""
+
+        result = await self.session.execute(
+            select(Document.id)
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .where(
+                ProjectDocument.project_id == project_id,
+                Document.original_filename == filename,
+            )
+        )
+        return result.scalar_one_or_none()
+
     async def lock_for_membership_removal(self, document_id: UUID) -> Document | None:
         """Serialize membership removals that may orphan this document."""
 
@@ -272,7 +287,7 @@ class DocumentsRepository:
         return page_alignment_summary_read_source_from_document(document)
 
     async def get_for_text_read(self, document_id: UUID) -> DocumentTextReadRow | None:
-        """Load only identity and source fields used by ``read_file``."""
+        """Load only identity and source fields used by project source reading."""
 
         result = await self.session.execute(
             select(

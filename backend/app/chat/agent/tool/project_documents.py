@@ -32,7 +32,7 @@ async def list_project_documents_impl(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
 ) -> tuple[ProjectDocumentsToolResult, ProjectDocumentsSourceArtifact]:
-    """Return summaries the model can use to choose explicit document ids."""
+    """Return stored names for reading and IDs for document-scoped searches."""
 
     async with session_factory() as session:
         documents, truncated = await load_project_documents(
@@ -43,6 +43,8 @@ async def list_project_documents_impl(
             {
                 "id": str(document.id),
                 "title": document.title,
+                "source": "project",
+                "reference": document.original_filename,
             }
             for document in documents
         ],
@@ -57,6 +59,8 @@ async def list_project_documents_impl(
                     document.status.value,
                     has_ocr_markdown=document.ocr_revision > 0,
                 ),
+                "source": "project",
+                "reference": document.original_filename,
             }
             for document in documents
         ],

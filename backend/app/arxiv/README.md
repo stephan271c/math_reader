@@ -3,9 +3,11 @@
 This package integrates exact-version arXiv acquisition with application
 documents. It validates requests, downloads remote artifacts, translates
 transport errors, persists exact product identity, and emits safe diagnostics.
-It also owns exact-version HTML research reads: the first successful conversion
-is persisted as immutable Markdown and every later read is a local numbered-line
-window over those same bytes.
+It also owns HTML research reads. `read_source(source="arxiv", reference=...)`
+accepts a base or versioned identifier, resolves the current version through the
+existing metadata cache, and reads its immutable Markdown snapshot. A supplied
+version suffix does not pin a research read. The model receives unnumbered text
+and a document-relative `next_offset`; exact version and renderer stay in artifacts.
 
 The project-scoped HTTP route and post-commit OCR dispatch live in
 `app.projects.routes`. Generic document creation belongs to `app.ingestion` and
@@ -28,7 +30,7 @@ remain independent of FastAPI, SQLAlchemy, and application settings.
 - `repository.py`: exact identity persistence, conflict-safe snapshot publication,
   retention pins, and bounded deletion of old unreferenced snapshots.
 - `research.py`: metadata search, exact renderer acquisition/fallback, durable
-  snapshot orchestration, and local line-window reads.
+  snapshot orchestration, current-version resolution, and local line-window reads.
 - `maintenance.py`: daily bounded retention cleanup.
 - `observability.py`: best-effort, document/project-correlated stage events that
   omit submitted identifiers and remote exception messages.
@@ -77,6 +79,14 @@ the primary key makes racing processes converge on the already-published winner.
 Assistant fetch artifacts pin snapshots for retention, and forked messages copy
 those pins. Message deletion releases them by cascade.
 
+Research metadata uses the same bounded fifteen-minute cache and request gate as
+search. Continuations do not force an upstream refresh. Once metadata expires,
+reads may resolve a newer version and line positions can shift; an out-of-range
+offset gives corrective guidance to restart at 1. If the current version cannot
+be resolved or acquired, the reader reports unavailable instead of serving an
+older snapshot. Existing exact snapshot rows remain independent and retain the
+actually read evidence for stored conversations.
+
 ## Usage
 
 The public entry point is:
@@ -111,8 +121,11 @@ consumers include project routes, ingestion, TeX loading, and document cleanup.
   OCR dispatch occurs only after commit and is not allowed to erase an import.
 - Acquisition diagnostics are best effort and correlated, but do not record the
   submitted identifier or remote exception text.
-- Imports are not deduplicated: repeated requests create distinct documents
-  with their own exact provenance rows.
+- Imports derive their stored PDF filename from the exact arXiv ID, replacing
+  historical ID slashes with underscores and appending `.pdf`. Repeating an import
+  into the same project returns HTTP 409 when that filename already exists; the
+  rejected graph rolls back before processing is queued. Different projects may
+  import the same exact ID into their own documents.
 - Research snapshots are keyed by canonical versioned ID, so versions remain
   independent and existing Markdown is never replaced after converter changes.
 - Cache hits perform no renderer body request. Failed acquisition or conversion

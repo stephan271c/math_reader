@@ -13,7 +13,6 @@ from app.chat.context.current_pdf import (
     CurrentPdfContextMetadata,
 )
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
-from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
 from app.llm_registry.provenance import ModelExecutionRef
 from app.chat.context.snapshot import ChatContextRetrySafety, ChatContextRunAccumulator
@@ -53,7 +52,6 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     runModelExecutionRef: NotRequired[ModelExecutionRef]
     runProtocolCorrectionAttempted: NotRequired[bool]
     externalSourceCitationRefs: NotRequired[ExternalSourceCitationRefAllocator]
-    readFileSources: NotRequired[ReadFileSourceRegistry]
     contextAccumulator: NotRequired[ChatContextRunAccumulator]
     contextRetrySafety: NotRequired[ChatContextRetrySafety]
     authorizedModelToolNames: NotRequired[tuple[str, ...]]

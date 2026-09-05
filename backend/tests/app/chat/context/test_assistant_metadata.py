@@ -103,7 +103,7 @@ def _tool_parts() -> list[dict[str, object]]:
             "Retrieving context",
         ),
         (
-            "tool-read_file",
+            "tool-read_source",
             {"document_id": None},
             _read_output(),
             "Reading PDF text",
@@ -121,26 +121,10 @@ def _tool_parts() -> list[dict[str, object]]:
             "Searching references",
         ),
         (
-            "tool-external_source_fetch",
-            {
-                "source": "nlab",
-                "article": "compactness",
-                "offset": 1,
-            },
-            {},
-            "Reading reference",
-        ),
-        (
             "tool-arxiv_search",
             {"query": "compactness"},
             {},
             "Searching arXiv",
-        ),
-        (
-            "tool-arxiv_read",
-            {"versioned_arxiv_id": "2012.40071v1"},
-            {},
-            "Reading arXiv",
         ),
     ]
     parts: list[dict[str, object]] = []
@@ -340,9 +324,9 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
                             {
                                 "source": "wikipedia",
                                 "article_id": "wikipedia:signed-article",
-                                "upstream_source_key": "A/Fixture_Zeta_widget_(fixture)",
-                                "title": "Fixture Zeta widget (fixture)",
-                                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)",
+                                "upstream_source_key": "A/Fixture_Group_(mathematics)",
+                                "title": "Fixture Group (mathematics)",
+                                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Group_(mathematics)",
                                 "section_label_or_tag": "Definition",
                                 "exact_model_visible_text": "Exact historical Wikipedia text.",
                                 "canonical_text": "Exact historical Wikipedia text.",
@@ -367,7 +351,7 @@ def test_reference_exact_text_and_url_round_trip_without_corpus_lookup() -> None
     entry = stored["parts"][0]["data"]["entries"][0]
     assert entry["exact_model_visible_text"] == "Exact historical Wikipedia text."
     assert entry["canonical_url"] == (
-        "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)"
+        "https://en.wikipedia.org/wiki/Fixture_Group_(mathematics)"
     )
 
 

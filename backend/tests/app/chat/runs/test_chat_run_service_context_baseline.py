@@ -13,6 +13,7 @@ def _document() -> ProjectDocumentSnapshot:
     return ProjectDocumentSnapshot(
         id="doc-1",
         title="Paper.pdf",
+        original_filename="Paper.pdf",
         status="uploaded",
         pipeline_generation_id="generation-1",
         ocr_revision=0,

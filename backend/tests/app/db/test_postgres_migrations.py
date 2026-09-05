@@ -79,6 +79,28 @@ def test_postgres_empty_database_to_current_head_matches_current_contracts(
 
         inspector = inspect(engine)
         assert set(Base.metadata.tables).issubset(inspector.get_table_names())
+        assert {
+            (tuple(constraint["column_names"]), constraint["name"])
+            for constraint in inspector.get_unique_constraints("project_documents")
+        } == {(("project_id", "original_filename"), "uq_project_documents_filename")}
+        membership_foreign_key = next(
+            constraint
+            for constraint in inspector.get_foreign_keys("project_documents")
+            if constraint["name"] == "fk_project_documents_document_filename"
+        )
+        assert membership_foreign_key["constrained_columns"] == [
+            "document_id",
+            "original_filename",
+        ]
+        assert membership_foreign_key["referred_columns"] == ["id", "original_filename"]
+        assert membership_foreign_key["options"] == {
+            "onupdate": "CASCADE",
+            "ondelete": "CASCADE",
+        }
+        assert any(
+            index["name"] == "uq_external_source_nlab_canonical_url" and index["unique"]
+            for index in inspector.get_indexes("external_source_documents")
+        )
         with engine.connect() as connection:
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))

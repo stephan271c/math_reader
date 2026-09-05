@@ -38,7 +38,9 @@ independently.
   project → PDF upload → real FastAPI chat-stream workflow.
 - `live-model-tools.spec.ts`: explicitly user-invoked diagnostic scenarios for
   real Z.ai and OpenRouter tool calls, stream projection, persistence, and
-  reload. The ordinary Playwright configuration excludes it.
+  reload. This is a non-gating external-service smoke lane: source and arXiv
+  results are live, and no particular article identity is part of the oracle.
+  The ordinary Playwright configuration excludes it.
 - `workspace-workflows-test-support.ts`: UI helpers shared by the closely
   related workspace specs; broader environment setup belongs in `fixtures/`.
 - `fixtures/`: typed mock APIs, scenario state, synthetic PDFs, browser probes,
@@ -107,12 +109,14 @@ for live-model or provider tests. Its potentially chargeable command is:
 MATH_READER_RUN_LIVE_MODEL_E2E=1 pnpm test:e2e:live-models:bounded
 ```
 
-The wrapper prints the four exact scenarios before any provider request, starts and
-owns the real stack, verifies credentials/routes and local-source/arXiv
-readiness, and then uses one worker with no whole-scenario retries. Every scenario gets a new
-test-owned project and thread, selects the actual picker route without
-persisting it as the user's default, and proves canonical tool evidence and
-reload. Normal provider/tool recovery remains enabled; ordered sanitized
+The wrapper prints the four exact scenarios before any provider request, starts
+and owns the real stack, verifies credentials/routes and local-source/arXiv
+readiness, and then uses one worker with no whole-scenario retries. The arXiv
+preflight and scenario accept any paper returned for the broad topic, but still
+require the later read to use an ID from the earlier successful search. Every
+scenario gets a new test-owned project and thread, selects the actual picker
+route without persisting it as the user's default, and proves canonical tool
+evidence and reload. Normal provider/tool recovery remains enabled; ordered sanitized
 evidence classifies a completed scenario as `clean` or `recovered`, while a
 scenario without the required durable path is `failed`. See the frontend README
 for credential, corpus, command, cost, and failure-artifact details.

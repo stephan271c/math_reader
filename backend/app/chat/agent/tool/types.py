@@ -17,11 +17,14 @@ from app.statement_index.types import (
 
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
+SourceName = Literal["project", "arxiv", "nlab", "stacks", "wikipedia"]
 
 
 class ProjectDocumentToolResult(TypedDict):
     """Project document summary used by the model to choose tool targets."""
 
+    source: Literal["project"]
+    reference: str
     id: str
     title: str
 
@@ -44,15 +47,18 @@ class ProjectDocumentsSourceArtifact(TypedDict):
     truncated: bool
 
 
-class ReadFileResult(TypedDict):
-    """Minimal model-facing document-text window."""
+class ReadSourceModelContent(TypedDict):
+    """Minimal model-facing window shared by project and external readers."""
 
+    source: SourceName
+    title: str
     next_offset: int | None
     text: str
+    source_ref: NotRequired[str]
 
 
 class ReadFileArtifactSource(TypedDict):
-    """Exact drawable Markdown range returned by one ``read_file`` call."""
+    """Exact drawable Markdown range returned by a project ``read_source`` call."""
 
     citationId: str
     documentId: str
@@ -65,6 +71,7 @@ class ReadFileArtifactSource(TypedDict):
 class ReadFileSourceArtifact(TypedDict):
     """Internal read metadata and optional exact-range navigation source."""
 
+    kind: Literal["project"]
     documentId: str
     title: str
     requestedOffset: int
@@ -104,6 +111,9 @@ class RetrievalModelAdditionalStatementPart(TypedDict):
 class RetrievalModelResult(TypedDict):
     """Model-facing retrieval hit joined to artifacts by citation/source refs."""
 
+    source: Literal["project"]
+    reference: str
+    offset: NotRequired[int]
     document_id: str
     document_title: str
     source_ref: str
@@ -147,16 +157,20 @@ class RetrievalSourceArtifact(TypedDict):
 class ExternalSourceSearchModelResult(TypedDict):
     """One exact discovery passage visible to the model."""
 
+    source: ExternalSourceSearchSourceName
+    reference: str
+    offset: NotRequired[int]
     title: str
     text: str
-    read_ref: str
     linked_articles: list["ExternalSourceLinkedArticleModel"]
     source_ref: NotRequired[str]
 
 
 class ExternalSourceLinkedArticleModel(TypedDict):
+    source: ExternalSourceSearchSourceName
+    reference: str
+    offset: NotRequired[int]
     title: str
-    read_ref: str
 
 
 class ExternalSourceSearchModelSource(TypedDict):
@@ -169,13 +183,6 @@ class ExternalSourceSearchModelSource(TypedDict):
 
 class ExternalSourceSearchModelContent(TypedDict):
     sources: list[ExternalSourceSearchModelSource]
-
-
-class ExternalSourceFetchModelContent(TypedDict):
-    title: str
-    text: str
-    next_read_ref: str | None
-    source_ref: NotRequired[str]
 
 
 class ExternalSourceArtifactEntry(TypedDict):
@@ -198,6 +205,10 @@ class ExternalSourceArtifactEntry(TypedDict):
 
 class ExternalSourceToolArtifact(TypedDict):
     entries: list[ExternalSourceArtifactEntry]
+
+
+class ExternalReadSourceToolArtifact(ExternalSourceToolArtifact):
+    kind: Literal["external"]
 
 
 def external_source_artifact_entry(
@@ -237,6 +248,7 @@ ToolArtifact = (
     | ReadFileSourceArtifact
     | _StatementSearchSourcesArtifact
     | ExternalSourceToolArtifact
+    | ExternalReadSourceToolArtifact
 )
 
 
@@ -246,16 +258,17 @@ __all__ = [
     "ProjectDocumentsToolResult",
     "ProjectDocumentsSourceArtifact",
     "ReadFileArtifactSource",
-    "ReadFileResult",
+    "ReadSourceModelContent",
     "ReadFileSourceArtifact",
     "ExternalSourceArtifactEntry",
     "ExternalSourceSearchSourceName",
-    "ExternalSourceFetchModelContent",
+    "ExternalReadSourceToolArtifact",
     "ExternalSourceSearchModelContent",
     "ExternalSourceSearchModelResult",
     "ExternalSourceSearchModelSource",
     "ExternalSourceLinkedArticleModel",
     "ExternalSourceName",
+    "SourceName",
     "ExternalSourceToolArtifact",
     "external_source_artifact_entry",
     "CitationPreferredTarget",

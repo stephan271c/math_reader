@@ -44,25 +44,26 @@ def render_line_window(
             next_line = line_number
             break
 
-        numbered_lines = format_line_window_source_line(line_number, line)
-        additional_chars = _additional_chars(len(rendered), numbered_lines)
+        source_lines = [line]
+        additional_chars = _additional_chars(len(rendered), source_lines)
         if rendered_chars + additional_chars > MAX_LINE_WINDOW_TOTAL_CHARS:
             truncated_by = "total_chars"
             if rendered:
                 next_line = line_number
                 break
-            shortened = format_truncated_line_window_source_prefix(
-                line_number,
-                line[: _shortened_source_chars(line_number)],
+            source_chars = max(
+                MAX_LINE_WINDOW_TOTAL_CHARS - len(_TRUNCATED_LINE_MARKER),
+                0,
             )
+            shortened = f"{line[:source_chars]}{_TRUNCATED_LINE_MARKER}"
             rendered.append(shortened)
-            canonical_lines.append(line[: _shortened_source_chars(line_number)])
+            canonical_lines.append(line[:source_chars])
             rendered_chars = len(shortened)
             source_lines_read += 1
             next_line = line_number + 1
             break
 
-        rendered.extend(numbered_lines)
+        rendered.extend(source_lines)
         canonical_lines.append(line)
         rendered_chars += additional_chars
         source_lines_read += 1
@@ -81,18 +82,6 @@ def render_line_window(
     )
 
 
-def format_line_window_source_line(line_number: int, line: str) -> list[str]:
-    """Project one canonical source line into its numbered display lines."""
-
-    if len(line) <= MAX_LINE_WINDOW_LINE_CHARS:
-        return [f"{line_number:05d} | {line}"]
-    return [
-        f"{line_number:05d}{'' if index == 0 else f'.{index}'} | "
-        f"{line[start : start + MAX_LINE_WINDOW_LINE_CHARS]}"
-        for index, start in enumerate(range(0, len(line), MAX_LINE_WINDOW_LINE_CHARS))
-    ]
-
-
 def _additional_chars(existing_count: int, new_lines: list[str]) -> int:
     return sum(
         len(line) + (1 if existing_count > 0 or index > 0 else 0)
@@ -100,27 +89,8 @@ def _additional_chars(existing_count: int, new_lines: list[str]) -> int:
     )
 
 
-def format_truncated_line_window_source_prefix(
-    line_number: int, source_prefix: str
-) -> str:
-    """Project an already-bounded first-line prefix with the canonical marker."""
-
-    prefix = f"{line_number:05d} | "
-    return f"{prefix}{source_prefix}{_TRUNCATED_LINE_MARKER}"
-
-
-def _shortened_source_chars(line_number: int) -> int:
-    prefix = f"{line_number:05d} | "
-    return max(
-        MAX_LINE_WINDOW_TOTAL_CHARS - len(prefix) - len(_TRUNCATED_LINE_MARKER),
-        0,
-    )
-
-
 __all__ = [
     "DEFAULT_LINE_WINDOW_LIMIT",
-    "format_line_window_source_line",
-    "format_truncated_line_window_source_prefix",
     "LineWindow",
     "MAX_LINE_WINDOW_LIMIT",
     "MAX_LINE_WINDOW_LINE_CHARS",

@@ -82,6 +82,9 @@ Import the focused module directly; there is no directory-level barrel.
 - Persisted human selections are read only from human messages. Persisted UI
   parts are accepted only in the supported completed/tool states, so an unknown
   generated contract variant fails visibly instead of being silently rendered.
+- Project, arXiv, and corpus reads share the current `tool-read_source` variant.
+  Project geometry and external evidence keep their distinct result data parts,
+  including the citation identity and actual text retained from each read.
 - Highlight bounding boxes are refined when backend metadata becomes frontend
   citation data; PDF rendering and geometry behavior remain in `lib/pdf` and
   `sections/chat/citations`.

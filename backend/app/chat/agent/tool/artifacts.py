@@ -80,15 +80,18 @@ def retrieval_model_result(
     item: RetrievalResult,
     *,
     document_title: str,
+    document_reference: str,
     citation_ref: RetrievalCitationRef,
     statements: list[StatementRetrievalMetadataResult],
     companions: list[StatementRetrievalCompanion],
 ) -> RetrievalModelResult:
     """Serialize one source-text hit, graph keys, and missing-part companions."""
 
-    return {
+    result: RetrievalModelResult = {
         "document_id": str(item.document_id),
         "document_title": document_title,
+        "source": "project",
+        "reference": document_reference,
         "source_ref": citation_ref.source_ref,
         "text": item.text,
         "statements": [
@@ -98,6 +101,9 @@ def retrieval_model_result(
             retrieval_model_companion(companion) for companion in companions
         ],
     }
+    if item.markdown_start_line is not None:
+        result["offset"] = item.markdown_start_line
+    return result
 
 
 def retrieval_model_statement_context(

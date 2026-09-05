@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Literal
-from uuid import UUID
 
 
 EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS = 50_000
@@ -77,19 +76,16 @@ class ExternalSourceReference:
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourceReadReference:
-    """Server-internal facts authorized by one opaque model read ref."""
+    """A source-native resource name and suggested document-relative line."""
 
     source: Literal["nlab", "stacks", "wikipedia"]
-    document_id: UUID
-    content_hash: str
-    first_line: int = 1
+    reference: str
+    offset: int = 1
 
     def __post_init__(self) -> None:
-        if len(self.content_hash) != 64 or any(
-            character not in "0123456789abcdef" for character in self.content_hash
-        ):
-            raise ValueError("external-source read content hash must be canonical")
-        if type(self.first_line) is not int or self.first_line < 1:
+        if not self.reference.strip():
+            raise ValueError("external-source read reference must not be blank")
+        if type(self.offset) is not int or self.offset < 1:
             raise ValueError("external-source first line must be a positive integer")
 
 
@@ -146,8 +142,9 @@ class ExternalSourceEvidence:
     """Explicit model-visible, canonical, and presentation projections.
 
     Fetch previews may contain complete persisted semantic chunks around an exact
-    line read. ``exact_model_visible_text`` and ``canonical_text`` remain the exact
-    unnumbered read described by the canonical offsets.
+    line read. ``exact_model_visible_text`` keeps LF-normalized model output and
+    its possible omission marker; ``canonical_text`` retains the exact raw source
+    span, excluding that marker, described by the canonical offsets.
     """
 
     source: Literal["nlab", "stacks", "wikipedia", "arxiv"]

@@ -19,6 +19,7 @@ from sqlalchemy import (
     Integer,
     LargeBinary,
     Text,
+    UniqueConstraint,
     Uuid,
     text,
 )
@@ -88,15 +89,19 @@ class Document(UUIDPrimaryKeyMixin, Base):
 
     __tablename__ = "documents"
     __table_args__ = (
+        UniqueConstraint("id", "original_filename", name="uq_documents_id_filename"),
         Index("ix_documents_status", "status"),
         Index(
             "ix_documents_identity_simple_fts_gin",
             text(
-                "to_tsvector('simple'::regconfig, regexp_replace(lower((title::text || ' '::text) || original_filename::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))"
+                "to_tsvector('simple'::regconfig, regexp_replace(lower(((title::text || ' '::text) || original_filename::text) COLLATE \"default\"), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))"
             ),
             postgresql_using="gin",
         ),
-        Index("ix_documents_filename_lower", text("lower(original_filename)")),
+        Index(
+            "ix_documents_filename_lower",
+            text('lower(original_filename::text COLLATE "default")'),
+        ),
         CheckConstraint(
             "(statement_extraction_task_id IS NULL) = "
             "(statement_extraction_lease_expires_at IS NULL)",
@@ -117,7 +122,7 @@ class Document(UUIDPrimaryKeyMixin, Base):
         cascade="all, delete-orphan", uselist=False, passive_deletes=True
     )
     original_filename: Mapped[str] = mapped_column(
-        NulStrippingString(255), nullable=False
+        NulStrippingString(255, collation="C"), nullable=False
     )
     media_type: Mapped[str] = mapped_column(
         NulStrippingString(255),

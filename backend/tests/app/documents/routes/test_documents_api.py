@@ -482,7 +482,13 @@ async def test_project_document_listing_includes_processing_progress(
         )
         session.add_all([project, document])
         await session.flush()
-        session.add(ProjectDocument(project_id=project.id, document_id=document.id))
+        session.add(
+            ProjectDocument(
+                project_id=project.id,
+                original_filename=document.original_filename,
+                document_id=document.id,
+            )
+        )
         await session.commit()
         project_id = project.id
         document_id = document.id
@@ -523,7 +529,13 @@ async def test_project_document_listing_marks_live_statement_extraction_active(
         )
         session.add_all([project, document])
         await session.flush()
-        session.add(ProjectDocument(project_id=project.id, document_id=document.id))
+        session.add(
+            ProjectDocument(
+                project_id=project.id,
+                original_filename=document.original_filename,
+                document_id=document.id,
+            )
+        )
         await session.commit()
         project_id = project.id
 
@@ -560,6 +572,7 @@ async def test_project_document_listing_default_max_and_stable_keyset_pages(
         session.add_all(
             ProjectDocument(
                 project_id=project.id,
+                original_filename=document.original_filename,
                 document_id=document.id,
                 created_at=common_created_at,
             )
@@ -666,10 +679,19 @@ async def test_project_document_statuses_are_owned_bounded_and_deduplicated(
         await session.flush()
         session.add_all(
             [
-                ProjectDocument(project_id=project.id, document_id=first.id),
-                ProjectDocument(project_id=project.id, document_id=second.id),
+                ProjectDocument(
+                    project_id=project.id,
+                    original_filename=first.original_filename,
+                    document_id=first.id,
+                ),
+                ProjectDocument(
+                    project_id=project.id,
+                    original_filename=second.original_filename,
+                    document_id=second.id,
+                ),
                 ProjectDocument(
                     project_id=foreign_project.id,
+                    original_filename=foreign.original_filename,
                     document_id=foreign.id,
                 ),
             ]
@@ -828,14 +850,17 @@ async def test_project_document_listing_projects_embedding_state_pairs_without_r
             [
                 ProjectDocument(
                     project_id=project.id,
+                    original_filename=empty_document.original_filename,
                     document_id=empty_document.id,
                 ),
                 ProjectDocument(
                     project_id=project.id,
+                    original_filename=partial_document.original_filename,
                     document_id=partial_document.id,
                 ),
                 ProjectDocument(
                     project_id=project.id,
+                    original_filename=failed_document.original_filename,
                     document_id=failed_document.id,
                 ),
                 DocumentChunk(

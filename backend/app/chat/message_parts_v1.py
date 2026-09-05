@@ -31,12 +31,10 @@ DurationMs = Annotated[StrictInt, Field(ge=0, le=604_800_000)]
 StoredToolPartType = Literal[
     "tool-list_project_documents",
     "tool-retrieve_project_context",
-    "tool-read_file",
+    "tool-read_source",
     "tool-statement_search",
     "tool-external_source_search",
-    "tool-external_source_fetch",
     "tool-arxiv_search",
-    "tool-arxiv_read",
     "tool-unavailable",
 ]
 StoredDocumentStatus = Literal[

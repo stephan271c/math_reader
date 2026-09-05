@@ -25,14 +25,11 @@ from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailable
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
 from app.core.config import get_settings
-from app.external_sources.contracts import ExternalSourceReadReference
 from app.external_sources.errors import (
-    ExternalSourceHandleError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
 )
 from app.external_sources.models import ExternalSourcePreferenceSource
-from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.settings.external_sources import ExternalSourceSettingsService
 from tests.app.chat_agent_helpers import (
     EchoChatModel,
@@ -46,17 +43,15 @@ ALL_DOMAIN_TOOLS = {
     "list_project_documents",
     "retrieve_project_context",
     "statement_search",
-    "read_file",
+    "read_source",
     "external_source_search",
-    "external_source_fetch",
     "arxiv_search",
-    "arxiv_read",
 }
 CORE_TOOLS = {
     "list_project_documents",
     "retrieve_project_context",
     "statement_search",
-    "read_file",
+    "read_source",
 }
 
 
@@ -74,16 +69,6 @@ def _tools(session_factory, *, arxiv_research_service=None):
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
         arxiv_research_service=arxiv_research_service,
-    )
-
-
-def _read_ref(source: str = "nlab") -> str:
-    return ExternalSourceReadRefCodec(get_settings().llm_secret_encryption_key).seal(
-        ExternalSourceReadReference(
-            source=source,  # type: ignore[arg-type]
-            document_id=uuid4(),
-            content_hash="a" * 64,
-        )
     )
 
 
@@ -122,28 +107,28 @@ async def _visible_tools(session_factory):
         pytest.param((), CORE_TOOLS, (), (), id="all-off"),
         pytest.param(
             ("arxiv",),
-            CORE_TOOLS | {"arxiv_search", "arxiv_read"},
+            CORE_TOOLS | {"arxiv_search"},
             (),
             (),
             id="arxiv-only",
         ),
         pytest.param(
             ("nlab",),
-            CORE_TOOLS | {"external_source_search", "external_source_fetch"},
+            CORE_TOOLS | {"external_source_search"},
             ("nLab",),
             ("Stacks Project", "Wikipedia"),
             id="nlab-only",
         ),
         pytest.param(
             ("stacks",),
-            CORE_TOOLS | {"external_source_search", "external_source_fetch"},
+            CORE_TOOLS | {"external_source_search"},
             ("Stacks Project",),
             ("nLab", "Wikipedia"),
             id="stacks-only",
         ),
         pytest.param(
             ("wikipedia",),
-            CORE_TOOLS | {"external_source_search", "external_source_fetch"},
+            CORE_TOOLS | {"external_source_search"},
             ("Wikipedia",),
             ("nLab", "Stacks Project"),
             id="wikipedia-only",
@@ -163,9 +148,7 @@ async def test_model_request_tools_follow_current_preferences(
 
     assert {tool.name for tool in visible} == expected_names
     local_descriptions = " ".join(
-        tool.description
-        for tool in visible
-        if tool.name in {"external_source_search", "external_source_fetch"}
+        tool.description for tool in visible if tool.name in {"external_source_search"}
     )
     for label in expected_labels:
         assert label in local_descriptions
@@ -196,31 +179,31 @@ async def test_model_tool_schemas_match_static_local_source_contract(
     for visible_tool in visible:
         parameters = convert_to_openai_tool(visible_tool)["function"]["parameters"]
         assert parameters["additionalProperties"] is False
+    reader = next(tool for tool in visible if tool.name == "read_source")
+    assert (
+        convert_to_openai_tool(reader)["function"]["parameters"]
+        == (
+            convert_to_openai_tool(PDF_CHAT_TOOL_INPUT_TYPES["read_source"])[
+                "function"
+            ]["parameters"]
+        )
+    )
     local_tools = {
-        tool.name: tool
-        for tool in visible
-        if tool.name in {"external_source_search", "external_source_fetch"}
+        tool.name: tool for tool in visible if tool.name in {"external_source_search"}
     }
 
     if not enabled:
         assert local_tools == {}
         return
 
-    assert set(local_tools) == {"external_source_search", "external_source_fetch"}
+    assert set(local_tools) == {"external_source_search"}
     search_parameters = convert_to_openai_tool(local_tools["external_source_search"])[
-        "function"
-    ]["parameters"]
-    fetch_parameters = convert_to_openai_tool(local_tools["external_source_fetch"])[
         "function"
     ]["parameters"]
     expected_search_parameters = convert_to_openai_tool(
         PDF_CHAT_TOOL_INPUT_TYPES["external_source_search"]
     )["function"]["parameters"]
-    expected_fetch_parameters = convert_to_openai_tool(
-        PDF_CHAT_TOOL_INPUT_TYPES["external_source_fetch"]
-    )["function"]["parameters"]
     assert search_parameters == expected_search_parameters
-    assert fetch_parameters == expected_fetch_parameters
 
 
 async def test_provider_native_dict_tools_are_rejected_before_projection(
@@ -395,7 +378,7 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
 
 
 @pytest.mark.parametrize("source", ["nlab", "stacks", "wikipedia"])
-async def test_execution_guards_reject_explicit_search_and_stale_fetch(
+async def test_execution_guards_reject_explicit_search_and_stale_read(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
     source: str,
@@ -409,17 +392,17 @@ async def test_execution_guards_reject_explicit_search_and_stale_fetch(
         forbidden_impl,
     )
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        "app.chat.agent.tool.registration.external_source_read_impl",
         forbidden_impl,
     )
     await _set_enabled(session_factory, source)
-    assert "external_source_fetch" in {
+    assert "read_source" in {
         tool.name for tool in await _visible_tools(session_factory)
     }
     await _set_enabled(session_factory)
     tools = _tools(session_factory)
     search = next(tool for tool in tools if tool.name == "external_source_search")
-    fetch = next(tool for tool in tools if tool.name == "external_source_fetch")
+    fetch = next(tool for tool in tools if tool.name == "read_source")
 
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
         await search.ainvoke(
@@ -427,7 +410,7 @@ async def test_execution_guards_reject_explicit_search_and_stale_fetch(
         )
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
         await fetch.ainvoke(
-            _tool_call("external_source_fetch", read_ref=_read_ref(source))
+            _tool_call("read_source", source=source, reference="homotopy")
         )
 
 
@@ -476,12 +459,9 @@ async def test_broad_search_passes_only_currently_enabled_sources(
 
 @pytest.mark.parametrize(
     "error",
-    (
-        ExternalSourceHandleError("private supplied title"),
-        ExternalSourceNotFoundError("private stale key"),
-    ),
+    (ExternalSourceNotFoundError("private stale key"),),
 )
-async def test_registered_fetch_contains_invalid_and_stale_references(
+async def test_registered_read_contains_missing_reference_errors(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
@@ -491,31 +471,30 @@ async def test_registered_fetch_contains_invalid_and_stale_references(
         raise error
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        "app.chat.agent.tool.registration.external_source_read_impl",
         failing_fetch,
     )
     await _set_enabled(session_factory, "nlab")
-    fetch = next(
-        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
-    )
+    fetch = next(tool for tool in _tools(session_factory) if tool.name == "read_source")
 
     with pytest.raises(ModelToolInputError) as exc_info:
         await fetch.ainvoke(
             _tool_call(
-                "external_source_fetch",
-                read_ref=_read_ref(),
+                "read_source",
+                source="nlab",
+                reference="homotopy",
             )
         )
 
     message = str(exc_info.value)
     assert "external_source_search" in message
-    assert "unchanged" in message
+    assert "source/reference pair" in message
     assert "fabricated" not in message
     assert "private" not in message
     assert len(message) <= 200
 
 
-async def test_registered_fetch_contains_temporary_unavailability(
+async def test_registered_read_contains_temporary_unavailability(
     session_factory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -526,44 +505,72 @@ async def test_registered_fetch_contains_temporary_unavailability(
         )
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_fetch_impl",
+        "app.chat.agent.tool.registration.external_source_read_impl",
         failing_fetch,
     )
     await _set_enabled(session_factory, "nlab")
-    fetch = next(
-        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
-    )
+    fetch = next(tool for tool in _tools(session_factory) if tool.name == "read_source")
 
     with pytest.raises(ModelToolUnavailableError) as exc_info:
         await fetch.ainvoke(
             _tool_call(
-                "external_source_fetch",
-                read_ref=_read_ref(),
+                "read_source",
+                source="nlab",
+                reference="homotopy",
             )
         )
 
     message = str(exc_info.value)
     assert "temporarily unavailable" in message
-    assert "source-unavailable caveat" in message
+    assert "text is unavailable" in message
     assert "postgres" not in message
     assert "/tmp" not in message
     assert len(message) <= 200
 
 
-async def test_registered_fetch_contains_invalid_read_ref_validation(
-    session_factory,
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"source": "nlab", "reference": ""},
+        {"source": "nlab", "reference": "   "},
+        {"source": "invalid", "reference": "homotopy"},
+    ],
+)
+async def test_registered_reader_contains_invalid_argument_validation(
+    session_factory, arguments
 ) -> None:
     await _set_enabled(session_factory, "nlab")
-    fetch = next(
-        tool for tool in _tools(session_factory) if tool.name == "external_source_fetch"
+    reader = next(
+        tool for tool in _tools(session_factory) if tool.name == "read_source"
     )
-    tool_call = _tool_call(
-        "external_source_fetch",
-        read_ref="not-a-read-ref",
-    )
+    with pytest.raises(ValidationError):
+        await reader.ainvoke(_tool_call("read_source", **arguments))
 
-    with pytest.raises(ModelToolInputError, match="read_ref is invalid"):
-        await fetch.ainvoke(tool_call)
+
+async def test_execution_guard_rejects_stale_arxiv_read(
+    session_factory, monkeypatch
+) -> None:
+    async def forbidden_read(**_kwargs):
+        pytest.fail("Disabled arXiv read entered acquisition")
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.registration.arxiv_read_impl", forbidden_read
+    )
+    await _set_enabled(session_factory, "arxiv")
+    reader = next(
+        tool
+        for tool in _tools(session_factory, arxiv_research_service=object())
+        if tool.name == "read_source"
+    )
+    await _set_enabled(session_factory)
+    with pytest.raises(ModelToolUnavailableError, match="disabled"):
+        # Deliberately non-resolving, valid-shape arXiv fixture.
+        await reader.ainvoke(
+            _tool_call("read_source", source="arxiv", reference="2012.40071")
+        )
+    assert "read_source" in {
+        tool.name for tool in await _visible_tools(session_factory)
+    }
 
 
 async def test_registered_search_contains_invalid_input_validation(

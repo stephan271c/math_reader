@@ -22,7 +22,14 @@ OCR_READY_STATUSES = {
 }
 
 PROJECT_DOCUMENT_SNAPSHOT_KEYS = frozenset(
-    ("id", "title", "status", "pipeline_generation_id", "ocr_revision")
+    (
+        "id",
+        "title",
+        "original_filename",
+        "status",
+        "pipeline_generation_id",
+        "ocr_revision",
+    )
 )
 
 
@@ -31,6 +38,7 @@ class ProjectDocumentSnapshotMetadata(TypedDict):
 
     id: str
     title: str
+    original_filename: str
     status: str
     pipeline_generation_id: str
     ocr_revision: int
@@ -42,6 +50,7 @@ class ProjectDocumentSnapshot:
 
     id: str
     title: str
+    original_filename: str
     status: str
     pipeline_generation_id: str
     ocr_revision: int
@@ -64,10 +73,12 @@ class ProjectDocumentSnapshot:
             return None
         document_id = raw_snapshot.get("id")
         title = raw_snapshot.get("title")
+        original_filename = raw_snapshot.get("original_filename")
         status = raw_snapshot.get("status")
         if (
             not isinstance(document_id, str)
             or not isinstance(title, str)
+            or not isinstance(original_filename, str)
             or not isinstance(status, str)
         ):
             return None
@@ -82,6 +93,7 @@ class ProjectDocumentSnapshot:
         return cls(
             id=document_id,
             title=title,
+            original_filename=original_filename,
             status=status,
             pipeline_generation_id=pipeline_generation_id,
             ocr_revision=ocr_revision,
@@ -92,6 +104,7 @@ class ProjectDocumentSnapshot:
         return {
             "id": self.id,
             "title": self.title,
+            "original_filename": self.original_filename,
             "status": self.status,
             "pipeline_generation_id": self.pipeline_generation_id,
             "ocr_revision": self.ocr_revision,

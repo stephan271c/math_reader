@@ -147,6 +147,8 @@ class StatementSearchRecord:
     """Resolved statement-name match with categorical evidence."""
 
     document_title: str
+    document_reference: str
+    markdown_start_line: int | None
     statement: StatementIndexRecord
     references: list[StatementIndexRecord]
     used_by: list[StatementIndexRecord]

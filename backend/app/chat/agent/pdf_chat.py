@@ -47,7 +47,6 @@ from app.chat.agent.provider_retry import (
     ProviderRetryKind,
     observe_provider_retries,
 )
-from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.chat.agent.external_source_authorization import (
     ExternalSourceToolAuthorizationMiddleware,
     authorized_model_tools,
@@ -410,7 +409,6 @@ class _PdfChatAgentAdapter:
             "runModel": model,
             "contextAccumulator": accumulator,
             "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
-            "readFileSources": ReadFileSourceRegistry(),
             "runModelExecutionRef": execution_ref,
             "runProtocolCorrectionAttempted": False,
         }

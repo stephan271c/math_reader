@@ -586,6 +586,7 @@ async def test_real_retrieval_projection_completes_statement_tool_update() -> No
     model_result = retrieval_model_result(
         result,
         document_title="Paper",
+        document_reference="paper.pdf",
         citation_ref=citation_refs[(document_id, result.chunk_id)],
         statements=statement_contexts[(document_id, result.chunk_id)],
         companions=[],
@@ -888,13 +889,14 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
             {"summary": "Query: Theorem 4.5"},
         ),
         (
-            "read_file",
+            "read_source",
             {
-                "document_id": "e0a5a4a86f7148c8b91d33ac8d004733",
+                "source": "project",
+                "reference": "notes.pdf",
                 "offset": 4,
                 "limit": 20,
             },
-            {"summary": "Starting at line 4, up to 20 lines"},
+            {"summary": "notes.pdf (project), starting at line 4, up to 20 lines"},
         ),
     ],
 )
@@ -955,6 +957,8 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
                         "matches": [
                             {
                                 "name": "Lemma 1",
+                                "source": "project",
+                                "reference": "other.pdf",
                                 "statement": "A lemma.",
                                 "proof": None,
                                 "references": [],
@@ -1000,12 +1004,12 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
                 },
             ),
         ),
-        # Distinct non-resolving, valid-shape arXiv fixtures exercise binding.
         (
             {
-                "name": "read_file",
+                "name": "read_source",
                 "args": {
-                    "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
+                    "source": "project",
+                    "reference": "notes.pdf",
                     "offset": 20,
                     "limit": 10,
                 },
@@ -1015,16 +1019,18 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
             ToolMessage(
                 content=json.dumps(
                     {
+                        "source": "project",
+                        "title": "Other",
                         "text": "\n".join(
-                            f"{line_number:05d} | Other text"
-                            for line_number in range(20, 30)
+                            "Other text" for line_number in range(20, 30)
                         ),
                         "next_offset": 30,
                     }
                 ),
-                name="read_file",
+                name="read_source",
                 tool_call_id="call-read-binding",
                 artifact={
+                    "kind": "project",
                     "documentId": "doc-other",
                     "title": "Other",
                     "requestedOffset": 20,
@@ -1040,9 +1046,10 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
         # Distinct non-resolving, valid-shape arXiv fixtures exercise binding.
         (
             {
-                "name": "arxiv_read",
+                "name": "read_source",
                 "args": {
-                    "versioned_arxiv_id": "2012.40071v1",
+                    "source": "arxiv",
+                    "reference": "2012.40071v1",
                     "offset": 2,
                     "limit": 1,
                 },
@@ -1052,14 +1059,16 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
             ToolMessage(
                 content=json.dumps(
                     {
+                        "source": "arxiv",
                         "title": "Other paper",
-                        "text": "00002 | Other paper text.",
+                        "text": "Other paper text.",
                         "next_offset": None,
                     }
                 ),
-                name="arxiv_read",
+                name="read_source",
                 tool_call_id="call-arxiv-binding",
                 artifact={
+                    "kind": "external",
                     "entries": [
                         {
                             "source": "arxiv",
@@ -1068,13 +1077,13 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
                             "title": "Other paper",
                             "canonical_url": "https://arxiv.org/abs/2012.40072v1",
                             "section_label_or_tag": None,
-                            "exact_model_visible_text": "00002 | Other paper text.",
+                            "exact_model_visible_text": "Other paper text.",
                             "canonical_text": "Other paper text.",
                             "display_markdown": "Other paper text.",
                             "result_kind": "fetch",
                             "renderer": "official",
                         }
-                    ]
+                    ],
                 },
             ),
         ),
@@ -1113,9 +1122,9 @@ def test_stream_event_mapper_trusts_app_owned_sibling_projections(
         ("retrieve_project_context", {}),
         ("statement_search", {"query": 7}),
         ("retrieve_project_context", {"query": "theorem", "scope": "workspace"}),
-        ("read_file", {"document_id": 7}),
-        ("read_file", {"offset": 0}),
-        ("read_file", {"limit": 0}),
+        ("read_source", {"source": "project", "reference": 7}),
+        ("read_source", {"offset": 0}),
+        ("read_source", {"limit": 0}),
     ],
 )
 def test_stream_event_mapper_safely_summarizes_recoverable_invalid_tool_inputs(
@@ -1201,7 +1210,7 @@ def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content="Unknown tool. Use: read_file, statement_search.",
+                            content="Unknown tool. Use: read_source, statement_search.",
                             name=unknown_name,
                             tool_call_id="call-unknown",
                             status="error",
@@ -1233,15 +1242,20 @@ def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -
     ("tool_call", "message"),
     [
         (
-            {"name": "read_file", "args": {}, "type": "tool_call"},
+            {"name": "read_source", "args": {}, "type": "tool_call"},
             "id must be a non-empty string",
         ),
         (
-            {"name": "read_file", "args": {}, "id": "", "type": "tool_call"},
+            {"name": "read_source", "args": {}, "id": "", "type": "tool_call"},
             "id must be a non-empty string",
         ),
         (
-            {"name": "read_file", "args": "{}", "id": "call-read", "type": "tool_call"},
+            {
+                "name": "read_source",
+                "args": "{}",
+                "id": "call-read",
+                "type": "tool_call",
+            },
             "args must be a mapping",
         ),
     ],
@@ -1414,6 +1428,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                         ToolMessage(
                             content=(
                                 '{"matches":[{"name":"Lemma 4.4",'
+                                '"source":"project","reference":"doc-one.pdf",'
                                 '"statement":"A lemma.","proof":null,'
                                 '"references":[],"used_by":[],'
                                 '"source_ref":"doc-1:statement:4"}]}'

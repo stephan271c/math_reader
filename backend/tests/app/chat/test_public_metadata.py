@@ -7,11 +7,9 @@ import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
-    AssistantArxivReadInput,
     AssistantArxivSearchInput,
     AssistantNoToolInput,
-    AssistantReadFileInput,
-    AssistantExternalSourceFetchInput,
+    AssistantReadSourceInput,
     AssistantExternalSourceSearchInput,
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
@@ -214,35 +212,51 @@ def test_reasoning_without_duration_preserves_state() -> None:
     }
 
 
-def test_external_source_fetch_summary_omits_untrusted_read_ref() -> None:
-    read_ref = "postgres://user:credential@host/db /tmp/private-corpus password=secret"
-
-    summary = compact_tool_input_summary(
-        AssistantExternalSourceFetchInput(read_ref=read_ref)
-    )
-
-    assert summary.summary == "Reading an external-source article"
-    assert read_ref not in summary.summary
-    for secret in ("credential", "/tmp", "password", "private-corpus"):
-        assert secret not in summary.summary
+def test_read_source_preserves_exact_reference_and_bounds_display_summary() -> None:
+    reference = " Fixture notes on café widgets " + "x" * 300 + ".pdf "
+    tool_input = AssistantReadSourceInput(source="project", reference=reference)
+    assert tool_input.reference == reference
+    summary = compact_tool_input_summary(tool_input)
+    assert len(summary.summary) == TOOL_INPUT_SUMMARY_MAX_CHARS
+    assert summary.summary.endswith("…")
 
 
-def test_arxiv_read_summary_distinguishes_continuation_windows() -> None:
+def test_read_source_summary_distinguishes_continuation_windows() -> None:
     first = compact_tool_input_summary(
-        AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1")
+        AssistantReadSourceInput(source="arxiv", reference="2012.40071v1")
     )
     continued = compact_tool_input_summary(
-        AssistantArxivReadInput(
-            versioned_arxiv_id="2012.40071v1",
+        AssistantReadSourceInput(
+            source="arxiv",
+            reference="2012.40071v1",
             offset=201,
             limit=50,
         )
     )
 
-    assert first.summary == ("arXiv: 2012.40071v1, starting at line 1, up to 200 lines")
-    assert continued.summary == (
-        "arXiv: 2012.40071v1, starting at line 201, up to 50 lines"
+    assert first.summary == (
+        "2012.40071v1 (arxiv), starting at line 1, up to 200 lines"
     )
+    assert continued.summary == (
+        "2012.40071v1 (arxiv), starting at line 201, up to 50 lines"
+    )
+
+
+@pytest.mark.parametrize(
+    "retired_type", ["tool-read_file", "tool-external_source_fetch", "tool-arxiv_read"]
+)
+def test_current_history_rejects_retired_reader_parts(retired_type: str) -> None:
+    with pytest.raises(ValidationError):
+        TypeAdapter(PublicUiPart).validate_python(
+            {
+                "id": "reader-part",
+                "type": retired_type,
+                "toolCallId": "reader-call",
+                "state": "output-available",
+                "input": {"summary": "Reading source"},
+                "title": "Reading source",
+            }
+        )
 
 
 def _located_external_entry(
@@ -562,8 +576,8 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         "retrieve_project_context": AssistantRetrieveProjectContextInput(
             query="q", scope="project"
         ),
-        "read_file": AssistantReadFileInput(
-            document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733"
+        "read_source": AssistantReadSourceInput(
+            source="project", reference="Paper.pdf"
         ),
         "statement_search": AssistantStatementSearchInput(
             query="Theorem 1",
@@ -572,11 +586,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         "external_source_search": AssistantExternalSourceSearchInput(
             query="compactness"
         ),
-        "external_source_fetch": AssistantExternalSourceFetchInput(
-            read_ref="external-read:v1:opaque"
-        ),
         "arxiv_search": AssistantArxivSearchInput(query="compactness"),
-        "arxiv_read": AssistantArxivReadInput(versioned_arxiv_id="2012.40071v1"),
     }
     assert samples.keys() == PDF_CHAT_TOOL_INPUT_TYPES.keys()
 
@@ -627,7 +637,7 @@ def test_failed_tool_part_rejects_raw_input_and_output() -> None:
         TypeAdapter(PublicUiPart).validate_python(
             {
                 "id": "tool-part-1",
-                "type": "tool-read_file",
+                "type": "tool-read_source",
                 "toolCallId": "read-call",
                 "state": "output-error",
                 "input": {"summary": "Document: Notes"},
@@ -642,7 +652,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
     adapter = TypeAdapter(PublicUiPart)
     pending = {
         "id": "tool-pending",
-        "type": "tool-read_file",
+        "type": "tool-read_source",
         "toolCallId": "read-pending",
         "state": "input-available",
         "input": {"summary": "x" * TOOL_INPUT_SUMMARY_MAX_CHARS},
@@ -650,7 +660,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
     }
     failed = {
         "id": "tool-failed",
-        "type": "tool-read_file",
+        "type": "tool-read_source",
         "toolCallId": "read-failed",
         "state": "output-error",
         "input": {"summary": "Starting at line 1"},

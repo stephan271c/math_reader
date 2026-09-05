@@ -96,7 +96,7 @@ const compactPublicParts = [
     title: "Retrieved context",
   },
   {
-    type: "tool-read_file",
+    type: "tool-read_source",
     toolCallId: "read-error",
     state: "output-error",
     input: { summary: "Starting at line 1, up to 10 lines" },
@@ -170,7 +170,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
       title: "Retrieved context",
     },
     {
-      type: "tool-read_file",
+      type: "tool-read_source",
       toolCallId: "read-error",
       state: "output-error",
       input: { summary: "Starting at line 1, up to 10 lines" },
@@ -198,6 +198,49 @@ test("history reasoning durations map into the live provider metadata shape", ()
       providerMetadata: { mathReader: { durationMs: 7_000 } },
     },
   ]);
+});
+
+test("unified external reader retains exact evidence and citation identity through history", () => {
+  const data = {
+    toolCallId: "read-external",
+    source_statuses: [],
+    entries: [
+      {
+        source: "stacks",
+        source_key: "synthetic-test-entry.tex",
+        sourceRef: "stacks-evidence",
+        title: "Synthetic Stacks Entry",
+        canonical_url: "https://stacks.math.columbia.edu/tag/ZT06",
+        section: "Synthetic lemma",
+        content: "Exact evidence retained from this read.",
+        previewMarkdown: "Exact **evidence** retained from this read.",
+      },
+    ],
+  };
+  const adapted = adaptPublicUiParts([
+    {
+      type: "tool-read_source",
+      toolCallId: "read-external",
+      state: "output-available",
+      input: { summary: "Stacks: ZT06 synthetic test entry" },
+      title: "Reading source",
+    },
+    { type: "data-external-source-tool-result", id: "read-result", data },
+  ]);
+
+  assert.equal(adapted[0]?.type, "tool-read_source");
+  assert.deepEqual(adapted[1], {
+    type: "data-external-source-tool-result",
+    id: "read-result",
+    data,
+  });
+  const targets = citationTargetsFromMessageParts(adapted);
+  const target = targets[0];
+  assert.equal(target?.kind, "external-source");
+  if (target?.kind === "external-source") {
+    assert.equal(target.sourceRef, "stacks-evidence");
+    assert.equal(target.snippet, data.entries[0]?.content);
+  }
 });
 
 test("malformed citation data is rejected at history ingestion", () => {
@@ -338,7 +381,7 @@ test("generated history admission rejects blank part IDs and annotation snippets
     { type: "text", id: "", text: "Answer", state: "done" },
     { type: "reasoning", id: "", text: "Reasoning", state: "done" },
     {
-      type: "tool-read_file",
+      type: "tool-read_source",
       id: "",
       toolCallId: "read",
       state: "input-available",
@@ -411,7 +454,7 @@ test("completed public tool parts require their real display summary", () => {
 test("completed request summaries and bounded result data survive history decode", () => {
   const adapted = adaptPublicUiParts([
     {
-      type: "tool-read_file",
+      type: "tool-read_source",
       toolCallId: "read-current",
       state: "output-available",
       input: { summary: "Starting at line 20, up to 10 lines" },
@@ -453,7 +496,7 @@ test("completed request summaries and bounded result data survive history decode
 
   assert.deepEqual(withoutStablePartIdentity(adapted), [
     {
-      type: "tool-read_file",
+      type: "tool-read_source",
       toolCallId: "read-current",
       state: "output-available",
       input: { summary: "Starting at line 20, up to 10 lines" },

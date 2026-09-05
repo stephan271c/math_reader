@@ -159,6 +159,7 @@ async def test_prepare_edit_resolves_current_workspace_from_request_state(
 
     assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
+        "reference": "scoped.pdf",
         "document_id": str(document_id),
         "page": {"page_index": 2, "markdown_window": None},
     }

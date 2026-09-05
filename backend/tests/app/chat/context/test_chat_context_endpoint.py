@@ -153,7 +153,6 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
         assistant = await repository.get_message(thread_id, assistant_id)
         assert assistant is not None
         assistant.metadata_json = {
-            "ui_parts": [{"type": "text", "text": "answer", "state": "done"}],
             "checkpoint_id": "checkpoint",
             "context_snapshot": snapshot.model_dump(mode="json"),
         }

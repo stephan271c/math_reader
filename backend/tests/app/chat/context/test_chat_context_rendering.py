@@ -87,7 +87,9 @@ def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
-            current_pdf=CurrentPdfContext(name="Active Paper.pdf"),
+            current_pdf=CurrentPdfContext(
+                name="Active Paper.pdf", reference="Active Paper.pdf"
+            ),
         )
     )
 
@@ -97,7 +99,8 @@ def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
     assert "does not supply source_ref, do not invent a marker" in prompt
     assert "never alter, combine, or reconstruct refs" in prompt
     assert "Do not expose document UUIDs, citation IDs" in prompt
-    assert "statement indexes, opaque read refs, or internal provenance" in prompt
+    assert "statement indexes, or internal provenance" in prompt
+    assert "reference names a source for reading" in prompt
     for tool_local_term in (
         "scope='current_pdf'",
         "scope='document'",
@@ -119,6 +122,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                     ProjectDocumentSnapshot(
                         id="doc-1",
                         title="Paper.pdf",
+                        original_filename="数学 notes & proof.pdf",
                         status="ocr_ready",
                         pipeline_generation_id="generation-1",
                         ocr_revision=1,
@@ -126,6 +130,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                 ),
                 initial_current_pdf=CurrentPdfContext(
                     name="Paper.pdf",
+                    reference="数学 notes & proof.pdf",
                     document_id="doc-1",
                     page=CurrentPdfPage(
                         page_index=6,
@@ -147,6 +152,8 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     assert "<initial_reading_position>" in prompt
     assert "Initial visible page: 7" in prompt
     assert "Document id: doc-1" in prompt
+    assert 'source="project" reference="数学 notes &amp; proof.pdf"' in prompt
+    assert "offset: 201" in prompt
     assert "OCR markdown line window for this page: 201-246 (high)" in prompt
     assert "read_file(" not in prompt
 
@@ -167,6 +174,7 @@ def test_generated_context_messages_precede_human_message() -> None:
             selections=[selection_snapshot],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
+                reference="Active Paper.pdf",
                 document_id=document_id,
                 page=CurrentPdfPage(
                     page_index=0,
@@ -192,6 +200,8 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert '<active_selections count="1">' in str(messages[0].content)
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
     content = str(messages[0].content)
+    assert 'source="project" reference="Active Paper.pdf"' in content
+    assert "offset: 10" in content
     assert "Selected theorem text" in content
     assert isinstance(messages[1], HumanMessage)
     assert messages[1].content == "Explain this"
@@ -223,6 +233,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     snapshot=ProjectDocumentSnapshot(
                         id=document_id,
                         title=f"Added {index}.pdf",
+                        original_filename=f"Added {index}.pdf",
                         status="uploaded",
                         pipeline_generation_id="generation-added",
                         ocr_revision=0,
@@ -236,6 +247,7 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
                     snapshot=ProjectDocumentSnapshot(
                         id=document_id,
                         title=f"Changed {index}.pdf",
+                        original_filename=f"Changed {index}.pdf",
                         status="uploaded",
                         pipeline_generation_id="generation-changed",
                         ocr_revision=1,
@@ -250,9 +262,11 @@ def test_project_document_generated_context_aggregates_by_event_type() -> None:
     assert len(drafts) == 2
     assert drafts[0].content.count("<project_document_added>") == 1
     assert all(document_id in drafts[0].content for document_id in added_ids)
+    assert 'source="project" reference="Added 1.pdf"' in drafts[0].content
     assert "status=" not in drafts[0].content
     assert drafts[1].content.count("<project_document_changed>") == 1
     assert all(document_id in drafts[1].content for document_id in changed_ids)
+    assert 'source="project" reference="Changed 1.pdf"' in drafts[1].content
     assert "status=" not in drafts[1].content
 
 
@@ -447,6 +461,7 @@ def test_generated_context_omits_reading_position_when_not_changed() -> None:
             selections=[],
             current_pdf=CurrentPdfContext(
                 name="Active Paper.pdf",
+                reference="Active Paper.pdf",
                 document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
             ),
         )
@@ -460,6 +475,7 @@ def test_project_document_manifest_is_bounded_and_escaped() -> None:
         ProjectDocumentSnapshot(
             id=str(uuid4()),
             title='A <bad "title">.pdf',
+            original_filename='A <bad "title">.pdf',
             status=DocumentStatus.ocr_ready.value,
             pipeline_generation_id=str(uuid4()),
             ocr_revision=1,
@@ -491,11 +507,15 @@ def test_project_document_manifest_exact_format() -> None:
                 {
                     "id": 'doc-1&"',
                     "title": "Current <Paper>.pdf",
+                    "source": "project",
+                    "reference": "Current <Paper>.pdf",
                     "is_current": True,
                 },
                 {
                     "id": "doc-2",
                     "title": "Pending.pdf",
+                    "source": "project",
+                    "reference": "Pending.pdf",
                     "is_current": False,
                 },
             ],
@@ -505,8 +525,10 @@ def test_project_document_manifest_exact_format() -> None:
     assert rendered == (
         '<project_documents count="3" rendered="2" truncated="true">\n'
         '1. title="Current &lt;Paper&gt;.pdf" '
-        'document_id="doc-1&amp;&quot;" current="true"\n'
-        '2. title="Pending.pdf" document_id="doc-2"\n'
+        'document_id="doc-1&amp;&quot;" source="project" '
+        'reference="Current &lt;Paper&gt;.pdf" current="true"\n'
+        '2. title="Pending.pdf" document_id="doc-2" '
+        'source="project" reference="Pending.pdf"\n'
         "... 1 more documents omitted from initial context.\n"
         "</project_documents>"
     )
@@ -519,6 +541,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
         ProjectDocumentSnapshot(
             id="pending-first",
             title="Pending first.pdf",
+            original_filename="Pending first.pdf",
             status="uploaded",
             pipeline_generation_id="generation-pending-first",
             ocr_revision=0,
@@ -526,6 +549,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
         ProjectDocumentSnapshot(
             id="ocr-ready",
             title="OCR ready.pdf",
+            original_filename="OCR ready.pdf",
             status="uploaded",
             pipeline_generation_id="generation-ocr-ready",
             ocr_revision=1,
@@ -533,6 +557,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
         ProjectDocumentSnapshot(
             id="current",
             title="Current.pdf",
+            original_filename="Current.pdf",
             status="indexed",
             pipeline_generation_id="generation-current",
             ocr_revision=1,
@@ -540,6 +565,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
         ProjectDocumentSnapshot(
             id="pending-last",
             title="Pending last.pdf",
+            original_filename="Pending last.pdf",
             status="uploaded",
             pipeline_generation_id="generation-pending-last",
             ocr_revision=0,
@@ -560,11 +586,15 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             {
                 "id": "current",
                 "title": "Current.pdf",
+                "source": "project",
+                "reference": "Current.pdf",
                 "is_current": True,
             },
             {
                 "id": "ocr-ready",
                 "title": "OCR ready.pdf",
+                "source": "project",
+                "reference": "OCR ready.pdf",
                 "is_current": False,
             },
         ],
@@ -581,6 +611,8 @@ def test_project_document_manifest_omits_processing_status() -> None:
                 {
                     "id": "doc-1",
                     "title": "Paper.pdf",
+                    "source": "project",
+                    "reference": "Paper.pdf",
                     "is_current": False,
                 }
             ],
@@ -619,6 +651,7 @@ def test_project_document_manifest_does_not_render_current_model_status() -> Non
     document = ProjectDocumentSnapshot(
         id=str(uuid4()),
         title="OCR Ready.pdf",
+        original_filename="OCR Ready.pdf",
         status=DocumentStatus.ocr_ready.value,
         pipeline_generation_id=str(uuid4()),
         ocr_revision=1,
@@ -638,6 +671,7 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
     snapshot = MentionedStatementsContext(
         document_id='doc-1&"',
         document_title="Historical & Paper.pdf",
+        document_reference="Historical & Paper.pdf",
         mentioned_statements=(
             MentionedStatementSnapshot(
                 statement_index=2,
@@ -666,8 +700,10 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
 
     assert 'document_id="doc-1&amp;&quot;"' in rendered
     assert 'document_title="Historical &amp; Paper.pdf"' in rendered
+    assert 'source="project" reference="Historical &amp; Paper.pdf"' in rendered
     assert "- Theorem 2" in rendered
     assert "markdown_lines: 10-12" in rendered
+    assert "offset: 10" in rendered
     assert "proof_markdown_lines: 14-18" in rendered
     assert "references: Lemma 1" in rendered
     assert "- Corollary 3" in rendered

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from uuid import UUID
 
 import pytest
+from langchain.tools import ToolRuntime
 from sqlalchemy import event, select
 
 import app.statement_index.context as statement_context_module
@@ -10,6 +12,7 @@ import app.statement_index.name_search as statement_name_search_module
 from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.retrieval import retrieve_project_context_impl
+from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.tool.statement_search import statement_search_impl
 from app.core.config import get_settings
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
@@ -24,6 +27,7 @@ from app.statement_index.models import DocumentStatement, DocumentStatementEdge
 from app.statement_index.queries import StatementIndexQueries
 from app.statement_index.sanitization import AppResolvedStatements
 from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
+from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 
 
@@ -96,10 +100,14 @@ async def test_list_project_documents_returns_project_documents(
     assert documents_by_id[first_document["id"]] == {
         "id": first_document["id"],
         "title": "first",
+        "source": "project",
+        "reference": "scoped.pdf",
     }
     assert documents_by_id[second_document["id"]] == {
         "id": second_document["id"],
         "title": "second",
+        "source": "project",
+        "reference": "second.pdf",
     }
     assert {item["status"] for item in artifact["documents"]} == {
         "ocr_markdown_no_rag_chunks",
@@ -119,6 +127,95 @@ async def test_list_project_documents_returns_empty_compact_result(
 
     assert result == {"documents": [], "truncated": False}
     assert artifact == {"documents": [], "truncated": False}
+
+
+async def test_discovery_filename_and_statement_offset_read_the_canonical_passage(
+    app_factory, session_factory
+) -> None:
+    filename = "数学 notes – proof & examples.pdf"
+    project_id, document_id = await app_factory.create_project_with_document(
+        title="Extracted paper title", original_filename=filename
+    )
+    statement_text = "Theorem 7. Every finite subgroup has finite order."
+    markdown = f"# Introduction\n\n{statement_text}\nProof. Count its elements."
+    await app_factory.mark_alignment_ready(document_id, markdown_text=markdown)
+    statement_start = markdown.index(statement_text)
+    async with session_factory() as session:
+        await seed_statement_index_rows(
+            session,
+            document_id=document_id,
+            app_resolved_statements=AppResolvedStatements.from_pipeline_payload(
+                {
+                    "statements": [
+                        {
+                            "index": 0,
+                            "type": "Theorem",
+                            "author_label": "7",
+                            "system_number": "1",
+                            "statement": statement_text,
+                            "markdown_start_offset": statement_start,
+                            "markdown_end_offset": statement_start
+                            + len(statement_text),
+                        }
+                    ]
+                }
+            ),
+            ocr_markdown=markdown,
+        )
+        await session.commit()
+
+    documents, _ = await list_project_documents_impl(
+        session_factory=session_factory, project_id=project_id
+    )
+    discovered = documents["documents"][0]
+    assert discovered["title"] == "Extracted paper title"
+    assert discovered["reference"] == filename
+    matches, _ = await statement_search_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        query="Theorem 7",
+        document_id=discovered["id"],
+    )
+    match = matches["matches"][0]
+    assert (match["source"], match["reference"], match["offset"]) == (
+        "project",
+        filename,
+        3,
+    )
+    read = next(
+        tool
+        for tool in build_pdf_chat_tools(
+            session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+        )
+        if tool.name == "read_source"
+    )
+    response = await read.ainvoke(
+        {
+            "name": "read_source",
+            "args": {
+                "source": match["source"],
+                "reference": match["reference"],
+                "offset": match["offset"],
+                "limit": 1,
+                "runtime": ToolRuntime(
+                    state={},
+                    context=_pdf_chat_model_call_context(project_id=str(project_id)),
+                    config={},
+                    stream_writer=lambda _: None,
+                    tool_call_id="read-discovered-statement",
+                    store=None,
+                ),
+            },
+            "id": "read-discovered-statement",
+            "type": "tool_call",
+        }
+    )
+    result = json.loads(response.content)
+    assert result["text"] == statement_text
+    assert result["title"] == "Extracted paper title"
+    assert result["next_offset"] == 4
 
 
 @pytest.mark.parametrize(
@@ -321,6 +418,12 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         "D2:first-chunk",
     ]
     assert document_results[0]["source_ref"] == "second-chunk"
+    assert [item["source"] for item in project_results] == ["project", "project"]
+    assert [item["reference"] for item in project_results] == [
+        "second.pdf",
+        "scoped.pdf",
+    ]
+    assert "offset" not in project_results[0]
     assert set(project_artifact) == {"sources"}
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
         "second-chunk",
@@ -349,6 +452,8 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert set(project_results[0]) == {
         "document_id",
         "document_title",
+        "source",
+        "reference",
         "source_ref",
         "text",
         "statements",
@@ -410,17 +515,21 @@ async def test_document_retrieval_explains_unavailable_text_or_index(
             document_id=str(document_id),
         )
     if with_ocr:
-        assert "read_file" in str(exc_info.value)
+        assert 'read_source with {"source": "project", "reference": "ocr.pdf"}' in str(
+            exc_info.value
+        )
 
 
-async def test_source_pdf_without_ocr_recommends_read_file(
+async def test_source_pdf_without_ocr_recommends_read_source(
     app_factory,
     session_factory,
 ) -> None:
     project_id, document_id = await app_factory.create_project_with_document()
     await app_factory.add_artifact(document_id, source_pdf=b"%PDF-test-source")
 
-    with pytest.raises(ModelToolUnavailableError, match="Use read_file"):
+    with pytest.raises(
+        ModelToolUnavailableError, match="Use read_source with.*scoped.pdf"
+    ):
         await retrieve_project_context_impl(
             session_factory=session_factory,
             settings=get_settings(),
@@ -429,6 +538,34 @@ async def test_source_pdf_without_ocr_recommends_read_file(
             query="context",
             document_id=str(document_id),
         )
+
+
+async def test_unavailable_retrieval_does_not_truncate_a_long_filename_locator(
+    app_factory, session_factory
+) -> None:
+    filename = "Long  name " + "数" * 230 + ".pdf"
+    project_id, document_id = await app_factory.create_project_with_document(
+        original_filename=filename
+    )
+    await app_factory.add_artifact(
+        document_id, ocr_markdown="Ready for direct reading."
+    )
+
+    with pytest.raises(ModelToolUnavailableError) as caught:
+        await retrieve_project_context_impl(
+            session_factory=session_factory,
+            settings=get_settings(),
+            embedding_runtime=StubEmbeddingRuntime(),
+            project_id=project_id,
+            query="context",
+            document_id=str(document_id),
+        )
+
+    message = str(caught.value)
+    assert len(message) <= 200
+    assert 'source="project"' in message
+    assert "exact reference from document context or list_project_documents" in message
+    assert "Long" not in message
 
 
 async def test_project_retrieval_explains_when_no_document_is_searchable(
@@ -991,6 +1128,8 @@ async def test_statement_search_requires_document_and_returns_slim_payload_with_
         "matches": [
             {
                 "name": "Theorem 4.5",
+                "source": "project",
+                "reference": "scoped.pdf",
                 "statement": "Theorem 4.5. Main current result.",
                 "proof": "Proof uses the preparatory bound.",
                 "references": ["Lemma 4.4"],

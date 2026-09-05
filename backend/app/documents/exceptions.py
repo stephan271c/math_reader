@@ -17,6 +17,11 @@ class DocumentNotFoundError(NotFoundError):
     message = "Document not found."
 
 
+class DocumentFilenameConflictError(ConflictError):
+    code = "document_filename_conflict"
+    message = "A document with this filename already exists in this project."
+
+
 class DocumentPdfNotFoundError(NotFoundError):
     code = "document_pdf_not_found"
     message = "Document PDF not found."

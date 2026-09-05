@@ -31,5 +31,6 @@ async def mentioned_statements_for_current_pdf(
     return MentionedStatementsContext(
         document_id=document.id,
         document_title=document.title,
+        document_reference=document.original_filename,
         mentioned_statements=statements,
     )

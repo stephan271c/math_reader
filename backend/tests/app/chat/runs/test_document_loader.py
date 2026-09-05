@@ -15,6 +15,7 @@ def _document(document_id: UUID, title: str) -> ProjectDocumentSnapshot:
     return ProjectDocumentSnapshot(
         id=str(document_id),
         title=title,
+        original_filename=title,
         status="uploaded",
         pipeline_generation_id="generation-1",
         ocr_revision=0,

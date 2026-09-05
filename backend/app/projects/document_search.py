@@ -16,7 +16,9 @@ from app.projects.repository import ProjectDocumentSummaryRow
 
 # These expressions also define the ORM/baseline GIN indexes. Normalizing both
 # source and query in PostgreSQL preserves Unicode and splits punctuation alike.
-_IDENTITY_VECTOR = "to_tsvector('simple', regexp_replace(lower(d.title || ' ' || d.original_filename), '[^[:alnum:]]+', ' ', 'g'))"
+# Filename identity uses C collation; discovery retains the database's Unicode
+# case and word normalization instead of inheriting the binary name collation.
+_IDENTITY_VECTOR = "to_tsvector('simple', regexp_replace(lower((d.title || ' ' || d.original_filename) COLLATE \"default\"), '[^[:alnum:]]+', ' ', 'g'))"
 _METADATA_VECTOR = "to_tsvector('simple', regexp_replace(lower(coalesce(m.extracted_title, '') || ' ' || m.key_terms::text || ' ' || m.concepts::text), '[^[:alnum:]]+', ' ', 'g'))"
 _CURRENT = "m.document_id = d.id AND m.source_generation_id = d.pipeline_generation_id AND m.source_revision = a.ocr_revision"
 
@@ -90,7 +92,7 @@ async def search_project_documents(
             UNION
             SELECT m.document_id FROM document_search_metadata m WHERE {_METADATA_VECTOR} @@ to_tsquery('simple', :first_prefix)
             UNION
-            SELECT d.id FROM documents d WHERE lower(d.original_filename) IN (:raw, :raw || '.pdf')
+            SELECT d.id FROM documents d WHERE lower(d.original_filename COLLATE "default") IN (:raw, :raw || '.pdf')
             UNION
             SELECT document_id FROM arxiv_document_sources WHERE lower(arxiv_id) = :raw
         ),"""
@@ -99,7 +101,7 @@ async def search_project_documents(
             WHEN to_tsvector('simple', regexp_replace(lower(d.title || ' ' || coalesce(m.extracted_title, '')), '[^[:alnum:]]+', ' ', 'g')) @@ to_tsquery('simple', :prefix) THEN 1 ELSE 2 END"""
         matched = f"""AND d.id IN (SELECT id FROM candidates)
             AND (({_IDENTITY_VECTOR} || coalesce({_METADATA_VECTOR}, ''::tsvector)) @@ to_tsquery('simple', :prefix)
-              OR lower(d.original_filename) IN (:raw, :raw || '.pdf') OR lower(s.arxiv_id) = :raw)"""
+              OR lower(d.original_filename COLLATE "default") IN (:raw, :raw || '.pdf') OR lower(s.arxiv_id) = :raw)"""
     statement = text(f"""WITH {candidate} ranked AS (
         SELECT d.id, d.title, d.status, d.processing_progress_json, d.rag_indexing_state,
             d.statement_extraction_task_id, d.statement_extraction_lease_expires_at,

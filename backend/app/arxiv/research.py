@@ -36,7 +36,11 @@ from app.line_window import (
     MAX_LINE_WINDOW_LIMIT,
     render_line_window,
 )
-from doc_processing.arxiv import ArxivDownloadLimitError
+from doc_processing.arxiv import (
+    ArxivDownloadLimitError,
+    InvalidArxivIdentifierError,
+    normalize_arxiv_identifier,
+)
 from doc_processing.arxiv.acquisition import collect_bounded_async
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
@@ -61,6 +65,10 @@ ARXIV_READ_MAX_LIMIT = MAX_LINE_WINDOW_LIMIT
 
 class ArxivResearchServiceError(RuntimeError):
     """Base class for independent research-tool operational failures."""
+
+
+class ArxivReadPositionError(ArxivResearchContractError):
+    """Application-owned corrective guidance for a one-based read position."""
 
 
 class ArxivResearchRateLimitedError(ArxivResearchServiceError):
@@ -104,7 +112,7 @@ class _HttpPayload:
 
 @dataclass(frozen=True, slots=True)
 class ArxivReadWindow:
-    """One numbered line window plus exact persisted provenance for its artifact."""
+    """One unnumbered line window and the actually read snapshot provenance."""
 
     versioned_arxiv_id: str
     title: str
@@ -162,9 +170,11 @@ class BoundedTtlCache(Generic[_T]):
         self._max_entries = max_entries
         self._ttl_seconds = ttl_seconds
         self._clock = clock
-        self._entries: OrderedDict[ArxivSearchQuery, tuple[float, _T]] = OrderedDict()
+        self._entries: OrderedDict[ArxivSearchQuery | str, tuple[float, _T]] = (
+            OrderedDict()
+        )
 
-    def get(self, key: ArxivSearchQuery) -> _T | None:
+    def get(self, key: ArxivSearchQuery | str) -> _T | None:
         item = self._entries.get(key)
         if item is None:
             return None
@@ -175,7 +185,7 @@ class BoundedTtlCache(Generic[_T]):
         self._entries.move_to_end(key)
         return value
 
-    def put(self, key: ArxivSearchQuery, value: _T) -> None:
+    def put(self, key: ArxivSearchQuery | str, value: _T) -> None:
         self._entries[key] = (self._clock(), value)
         self._entries.move_to_end(key)
         while len(self._entries) > self._max_entries:
@@ -217,7 +227,16 @@ class ArxivResearchService:
     async def search(self, query: ArxivSearchQuery) -> tuple[ArxivMetadataResult, ...]:
         """Search with relevance ranking and cache only admitted metadata values."""
 
-        cached = self._cache.get(query)
+        return await self._metadata(query, params=query.api_params(), limit=query.limit)
+
+    async def _metadata(
+        self,
+        key: ArxivSearchQuery | str,
+        *,
+        params: tuple[tuple[str, str], ...],
+        limit: int,
+    ) -> tuple[ArxivMetadataResult, ...]:
+        cached = self._cache.get(key)
         if cached is not None:
             return cached
 
@@ -232,7 +251,7 @@ class ArxivResearchService:
 
             response = await self._bounded_get(
                 "https://export.arxiv.org/api/query",
-                params=query.api_params(),
+                params=params,
                 max_bytes=self._metadata_max_bytes,
                 on_headers=record_retry_after,
             )
@@ -243,18 +262,65 @@ class ArxivResearchService:
                     f"arXiv metadata returned HTTP {response.status_code}"
                 )
             try:
-                results = parse_arxiv_atom(response.content, limit=query.limit)
+                results = parse_arxiv_atom(response.content, limit=limit)
             except (ArxivAtomParseError, ArxivResearchContractError) as exc:
                 raise ArxivMetadataResponseError(
                     "arXiv metadata response was malformed"
                 ) from exc
-            self._cache.put(query, results)
+            if isinstance(key, str):
+                if not results:
+                    raise ArxivMetadataUnavailableError(
+                        "The current arXiv version could not be resolved."
+                    )
+                if (
+                    normalize_arxiv_identifier(results[0].versioned_arxiv_id).base_id
+                    != key
+                ):
+                    raise ArxivMetadataResponseError(
+                        "arXiv metadata returned a different paper identity."
+                    )
+            self._cache.put(key, results)
             return results
 
         return await self._gate.run(
             request_once,
-            before_admission=lambda: self._cache.get(query),
+            before_admission=lambda: self._cache.get(key),
         )
+
+    async def read_current(
+        self,
+        reference: str,
+        *,
+        offset: int = 1,
+        limit: int = ARXIV_READ_DEFAULT_LIMIT,
+    ) -> ArxivReadWindow:
+        """Resolve current metadata before reading its immutable exact snapshot.
+
+        A supplied version suffix does not pin research reads. Metadata freshness
+        uses the existing fifteen-minute cache; updates may shift line offsets.
+        """
+
+        try:
+            base_id = normalize_arxiv_identifier(reference).base_id
+        except InvalidArxivIdentifierError as exc:
+            raise ArxivResearchContractError(
+                "Use an arXiv identifier from arxiv_search with source='arxiv'."
+            ) from exc
+        if type(offset) is not int or offset < 1:
+            raise ArxivReadPositionError(
+                "arXiv offset must be a positive one-based line; restart at 1."
+            )
+        if type(limit) is not int or not 1 <= limit <= ARXIV_READ_MAX_LIMIT:
+            raise ArxivResearchContractError(
+                f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}."
+            )
+        results = await self._metadata(
+            base_id,
+            params=(("id_list", base_id), ("max_results", "1")),
+            limit=1,
+        )
+        exact_id = results[0].versioned_arxiv_id
+        return await self.read(exact_id, offset=offset, limit=limit)
 
     async def read(
         self,
@@ -263,13 +329,11 @@ class ArxivResearchService:
         offset: int = 1,
         limit: int = ARXIV_READ_DEFAULT_LIMIT,
     ) -> ArxivReadWindow:
-        """Read stable numbered lines from one persisted exact-version snapshot."""
+        """Read one already resolved exact-version snapshot."""
 
         exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
         if type(offset) is not int or offset < 1:
-            raise ArxivResearchContractError(
-                "arXiv read offset must be a positive integer"
-            )
+            raise ArxivReadPositionError("arXiv read offset must be a positive integer")
         if type(limit) is not int or not 1 <= limit <= ARXIV_READ_MAX_LIMIT:
             raise ArxivResearchContractError(
                 f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}"
@@ -283,8 +347,13 @@ class ArxivResearchService:
                     draft = await self._acquire_snapshot(exact_id)
                     snapshot = await self._publish_snapshot(draft, read_at=read_at)
         lines = snapshot.markdown.splitlines()
+        if not snapshot.markdown.strip():
+            raise ArxivResearchServiceError("The arXiv snapshot has no readable text.")
         if offset > len(lines):
-            raise ArxivResearchContractError("arXiv read offset is beyond end of paper")
+            raise ArxivReadPositionError(
+                f"arXiv offset {offset} is beyond the paper. Choose a one-based "
+                f"offset from 1 to {len(lines)}, or restart at 1."
+            )
         window = render_line_window(lines, offset=offset, limit=limit)
         return ArxivReadWindow(
             versioned_arxiv_id=snapshot.versioned_arxiv_id,
@@ -465,6 +534,7 @@ __all__ = [
     "ArxivRequestGate",
     "ArxivResearchRateLimitedError",
     "ArxivReadWindow",
+    "ArxivReadPositionError",
     "ArxivResearchService",
     "ArxivResearchServiceError",
     "ArxivResponseTooLargeError",

@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import TypeAdapter
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
@@ -15,6 +16,8 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_turn_input_config,
 )
+from app.chat.context.assistant_metadata import AssistantUiPart
+from app.chat.message_parts import assistant_message_parts, message_parts_to_storage
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import ChatStreamCursorInvalidError
 from app.chat.routes import (
@@ -27,6 +30,8 @@ from app.chat.runs.retained import (
 )
 from app.chat.streaming.protocol import (
     ErrorChunk,
+    ReasoningProviderMetadata,
+    ReasoningTimingMetadata,
     StartChunk,
     TextDeltaChunk,
     TextEndChunk,
@@ -97,12 +102,25 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     chunks = _ui_chunks(response.text)
     assert chunks[-2] == {"type": "finish", "finishReason": "stop"}
     messages = await _messages(client, thread["id"])
-    assert [(message["role"], message.get("text")) for message in messages] == [
-        (ChatMessageRole.human, "Direct"),
-        (ChatMessageRole.ai, None),
+    assert [message["role"] for message in messages] == [
+        ChatMessageRole.human,
+        ChatMessageRole.ai,
+    ]
+    assert messages[0]["parts"] == [
+        {
+            "id": f"part-{messages[0]['id']}-0",
+            "type": "text",
+            "text": "Direct",
+            "state": "done",
+        }
     ]
     assert messages[1]["parts"] == [
-        {"type": "text", "text": "Answer 1: Direct", "state": "done"}
+        {
+            "id": f"part-{messages[1]['id']}-0",
+            "type": "text",
+            "text": "Answer 1: Direct",
+            "state": "done",
+        }
     ]
     human_id = UUID(messages[0]["id"])
 
@@ -131,7 +149,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "selected_text": "Persisted selection",
         }
         human.metadata_json = {"selections": [selection]}
-        assistant.metadata_json = {
+        metadata = {
             **assistant.metadata_json,
             "ui_parts": [
                 {
@@ -169,6 +187,15 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             ],
             "citation_context": {"current_pdf_document_id": None},
         }
+        assistant.parts_json = message_parts_to_storage(
+            assistant_message_parts(
+                message_id=assistant.id,
+                ui_parts=TypeAdapter(tuple[AssistantUiPart, ...]).validate_python(
+                    metadata.pop("ui_parts")
+                ),
+            )
+        )
+        assistant.metadata_json = metadata
         await session.commit()
 
     public_messages = await _messages(client, thread["id"])
@@ -186,6 +213,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     ]
     assert public_messages[1]["parts"] == [
         {
+            "id": f"part-{messages[1]['id']}-0",
             "type": "tool-list_project_documents",
             "toolCallId": "list-private",
             "state": "output-available",
@@ -194,7 +222,7 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
         },
         {
             "type": "data-rag-sources",
-            "id": "retrieve-private",
+            "id": f"part-{messages[1]['id']}-1",
             "data": {
                 "sources": [
                     {
@@ -277,12 +305,12 @@ async def test_initial_submit_seeds_from_clean_root_despite_orphan_checkpoint(
     ] == ["fresh prompt"]
 
 
-async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
+async def test_retained_bad_read_source_recovers_and_stays_private(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    private_read_ref = (
+    private_reference = (
         "postgres://user:credential@private-host/db /tmp/private-corpus password=secret"
     )
 
@@ -293,12 +321,12 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
                     message
                     for message in messages
                     if isinstance(message, ToolMessage)
-                    and message.name == "external_source_fetch"
+                    and message.name == "read_source"
                 ]
                 assert len(tool_errors) == 1
                 assert tool_errors[0].status == "error"
-                assert "external_source_search" in str(tool_errors[0].content)
-                assert private_read_ref not in str(tool_errors[0].content)
+                assert "Invalid read_source arguments" in str(tool_errors[0].content)
+                assert private_reference not in str(tool_errors[0].content)
                 assert "credential" not in str(tool_errors[0].content)
             return super()._generate(
                 messages,
@@ -319,8 +347,11 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
                 content="",
                 tool_calls=[
                     {
-                        "name": "external_source_fetch",
-                        "args": {"read_ref": private_read_ref},
+                        "name": "read_source",
+                        "args": {
+                            "source": "nlab",
+                            "reference": {"private": private_reference},
+                        },
                         "id": "call-private-external-source",
                         "type": "tool_call",
                     }
@@ -352,19 +383,19 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
     assert len(public_messages) == 2
     assistant = public_messages[1]
     tool_part = next(
-        part
-        for part in assistant["parts"]
-        if part["type"] == "tool-external_source_fetch"
+        part for part in assistant["parts"] if part["type"] == "tool-read_source"
     )
     assert tool_part == {
-        "type": "tool-external_source_fetch",
+        "id": f"part-{assistant['id']}-0",
+        "type": "tool-read_source",
         "toolCallId": "call-private-external-source",
         "state": "output-error",
-        "input": {"summary": "Reading an external-source article"},
-        "title": "Reading external source",
-        "errorText": "Unable to complete this tool call.",
+        "input": {"summary": "Invalid arguments for read source"},
+        "title": "Reading source",
+        "errorText": "Invalid read_source arguments. Copy the matching source/reference pair from document context, listing, or search; remove unknown fields.",
     }
     assert assistant["parts"][-1] == {
+        "id": f"part-{assistant['id']}-1",
         "type": "text",
         "text": "That external source reference was unavailable, so I could not use it.",
         "state": "done",
@@ -387,7 +418,7 @@ async def test_retained_bad_external_source_fetch_recovers_and_stays_private(
     public_surfaces = (
         response.text + repr(public_messages) + repr(persisted_assistant.metadata_json)
     )
-    assert private_read_ref not in public_surfaces
+    assert private_reference not in public_surfaces
     for secret in ("credential", "/tmp", "password=secret", "private-corpus"):
         assert secret not in public_surfaces
 
@@ -484,6 +515,7 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
     messages = await _messages(client, thread["id"])
     reasoning_part, text_part = messages[-1]["parts"]
     assert reasoning_part == {
+        "id": f"part-{messages[-1]['id']}-0",
         "type": "reasoning",
         "text": "Plan exactly.",
         "state": "done",
@@ -492,6 +524,7 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
     assert isinstance(reasoning_part["duration_ms"], int)
     assert messages[-1]["activity_duration_ms"] >= reasoning_part["duration_ms"]
     assert text_part == {
+        "id": f"part-{messages[-1]['id']}-1",
         "type": "text",
         "text": "Answer with trace",
         "state": "done",
@@ -520,7 +553,14 @@ async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
     assert edited.status_code == 200, edited.text
     edited_messages = await _messages(client, thread["id"])
     assert edited_messages[0]["id"] == human_id
-    assert edited_messages[0]["text"] == "Edited"
+    assert edited_messages[0]["parts"] == [
+        {
+            "id": f"part-{human_id}-0",
+            "type": "text",
+            "text": "Edited",
+            "state": "done",
+        }
+    ]
     assert initial_assistant_id not in {message["id"] for message in edited_messages}
     edited_assistant_id = edited_messages[-1]["id"]
 
@@ -679,12 +719,17 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
         + encode_ui_done()
     ).encode()
     representative_assistant_id = str(UUID(int=0))
-    representative_text_id = f"text-{representative_assistant_id}"
+    representative_text_id = f"part-{representative_assistant_id}-0"
     pre_commit_stream_bytes = sum(
         len(encode_ui_sse_chunk(chunk).encode())
         for chunk in (
             StartChunk(messageId=representative_assistant_id),
-            TextStartChunk(id=representative_text_id),
+            TextStartChunk(
+                id=representative_text_id,
+                providerMetadata=ReasoningProviderMetadata(
+                    mathReader=ReasoningTimingMetadata(partId=representative_text_id)
+                ),
+            ),
             TextDeltaChunk(id=representative_text_id, delta=expected_answer),
             TextEndChunk(id=representative_text_id),
         )
@@ -735,10 +780,22 @@ async def test_post_commit_retained_delivery_limit_preserves_canonical_assistant
 
         canonical_messages = await _messages(client, thread["id"])
         assert canonical_messages[0]["role"] == ChatMessageRole.human
-        assert canonical_messages[0]["text"] == prompt
+        assert canonical_messages[0]["parts"] == [
+            {
+                "id": f"part-{canonical_messages[0]['id']}-0",
+                "type": "text",
+                "text": prompt,
+                "state": "done",
+            }
+        ]
         assert canonical_messages[1]["role"] == ChatMessageRole.ai
         assert canonical_messages[1]["parts"] == [
-            {"type": "text", "text": expected_answer, "state": "done"}
+            {
+                "id": f"part-{canonical_messages[1]['id']}-0",
+                "type": "text",
+                "text": expected_answer,
+                "state": "done",
+            }
         ]
         assistant_id = UUID(canonical_messages[1]["id"])
         async with session_factory() as session:

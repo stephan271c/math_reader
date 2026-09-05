@@ -34,16 +34,40 @@ test("assistant loading indicator exposes an accessible status", () => {
   );
 });
 
+test("pending unified reader has a generic source label before input arrives", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-pending-read",
+    role: "assistant",
+    parts: [
+      {
+        type: "tool-read_source",
+        toolCallId: "pending-read",
+        state: "input-streaming",
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  assert.ok(view.getByRole("status", { name: "Reading source: In progress" }));
+});
+
 test("restored Wikipedia evidence renders artifact Markdown safely", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-wikipedia",
     role: "assistant",
     parts: [
       {
-        type: "tool-external_source_fetch",
+        type: "tool-read_source",
         toolCallId: "wikipedia-fetch",
         state: "output-available",
-        input: { summary: "Article: wikipedia:signed" },
+        input: { summary: "Wikipedia: Synthetic Fixture Article" },
         output: null,
       },
       {
@@ -97,7 +121,7 @@ test("restored arXiv evidence shows exact text and canonical link", async () => 
     role: "assistant",
     parts: [
       {
-        type: "tool-arxiv_read",
+        type: "tool-read_source",
         toolCallId: "arxiv-read",
         state: "output-available",
         input: { summary: "arXiv: 2012.40076v2" },
@@ -457,7 +481,7 @@ test("three persisted reasoning blocks retain independent durations around tools
         providerMetadata: { mathReader: { durationMs: 2_000 } },
       },
       {
-        type: "tool-read_file",
+        type: "tool-read_source",
         toolCallId: "read-three-thoughts",
         state: "output-available",
         input: { summary: "Read source" },
@@ -844,7 +868,7 @@ test("read and document-list cards render bounded result summaries", async () =>
     role: "assistant",
     parts: [
       {
-        type: "tool-read_file",
+        type: "tool-read_source",
         toolCallId: "read-1",
         state: "output-available",
         input: { summary: "Starting at line 9, up to 20 lines" },
@@ -866,7 +890,7 @@ test("read and document-list cards render bounded result summaries", async () =>
         },
       },
       {
-        type: "tool-read_file",
+        type: "tool-read_source",
         toolCallId: "read-no-target",
         state: "output-available",
         input: { summary: "Starting at line 1, up to 5 lines" },
@@ -965,14 +989,14 @@ test("read and document-list cards render bounded result summaries", async () =>
   );
 });
 
-test("read-file exact range renders one marker and navigates all regions", async () => {
+test("unified project read renders one exact-range marker and navigates all regions", async () => {
   const highlighted: unknown[] = [];
   const message: AssistantChatMessage = {
     id: "assistant-read-source",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_file",
+        type: "tool-read_source",
         toolCallId: "read-source-1",
         state: "output-available",
         input: { summary: "Starting at line 20, up to 10 lines" },

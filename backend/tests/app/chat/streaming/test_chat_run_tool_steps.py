@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.input_types import PdfTurnAgentInput
+from app.chat.agent.tool.read_file import DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
 from app.chat.checkpoints import CanonicalCheckpointRef
 from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.llm_registry.provenance import (
@@ -24,20 +25,23 @@ from tests.app.chat_streaming_helpers import (
 )
 
 
-_READ_FILE_OUTPUT = {
-    "document_id": "doc-1",
+_READ_SOURCE_OUTPUT = {
+    "source": "project",
     "title": "Notes",
-    "content_type": "ocr_markdown",
-    "line_numbering": "1-indexed",
-    "offset": 1,
-    "limit": 10,
-    "total_lines": 10,
-    "start_line": 1,
-    "end_line": 10,
-    "has_more": False,
     "next_offset": None,
-    "truncated_by": None,
-    "text": "00001 | Notes",
+    "text": "Notes",
+}
+_READ_SOURCE_ARTIFACT = {
+    "kind": "project",
+    "documentId": "doc-1",
+    "title": "Notes",
+    "requestedOffset": 1,
+    "requestedLimit": 200,
+    "totalLines": 1,
+    "startLine": 1,
+    "endLine": 1,
+    "truncatedBy": None,
+    "source": None,
 }
 
 
@@ -115,8 +119,8 @@ class _ToolAgent:
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_file",
-                        "args": {"document_id": "doc-1"},
+                        "name": "read_source",
+                        "args": {"source": "project", "reference": "notes.pdf"},
                         "id": "call-read",
                         "type": "tool_call",
                     }
@@ -131,14 +135,14 @@ class _ToolAgent:
         }
         tool_result = ToolMessage(
             content=(
-                json.dumps(_READ_FILE_OUTPUT)
+                json.dumps(_READ_SOURCE_OUTPUT)
                 if self.status == "success"
-                else "Document OCR unavailable"
+                else DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
             ),
-            name="read_file",
+            name="read_source",
             tool_call_id="call-read",
             status=self.status,
-            artifact={"source": None},
+            artifact=_READ_SOURCE_ARTIFACT if self.status == "success" else None,
         )
         yield {
             "type": "updates",
@@ -168,7 +172,7 @@ class _ToolAgent:
             "error",
             {
                 "state": "output-error",
-                "errorText": "Unable to complete this tool call.",
+                "errorText": DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
             },
         ),
     ],
@@ -206,18 +210,29 @@ async def test_retained_run_persists_completed_tool_state(
     messages = (
         await client.get(f"/api/v1/chat/threads/{thread['id']}/messages")
     ).json()["messages"]
-    assert messages[0]["text"] == "Use the PDF tool"
+    assert messages[0]["parts"] == [
+        {
+            "id": f"part-{messages[0]['id']}-0",
+            "type": "text",
+            "text": "Use the PDF tool",
+            "state": "done",
+        }
+    ]
     assert messages[1]["parts"][-1] == {
+        "id": f"part-{messages[1]['id']}-{2 if status == 'success' else 1}",
         "type": "text",
         "text": "Done.",
         "state": "done",
     }
     expected_ui_parts = [
         {
-            "type": "tool-read_file",
+            "id": f"part-{messages[1]['id']}-0",
+            "type": "tool-read_source",
             "toolCallId": "call-read",
-            "input": {"summary": "Starting at line 1, up to 200 lines"},
-            "title": "Reading PDF text",
+            "input": {
+                "summary": "notes.pdf (project), starting at line 1, up to 200 lines"
+            },
+            "title": "Reading source",
             **expected_completion,
         },
     ]
@@ -226,24 +241,35 @@ async def test_retained_run_persists_completed_tool_state(
             [
                 {
                     "type": "data-read-file-result",
-                    "id": "call-read",
+                    "id": f"part-{messages[1]['id']}-1",
                     "data": {
+                        "toolCallId": "call-read",
                         "document_title": "Notes",
                         "show_document_label": False,
                         "requested_offset": 1,
-                        "requested_limit": 10,
+                        "requested_limit": 200,
                         "start_line": 1,
-                        "end_line": 10,
-                        "total_lines": 10,
-                        "preview": "00001 | Notes",
+                        "end_line": 1,
+                        "total_lines": 1,
+                        "preview": "Notes",
                         "source": None,
                     },
                 },
             ]
         )
-    expected_ui_parts.append({"type": "text", "text": "Done.", "state": "done"})
+    expected_ui_parts.append(
+        {
+            "id": f"part-{messages[1]['id']}-{len(expected_ui_parts)}",
+            "type": "text",
+            "text": "Done.",
+            "state": "done",
+        }
+    )
     assert messages[-1]["parts"] == expected_ui_parts
-    assert "Document OCR unavailable" not in repr(messages[-1])
+    if status == "error":
+        assert (
+            messages[-1]["parts"][0]["errorText"] == DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
+        )
     assert all("output" not in part for part in messages[-1]["parts"])
 
     async with session_factory() as session:

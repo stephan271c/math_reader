@@ -8,6 +8,9 @@ These guidelines target patterns that make tests pass without proving behavior.
 - Prefer exact expected sets, lists, and records over `any(...)`, loose `len(...) >= ...`, or substring checks when the fixture is deterministic.
 - Mark optional fixture-backed tests explicitly and make sure core behavior also has committed synthetic fixtures.
 - Keep import/wiring tests small; put behavior assertions in focused module tests.
+- Follow the shared [fixture provenance policy](../../TEST_FIXTURES.md): use
+  invented publications and source identities, and reconstruct regression inputs
+  from the behavior they exercise rather than retaining an article excerpt.
 
 ## Hermetic policy
 

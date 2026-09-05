@@ -40,6 +40,7 @@ async def _document(
             ),
             ProjectDocument(
                 project_id=project.id,
+                original_filename=document.original_filename,
                 document_id=document.id,
                 created_at=datetime(2026, 1, 1, tzinfo=UTC)
                 + timedelta(seconds=position),
@@ -87,10 +88,10 @@ async def test_metadata_search_finds_unloaded_document_and_old_filename_with_sco
             title="1234.56789v2.pdf",
             filename="1234.56789v2.pdf",
             extracted_title="A Category Theory Primer",
-            concepts=["Zeta widget lemma", "∞-categories", "Hölder continuity"],
+            concepts=["Yoneda lemma", "∞-categories", "Hölder continuity"],
         )
         await _document(
-            session, other, title="A Category Theory Primer", concepts=["Zeta widget lemma"]
+            session, other, title="A Category Theory Primer", concepts=["Yoneda lemma"]
         )
         for index in range(55):
             await _document(
@@ -114,6 +115,24 @@ async def test_metadata_search_finds_unloaded_document_and_old_filename_with_sco
         assert (await _search(session, project, "category impossible"))[0] == []
         assert (await _search(session, project, "!!!"))[0] == []
         assert (await _search(session, project, "category | impossible"))[0] == []
+
+
+async def test_filename_discovery_retains_unicode_case_and_word_normalization(
+    postgres_session_factory,
+):
+    async with postgres_session_factory() as session:
+        project = Project(name="Unicode filename discovery")
+        session.add(project)
+        await session.flush()
+        paper = await _document(
+            session,
+            project,
+            title="Paper",
+            filename="HÖLDER-notes (2).pdf",
+        )
+        for query in ("hölder", "hölder notes", "hölder-notes (2).pdf"):
+            rows, _ = await _search(session, project, query)
+            assert [row.id for row, _, _ in rows] == [paper.id]
 
 
 async def test_exact_title_ranking_and_stable_keyset_paging(postgres_session_factory):
@@ -213,7 +232,7 @@ async def test_search_indexes_match_native_expressions_and_are_usable(
         for table, expression, index in [
             (
                 "documents",
-                "title || ' ' || original_filename",
+                "(title || ' ' || original_filename) COLLATE \"default\"",
                 "ix_documents_identity_simple_fts_gin",
             ),
             (
@@ -243,7 +262,7 @@ async def test_search_http_scope_contract_and_cursor_validation(
             project,
             title="First category theory",
             filename="1234.56789v2.pdf",
-            concepts=["Zeta widget lemma"],
+            concepts=["Yoneda lemma"],
         )
         await _document(session, project, title="Second category theory")
         await _document(session, other, title="Private category theory")

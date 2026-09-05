@@ -53,6 +53,7 @@ from app.llm_registry.models import LlmTaskSelection
 from app.llm_registry.route_authority import LlmTaskRouter
 from app.llm_registry.task_routing import LlmTaskKind, ResolvedLlmRoute
 from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
     list_persisted_chat_messages,
     stage_synthetic_chat_message,
     synthetic_chat_message_storage_fields,
@@ -291,6 +292,12 @@ async def test_compact_selection_survives_edit_and_regeneration(
     assert anchor is not None
 
     async with session_factory() as session:
+        await ChatRepository(session).set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=admitted.human_message_id,
+            turn_id=admitted.turn_id,
+            checkpoint_id="original-input-checkpoint",
+        )
         edited = await ChatRunService(
             session,
             checkpoint_history_dependency(checkpoint_history=checkpoint_history),
@@ -304,6 +311,12 @@ async def test_compact_selection_survives_edit_and_regeneration(
             repository=ChatRepository(session),
             thread_id=thread_id,
             replacement_plan=edited.replacement_plan,
+        )
+        await ChatRepository(session).set_human_input_checkpoint(
+            thread_id=thread_id,
+            human_message_id=admitted.human_message_id,
+            turn_id=edited.turn_id,
+            checkpoint_id="edited-input-checkpoint",
         )
         await session.commit()
 
@@ -415,17 +428,10 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
             message_id=canonical_assistant_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            content="",
+            content="SQL_UI_PROJECTION_ONLY",
             turn_id=first.turn_id,
             canonical_index=1,
             metadata_json={
-                "ui_parts": [
-                    {
-                        "type": "text",
-                        "text": "SQL_UI_PROJECTION_ONLY",
-                        "state": "done",
-                    }
-                ],
                 "checkpoint_id": canonical_ref.checkpoint_id,
             },
         )
@@ -533,6 +539,7 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert "test-chat-api-key" not in repr(runtime_override)
     assert prepared.context.current_pdf.to_metadata() == {
         "name": "Scoped document",
+        "reference": "scoped.pdf",
         "document_id": str(document_id),
         "page": {"page_index": 3, "markdown_window": None},
     }
@@ -574,9 +581,10 @@ async def test_prepare_new_run_creates_human_message_and_prepared_run(
     assert baseline_snapshot.id == str(document_id)
     assert baseline_snapshot.title == "Scoped document"
     assert baseline_snapshot.status == "uploaded"
-    assert [(message.id, message.role, message.content) for message in messages] == [
-        (message_id, ChatMessageRole.human, "Explain the proof")
-    ]
+    assert [
+        (message.id, message.role, chat_message_text_parts(message))
+        for message in messages
+    ] == [(message_id, ChatMessageRole.human, ("Explain the proof",))]
     assert messages[0].metadata_json == {
         "selections": [enriched_selection],
     }

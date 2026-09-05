@@ -71,6 +71,12 @@ lookup callers use `StatementNameSearch`; it accepts document-local names such a
 Use `resolve_mentioned_statement_context()` when extracting bounded named-statement
 mentions from chat text.
 
+Each model-facing statement match includes `source="project"` and the document's
+exact stored filename as `reference`, so `read_source` can expand its context.
+When its accepted character span resolves in current OCR Markdown, the result
+also includes a one-based suggested line `offset`; otherwise the position is
+omitted. This locator is independent of the existing `source_ref` citation marker.
+
 ## Key invariants
 
 - Statement identity is `(document_id, statement_index)`. Indices are strict,

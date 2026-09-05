@@ -15,7 +15,12 @@ type PdfChatPart = UIMessagePart<PdfChatDataParts, PdfChatTools>;
 type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
 
 function toolTitle(part: ToolPart): string {
-  return part.title ?? getToolName(part).replaceAll("_", " ");
+  return (
+    part.title ??
+    (part.type === "tool-read_source"
+      ? "Reading source"
+      : getToolName(part).replaceAll("_", " "))
+  );
 }
 
 export function ToolResult({

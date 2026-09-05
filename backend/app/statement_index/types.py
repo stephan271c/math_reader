@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self, TypedDict
+from typing import Literal, NotRequired, Self, TypedDict
 
 from app.documents.regions import (
     CitationPreferredTarget,
@@ -154,6 +154,9 @@ class StatementSearchMatch(TypedDict):
     """One useful model-facing statement candidate."""
 
     name: str
+    source: Literal["project"]
+    reference: str
+    offset: NotRequired[int]
     statement: str
     proof: str | None
     references: list[str]

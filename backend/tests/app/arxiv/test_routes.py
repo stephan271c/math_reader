@@ -165,6 +165,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
         "id",
         "title",
         "processing_status",
+        "metadata_status",
     }
     assert body["title"] == "Resolved arXiv title"
     assert body["processing_status"] == {
@@ -860,9 +861,11 @@ async def test_arxiv_queue_failure_preserves_document_as_failed(
         )
 
 
-async def test_duplicate_arxiv_imports_create_distinct_documents(
+async def test_duplicate_arxiv_imports_reject_filename_conflict_without_enqueuing(
     app,
     client,
+    session_factory,
+    captured_document_tasks,
     pdf_bytes: bytes,
 ) -> None:
     project_id = await _create_project(client)
@@ -876,5 +879,38 @@ async def test_duplicate_arxiv_imports_create_distinct_documents(
         for _ in range(2)
     ]
 
-    assert [response.status_code for response in responses] == [201, 201]
-    assert responses[0].json()["id"] != responses[1].json()["id"]
+    assert [response.status_code for response in responses] == [201, 409]
+    assert responses[1].json()["error"]["code"] == "document_filename_conflict"
+    assert len(captured_document_tasks.ocr_calls) == 1
+    async with session_factory() as session:
+        for model in (Document, DocumentArtifact, ArxivDocumentSource, ProjectDocument):
+            assert await _count(session, model) == 1
+        original = await session.get(Document, UUID(responses[0].json()["id"]))
+        assert original is not None
+        assert original.original_filename == "2012.34567v2.pdf"
+
+    upload_response = await client.post(
+        f"/api/v1/projects/{project_id}/documents/upload",
+        files={"file": ("2012.34567v2.pdf", pdf_bytes, "application/pdf")},
+    )
+    assert upload_response.status_code == 409
+    assert upload_response.json()["error"]["code"] == "document_filename_conflict"
+    assert len(captured_document_tasks.ocr_calls) == 1
+
+
+async def test_same_arxiv_filename_is_valid_in_different_projects(
+    app,
+    client,
+    pdf_bytes: bytes,
+) -> None:
+    app.state.arxiv_client = _FakeArxivClient(_acquired(pdf_bytes))
+    document_ids = []
+    for name in ("First import project", "Second import project"):
+        project_id = await _create_project(client, name)
+        response = await client.post(
+            f"/api/v1/projects/{project_id}/documents/arxiv",
+            json={"arxiv_identifier": "2012.34567v2"},
+        )
+        assert response.status_code == 201
+        document_ids.append(response.json()["id"])
+    assert document_ids[0] != document_ids[1]

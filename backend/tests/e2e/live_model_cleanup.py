@@ -18,7 +18,8 @@ from uuid import UUID
 
 
 PROJECT_NAME = re.compile(
-    r"Live (zai|openrouter) (cech|arxiv) "
+    # Retained journals from before the scenario rename must remain retryable.
+    r"Live (zai|openrouter) (sources|cech|arxiv) "
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} Project"
 )
 

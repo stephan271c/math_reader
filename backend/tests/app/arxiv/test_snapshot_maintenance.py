@@ -13,11 +13,14 @@ from app.arxiv.repository import ArxivReadSnapshotDraft, ArxivReadSnapshotReposi
 from app.chat.assistant_payloads import (
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
+    AssistantReadSourceInput,
 )
 from app.chat.context.assistant_metadata import (
     AssistantExternalSourceToolResultPart,
     AssistantTextPart,
     assistant_message_metadata,
+    assistant_tool_input_part,
+    assistant_tool_output_part,
 )
 from app.chat.repository import ChatRepository
 from doc_processing.arxiv.research import ArxivRenderer
@@ -47,7 +50,7 @@ def _arxiv_result_part(
         title="Paper",
         canonical_url=f"https://arxiv.org/abs/{versioned_arxiv_id}",
         section_label_or_tag=None,
-        exact_model_visible_text="00001 | # Paper",
+        exact_model_visible_text="# Paper",
         canonical_text="# Paper",
         display_markdown="# Paper",
         result_kind=result_kind,
@@ -95,6 +98,17 @@ async def test_cleanup_is_bounded_and_preserves_artifacts_across_forks(
                 metadata_json=assistant_message_metadata(
                     ui_parts=(
                         AssistantTextPart(type="text", text="Answer", state="done"),
+                        assistant_tool_output_part(
+                            assistant_tool_input_part(
+                                tool_name="read_source",
+                                tool_call_id="read-arxiv",
+                                tool_input=AssistantReadSourceInput(
+                                    source="arxiv", reference=pinned_id
+                                ),
+                                title="Reading source",
+                            ),
+                            error_text=None,
+                        ),
                         _arxiv_result_part(pinned_id),
                         _arxiv_result_part("2012.49999v1", result_kind="search"),
                     ),

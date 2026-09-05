@@ -24,6 +24,11 @@ repair it, or retain migration-only adapters and frozen schemas for unsupported 
 Once a deployment boundary is explicitly declared, subsequent revisions become
 durable and must identify the data and schema state preserved across each boundary.
 
+The filename-based source reader requires the current membership schema: exact
+project filenames are unique, and a composite foreign key ties each membership
+filename to its document. Databases from before this invariant must follow the
+same drop/recreate workflow; there is no duplicate cleanup or backfill command.
+
 ## Pre-release internal format policy
 
 Application-owned persisted formats begin at version `1`. Before a supported release

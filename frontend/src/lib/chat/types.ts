@@ -79,7 +79,7 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  read_file: {
+  read_source: {
     input: { summary: string };
     output: null;
   };
@@ -91,15 +91,7 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  external_source_fetch: {
-    input: { summary: string };
-    output: null;
-  };
   arxiv_search: {
-    input: { summary: string };
-    output: null;
-  };
-  arxiv_read: {
     input: { summary: string };
     output: null;
   };

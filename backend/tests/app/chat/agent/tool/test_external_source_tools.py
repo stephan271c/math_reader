@@ -5,6 +5,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
+from urllib.parse import unquote_plus, urlsplit
 from uuid import uuid4
 
 import pytest
@@ -12,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db import models as _db_models  # noqa: F401 - registers ORM relationships
 from app.chat.agent.tool.external_sources import (
-    external_source_fetch_impl,
+    external_source_read_impl,
     external_source_search_impl,
 )
 from app.chat.agent.tool.types import external_source_artifact_entry
@@ -34,7 +35,6 @@ from app.external_sources.models import (
     ExternalSourceSection,
 )
 from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
-from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.display_markdown import (
     render_external_source_display_markdown,
@@ -122,21 +122,12 @@ def _result(*, source: ExternalSource, public_key: str) -> ExternalSourceSearchR
     )
 
 
-def _read_ref(
-    document: ExternalSourceDocument,
-    *,
-    first_line: int = 1,
-    source: str | None = None,
-    content_hash: str | None = None,
-) -> str:
-    return ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key).seal(
-        ExternalSourceReadReference(
-            source=source or document.source,  # type: ignore[arg-type]
-            document_id=document.id,
-            content_hash=content_hash or document.content_hash,
-            first_line=first_line,
+def _native_reference(document: ExternalSourceDocument) -> str:
+    if document.source == "nlab":
+        return unquote_plus(
+            urlsplit(document.canonical_url).path.removeprefix("/nlab/show/")
         )
-    )
+    return document.source_key
 
 
 def _stored_search_chunk(
@@ -174,9 +165,8 @@ async def test_search_items_preserve_ordered_model_text(
     duplicate = replace(first, chunk_key="duplicate")
     location = ExternalSourceReadReference(
         source="nlab",
-        document_id=uuid4(),
-        content_hash="a" * 64,
-        first_line=1,
+        reference="pages/42/content.md",
+        offset=1,
     )
 
     async def locations(_session, references):
@@ -634,7 +624,8 @@ async def test_search_isolates_declared_unavailability_with_minimal_status(
     assert result["text"] == "Exact source-derived passage."
     assert result["linked_articles"] == []
     assert result["source_ref"] == "ext_001"
-    assert "internal/path.tex" not in str(result)
+    assert result["reference"] == "internal/path.tex"
+    assert result["source"] == "stacks"
     assert len(artifact["entries"]) == 1
     failure_records = [
         record
@@ -775,14 +766,17 @@ async def test_search_diagnostics_follow_implicit_exception_context(
     assert "private provider context" not in caplog.text
 
 
-async def test_invalid_fetch_ref_is_recoverable_without_error_log(
+@pytest.mark.parametrize("reference", ("", "   "))
+async def test_missing_read_reference_is_recoverable_without_error_log(
     caplog: pytest.LogCaptureFixture,
+    reference: str,
 ) -> None:
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(ExternalSourceHandleError):
-            await external_source_fetch_impl(
+            await external_source_read_impl(
                 session_factory=object(),  # type: ignore[arg-type]
-                read_ref="not-a-read-ref",
+                source="nlab",
+                reference=reference,
             )
 
     assert not [
@@ -793,7 +787,8 @@ async def test_invalid_fetch_ref_is_recoverable_without_error_log(
     ]
 
 
-async def test_fetch_cross_source_ref_is_stale_without_error_log(
+async def test_read_wrong_source_returns_corrective_feedback_then_retry_succeeds(
+    session_factory: async_sessionmaker[AsyncSession],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     document = ExternalSourceDocument(
@@ -806,16 +801,24 @@ async def test_fetch_cross_source_ref_is_stale_without_error_log(
         content_hash="a" * 64,
         sections=[],
     )
-    session = AsyncMock(spec=AsyncSession)
-    session.scalar.return_value = document
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        with pytest.raises(ExternalSourceNotFoundError, match="no longer matches"):
-            await external_source_fetch_impl(
-                session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-                read_ref=_read_ref(document, source="nlab"),
+        with pytest.raises(ExternalSourceNotFoundError, match="source.*reference"):
+            await external_source_read_impl(
+                session_factory=session_factory,
+                source="nlab",
+                reference=_native_reference(document),
             )
+        content, _ = await external_source_read_impl(
+            session_factory=session_factory,
+            source="stacks",
+            reference=_native_reference(document),
+        )
 
+    assert content["text"] == "text"
     assert not caplog.records
 
 
@@ -837,9 +840,10 @@ async def test_fetch_zero_exact_rows_remains_expected_not_found(
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(ExternalSourceNotFoundError):
-            await external_source_fetch_impl(
+            await external_source_read_impl(
                 session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-                read_ref=_read_ref(document),
+                source=document.source,
+                reference=_native_reference(document),
             )
 
     assert not [
@@ -1003,9 +1007,8 @@ async def test_external_source_search_serializes_direct_read_reference(
                             {
                                 "reference": ExternalSourceReadReference(
                                     source="stacks",
-                                    document_id=stacks.document_id,
-                                    content_hash=stacks.content_hash,
-                                    first_line=7,
+                                    reference=stacks.source_key,
+                                    offset=7,
                                 ),
                                 "title": stacks.title,
                                 "text": stacks.model_text,
@@ -1064,27 +1067,30 @@ async def test_external_source_search_serializes_direct_read_reference(
         "status": "no_results",
         "results": [],
     }
-    assert "internal/path.tex" not in str(result)
-    assert (
-        ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key)
-        .open(result["read_ref"])
-        .first_line
-        == 7
-    )
+    assert result["reference"] == "internal/path.tex"
+    assert result["source"] == "stacks"
+    assert result["offset"] == 7
+    assert "read_ref" not in result
     assert artifact["entries"][0]["canonical_url"] == stacks.canonical_url
     assert artifact["entries"][0]["exact_model_visible_text"] == stacks.model_text
     assert artifact["entries"][0]["canonical_text"] == stacks.canonical_text
 
 
-async def test_external_source_fetch_uses_complete_continuation_refs(
+@pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
+async def test_external_source_read_continues_and_seeks_with_changed_limits(
     session_factory: async_sessionmaker[AsyncSession],
     caplog: pytest.LogCaptureFixture,
+    source: str,
 ) -> None:
     document = ExternalSourceDocument(
-        source="nlab",
+        source=source,
         source_key="pages/fixture-sheaf.md",
         title="Sheaf",
-        canonical_url="https://ncatlab.org/nlab/show/Fixture+sheaf",
+        canonical_url=(
+            "https://stacks.math.columbia.edu/"
+            if source == "stacks"
+            else "https://ncatlab.org/nlab/show/Fixture+sheaf"
+        ),
         markdown=(
             "First [line](https://example.test/raw).\n"
             "Second line.\nThird line.\nFourth line."
@@ -1096,23 +1102,26 @@ async def test_external_source_fetch_uses_complete_continuation_refs(
         await session.commit()
 
     allocator = ExternalSourceCitationRefAllocator()
-    first, first_artifact = await external_source_fetch_impl(
+    first, first_artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=2,
         source_ref_allocator=allocator,
     )
-    second, second_artifact = await external_source_fetch_impl(
+    second, second_artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=first["next_read_ref"] or "",
+        source=document.source,
+        reference=_native_reference(document),
+        offset=first["next_offset"],
         limit=2,
         source_ref_allocator=allocator,
     )
 
     assert first["text"] == ("First [line](https://example.test/raw).\nSecond line.")
-    assert first["next_read_ref"] is not None
+    assert first["next_offset"] == 3
     assert second["text"] == "Third line.\nFourth line."
-    assert second["next_read_ref"] is None
+    assert second["next_offset"] is None
     assert first_artifact["entries"][0]["exact_model_visible_text"] == first["text"]
     assert second_artifact["entries"][0]["exact_model_visible_text"] == second["text"]
     assert first_artifact["entries"][0]["canonical_text"] == (
@@ -1123,32 +1132,58 @@ async def test_external_source_fetch_uses_complete_continuation_refs(
     )
     first_entry = first_artifact["entries"][0]
     second_entry = second_artifact["entries"][0]
-    assert first["source_ref"] == first_entry["source_ref"] == "ext_001"
-    assert second["source_ref"] == second_entry["source_ref"] == "ext_002"
-    assert (first_entry["start_offset"], first_entry["end_offset"]) == (
-        0,
-        len("First [line](https://example.test/raw).\nSecond line."),
-    )
-    assert (
-        document.markdown[second_entry["start_offset"] : second_entry["end_offset"]]
-        == "Third line.\nFourth line."
-    )
-    assert first_entry["canonical_source_length"] == len(document.markdown)
+    expected_keys = {"source", "title", "text", "next_offset"}
+    if source == "wikipedia":
+        assert "source_ref" not in first_entry
+        assert "source_ref" not in second_entry
+    else:
+        expected_keys.add("source_ref")
+        assert first["source_ref"] == first_entry["source_ref"] == "ext_001"
+        assert second["source_ref"] == second_entry["source_ref"] == "ext_002"
+    assert set(first) == set(second) == expected_keys
+    assert first["source"] == second["source"] == source
+    assert first_artifact["kind"] == second_artifact["kind"] == "external"
+    if source != "wikipedia":
+        assert (first_entry["start_offset"], first_entry["end_offset"]) == (
+            0,
+            len("First [line](https://example.test/raw).\nSecond line."),
+        )
+        assert (
+            document.markdown[second_entry["start_offset"] : second_entry["end_offset"]]
+            == "Third line.\nFourth line."
+        )
+        assert first_entry["canonical_source_length"] == len(document.markdown)
     assert first_entry["display_markdown"] == (
         "First [line](https://example.test/raw).\nSecond line."
     )
     assert "raw must not be fetched" not in str(first)
 
+    forward, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=4,
+        limit=1,
+    )
+    backward, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=2,
+        limit=1,
+    )
+    assert forward["text"] == "Fourth line."
+    assert forward["next_offset"] is None
+    assert backward["text"] == "Second line."
+    assert backward["next_offset"] == 3
+
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        with pytest.raises(ExternalSourceNotFoundError):
-            await external_source_fetch_impl(
-                session_factory=session_factory,
-                read_ref=_read_ref(document, content_hash="b" * 64),
-            )
         with pytest.raises(ExternalSourceHandleError, match="4 lines total"):
-            await external_source_fetch_impl(
+            await external_source_read_impl(
                 session_factory=session_factory,
-                read_ref=_read_ref(document, first_line=5),
+                source=document.source,
+                reference=_native_reference(document),
+                offset=5,
             )
     assert not [
         record
@@ -1156,6 +1191,241 @@ async def test_external_source_fetch_uses_complete_continuation_refs(
         if record.name == "app.external_sources.service"
         and record.levelno == logging.ERROR
     ]
+
+
+@pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
+async def test_read_uses_current_content_when_updates_shift_continuation_positions(
+    session_factory: async_sessionmaker[AsyncSession],
+    source: str,
+) -> None:
+    document = ExternalSourceDocument(
+        source=source,
+        source_key="current/article",
+        title="Current article",
+        canonical_url=(
+            "https://stacks.math.columbia.edu/"
+            if source == "stacks"
+            else "https://ncatlab.org/nlab/show/Current+article"
+        ),
+        markdown="One.\nTwo.\nThree.\nFour.",
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    first, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        limit=2,
+    )
+    assert first["next_offset"] == 3
+
+    async with session_factory() as session:
+        stored = await session.get(ExternalSourceDocument, document.id)
+        assert stored is not None
+        stored.markdown = "Inserted.\nOne.\nTwo changed.\nThree.\nFour."
+        stored.content_hash = "b" * 64
+        await session.commit()
+
+    continued, artifact = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=first["next_offset"],
+        limit=2,
+    )
+    assert continued["text"] == "Two changed.\nThree."
+    assert continued["next_offset"] == 5
+    assert artifact["entries"][0]["canonical_text"] == continued["text"]
+
+    async with session_factory() as session:
+        stored = await session.get(ExternalSourceDocument, document.id)
+        assert stored is not None
+        stored.markdown = "Current only line."
+        stored.content_hash = "c" * 64
+        await session.commit()
+
+    with pytest.raises(ExternalSourceHandleError, match="1 lines total"):
+        await external_source_read_impl(
+            session_factory=session_factory,
+            source=source,
+            reference=_native_reference(document),
+            offset=continued["next_offset"],
+        )
+    restarted, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+    )
+    assert restarted["text"] == "Current only line."
+    assert restarted["next_offset"] is None
+
+
+@pytest.mark.parametrize(
+    ("source", "source_key", "reference", "canonical_url"),
+    (
+        (
+            "nlab",
+            "pages/42/content.md",
+            "Café's sheaves (∞)/section",
+            "https://ncatlab.org/nlab/show/Caf%C3%A9%27s+sheaves+%28%E2%88%9E%29%2Fsection",
+        ),
+        (
+            "stacks",
+            "chapters/Café's sheaves (∞).tex",
+            "chapters/Café's sheaves (∞).tex",
+            "https://stacks.math.columbia.edu/",
+        ),
+        (
+            "wikipedia",
+            "Café's_sheaves_(∞)/section",
+            "Café's sheaves (∞)/section",
+            "https://en.wikipedia.org/wiki/Caf%C3%A9%27s_sheaves_%28%E2%88%9E%29/section",
+        ),
+    ),
+)
+async def test_direct_native_reference_stays_stable_when_display_title_changes(
+    session_factory: async_sessionmaker[AsyncSession],
+    source: str,
+    source_key: str,
+    reference: str,
+    canonical_url: str,
+) -> None:
+    document = ExternalSourceDocument(
+        source=source,
+        source_key=source_key,
+        title="Unrelated display title",
+        canonical_url=canonical_url,
+        markdown="Exact native article.",
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+    first, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=reference,
+    )
+    assert first["title"] == "Unrelated display title"
+    assert first["text"] == "Exact native article."
+
+    async with session_factory() as session:
+        stored = await session.get(ExternalSourceDocument, document.id)
+        assert stored is not None
+        stored.title = "New display title"
+        await session.commit()
+
+    second, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=reference,
+    )
+    assert second["title"] == "New display title"
+    assert second["text"] == first["text"]
+
+
+async def test_nlab_page_name_cannot_be_shadowed_by_another_pages_mirror_path(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    shadowing = ExternalSourceDocument(
+        source="nlab",
+        source_key="pages/42/content.md",
+        title="Mirror-backed page",
+        canonical_url="https://ncatlab.org/nlab/show/Ordinary+page",
+        markdown="The ordinary page.",
+        sections=[],
+    )
+    canonical = ExternalSourceDocument(
+        source="nlab",
+        source_key="pages/99/content.md",
+        title="Page with a path-shaped name",
+        canonical_url="https://ncatlab.org/nlab/show/pages%2F42%2Fcontent.md",
+        markdown="The page whose canonical name looks like a path.",
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add_all([shadowing, canonical])
+        await session.commit()
+
+    content, artifact = await external_source_read_impl(
+        session_factory=session_factory,
+        source="nlab",
+        reference="pages/42/content.md",
+    )
+    assert content["text"] == canonical.markdown
+    assert artifact["entries"][0]["upstream_source_key"] == canonical.source_key
+
+    ordinary, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source="nlab",
+        reference="Ordinary page",
+    )
+    assert ordinary["text"] == shadowing.markdown
+
+    with pytest.raises(ExternalSourceNotFoundError, match="source.*reference"):
+        await external_source_read_impl(
+            session_factory=session_factory,
+            source="nlab",
+            reference="pages/99/content.md",
+        )
+
+
+async def test_read_native_identity_does_not_resolve_duplicate_display_titles(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    documents = [
+        ExternalSourceDocument(
+            source=source,
+            source_key=key,
+            title="Coinciding display title",
+            canonical_url=url,
+            markdown=text,
+            sections=[],
+        )
+        for source, key, url, text in (
+            (
+                "nlab",
+                "pages/one.md",
+                "https://ncatlab.org/nlab/show/One",
+                "First nLab.",
+            ),
+            (
+                "nlab",
+                "pages/two.md",
+                "https://ncatlab.org/nlab/show/Two",
+                "Second nLab.",
+            ),
+            ("stacks", "pages/one.md", "https://stacks.math.columbia.edu/", "Stacks."),
+            ("wikipedia", "One", "https://en.wikipedia.org/wiki/Synthetic_fixture_one", "Wikipedia."),
+        )
+    ]
+    async with session_factory() as session:
+        session.add_all(documents)
+        await session.commit()
+
+    for source, reference, text in (
+        ("nlab", "One", "First nLab."),
+        ("nlab", "Two", "Second nLab."),
+        ("stacks", "pages/one.md", "Stacks."),
+        ("wikipedia", "One", "Wikipedia."),
+    ):
+        content, _ = await external_source_read_impl(
+            session_factory=session_factory,
+            source=source,
+            reference=reference,
+        )
+        assert content["text"] == text
+        assert content["source"] == source
+
+    with pytest.raises(ExternalSourceNotFoundError, match="source.*reference"):
+        await external_source_read_impl(
+            session_factory=session_factory,
+            source="nlab",
+            reference="Coinciding display title",
+        )
 
 
 async def test_stacks_fetch_keeps_exact_mid_math_read_and_uses_complete_chunk(
@@ -1197,16 +1467,18 @@ Afterward.
         )
 
     offset = source.splitlines().index("x = y") + 1
-    content, artifact = await external_source_fetch_impl(
+    content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(stored, first_line=offset),
+        source=stored.source,
+        reference=_native_reference(stored),
+        offset=offset,
         limit=2,
     )
 
     entry = artifact["entries"][0]
     exact_canonical = "x = y\n$$"
     assert content["text"] == exact_canonical
-    assert content["next_read_ref"] is not None
+    assert content["next_offset"] is not None
     assert entry["exact_model_visible_text"] == content["text"]
     assert entry["canonical_text"] == exact_canonical
     assert source[entry["start_offset"] : entry["end_offset"]] == exact_canonical
@@ -1218,7 +1490,7 @@ Afterward.
     assert entry["section_label_or_tag"] == "ZA01"
 
 
-async def test_external_source_fetch_composes_overlapping_chunks_in_source_order(
+async def test_external_source_read_composes_overlapping_chunks_in_source_order(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     markdown = "first canonical\nnon-searchable bridge\nsecond canonical\nafter"
@@ -1252,9 +1524,10 @@ async def test_external_source_fetch_composes_overlapping_chunks_in_source_order
         session.add(document)
         await session.commit()
 
-    content, artifact = await external_source_fetch_impl(
+    content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=3,
     )
 
@@ -1268,7 +1541,7 @@ async def test_external_source_fetch_composes_overlapping_chunks_in_source_order
     assert entry["exact_model_visible_text"] == content["text"]
 
 
-async def test_external_source_fetch_uses_stored_paginated_table_header(
+async def test_external_source_read_uses_stored_paginated_table_header(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     markdown = "Intro.\n| row-a | value |\nOutro."
@@ -1296,9 +1569,11 @@ async def test_external_source_fetch_uses_stored_paginated_table_header(
         session.add(document)
         await session.commit()
 
-    _content, artifact = await external_source_fetch_impl(
+    _content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document, first_line=2),
+        source=document.source,
+        reference=_native_reference(document),
+        offset=2,
         limit=1,
     )
 
@@ -1360,9 +1635,11 @@ async def test_stacks_fetch_uses_persisted_tagged_proof_owner() -> None:
     session.scalar.return_value = document
     session.execute.return_value = SimpleNamespace(all=lambda: [])
 
-    _content, artifact = await external_source_fetch_impl(
+    _content, artifact = await external_source_read_impl(
         session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-        read_ref=_read_ref(document, first_line=2),
+        source=document.source,
+        reference=_native_reference(document),
+        offset=2,
         limit=1,
     )
 
@@ -1412,9 +1689,10 @@ async def test_stacks_fetch_with_unrelated_tags_uses_document_fallback() -> None
     session.scalar.return_value = document
     session.execute.return_value = SimpleNamespace(all=lambda: [])
 
-    _content, artifact = await external_source_fetch_impl(
+    _content, artifact = await external_source_read_impl(
         session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=2,
     )
 
@@ -1423,7 +1701,7 @@ async def test_stacks_fetch_with_unrelated_tags_uses_document_fallback() -> None
     assert evidence["section_label_or_tag"] is None
 
 
-async def test_external_source_fetch_locator_preserves_crlf_source_span(
+async def test_external_source_read_locator_preserves_crlf_source_span(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     markdown = "first\r\nsecond\r\nthird"
@@ -1439,15 +1717,17 @@ async def test_external_source_fetch_locator_preserves_crlf_source_span(
         session.add(document)
         await session.commit()
 
-    content, artifact = await external_source_fetch_impl(
+    content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=2,
     )
 
     entry = artifact["entries"][0]
-    assert content["text"] == "first\r\nsecond"
+    assert content["text"] == "first\nsecond"
     assert entry["canonical_text"] == "first\r\nsecond"
+    assert entry["exact_model_visible_text"] == content["text"]
     assert (
         markdown[entry["start_offset"] : entry["end_offset"]]
         == (entry["canonical_text"])
@@ -1456,7 +1736,110 @@ async def test_external_source_fetch_locator_preserves_crlf_source_span(
     assert entry["canonical_source_length"] == len(markdown)
 
 
-async def test_external_source_fetch_projects_resolved_display_markdown(
+@pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
+@pytest.mark.parametrize("line_count", (1000, 1001))
+async def test_crlf_size_boundary_bounds_model_text_and_preserves_canonical_evidence(
+    session_factory: async_sessionmaker[AsyncSession],
+    source: str,
+    line_count: int,
+) -> None:
+    lines = ["x" * 49] * line_count
+    document = ExternalSourceDocument(
+        source=source,
+        source_key="crlf-boundary/article",
+        title="CRLF boundary",
+        canonical_url=(
+            "https://stacks.math.columbia.edu/"
+            if source == "stacks"
+            else "https://ncatlab.org/nlab/show/CRLF+boundary"
+        ),
+        markdown="\r\n".join(lines),
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    content, artifact = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        limit=2000,
+    )
+    entry = artifact["entries"][0]
+    assert content["text"] == "\n".join(lines[:1000])
+    assert len(content["text"]) == EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS - 1
+    assert entry["exact_model_visible_text"] == content["text"]
+    assert entry["canonical_text"] == "\r\n".join(lines[:1000])
+    assert len(entry["canonical_text"]) > EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
+    assert content["next_offset"] == (1001 if line_count > 1000 else None)
+    if source != "wikipedia":
+        assert (
+            document.markdown[entry["start_offset"] : entry["end_offset"]]
+            == entry["canonical_text"]
+        )
+
+    if content["next_offset"] is not None:
+        final, _ = await external_source_read_impl(
+            session_factory=session_factory,
+            source=source,
+            reference=_native_reference(document),
+            offset=content["next_offset"],
+            limit=1,
+        )
+        assert final["text"] == lines[-1]
+        assert final["next_offset"] is None
+
+
+@pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
+async def test_blank_line_window_retains_evidence_and_advances_to_following_content(
+    session_factory: async_sessionmaker[AsyncSession],
+    source: str,
+) -> None:
+    document = ExternalSourceDocument(
+        source=source,
+        source_key="blank-line/article",
+        title="Blank line",
+        canonical_url=(
+            "https://stacks.math.columbia.edu/"
+            if source == "stacks"
+            else "https://ncatlab.org/nlab/show/Blank+line"
+        ),
+        markdown="Before.\n\nAfter.",
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    content, artifact = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=2,
+        limit=1,
+    )
+    entry = artifact["entries"][0]
+    assert content["text"] == ""
+    assert content["next_offset"] == 3
+    assert entry["exact_model_visible_text"] == ""
+    assert entry["canonical_text"] == "\n"
+    assert entry["display_markdown"].strip()
+    if source != "wikipedia":
+        assert document.markdown[entry["start_offset"] : entry["end_offset"]] == "\n"
+
+    after, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=content["next_offset"],
+        limit=1,
+    )
+    assert after["text"] == "After."
+    assert after["next_offset"] is None
+
+
+async def test_external_source_read_projects_resolved_display_markdown(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     target = parse_nlab_document(
@@ -1483,9 +1866,10 @@ async def test_external_source_fetch_projects_resolved_display_markdown(
             source, build_external_source_chunks(source)
         )
 
-    content, artifact = await external_source_fetch_impl(
+    content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(stored_source),
+        source=stored_source.source,
+        reference=_native_reference(stored_source),
         limit=1,
     )
 
@@ -1498,7 +1882,7 @@ async def test_external_source_fetch_projects_resolved_display_markdown(
     assert "$x+y$" in entry["display_markdown"]
 
 
-async def test_external_source_fetch_bounds_composed_chunk_display_markdown(
+async def test_external_source_read_bounds_composed_chunk_display_markdown(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     canonical_text = "<x>" * 6_000
@@ -1526,9 +1910,10 @@ async def test_external_source_fetch_bounds_composed_chunk_display_markdown(
         session.add(document)
         await session.commit()
 
-    _content, artifact = await external_source_fetch_impl(
+    _content, artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=1,
     )
 
@@ -1541,7 +1926,52 @@ async def test_external_source_fetch_bounds_composed_chunk_display_markdown(
     )
 
 
-async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
+@pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
+async def test_external_source_read_size_bound_continues_at_first_unread_line(
+    session_factory: async_sessionmaker[AsyncSession],
+    source: str,
+) -> None:
+    lines = [
+        character * (EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS // 2) for character in "abc"
+    ]
+    document = ExternalSourceDocument(
+        source=source,
+        source_key="bounded/article",
+        title="Bounded article",
+        canonical_url=(
+            "https://stacks.math.columbia.edu/"
+            if source == "stacks"
+            else "https://ncatlab.org/nlab/show/Bounded+article"
+        ),
+        markdown="\n".join(lines),
+        sections=[],
+    )
+    async with session_factory() as session:
+        session.add(document)
+        await session.commit()
+
+    first, first_artifact = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        limit=3,
+    )
+    assert first["text"] == lines[0]
+    assert first["next_offset"] == 2
+    assert first_artifact["entries"][0]["canonical_text"] == lines[0]
+
+    second, _ = await external_source_read_impl(
+        session_factory=session_factory,
+        source=source,
+        reference=_native_reference(document),
+        offset=first["next_offset"],
+        limit=3,
+    )
+    assert second["text"] == lines[1]
+    assert second["next_offset"] == 3
+
+
+async def test_external_source_read_marks_and_consumes_an_overlong_line(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     overlong_line = "x" * (EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS + 1000)
@@ -1574,28 +2004,34 @@ async def test_external_source_fetch_marks_and_consumes_an_overlong_line(
         session.add(document)
         await session.commit()
 
-    first, first_artifact = await external_source_fetch_impl(
+    first, first_artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=_read_ref(document),
+        source=document.source,
+        reference=_native_reference(document),
         limit=2,
     )
     assert len(first["text"]) <= EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
-    assert set(first["text"]) == {"x"}
-    assert first["next_read_ref"] is not None
+    assert "[line truncated to fit total character limit]" in first["text"]
+    assert first["next_offset"] == 2
     canonical = first_artifact["entries"][0]["canonical_text"]
     assert canonical
     assert set(canonical) == {"x"}
     assert not canonical.startswith("00001 | ")
     assert "truncated" not in canonical
+    assert first["text"].startswith(canonical)
+    assert first_artifact["entries"][0]["exact_model_visible_text"] == first["text"]
+    assert first_artifact["entries"][0]["end_offset"] == len(canonical)
     assert first_artifact["entries"][0]["display_markdown"] == ("VISIBLE PREFIX CHUNK")
 
-    second, _ = await external_source_fetch_impl(
+    second, _ = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=first["next_read_ref"] or "",
+        source=document.source,
+        reference=_native_reference(document),
+        offset=first["next_offset"],
         limit=1,
     )
     assert second["text"] == "Beta"
-    assert second["next_read_ref"] is None
+    assert second["next_offset"] is None
 
 
 async def test_resolved_section_link_becomes_article_line_reference(
@@ -1680,10 +2116,14 @@ async def test_resolved_section_link_becomes_article_line_reference(
 
     linked = searched["sources"][0]["results"][0]["linked_articles"][0]
     assert linked["title"] == target.title
-    assert target.source_key not in linked["read_ref"]
-    fetched, _ = await external_source_fetch_impl(
+    assert linked["source"] == "nlab"
+    assert linked["reference"] == "Zephyr-Nimbus fixture"
+    assert linked["offset"] == 4
+    fetched, _ = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=linked["read_ref"],
+        source=linked["source"],
+        reference=linked["reference"],
+        offset=linked["offset"],
         limit=2,
     )
     assert fetched["text"] == "## Section B\nB."
@@ -1718,6 +2158,7 @@ Complete statement conclusion.
         stored = await ExternalSourceRepository(session).replace_document(
             parsed, chunks
         )
+        await session.refresh(stored, ["reference_edges"])
         lemma_chunk = next(
             chunk
             for chunk in stored.chunks
@@ -1744,15 +2185,19 @@ Complete statement conclusion.
     )
 
     result = searched["sources"][0]["results"][0]
-    assert "descent.tex" not in result["read_ref"]
+    assert result["source"] == "stacks"
+    assert result["reference"] == "descent.tex"
+    assert result["offset"] == projected.offset
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
     assert search_entry["exact_model_visible_text"] == projected.model_text
 
-    fetched, fetch_artifact = await external_source_fetch_impl(
+    fetched, fetch_artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=result["read_ref"],
+        source=result["source"],
+        reference=result["reference"],
+        offset=result["offset"],
         limit=20,
     )
     assert "Complete statement before the tagged item." in fetched["text"]
@@ -1822,13 +2267,17 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
     )
 
     result = content["sources"][0]["results"][0]
-    assert source_key not in result["read_ref"]
+    assert result["source"] == "wikipedia"
+    assert result["reference"] == "Zeta widget (fixture)"
+    assert result["offset"] == 1
     assert "source_ref" not in result
     assert artifact["entries"][0]["article_id"] == article_id
 
-    fetched, fetch_artifact = await external_source_fetch_impl(
+    fetched, fetch_artifact = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=result["read_ref"],
+        source=result["source"],
+        reference=result["reference"],
+        offset=result["offset"],
         limit=10,
     )
     assert fetched["text"] == ("## Definition\n\nA zeta widget has a fixture key $e$.")

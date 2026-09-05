@@ -9,6 +9,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from doc_processing.text_spans import half_open_span_line_numbers, line_start_offsets
 
 from app.statement_index.context import (
     statement_search_model_result,
@@ -201,16 +202,31 @@ class StatementNameSearch:
             (record.document_id, record.statement_index): record
             for record in relationship_records
         }
-        document_title = await self.queries.get_document_title(document_id=document_id)
-        if document_title is None:
+        document_source = await self.queries.get_document_read_source(
+            document_id=document_id
+        )
+        if document_source is None:
             raise StatementIndexContractError(
                 "Matched statement document title does not resolve for "
                 f"document_id={document_id!s}, "
                 f"statement_index={statements[0].statement_index}."
             )
+        document_title, document_reference, markdown = document_source
+        line_starts = line_start_offsets(markdown) if markdown is not None else ()
         return tuple(
             StatementSearchRecord(
                 document_title=document_title,
+                document_reference=document_reference,
+                markdown_start_line=(
+                    half_open_span_line_numbers(
+                        line_starts,
+                        start=statement.source_span.start_offset,
+                        end=statement.source_span.end_offset,
+                    )[0]
+                    if markdown is not None
+                    and statement.source_span.end_offset <= len(markdown)
+                    else None
+                ),
                 statement=statement,
                 references=_resolved_relationship_records(
                     statement=statement,

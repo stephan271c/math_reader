@@ -269,6 +269,38 @@ async def test_upload_persists_bounded_basename_as_title_and_filename(
     assert document.original_filename == expected
 
 
+async def test_upload_filename_conflict_rolls_back_without_enqueuing(
+    client,
+    session_factory,
+    captured_document_tasks,
+    pdf_bytes: bytes,
+) -> None:
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Unique filenames"})
+    ).json()
+    responses = [
+        await client.post(
+            f"/api/v1/projects/{project['id']}/documents/upload",
+            files={"file": (filename, pdf_bytes, "application/pdf")},
+        )
+        for filename in ("Hölder notes (2).pdf", "folder/Hölder notes (2).pdf")
+    ]
+
+    assert [response.status_code for response in responses] == [201, 409]
+    error = responses[1].json()["error"]
+    assert error["code"] == "document_filename_conflict"
+    assert "filename already exists" in error["message"]
+    assert await _document_persistence_counts(session_factory) == (1, 1, 1)
+    assert len(captured_document_tasks.ocr_calls) == 1
+    original_id = UUID(responses[0].json()["id"])
+    async with session_factory() as session:
+        original = await session.get(Document, original_id)
+        artifact = await session.get(DocumentArtifact, original_id)
+        assert original is not None
+        assert original.original_filename == "Hölder notes (2).pdf"
+        assert artifact is not None and artifact.source_pdf == pdf_bytes
+
+
 @pytest.mark.parametrize(
     "form_data",
     [

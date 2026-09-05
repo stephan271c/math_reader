@@ -426,6 +426,7 @@ async def get_project_document_summaries(
     response_model=ProjectDocumentSummaryRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="uploadProjectDocument",
+    responses=error_response_metadata(status.HTTP_409_CONFLICT),
 )
 async def upload_project_document(
     project_id: UUID,
@@ -447,16 +448,19 @@ async def upload_project_document(
     )
     ingest = DocumentIngestService(session)
     settings = request.app.state.settings
-    document = await ingest.create_upload_record(
-        project_id=project_id,
-        upload=upload_request.file,
-        max_size_bytes=settings.pdf_upload_max_bytes,
-        ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
-    )
-    document_id = document.id
-    # OCR workers use a separate session, so source bytes and the project link
-    # must be committed before dispatch.
-    await session.commit()
+    try:
+        document = await ingest.create_upload_record(
+            project_id=project_id,
+            upload=upload_request.file,
+            max_size_bytes=settings.pdf_upload_max_bytes,
+            ocr_auto_process_on_upload=settings.ocr_auto_process_on_upload,
+        )
+        document_id = document.id
+        # Workers use a separate session; admission must commit before dispatch.
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
     if settings.ocr_auto_process_on_upload:
         try:
             await handoff_dispatcher.dispatch_ocr(
@@ -481,7 +485,9 @@ async def upload_project_document(
     response_model=ProjectDocumentSummaryRead,
     status_code=status.HTTP_201_CREATED,
     operation_id="importArxivProjectDocument",
-    responses=error_response_metadata(status.HTTP_413_CONTENT_TOO_LARGE),
+    responses=error_response_metadata(
+        status.HTTP_409_CONFLICT, status.HTTP_413_CONTENT_TOO_LARGE
+    ),
 )
 async def import_arxiv_project_document(
     project_id: UUID,
@@ -524,17 +530,21 @@ async def import_arxiv_project_document(
             settings.processing_checkpoint_retention_hours
         ),
     )
-    imported = await service.create_record(
-        project_id=project_id,
-        document_id=document_id,
-        requested_identifier=requested_identifier,
-        observer=acquisition_observer,
-    )
-    document = imported.document
-    if document.id != document_id:
-        raise RuntimeError("arXiv import created an unexpected document identity")
-    # As with uploads, workers need committed source bytes and provenance.
-    await session.commit()
+    try:
+        imported = await service.create_record(
+            project_id=project_id,
+            document_id=document_id,
+            requested_identifier=requested_identifier,
+            observer=acquisition_observer,
+        )
+        document = imported.document
+        if document.id != document_id:
+            raise RuntimeError("arXiv import created an unexpected document identity")
+        # As with uploads, workers need committed source bytes and provenance.
+        await session.commit()
+    except BaseException:
+        await session.rollback()
+        raise
     if settings.ocr_auto_process_on_upload:
         # Keep the archive request-owned until this concrete generation reaches
         # the processing-publication boundary. The admitted pipeline can then

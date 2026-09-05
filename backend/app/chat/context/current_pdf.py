@@ -24,6 +24,7 @@ class CurrentPdfPageMetadata(TypedDict):
 
 class CurrentPdfContextMetadata(TypedDict):
     name: str | None
+    reference: str | None
     document_id: str | None
     page: CurrentPdfPageMetadata | None
 
@@ -32,6 +33,7 @@ class CurrentPdfContextKey(NamedTuple):
     """Reading-position facts that are meaningful for sparse event generation."""
 
     document_id: str | None
+    reference: str | None
     page_index: int | None
     markdown_start_line: int | None
     markdown_end_line: int | None
@@ -139,12 +141,15 @@ class CurrentPdfContext:
     """One deeply immutable current-document and visible-page value."""
 
     name: str | None = None
+    reference: str | None = None
     document_id: str | None = None
     page: CurrentPdfPage | None = None
 
     def __post_init__(self) -> None:
         if self.name is not None and not isinstance(self.name, str):
             raise TypeError("current PDF name must be a string or None")
+        if self.reference is not None and not isinstance(self.reference, str):
+            raise TypeError("current PDF reference must be a string or None")
         if self.document_id is not None and not isinstance(self.document_id, str):
             raise TypeError("current PDF document ID must be a string or None")
         if self.page is not None and self.document_id is None:
@@ -155,6 +160,7 @@ class CurrentPdfContext:
     def to_metadata(self) -> CurrentPdfContextMetadata:
         return {
             "name": self.name,
+            "reference": self.reference,
             "document_id": self.document_id,
             "page": None if self.page is None else self.page.to_metadata(),
         }
@@ -171,19 +177,25 @@ class CurrentPdfContext:
         try:
             if not isinstance(value, Mapping) or frozenset(value) != {
                 "name",
+                "reference",
                 "document_id",
                 "page",
             }:
                 raise TypeError("current PDF context must have exact canonical keys")
             name = value["name"]
+            reference = value["reference"]
             document_id = value["document_id"]
             if name is not None and not isinstance(name, str):
                 raise TypeError("current PDF name must be a string or null")
+            if reference is not None and not isinstance(reference, str):
+                raise TypeError("current PDF reference must be a string or null")
             if document_id is not None and not isinstance(document_id, str):
                 raise TypeError("current PDF document ID must be a string or null")
             raw_page = value["page"]
             page = None if raw_page is None else CurrentPdfPage._from_metadata(raw_page)
-            return cls(name=name, document_id=document_id, page=page)
+            return cls(
+                name=name, reference=reference, document_id=document_id, page=page
+            )
         except (KeyError, TypeError, ValueError) as exc:
             location = "" if context is None else f" for {context}"
             raise CurrentPdfStateInvariantError(
@@ -192,10 +204,13 @@ class CurrentPdfContext:
 
     def key(self) -> CurrentPdfContextKey:
         if self.page is None:
-            return CurrentPdfContextKey(self.document_id, None, None, None)
+            return CurrentPdfContextKey(
+                self.document_id, self.reference, None, None, None
+            )
         window = self.page.markdown_window
         return CurrentPdfContextKey(
             self.document_id,
+            self.reference,
             self.page.page_index,
             None if window is None else window.start_line,
             None if window is None else window.end_line,

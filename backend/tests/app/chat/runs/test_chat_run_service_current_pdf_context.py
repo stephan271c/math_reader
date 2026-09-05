@@ -75,6 +75,7 @@ async def test_active_document_without_page_uses_trusted_backend_title() -> None
     document = ProjectDocumentSnapshot(
         id=str(document_id),
         title="Trusted backend title.pdf",
+        original_filename="stored name – 数学.pdf",
         status="uploaded",
         pipeline_generation_id="generation-trusted",
         ocr_revision=0,
@@ -95,6 +96,7 @@ async def test_active_document_without_page_uses_trusted_backend_title() -> None
 
     assert resolved_current_pdf.context == CurrentPdfContext(
         name="Trusted backend title.pdf",
+        reference="stored name – 数学.pdf",
         document_id=str(document_id),
         page=None,
     )
@@ -111,6 +113,7 @@ async def test_admitted_current_pdf_reaches_mentions_without_second_loader_scan(
     document = ProjectDocumentSnapshot(
         id=str(document_id),
         title="Admitted.pdf",
+        original_filename="Admitted.pdf",
         status="uploaded",
         pipeline_generation_id="generation-admitted",
         ocr_revision=0,
@@ -224,6 +227,7 @@ def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
     document = ProjectDocumentSnapshot(
         id=str(document_id),
         title="Admitted.pdf",
+        original_filename="Admitted.pdf",
         status="uploaded",
         pipeline_generation_id="generation-admitted",
         ocr_revision=0,
@@ -239,6 +243,7 @@ def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
         ResolvedCurrentPdf(
             context=CurrentPdfContext(
                 name=document.title,
+                reference=document.title,
                 document_id=str(uuid4()),
             ),
             active_document_id=document_id,
@@ -249,6 +254,7 @@ def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
 def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:
     current_pdf = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id="doc-1",
         page=CurrentPdfPage(page_index=2, markdown_window=None),
     )
@@ -260,6 +266,7 @@ def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:
     assert "OCR markdown line window for this page: unavailable" in rendered
     assert current_pdf.to_metadata() == {
         "name": "Paper.pdf",
+        "reference": "Paper.pdf",
         "document_id": "doc-1",
         "page": {"page_index": 2, "markdown_window": None},
     }
@@ -306,6 +313,7 @@ def test_page_rejects_negative_or_non_strict_index(page_index: object) -> None:
 def test_exact_metadata_round_trip_returns_fresh_containers() -> None:
     current_pdf = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id="doc-1",
         page=CurrentPdfPage(
             page_index=1,
@@ -342,6 +350,7 @@ def test_metadata_requires_complete_markdown_window() -> None:
         CurrentPdfContext.from_metadata(
             {
                 "name": "Paper.pdf",
+                "reference": "Paper.pdf",
                 "document_id": "doc-1",
                 "page": {
                     "page_index": 0,
@@ -355,11 +364,13 @@ def test_mapping_availability_changes_position_but_confidence_alone_does_not() -
     document_id = str(uuid4())
     unmapped = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=document_id,
         page=CurrentPdfPage(page_index=0, markdown_window=None),
     )
     high = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=document_id,
         page=CurrentPdfPage(
             page_index=0,
@@ -372,6 +383,7 @@ def test_mapping_availability_changes_position_but_confidence_alone_does_not() -
     )
     medium = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=document_id,
         page=CurrentPdfPage(
             page_index=0,
@@ -399,11 +411,13 @@ def test_sparse_reading_position_sequence_uses_last_announced_position() -> None
     document_id = str(uuid4())
     page_a = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=document_id,
         page=CurrentPdfPage(page_index=0, markdown_window=None),
     )
     page_b = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=document_id,
         page=CurrentPdfPage(page_index=1, markdown_window=None),
     )
@@ -428,6 +442,7 @@ def test_sparse_reading_position_sequence_uses_last_announced_position() -> None
 def test_checkpoint_reading_position_announces_changed_page_once() -> None:
     current = CurrentPdfContext(
         name="Paper.pdf",
+        reference="Paper.pdf",
         document_id=str(uuid4()),
         page=CurrentPdfPage(page_index=7, markdown_window=None),
     )

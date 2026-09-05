@@ -75,7 +75,7 @@ export type ArxivDocumentImportRequest = {
     extraction_config?: ExtractionPipelineConfig | null;
 };
 
-export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_file' | 'tool-statement_search' | 'tool-external_source_search' | 'tool-external_source_fetch' | 'tool-arxiv_search' | 'tool-arxiv_read' | 'tool-unavailable';
+export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_source' | 'tool-statement_search' | 'tool-external_source_search' | 'tool-arxiv_search' | 'tool-unavailable';
 
 /**
  * CatalogRead

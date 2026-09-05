@@ -1111,7 +1111,7 @@
       "type": "character varying(16)"
     },
     {
-      "collation": "pg_catalog.default",
+      "collation": "pg_catalog.C",
       "default": null,
       "generated": "",
       "identity": "",
@@ -2261,6 +2261,16 @@
       "type": "uuid"
     },
     {
+      "collation": "pg_catalog.C",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "original_filename",
+      "nullable": false,
+      "table": "project_documents",
+      "type": "character varying(255)"
+    },
+    {
       "collation": null,
       "default": "CURRENT_TIMESTAMP",
       "generated": "",
@@ -2827,6 +2837,15 @@
     {
       "deferrable": false,
       "deferred": false,
+      "definition": "UNIQUE (id, original_filename)",
+      "kind": "u",
+      "name": "uq_documents_id_filename",
+      "table": "documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
       "definition": "FOREIGN KEY (document_id) REFERENCES external_source_documents(id) ON DELETE CASCADE",
       "kind": "f",
       "name": "external_source_catalog_identities_document_id_fkey",
@@ -3223,9 +3242,9 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE",
+      "definition": "FOREIGN KEY (document_id, original_filename) REFERENCES documents(id, original_filename) ON UPDATE CASCADE ON DELETE CASCADE",
       "kind": "f",
-      "name": "project_documents_document_id_fkey",
+      "name": "fk_project_documents_document_filename",
       "table": "project_documents",
       "validated": true
     },
@@ -3244,6 +3263,15 @@
       "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
       "kind": "f",
       "name": "project_documents_project_id_fkey",
+      "table": "project_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (project_id, original_filename)",
+      "kind": "u",
+      "name": "uq_project_documents_filename",
       "table": "project_documents",
       "validated": true
     },
@@ -4383,7 +4411,7 @@
         {
           "collation": "pg_catalog.default",
           "direction": "asc",
-          "expression": "lower(original_filename::text)",
+          "expression": "lower(original_filename::text COLLATE \"default\")",
           "included": false,
           "nulls": "last",
           "opclass": "pg_catalog.text_ops"
@@ -4405,7 +4433,7 @@
         {
           "collation": null,
           "direction": "asc",
-          "expression": "to_tsvector('simple'::regconfig, regexp_replace(lower((title::text || ' '::text) || original_filename::text), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))",
+          "expression": "to_tsvector('simple'::regconfig, regexp_replace(lower(((title::text || ' '::text) || original_filename::text) COLLATE \"default\"), '[^[:alnum:]]+'::text, ' '::text, 'g'::text))",
           "included": false,
           "nulls": "last",
           "opclass": "pg_catalog.tsvector_ops"
@@ -4442,6 +4470,36 @@
       "reloptions": [],
       "table": "documents",
       "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.C",
+          "direction": "asc",
+          "expression": "original_filename",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_documents_id_filename",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "documents",
+      "unique": true,
       "valid": true
     },
     {
@@ -4657,6 +4715,28 @@
       "name": "uq_external_source_document_key",
       "nulls_not_distinct": false,
       "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "external_source_documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": "pg_catalog.default",
+          "direction": "asc",
+          "expression": "canonical_url",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_external_source_nlab_canonical_url",
+      "nulls_not_distinct": false,
+      "predicate": "source::text = 'nlab'::text",
       "primary": false,
       "ready": true,
       "reloptions": [],
@@ -5444,6 +5524,36 @@
       "nulls_not_distinct": false,
       "predicate": null,
       "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "project_documents",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.C",
+          "direction": "asc",
+          "expression": "original_filename",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_project_documents_filename",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
       "ready": true,
       "reloptions": [],
       "table": "project_documents",

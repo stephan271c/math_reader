@@ -7,7 +7,6 @@ from app.external_sources.catalog import add_nlab_section_identities
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import (
     ExternalSourceChunkingConfig,
-    ExternalSourceReadReference,
     ExternalSourceReference,
 )
 from app.external_sources.indexing import (
@@ -23,10 +22,9 @@ from app.external_sources.references import (
 )
 from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.retrieval import ExternalSourceRetrievalService
-from app.external_sources.read_refs import ExternalSourceReadRefCodec
 from app.external_sources.service import fetch_external_source
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
-from app.chat.agent.tool.external_sources import external_source_fetch_impl
+from app.chat.agent.tool.external_sources import external_source_read_impl
 
 
 class _RecordingEmbeddingRuntime:
@@ -352,9 +350,7 @@ def test_every_local_source_pair_resolves_from_canonical_urls() -> None:
 
 
 def test_wikipedia_parenthesized_article_url_resolves_locally() -> None:
-    source = (
-        "See [widgets](https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition).\n"
-    )
+    source = "See [widgets](https://en.wikipedia.org/wiki/Zeta_widget_(fixture)#Definition).\n"
     catalog = ExternalSourceReferenceCatalog()
     catalog.add(
         source="wikipedia",
@@ -830,9 +826,7 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
 
     async with session_factory() as session, session.begin():
         repository = ExternalSourceRepository(session)
-        stored_target = await repository.replace_document(
-            target, build_external_source_chunks(target)
-        )
+        await repository.replace_document(target, build_external_source_chunks(target))
         await repository.replace_document(source, build_external_source_chunks(source))
 
     async with session_factory() as session:
@@ -845,24 +839,16 @@ async def test_forward_edges_derive_document_references_and_direct_fetch(
         )
     fetched = await fetch_external_source(
         session_factory=session_factory,
-        reference=ExternalSourceReadReference(
-            source="nlab",
-            document_id=stored_target.id,
-            content_hash=stored_target.content_hash,
-        ),
+        source="nlab",
+        reference="Zeta widget lemma",
     )
     assert fetched.title == "Zeta widget lemma"
     assert "Target content." in fetched.text
 
-    model_content, _ = await external_source_fetch_impl(
+    model_content, _ = await external_source_read_impl(
         session_factory=session_factory,
-        read_ref=ExternalSourceReadRefCodec(Settings().llm_secret_encryption_key).seal(
-            ExternalSourceReadReference(
-                source="nlab",
-                document_id=stored_target.id,
-                content_hash=stored_target.content_hash,
-            )
-        ),
+        source="nlab",
+        reference="Zeta widget lemma",
     )
     assert model_content["title"] == "Zeta widget lemma"
     assert "Target content." in model_content["text"]

@@ -346,14 +346,19 @@ def statement_search_model_result(
     """Build one compact model-facing statement search candidate."""
 
     statement = record.statement
-    return {
+    result: StatementSearchMatch = {
         "name": statement_display_name(statement),
+        "source": "project",
+        "reference": record.document_reference,
         "statement": statement.statement_text,
         "proof": statement.proof_text,
         "references": _relationship_names(record.references),
         "used_by": _relationship_names(record.used_by),
         "source_ref": _statement_citation_id(statement),
     }
+    if record.markdown_start_line is not None:
+        result["offset"] = record.markdown_start_line
+    return result
 
 
 def statement_search_source_artifact(

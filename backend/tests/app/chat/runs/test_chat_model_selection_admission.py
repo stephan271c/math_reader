@@ -13,14 +13,26 @@ from app.chat.models import ChatMessage
 from app.chat.repository import ChatRepository
 from app.core.config import get_settings
 from app.core.exceptions import ConflictError
-from app.llm_registry.contracts import ApiKeySecret, ProviderModelRef
+from app.llm_registry.contracts import ApiKeySecret, DiscoveredModel, ProviderModelRef
+from app.llm_registry.discovery_overlay import (
+    DiscoveredModelAdmission,
+    DiscoveryObservation,
+    encode_discovery_overlay,
+)
+from app.llm_registry.model_capabilities import (
+    CapabilitySourceRef,
+    build_model_capabilities,
+)
 from app.llm_registry.models import (
     LlmProvider,
     LlmProviderConnection,
     LlmProviderModel,
 )
 from app.llm_registry.secret_store import LlmApiKeySecretStore
-from tests.app.chat_message_test_support import list_persisted_chat_messages
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    list_persisted_chat_messages,
+)
 from tests.app.chat_streaming_helpers import (
     _GatedStreamingChatModel,
     _direct_stream_response,
@@ -42,29 +54,28 @@ async def _seed_registry_routes(
     include_primary_model: bool = True,
 ) -> _RegistryRoutes:
     async with session_factory() as session:
-        primary_provider_slug = f"admission-primary-{uuid4()}"
-        other_provider_slug = f"admission-other-{uuid4()}"
-        session.add_all(
-            [
-                LlmProvider(
-                    slug=primary_provider_slug,
-                    display_name="Admission Primary",
-                    adapter_family="openai",
-                    default_base_url="https://primary.test/v1",
-                    discovery_capability="remote",
-                ),
-                LlmProvider(
-                    slug=other_provider_slug,
-                    display_name="Admission Other",
-                    adapter_family="openrouter",
-                    default_base_url="https://other.test/v1",
-                    discovery_capability="remote",
-                ),
-            ]
-        )
+        primary_provider_slug = "openai"
+        other_provider_slug = "openrouter"
+        for provider in (
+            LlmProvider(
+                slug=primary_provider_slug,
+                display_name="Admission Primary",
+                adapter_family="openai",
+                default_base_url="https://primary.test/v1",
+                discovery_capability="remote",
+            ),
+            LlmProvider(
+                slug=other_provider_slug,
+                display_name="Admission Other",
+                adapter_family="openrouter",
+                default_base_url="https://other.test/v1",
+                discovery_capability="remote",
+            ),
+        ):
+            await session.merge(provider)
         secrets = LlmApiKeySecretStore(get_settings().llm_secret_encryption_key)
-        session.add_all(
-            [
+        for connection, model_id in (
+            (
                 LlmProviderConnection(
                     provider_slug=primary_provider_slug,
                     api_key_ciphertext=secrets.seal(
@@ -72,6 +83,9 @@ async def _seed_registry_routes(
                     ).storage_value(),
                     enabled=True,
                 ),
+                "chat-primary-model",
+            ),
+            (
                 LlmProviderConnection(
                     provider_slug=other_provider_slug,
                     api_key_ciphertext=secrets.seal(
@@ -79,8 +93,29 @@ async def _seed_registry_routes(
                     ).storage_value(),
                     enabled=True,
                 ),
-            ]
-        )
+                "chat-other-model",
+            ),
+        ):
+            discovered = DiscoveredModel(model_id, model_id)
+            connection.discovery_overlay_json = encode_discovery_overlay(
+                DiscoveryObservation(
+                    membership=(discovered,),
+                    capabilities=(
+                        DiscoveredModelAdmission(
+                            model=discovered,
+                            capabilities=build_model_capabilities(
+                                supported_protocols=("chat_completions",),
+                                preferred_protocol="chat_completions",
+                                reasoning_control=None,
+                                sources=(
+                                    CapabilitySourceRef("litellm", "test-admission"),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            )
+            await session.merge(connection)
         models = [
             LlmProviderModel(
                 provider_slug=other_provider_slug,
@@ -91,6 +126,7 @@ async def _seed_registry_routes(
                     "reasoning_control": None,
                 },
                 discovery_source="remote",
+                enabled=True,
             )
         ]
         if include_primary_model:
@@ -104,6 +140,7 @@ async def _seed_registry_routes(
                         "reasoning_control": None,
                     },
                     discovery_source="remote",
+                    enabled=True,
                 )
             )
         session.add_all(models)
@@ -159,9 +196,9 @@ async def test_valid_idle_model_route_is_resolved_with_canonical_action_admissio
     try:
         revision, messages = await _thread_state(session_factory, thread_id)
         assert revision == 1
-        assert [(message.role, message.content) for message in messages] == [
-            (ChatMessageRole.human, "Admit this route")
-        ]
+        assert [
+            (message.role, chat_message_text_parts(message)) for message in messages
+        ] == [(ChatMessageRole.human, ("Admit this route",))]
 
         [human] = messages
         assert human.metadata_json is None
@@ -267,9 +304,9 @@ async def test_active_retained_thread_rejects_route_change_before_canonical_muta
 
         revision, messages = await _thread_state(session_factory, thread_id)
         assert revision == 1
-        assert [(message.role, message.content) for message in messages] == [
-            (ChatMessageRole.human, "First admitted route")
-        ]
+        assert [
+            (message.role, chat_message_text_parts(message)) for message in messages
+        ] == [(ChatMessageRole.human, ("First admitted route",))]
         assert model.calls["Rejected route change"] == 0
 
         [human] = messages

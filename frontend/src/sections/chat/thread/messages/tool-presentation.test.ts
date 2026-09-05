@@ -112,14 +112,23 @@ test("tool-local source projection isolates data parts by tool call ID", () => {
   }
 });
 
-test("read projection keeps actual text without navigation geometry", () => {
+test("unified project read selects its artifact among external results", () => {
   const message: AssistantChatMessage = {
     id: "assistant-read",
     role: "assistant",
     metadata: { citation_context: { current_pdf_document_id: "doc-current" } },
     parts: [
       {
-        type: "tool-read_file",
+        type: "data-external-source-tool-result",
+        id: "another-read",
+        data: {
+          toolCallId: "another-read",
+          source_statuses: [],
+          entries: [],
+        },
+      },
+      {
+        type: "tool-read_source",
         toolCallId: "read-1",
         state: "output-available",
         input: { summary: "Starting at line 9, up to 20 lines" },
@@ -141,7 +150,7 @@ test("read projection keeps actual text without navigation geometry", () => {
       },
     ],
   };
-  const toolPart = message.parts[0];
+  const toolPart = message.parts[1];
   assert.ok("toolCallId" in toolPart);
 
   const presentation = buildToolPresentation(message, toolPart);
@@ -160,7 +169,7 @@ test("read projection builds one exact-range navigation target", () => {
     role: "assistant",
     parts: [
       {
-        type: "tool-read_file",
+        type: "tool-read_source",
         toolCallId: "read-no-target",
         state: "output-available",
         input: { summary: "Starting at line 1, up to 5 lines" },
@@ -319,17 +328,32 @@ test("document-list projection contains only bounded public summaries", () => {
   }
 });
 
-test("external-source projection retains exact historical text and canonical link", () => {
+test("unified external read selects its historical artifact among project results", () => {
   const message: AssistantChatMessage = {
     id: "assistant-external-source",
     role: "assistant",
     parts: [
       {
-        type: "tool-external_source_fetch",
+        type: "tool-read_source",
         toolCallId: "external-source-1",
         state: "output-available",
         input: { summary: "Article: stacks:ZT04" },
         output: null,
+      },
+      {
+        type: "data-read-file-result",
+        id: "another-project-read",
+        data: {
+          toolCallId: "another-project-read",
+          document_title: "Other Notes",
+          show_document_label: true,
+          requested_offset: 1,
+          requested_limit: 20,
+          start_line: 1,
+          end_line: 1,
+          total_lines: 1,
+          preview: "Unrelated project evidence",
+        },
       },
       {
         type: "data-external-source-tool-result",
@@ -375,7 +399,7 @@ test("restored arXiv projection retains exact text and stable source identity", 
     role: "assistant",
     parts: [
       {
-        type: "tool-arxiv_read",
+        type: "tool-read_source",
         toolCallId: "arxiv-1",
         state: "output-available",
         input: { summary: "arXiv: 2012.40076v2" },

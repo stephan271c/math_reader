@@ -17,11 +17,12 @@ PDF_CHAT_SYSTEM_PROMPT = (
     "metadata as navigation facts; obtain source text before relying on them as evidence.\n"
     "Follow returned names, links, and continuations only when useful. If relevant "
     "evidence is empty or unavailable, state the limitation instead of inventing text.\n"
+    "A reference names a source for reading; source_ref identifies evidence for citation.\n"
     "When evidence supplies source_ref, cite it with its exact "
     "`[source:<source_ref>]` marker. When evidence does not supply source_ref, do not "
     "invent a marker. Reproduce each supplied source_ref unchanged in its own marker; "
     "never alter, combine, or reconstruct refs. Do not expose document UUIDs, citation IDs, "
-    "statement indexes, opaque read refs, or internal provenance in final prose."
+    "statement indexes, or internal provenance in final prose."
 )
 
 

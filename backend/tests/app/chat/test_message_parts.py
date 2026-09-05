@@ -831,7 +831,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
         {
             "ui_parts": [
                 {
-                    "type": "tool-read_file",
+                    "type": "tool-read_source",
                     "toolCallId": "  provider/error:opaque  ",
                     "state": "output-error",
                     "title": "Reading file",

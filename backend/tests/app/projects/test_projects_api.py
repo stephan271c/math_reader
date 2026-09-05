@@ -100,11 +100,13 @@ async def test_document_snapshots_use_membership_owned_stable_order(
             [
                 ProjectDocument(
                     project_id=project.id,
+                    original_filename=lower_id.original_filename,
                     document_id=lower_id.id,
                     created_at=membership_time,
                 ),
                 ProjectDocument(
                     project_id=project.id,
+                    original_filename=higher_id.original_filename,
                     document_id=higher_id.id,
                     created_at=membership_time,
                 ),
@@ -254,10 +256,16 @@ async def test_remove_project_document_preserves_shared_document(
             [
                 ProjectDocument(
                     project_id=target_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == document_id)
+                    .scalar_subquery(),
                     document_id=document_id,
                 ),
                 ProjectDocument(
                     project_id=other_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == document_id)
+                    .scalar_subquery(),
                     document_id=document_id,
                 ),
             ]
@@ -302,7 +310,13 @@ async def test_remove_project_document_deletes_orphaned_document_metadata(
         await _add_document_with_metadata(session, document_id, "Exclusive")
         session.add_all(
             [
-                ProjectDocument(project_id=project_id, document_id=document_id),
+                ProjectDocument(
+                    project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == document_id)
+                    .scalar_subquery(),
+                    document_id=document_id,
+                ),
                 ChatThread(
                     id=thread_id,
                     project_id=project_id,
@@ -385,14 +399,23 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
             [
                 ProjectDocument(
                     project_id=target_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == orphan_document_id)
+                    .scalar_subquery(),
                     document_id=orphan_document_id,
                 ),
                 ProjectDocument(
                     project_id=target_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == shared_document_id)
+                    .scalar_subquery(),
                     document_id=shared_document_id,
                 ),
                 ProjectDocument(
                     project_id=other_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == shared_document_id)
+                    .scalar_subquery(),
                     document_id=shared_document_id,
                 ),
             ]
@@ -888,14 +911,23 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
                 ),
                 ProjectDocument(
                     project_id=target_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == orphan_document_id)
+                    .scalar_subquery(),
                     document_id=orphan_document_id,
                 ),
                 ProjectDocument(
                     project_id=target_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == shared_document_id)
+                    .scalar_subquery(),
                     document_id=shared_document_id,
                 ),
                 ProjectDocument(
                     project_id=other_project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == shared_document_id)
+                    .scalar_subquery(),
                     document_id=shared_document_id,
                 ),
                 ChatThread(

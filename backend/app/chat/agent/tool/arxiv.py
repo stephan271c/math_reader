@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Final, TypedDict
+from typing import Final, Literal, TypedDict
 
 from app.arxiv.research import (
     ArxivHtmlResponseError,
@@ -13,12 +13,15 @@ from app.arxiv.research import (
     ArxivRendererIdentityError,
     ArxivResearchRateLimitedError,
     ArxivReadWindow,
+    ArxivReadPositionError,
     ArxivResearchService,
     ArxivResearchServiceError,
     ArxivResponseTooLargeError,
 )
 from app.chat.agent.tool.types import (
     ExternalSourceToolArtifact,
+    ExternalReadSourceToolArtifact,
+    ReadSourceModelContent,
     external_source_artifact_entry,
 )
 from app.external_sources.contracts import ExternalSourceEvidence
@@ -34,7 +37,8 @@ ARXIV_SEARCH_RESULT_LIMIT: Final = 5
 
 
 class ArxivSearchModelResult(TypedDict):
-    versioned_arxiv_id: str
+    source: Literal["arxiv"]
+    reference: str
     title: str
     authors: list[str]
     abstract: str
@@ -45,12 +49,6 @@ class ArxivSearchModelResult(TypedDict):
 
 class ArxivSearchModelContent(TypedDict):
     results: list[ArxivSearchModelResult]
-
-
-class ArxivReadModelContent(TypedDict):
-    title: str
-    text: str
-    next_offset: int | None
 
 
 def arxiv_tool_error_message(
@@ -92,10 +90,13 @@ def arxiv_tool_error_message(
             "Readable arXiv paper text is unavailable. Use its search abstract or "
             "another source."
         )
+    if isinstance(error, ArxivReadPositionError):
+        return str(error)
     if isinstance(error, ArxivResearchContractError):
         return (
-            "The arXiv request is invalid. Correct the search filters or reuse the "
-            "exact ID and next_offset returned by the arXiv tools."
+            "The arXiv request is invalid. Copy source='arxiv' and reference "
+            "from arxiv_search. Correct search filters or choose a valid "
+            "one-based offset; restart at 1."
         )
     return (
         "arXiv is temporarily unavailable. Try again later, or use a local or "
@@ -154,18 +155,19 @@ async def arxiv_search_impl(
 async def arxiv_read_impl(
     *,
     service: ArxivResearchService,
-    versioned_arxiv_id: str,
-    offset: int,
-    limit: int,
-) -> tuple[ArxivReadModelContent, ExternalSourceToolArtifact]:
-    """Read one stable local line window and retain its exact provenance."""
+    reference: str,
+    offset: int = 1,
+    limit: int = 200,
+) -> tuple[ReadSourceModelContent, ExternalReadSourceToolArtifact]:
+    """Read the metadata-resolved current paper and retain exact provenance."""
 
-    result = await service.read(
-        versioned_arxiv_id,
+    result = await service.read_current(
+        reference,
         offset=offset,
         limit=limit,
     )
     return _read_model_content(result), {
+        "kind": "external",
         "entries": [
             external_source_artifact_entry(
                 ExternalSourceEvidence(
@@ -179,18 +181,23 @@ async def arxiv_read_impl(
                     section_label_or_tag=None,
                     exact_model_visible_text=result.text,
                     canonical_text=result.canonical_text,
-                    display_markdown=result.canonical_text,
+                    display_markdown=(
+                        result.canonical_text
+                        if result.canonical_text.strip()
+                        else "(Blank source lines)"
+                    ),
                     result_kind="fetch",
                     renderer=result.renderer.value,
                 )
             )
-        ]
+        ],
     }
 
 
 def _search_model_result(result: ArxivMetadataResult) -> ArxivSearchModelResult:
     return {
-        "versioned_arxiv_id": result.versioned_arxiv_id,
+        "source": "arxiv",
+        "reference": result.versioned_arxiv_id,
         "title": result.title,
         "authors": list(result.authors),
         "abstract": result.abstract,
@@ -200,8 +207,9 @@ def _search_model_result(result: ArxivMetadataResult) -> ArxivSearchModelResult:
     }
 
 
-def _read_model_content(result: ArxivReadWindow) -> ArxivReadModelContent:
+def _read_model_content(result: ArxivReadWindow) -> ReadSourceModelContent:
     return {
+        "source": "arxiv",
         "title": result.title,
         "text": result.text,
         "next_offset": result.next_offset,
@@ -209,7 +217,6 @@ def _read_model_content(result: ArxivReadWindow) -> ArxivReadModelContent:
 
 
 __all__ = [
-    "ArxivReadModelContent",
     "ArxivSearchModelContent",
     "ArxivSearchModelResult",
     "arxiv_tool_error_message",

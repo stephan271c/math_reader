@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from uuid import UUID, uuid4
@@ -104,7 +105,9 @@ async def _messages(client, thread_id: str) -> list[dict]:
     for row in rows:
         item = dict(row)
         if row["role"] == "human":
-            item["content"] = row["text"]
+            item["content"] = "".join(
+                part["text"] for part in row["parts"] if part["type"] == "text"
+            )
             item["metadata_json"] = (
                 {"selections": row["selections"]} if "selections" in row else None
             )
@@ -196,7 +199,7 @@ def _message_graph_snapshot(messages: list[ChatMessage]) -> list[tuple[object, .
             str(message.id),
             str(message.thread_id),
             message.role,
-            message.content,
+            json.dumps(message.parts_json, sort_keys=True),
         )
         for message in messages
     )
@@ -334,7 +337,11 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         {"type": "text", "text": "Answer with trace", "state": "done"},
     ]
     assert all(
-        assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
+        [
+            {key: part[key] for key in ("type", "text", "state")}
+            for part in assistant["metadata_json"]["ui_parts"]
+        ]
+        == expected_ui_parts
         for assistant in source_messages[1::2]
     )
 
@@ -412,10 +419,9 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         message["content"] for message in source_selected_prefix
     ]
     assert all(message["content"] != "Later source suffix" for message in fork_messages)
-    assert all(
-        assistant["metadata_json"] == {"ui_parts": expected_ui_parts}
-        for assistant in fork_messages[1::2]
-    )
+    assert [assistant["metadata_json"] for assistant in fork_messages[1::2]] == [
+        assistant["metadata_json"] for assistant in source_selected_prefix[1::2]
+    ]
 
     async with session_factory() as session:
         fork_rows = await list_persisted_chat_messages(
@@ -478,7 +484,10 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
     assert regenerated_response.status_code == 200, regenerated_response.text
     regenerated = await _messages(client, forked["id"])
     assert regenerated[-1]["id"] != copied_assistant["id"]
-    assert regenerated[-1]["metadata_json"] == {"ui_parts": expected_ui_parts}
+    assert [
+        {key: part[key] for key in ("type", "text", "state")}
+        for part in regenerated[-1]["metadata_json"]["ui_parts"]
+    ] == expected_ui_parts
     assert [message["content"] for message in regenerated[:-1]] == [
         message["content"] for message in source_selected_prefix[:-1]
     ]
@@ -756,9 +765,19 @@ async def test_fork_copies_only_relational_anchor_prefix(
 
     async with session_factory() as session:
         fork_rows = await list_persisted_chat_messages(session, fork_thread_id)
-        assert [(message.role, message.content) for message in fork_rows] == [
+        assert [
+            (
+                message.role,
+                "".join(
+                    part["text"]
+                    for part in message.parts_json["parts"]
+                    if part["type"] == "text"
+                ),
+            )
+            for message in fork_rows
+        ] == [
             (ChatMessageRole.human, "First question"),
-            (ChatMessageRole.ai, ""),
+            (ChatMessageRole.ai, "Echo: First question"),
         ]
         copied_assistant = fork_rows[1]
         assert copied_assistant.metadata_json["checkpoint_id"] == source_checkpoint_id

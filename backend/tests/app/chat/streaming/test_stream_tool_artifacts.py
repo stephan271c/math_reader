@@ -28,6 +28,8 @@ def _statement_output() -> dict[str, object]:
     return {
         "matches": [
             {
+                "source": "project",
+                "reference": "Paper.pdf",
                 "name": "Lemma 4.4",
                 "statement": "A lemma.",
                 "proof": None,
@@ -42,6 +44,8 @@ def _statement_output() -> dict[str, object]:
 def _retrieval_output() -> list[dict[str, object]]:
     return [
         {
+            "source": "project",
+            "reference": "Paper.pdf",
             "document_id": "doc-1",
             "document_title": "Doc One",
             "source_ref": "chunk_001",
@@ -245,6 +249,7 @@ def _read_source(**overrides: object) -> dict[str, object]:
 
 def _read_artifact(**overrides: object) -> dict[str, object]:
     artifact: dict[str, object] = {
+        "kind": "project",
         "documentId": "doc-1",
         "title": "Doc One",
         "requestedOffset": 20,
@@ -316,14 +321,15 @@ def _read_file_message(artifact: object) -> ToolMessage:
     return ToolMessage(
         content=json.dumps(
             {
+                "source": "project",
+                "title": "Doc One",
                 "next_offset": 30,
                 "text": "\n".join(
-                    f"{line_number:05d} | Chunk preview"
-                    for line_number in range(20, 30)
+                    f"Chunk preview {line_number}" for line_number in range(20, 30)
                 ),
             }
         ),
-        name="read_file",
+        name="read_source",
         tool_call_id="call-read",
         artifact=artifact,
     )
@@ -350,7 +356,8 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                     {
                         "title": "Descent",
                         "text": "Synthetic lemma fixture text.",
-                        "read_ref": "external-read:v1:stacks",
+                        "source": "stacks",
+                        "reference": "descent",
                         "source_ref": "ext_001",
                         "linked_articles": [],
                     }
@@ -368,7 +375,8 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                     {
                         "title": "Zeta widget (fixture)",
                         "text": "A model has an identity $e$.",
-                        "read_ref": "external-read:v1:wikipedia",
+                        "source": "wikipedia",
+                        "reference": "Zeta widget (fixture)",
                         "linked_articles": [],
                     }
                 ],
@@ -477,7 +485,8 @@ def test_live_local_artifact_cannot_omit_citation_locator() -> None:
                     {
                         "title": "Sheaf",
                         "text": "Exact text.",
-                        "read_ref": "external-read:v1:nlab",
+                        "source": "nlab",
+                        "reference": "sheaf",
                         "source_ref": "ext_001",
                         "linked_articles": [],
                     }
@@ -543,7 +552,8 @@ def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown
                                 {
                                     "title": "Group",
                                     "text": "A model has an identity.",
-                                    "read_ref": "opaque-ref",
+                                    "source": "wikipedia",
+                                    "reference": "Group",
                                     "linked_articles": [],
                                 }
                             ],
@@ -556,34 +566,35 @@ def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown
 
 
 def test_reference_artifact_rejects_internal_metadata() -> None:
-    with pytest.raises(ChatStreamArtifactContractError, match="unexpected fields"):
+    with pytest.raises(ChatStreamArtifactContractError, match="Extra inputs"):
         tool_output_result(
             _reference_message(
-                tool_name="external_source_fetch",
+                tool_name="read_source",
                 content={
-                    "title": "Sheaf",
+                    "title": "Fixture nLab article",
                     "text": "Exact text",
-                    "next_read_ref": None,
+                    "source": "nlab",
+                    "next_offset": None,
                     "source_ref": "ext_001",
                 },
-                artifact={"entries": [], "database_id": 42},
+                artifact={"kind": "external", "entries": [], "database_id": 42},
             )
         )
 
 
 def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
     exact_text = "## Main theorem\n\nFor every $x$, exact source text."
-    model_visible_text = (
-        "00001 | ## Main theorem\n00002 | \n00003 | For every $x$, exact source text."
-    )
+    model_visible_text = exact_text
     message = _reference_message(
-        tool_name="arxiv_read",
+        tool_name="read_source",
         content={
+            "source": "arxiv",
             "title": "Exact Paper",
             "text": model_visible_text,
             "next_offset": None,
         },
         artifact={
+            "kind": "external",
             "entries": [
                 {
                     "source": "arxiv",
@@ -598,23 +609,23 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
                     "result_kind": "fetch",
                     "renderer": "ar5iv",
                 }
-            ]
+            ],
         },
     )
     output_result = tool_output_result(message)
-    chunks = tool_data_chunks("call-arxiv_read", output_result)
+    chunks = tool_data_chunks("call-read_source", output_result)
     state = AssistantStreamState()
     state.start_tool_call(
-        tool_call_id="call-arxiv_read",
-        tool_name="arxiv_read",
+        tool_call_id="call-read_source",
+        tool_name="read_source",
         tool_input=canonicalize_pdf_chat_tool_input(
-            tool_name="arxiv_read",
-            tool_input={"versioned_arxiv_id": "2012.40076v2"},
+            tool_name="read_source",
+            tool_input={"source": "arxiv", "reference": "2012.40076v2"},
         ),
         title="Reading arXiv paper",
     )
     state.complete_tool_call(
-        tool_call_id="call-arxiv_read",
+        tool_call_id="call-read_source",
         output_result=output_result,
         data_chunks=chunks,
     )
@@ -847,18 +858,53 @@ def test_read_file_model_output_rejects_removed_metadata() -> None:
         tool_output_result(message)
 
 
+@pytest.mark.parametrize("kind", [None, "external", "unknown"])
+def test_read_source_rejects_missing_or_wrong_artifact_kind(kind: str | None) -> None:
+    artifact = _read_artifact()
+    if kind is None:
+        del artifact["kind"]
+    else:
+        artifact["kind"] = kind
+    with pytest.raises(ChatStreamArtifactContractError, match="artifact is malformed"):
+        tool_output_result(_read_file_message(artifact))
+
+
+def test_read_source_rejects_project_artifact_for_external_output() -> None:
+    message = _read_file_message(_read_artifact())
+    output = json.loads(message.content)
+    output["source"] = "wikipedia"
+    message.content = json.dumps(output)
+    with pytest.raises(ChatStreamArtifactContractError, match="external artifact"):
+        tool_output_result(message)
+
+
 def test_project_document_tool_output_admits_bounded_result() -> None:
     message = ToolMessage(
         content=json.dumps(
             {
-                "documents": [{"id": "doc-1", "title": "Notes"}],
+                "documents": [
+                    {
+                        "source": "project",
+                        "reference": "Notes.pdf",
+                        "id": "doc-1",
+                        "title": "Notes",
+                    }
+                ],
                 "truncated": True,
             }
         ),
         name="list_project_documents",
         tool_call_id="call-list",
         artifact={
-            "documents": [{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
+            "documents": [
+                {
+                    "source": "project",
+                    "reference": "Notes.pdf",
+                    "id": "doc-1",
+                    "title": "Notes",
+                    "status": "fully_indexed",
+                }
+            ],
             "truncated": True,
         },
     )
@@ -882,6 +928,8 @@ def test_project_document_tool_output_admits_bounded_result() -> None:
 def test_display_projections_bound_labels_but_keep_source_markdown() -> None:
     artifact_documents = [
         {
+            "source": "project",
+            "reference": f"document-{index}.pdf",
             "id": f"private-doc-{index}",
             "title": f"Document {index} " + ("x" * 300),
             "status": "fully_indexed",
@@ -893,7 +941,10 @@ def test_display_projections_bound_labels_but_keep_source_markdown() -> None:
             content=json.dumps(
                 {
                     "documents": [
-                        {"id": item["id"], "title": item["title"]}
+                        {
+                            key: item[key]
+                            for key in ("source", "reference", "id", "title")
+                        }
                         for item in artifact_documents
                     ],
                     "truncated": False,
@@ -1014,15 +1065,17 @@ def test_display_projection_bounds_count_non_bmp_code_points() -> None:
     assert statement_chunk.data.snippet == symbol * 2_000
 
     read_output = {
+        "source": "project",
+        "title": exact_title,
         "next_offset": None,
-        "text": "00001 | " + symbol * (TOOL_RESULT_PREVIEW_MAX_CHARS + 1),
+        "text": symbol * (TOOL_RESULT_PREVIEW_MAX_CHARS + 1),
     }
     read_chunk = tool_data_chunks(
         "call-read-unicode",
         tool_output_result(
             ToolMessage(
                 content=json.dumps(read_output),
-                name="read_file",
+                name="read_source",
                 tool_call_id="call-read-unicode",
                 artifact=_read_artifact(
                     title=exact_title,
@@ -1211,7 +1264,7 @@ def test_error_tool_output_has_no_data_chunks() -> None:
     output_result = ToolOutputResult(
         status="error",
         output="bad",
-        tool_name="read_file",
+        tool_name="read_source",
         error_text="bad",
         artifact={"source": None},
     )
@@ -1315,10 +1368,10 @@ def test_statement_search_no_match_returns_empty_envelopes() -> None:
             ToolOutputResult(
                 status="success",
                 output={"document_id": "doc-1"},
-                tool_name="read_file",
+                tool_name="read_source",
                 artifact={"source": None},
             ),
-            "parsed read citation",
+            "requires admitted output",
             id="read-file-unparsed",
         ),
     ],

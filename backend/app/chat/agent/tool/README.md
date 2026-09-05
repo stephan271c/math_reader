@@ -1,81 +1,75 @@
 # PDF Chat Tools
 
-This package owns the model-visible tools used by the PDF chat agent. It turns
-LangChain tool calls into project-scoped document operations and returns compact
-model content alongside source artifacts that the chat UI can render as
-citations and document highlights.
+This package owns model-visible discovery and reading tools. It returns compact
+model content and separate source artifacts for citations, PDF navigation, and
+external article cards. Ingestion, source acquisition, indexing, streaming, and
+agent orchestration remain in their existing packages.
 
-The package does not own agent orchestration, prompting, streaming transport,
-document ingestion, semantic indexing, or statement indexing. Those concerns
-live in the surrounding `agent`, `chat.streaming`, `rag`, `documents`, and
-`statement_index` packages.
+## Tools and routing
 
-## Structure
+- `list_project_documents` lists project PDFs with their document IDs, display
+  titles, `source: "project"`, and exact stored filename as `reference`.
+- `retrieve_project_context` finds evidence about a topic using semantic search.
+  Results carry source/reference and a suggested line offset when known.
+- `statement_search` finds named or numbered statements within a document, with
+  an optional canonical line offset for expansion.
+- `external_source_search` searches the enabled nLab, Stacks, and Wikipedia
+  corpora; results and linked articles supply source/reference and positions.
+- `arxiv_search` discovers papers using official bibliographic metadata.
+- `read_source(source, reference, offset=1, limit=200)` reads a known resource or
+  continues through it. These are its only model-visible arguments; runtime
+  project and citation state remain hidden.
 
-- `registration.py` is the primary entry point. `build_pdf_chat_tools()` creates
-  the canonical `list_project_documents`, `retrieve_project_context`,
-  `statement_search`, and `read_file` LangChain tools. It also owns canonical
-  validation of tool inputs replayed by the stream mapper.
-- `runtime.py` admits LangChain runtime context and exposes the active project,
-  database session factory, and tool-call ID as `PdfChatToolRuntime`.
-- `document_target.py` validates retrieval scope and its optional document ID.
-  `document_access.py` enforces project membership before a tool reads data for
-  a concrete document ID.
-- `project_documents.py`, `retrieval.py`, `statement_search.py`, and
-  `read_file.py` implement the four tool operations against project, document,
-  retrieval, and statement-index services.
-- `artifacts.py` builds compact citation references and the richer source
-  payloads used for viewer highlights. `types.py` defines the mutable JSON
-  shapes at the LangChain/model boundary.
+The reader accepts `project`, `arxiv`, `nlab`, `stacks`, or `wikipedia`. References
+are actual project filenames, arXiv IDs, canonical nLab page names, Stacks article
+keys/tags, or Wikipedia article titles. They are copied from stored identities,
+not derived from display titles. Known exact names work without prior discovery.
+Project filenames are exact, case-sensitive names unique within a project,
+enforced by database membership constraints; admission conflicts return HTTP 409.
+The same filename may exist in another project. No filename is opened as a path.
 
-## How it works
+`reference` locates content for reading. `source_ref`, when supplied by existing
+citation machinery, identifies evidence in an exact `[source:<source_ref>]`
+marker. Reading does not add inline citation support to sources that lack it.
 
-1. `create_pdf_chat_agent()` calls `build_pdf_chat_tools()` and registers the
-   resulting tools with the LangGraph agent.
-2. A registered wrapper validates model arguments and converts runtime context
-   to `PdfChatToolRuntime`; document-specific tools require explicit IDs.
-3. The implementation authorizes each concrete document target against the
-   active project, then
-   delegates to repositories, retrieval, or statement-index services.
-4. Retrieval, statement search, and file reads pair model-facing results with
-   source artifacts. The streaming layer validates these outputs and emits
-   citation/source data separately from prose tool output.
+## Windows and current content
 
-`retrieve_project_context` is the general evidence path. Retrieved statement
-names can lead to `statement_search` for exact statement and proof content;
-`read_file` provides bounded document-text windows when line-level context is
-needed. It prefers OCR Markdown and transparently falls back to embedded PDF
-text for the remainder of the assistant run. `list_project_documents` supplies
-document IDs for explicit targeting.
+Offsets are one-based source lines. Limits request up to 200 lines by default,
+with a maximum of 2,000, subject to backend character bounds. Successful model
+results contain only `source`, `title`, unnumbered `text`, `next_offset`, and an
+optional `source_ref`. Continue with the same source/reference and `next_offset`;
+null means EOF. Explicit offsets support seeking in either direction.
 
-## Usage
+Each call reads the current available representation. Project reads prefer OCR
+Markdown and fall back to embedded PDF text. Later calls can see newly completed
+OCR. arXiv base and versioned IDs resolve the current version through the existing
+metadata cache policy; a supplied version suffix does not pin the read. Actual
+versions and acquisition details stay in backend provenance. Updates can shift
+continuation positions; an out-of-range offset returns corrective guidance to
+choose a valid position or restart at 1.
 
-Production code should import `build_pdf_chat_tools` from
-`app.chat.agent.tool.registration` and provide the session factory, settings,
-and embedding runtime. The package root intentionally does not re-export the
-builder. The `*_impl` functions are implementation seams used by registration
-and focused tests, rather than additional model-visible tools.
+A completed read keeps its text and provenance internally consistent. Text size
+bounds use the renderer's consumed position for continuation. Oversized single
+lines have an explicit omission marker; omitted text is never represented by a
+full-line PDF citation target. Missing or unavailable content produces a
+recoverable error rather than a successful EOF.
 
-The stream mapper also imports `canonicalize_pdf_chat_tool_input()` from
-`registration.py` so stored or streamed calls are admitted through the same
-runtime-free Pydantic schemas as live tool calls. Keep that schema map aligned
-with the registered tool set.
+## Structure and contracts
 
-## Key invariants
+`registration.py` builds tools and admits replayed inputs using the same closed,
+runtime-free schemas. Its reader branches authorize every call before using the
+existing project, external-corpus, or arXiv service. `runtime.py` admits project
+and response-scoped citation context. `read_file.py` remains the internal PDF
+text/geometry adapter; it no longer caches representations across reads.
 
-- All document-specific operations are bounded by `project_id`; an arbitrary
-  document UUID is never sufficient authorization.
-- Retrieval requires an explicit project/document scope. Statement search and
-  file reads always require an explicit document ID from the context or list tool.
-- Model-facing document-text line numbers and `read_file` offsets are one-indexed.
-  Pagination advances by source line even when a long line is split for display,
-  and both line-count and total-character limits bound each response.
-- Model results stay compact. Viewer geometry, page indices, and snippets
-  belong in artifacts, joined to model results by stable citation/source
-  references. The streaming projection attaches the originating tool-call ID
-  when it emits UI data chunks.
-- Multi-document retrieval prefixes chunk references with a compact document
-  alias; single-document retrieval keeps the chunk ID as the source reference.
-- Statement search is document-local name lookup, not a semantic fallback for
-  arbitrary prose queries. It returns up to five candidates with distinct
-  source references when display names collide.
+`types.py` describes mutable boundary JSON; `assistant_payloads.py` admits it as
+closed immutable values. Reader artifacts discriminate `kind: "project"` for
+PDF ranges/geometry and `kind: "external"` for source-specific article evidence.
+Streaming selects presentation from that kind. The retained tool discriminator
+is `tool-read_source`; the current schema is replaced in place with no old-reader
+adapters or protocol version increment.
+
+The unified reader remains advertised when external sources are disabled so
+project PDFs remain readable. Execution rechecks project membership and current
+external-source settings. Invalid input and expected availability failures are
+recoverable; internal programming errors propagate.

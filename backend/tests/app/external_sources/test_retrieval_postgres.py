@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.core.config import Settings
 from app.chat.agent.tool.external_sources import (
-    external_source_fetch_impl,
+    external_source_read_impl,
     external_source_search_impl,
 )
 from app.external_sources.chunking import build_external_source_chunks
@@ -487,7 +487,9 @@ The quasaric frobnicator argument proves the assertion uniquely.
     group = searched["sources"][0]
     assert group["status"] == "success"
     result = group["results"][0]
-    assert result["read_ref"].startswith("external-read:v1:")
+    assert result["source"] == "stacks"
+    assert result["reference"] == "fixture-descent.tex"
+    assert result["offset"] >= 1
     assert result["text"] == statement_proof_chunk.model_text
     assert statement.content in result["text"]
     assert proof.content in result["text"]
@@ -499,9 +501,11 @@ The quasaric frobnicator argument proves the assertion uniquely.
         "https://stacks.math.columbia.edu/tag/ZE02"
     )
 
-    fetched, fetch_artifact = await external_source_fetch_impl(
+    fetched, fetch_artifact = await external_source_read_impl(
         session_factory=postgres_session_factory,
-        read_ref=result["read_ref"],
+        source=result["source"],
+        reference=result["reference"],
+        offset=result["offset"],
         limit=50,
     )
 

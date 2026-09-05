@@ -69,8 +69,9 @@ from doc_processing.arxiv.research import ArxivSearchQuery
 
 
 LIVE_GUARD = "MATH_READER_RUN_LIVE_MODEL_E2E"
+LOCAL_SOURCE_SMOKE_QUERY = "category theory"
 ARXIV_SMOKE_QUERY = "graph theory"
-CaseKind = Literal["cech", "arxiv"]
+CaseKind = Literal["sources", "arxiv"]
 REQUIRED_ROUTES: tuple[tuple[str, str], ...] = (
     ("zai", "glm-5.3"),
     ("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free"),
@@ -288,7 +289,7 @@ async def _require_database_redis_and_corpora(
 
         response = await search_external_sources(
             session_factory=session_factory,
-            query="cech cohomology",
+            query=LOCAL_SOURCE_SMOKE_QUERY,
             sources=REQUIRED_LOCAL_SOURCES,
             limit_per_source=1,
             settings=settings,
@@ -323,19 +324,12 @@ async def _require_arxiv_boundary() -> str:
             metadata_max_bytes=settings.arxiv_metadata_max_bytes,
         )
         results = await service.search(ArxivSearchQuery(ARXIV_SMOKE_QUERY, limit=5))
-        match = next(
-            (
-                result
-                for result in results
-                if result.title.strip()
-            ),
-            None,
-        )
-        if match is None:
+        probe = next(iter(results), None)
+        if probe is None:
             raise LiveModelEvidenceError(
                 "arXiv preflight returned no paper for the broad smoke-test topic."
             )
-        read = await service.read(match.versioned_arxiv_id, offset=1, limit=20)
+        read = await service.read_current(probe.versioned_arxiv_id, offset=1, limit=20)
     except Exception as exc:
         if isinstance(exc, LiveModelEvidenceError):
             raise
@@ -345,11 +339,11 @@ async def _require_arxiv_boundary() -> str:
         ) from exc
     finally:
         await client.aclose()
-    if read.versioned_arxiv_id != match.versioned_arxiv_id or not read.text.strip():
+    if not read.text.strip():
         raise LiveModelEvidenceError(
             "The configured arXiv read boundary returned unusable paper text."
         )
-    return match.versioned_arxiv_id
+    return read.versioned_arxiv_id
 
 
 async def _require_live_tool_schema_binding(
@@ -472,7 +466,7 @@ async def preflight(api_origin: str) -> dict[str, Any]:
         settings=settings,
         embedding_runtime=embedding_runtime,
     )
-    arxiv_id = await _require_arxiv_boundary()
+    arxiv_probe_reference = await _require_arxiv_boundary()
     await _require_live_tool_schema_binding(
         settings=settings,
         embedding_runtime=embedding_runtime,
@@ -481,7 +475,7 @@ async def preflight(api_origin: str) -> dict[str, Any]:
         "status": "ready",
         "routes": [f"{provider}/{model}" for provider, model in REQUIRED_ROUTES],
         "corpus_document_counts": corpus_counts,
-        "arxiv_match": arxiv_id,
+        "arxiv_probe_reference": arxiv_probe_reference,
         "tool_schema_binding": "verified",
     }
 
@@ -697,13 +691,14 @@ def _persisted_correlations(
             )
         if (
             call["status"] == "success"
-            and call["name"]
-            in {
-                "external_source_search",
-                "external_source_fetch",
-                "arxiv_search",
-                "arxiv_read",
-            }
+            and (
+                call["name"] in {"external_source_search", "arxiv_search"}
+                or (
+                    call["name"] == "read_source"
+                    and isinstance(call.get("input"), Mapping)
+                    and call["input"].get("source") != "project"
+                )
+            )
             and (
                 len(companion_parts) != 1
                 or not isinstance(
@@ -794,7 +789,7 @@ def _require_final_answer_after_tools(messages: Sequence[object]) -> None:
         )
 
 
-def _require_cech_path(
+def _require_sources_path(
     calls: Sequence[Mapping[str, Any]], results: Mapping[str, ToolMessage]
 ) -> tuple[list[str], str, bool]:
     corrected = False
@@ -843,10 +838,7 @@ def _require_cech_path(
 
     fetch_sources: list[str] = []
     for call in calls:
-        if (
-            call.get("name") != "external_source_fetch"
-            or call.get("status") != "success"
-        ):
+        if call.get("name") != "read_source" or call.get("status") != "success":
             continue
         artifact = results[str(call["id"])].artifact
         entries = artifact.get("entries") if isinstance(artifact, Mapping) else None
@@ -867,7 +859,11 @@ def _require_arxiv_path(
     saw_search = False
     for search_index, search in enumerate(calls):
         if search.get("name") != "arxiv_search":
-            if search.get("name") == "arxiv_read":
+            if (
+                search.get("name") == "read_source"
+                and isinstance(search.get("input"), Mapping)
+                and search["input"].get("source") == "arxiv"
+            ):
                 corrected = True
             continue
         saw_search = True
@@ -883,19 +879,21 @@ def _require_arxiv_path(
         search_payload = _json_tool_content(results[str(search["id"])])
         search_results = search_payload.get("results")
         matching_ids = {
-            str(item["versioned_arxiv_id"])
+            str(item["reference"])
             for item in search_results or []
             if isinstance(item, Mapping)
+            and item.get("source") == "arxiv"
             and isinstance(item.get("title"), str)
-            and item["title"].strip()
-            and isinstance(item.get("versioned_arxiv_id"), str)
+            and bool(item["title"].strip())
+            and isinstance(item.get("reference"), str)
+            and bool(item["reference"].strip())
         }
         if not matching_ids:
             corrected = True
             continue
         search_result_index = int(search["result_message_index"])
         for read in calls[search_index + 1 :]:
-            if read.get("name") != "arxiv_read":
+            if read.get("name") != "read_source":
                 continue
             # A call emitted in the same AI message as the search cannot have
             # consumed its result.  Tool-call list order is not model-round
@@ -906,8 +904,9 @@ def _require_arxiv_path(
                 continue
             read_input = read.get("input")
             read_id = (
-                read_input.get("versioned_arxiv_id")
+                read_input.get("reference")
                 if isinstance(read_input, Mapping)
+                and read_input.get("source") == "arxiv"
                 else None
             )
             if read.get("status") != "success" or read_id not in matching_ids:
@@ -929,7 +928,7 @@ def _require_arxiv_path(
     if not saw_search:
         raise LiveModelEvidenceError("arxiv_search was not called.")
     raise LiveModelEvidenceError(
-        "No successful arxiv_search was followed by arxiv_read for its returned paper ID."
+        "No successful arxiv_search was followed by read_source for its returned paper ID."
     )
 
 
@@ -1020,8 +1019,8 @@ async def verify_case(
         "attempt_sequence": attempts,
         "persisted_correlations": correlations,
     }
-    if kind == "cech":
-        fetch_sources, search_id, corrected = _require_cech_path(calls, results)
+    if kind == "sources":
+        fetch_sources, search_id, corrected = _require_sources_path(calls, results)
         evidence["observed_fetch_sources"] = fetch_sources
         qualifying_ids = [search_id]
     else:
@@ -1048,7 +1047,7 @@ def _parser() -> argparse.ArgumentParser:
     preflight_parser = subcommands.add_parser("preflight")
     preflight_parser.add_argument("--api-origin", required=True)
     verify_parser = subcommands.add_parser("verify-case")
-    verify_parser.add_argument("--kind", choices=("cech", "arxiv"), required=True)
+    verify_parser.add_argument("--kind", choices=("sources", "arxiv"), required=True)
     verify_parser.add_argument("--thread-id", type=UUID, required=True)
     verify_parser.add_argument("--prompt", required=True)
     verify_parser.add_argument("--provider", required=True)

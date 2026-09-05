@@ -158,10 +158,16 @@ async def test_production_retrieval_query_ranks_and_scopes_real_pgvector_rows(
                 _document(unlinked_document_id, "c"),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == first_document_id)
+                    .scalar_subquery(),
                     document_id=first_document_id,
                 ),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == second_document_id)
+                    .scalar_subquery(),
                     document_id=second_document_id,
                 ),
             ]
@@ -322,10 +328,16 @@ async def test_retrieval_hides_chunks_until_indexed_status_is_published(
                 pending_document,
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == published_document_id)
+                    .scalar_subquery(),
                     document_id=published_document_id,
                 ),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == pending_document_id)
+                    .scalar_subquery(),
                     document_id=pending_document_id,
                 ),
                 _chunk(
@@ -365,7 +377,15 @@ async def test_equal_bm25_scores_have_deterministic_uuid_membership_at_cutoff(
     async with postgres_session_factory() as session:
         session.add(Project(id=project_id, name="BM25 deterministic cutoff"))
         session.add(_document(document_id, "j"))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                original_filename=select(Document.original_filename)
+                .where(Document.id == document_id)
+                .scalar_subquery(),
+                document_id=document_id,
+            )
+        )
         await session.commit()
 
         equal_score_chunks = [
@@ -406,7 +426,15 @@ async def test_production_bm25_terms_are_optional_for_detailed_queries(
     async with postgres_session_factory() as session:
         session.add(Project(id=project_id, name="Optional BM25 terms"))
         session.add(_document(document_id, "e"))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                original_filename=select(Document.original_filename)
+                .where(Document.id == document_id)
+                .scalar_subquery(),
+                document_id=document_id,
+            )
+        )
         session.add_all(
             [
                 _chunk(
@@ -455,7 +483,15 @@ async def test_production_keyword_search_stems_english_and_matches_math_aliases(
     async with postgres_session_factory() as session:
         session.add(Project(id=project_id, name="English and math retrieval"))
         session.add(_document(document_id, "d"))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                original_filename=select(Document.original_filename)
+                .where(Document.id == document_id)
+                .scalar_subquery(),
+                document_id=document_id,
+            )
+        )
         session.add_all(
             [
                 _chunk(
@@ -522,9 +558,18 @@ async def test_bm25_index_tracks_insert_update_delete_and_document_cascade(
             [
                 _document(document_id, "f"),
                 _document(cascade_document_id, "g"),
-                ProjectDocument(project_id=project_id, document_id=document_id),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == document_id)
+                    .scalar_subquery(),
+                    document_id=document_id,
+                ),
+                ProjectDocument(
+                    project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == cascade_document_id)
+                    .scalar_subquery(),
                     document_id=cascade_document_id,
                 ),
                 _chunk(
@@ -647,10 +692,16 @@ async def test_production_shaped_keyword_plans_use_bm25_index_at_both_scopes(
                 _document(second_document_id, "i"),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == first_document_id)
+                    .scalar_subquery(),
                     document_id=first_document_id,
                 ),
                 ProjectDocument(
                     project_id=project_id,
+                    original_filename=select(Document.original_filename)
+                    .where(Document.id == second_document_id)
+                    .scalar_subquery(),
                     document_id=second_document_id,
                 ),
                 _chunk(

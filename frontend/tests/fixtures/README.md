@@ -88,3 +88,6 @@ fixture state.
   behavior in `api-core.ts` and domain-specific mutations in scenario handlers.
 - Synthetic PDFs are deliberately minimal but structurally valid. Add fixture
   complexity only when a browser behavior depends on that PDF feature.
+- Document prose, publication metadata, and external page identities follow the
+  shared [fixture provenance policy](../../../TEST_FIXTURES.md). Generate examples
+  from the wrapping, rendering, or protocol property under test.

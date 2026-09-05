@@ -12,10 +12,12 @@ from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.models import ChatThread
 from app.documents.enums import DocumentStatus, MetadataTaskStatus, RAGIndexingState
+from app.documents.exceptions import DocumentFilenameConflictError
 from app.documents.models import (
     Document,
     DocumentArtifact,
@@ -72,6 +74,7 @@ class ProjectDocumentToolRow:
 
     id: UUID
     title: str
+    original_filename: str
     status: DocumentStatus
     ocr_revision: int
 
@@ -294,6 +297,7 @@ class ProjectsRepository:
             select(
                 Document.id,
                 Document.title,
+                Document.original_filename,
                 Document.status,
                 Document.pipeline_generation_id,
                 func.coalesce(DocumentArtifact.ocr_revision, 0).label("ocr_revision"),
@@ -313,6 +317,7 @@ class ProjectsRepository:
                 ProjectDocumentSnapshot(
                     id=str(row.id),
                     title=row.title,
+                    original_filename=row.original_filename,
                     status=status,
                     pipeline_generation_id=str(row.pipeline_generation_id),
                     ocr_revision=row.ocr_revision,
@@ -330,6 +335,7 @@ class ProjectsRepository:
             select(
                 Document.id,
                 Document.title,
+                Document.original_filename,
                 Document.status,
                 func.coalesce(DocumentArtifact.ocr_revision, 0),
             )
@@ -358,11 +364,29 @@ class ProjectsRepository:
         return result is not None
 
     async def add_new_document(self, project_id: UUID, document_id: UUID) -> None:
-        """Link a guaranteed-new document, letting the composite key guard misuse."""
+        """Copy the stored filename into its constrained project membership."""
         self.session.add(
-            ProjectDocument(project_id=project_id, document_id=document_id)
+            ProjectDocument(
+                project_id=project_id,
+                document_id=document_id,
+                original_filename=(
+                    select(Document.original_filename)
+                    .where(Document.id == document_id)
+                    .scalar_subquery()
+                ),
+            )
         )
-        await self.session.flush()
+        try:
+            await self.session.flush()
+        except IntegrityError as exc:
+            # asyncpg exposes the server constraint on the adapted error's cause.
+            # Other integrity failures keep their original meaning.
+            if (
+                getattr(getattr(exc.orig, "__cause__", None), "constraint_name", None)
+                == "uq_project_documents_filename"
+            ):
+                raise DocumentFilenameConflictError() from exc
+            raise
 
     async def remove_document(self, project_id: UUID, document_id: UUID) -> bool:
         """Remove one membership and report whether the link still existed."""

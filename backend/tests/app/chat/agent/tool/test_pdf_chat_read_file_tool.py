@@ -16,7 +16,6 @@ from app.chat.agent.tool.read_file import (
     read_file_impl,
     read_file_with_sources_impl,
 )
-from app.chat.agent.tool.read_file_source import ReadFileSourceRegistry
 from app.documents.alignment.reader import AlignmentInvariantError
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
@@ -511,10 +510,10 @@ async def test_read_file_reads_default_window(
         document_id=str(document_id),
     )
 
-    assert set(result) == {"text", "next_offset"}
+    assert set(result) == {"source", "title", "text", "next_offset"}
     assert result["next_offset"] == 201
-    assert result["text"].splitlines()[0] == "00001 | Line 1"
-    assert result["text"].splitlines()[-1] == "00200 | Line 200"
+    assert result["text"].splitlines()[0] == "Line 1"
+    assert result["text"].splitlines()[-1] == "Line 200"
 
 
 async def test_read_file_allows_project_document(
@@ -537,8 +536,8 @@ async def test_read_file_allows_project_document(
         document_id=str(second_document_id),
     )
 
-    assert set(result) == {"text", "next_offset"}
-    assert result["text"] == "00001 | Second document markdown."
+    assert set(result) == {"source", "title", "text", "next_offset"}
+    assert result["text"] == "Second document markdown."
 
 
 async def test_read_file_exposes_one_exact_range_citation_source(
@@ -562,7 +561,7 @@ async def test_read_file_exposes_one_exact_range_citation_source(
     ):
         del session
         assert resolved_id == document_id
-        assert expected_ocr_revision == 0
+        assert expected_ocr_revision == 1
         observed_spans.extend((span.start, span.end) for span in spans)
         return (
             ResolvedMarkdownGeometry(
@@ -587,7 +586,7 @@ async def test_read_file_exposes_one_exact_range_citation_source(
         limit=5,
     )
 
-    assert set(result) == {"text", "next_offset"}
+    assert set(result) == {"source", "title", "text", "next_offset"}
     assert artifact["startLine"] == 4
     assert artifact["endLine"] == 8
     assert observed_spans == [expected_span]
@@ -628,7 +627,7 @@ async def test_read_file_bounds_exact_range_geometry(
     ):
         del session
         assert resolved_id == document_id
-        assert expected_ocr_revision == 0
+        assert expected_ocr_revision == 1
         return (
             ResolvedMarkdownGeometry(
                 span=spans[0],
@@ -675,7 +674,7 @@ async def test_read_file_omits_source_when_alignment_is_unavailable(
         document_id=str(document_id),
     )
 
-    assert result["text"] == "00001 | Alpha\n00002 | Beta"
+    assert result["text"] == "Alpha\nBeta"
     assert artifact["source"] is None
 
 
@@ -731,7 +730,7 @@ async def test_read_file_omits_source_for_optional_alignment_state(
         document_id=str(document_id),
     )
 
-    assert result["text"] == "00001 | Mapped markdown."
+    assert result["text"] == "Mapped markdown."
     assert artifact["source"] is None
 
 
@@ -800,7 +799,7 @@ async def test_read_file_propagates_unexpected_geometry_failure(
     assert exc_info.value is defect
 
 
-async def test_read_file_honors_source_line_limit_and_splits_long_lines(
+async def test_read_file_honors_source_line_limit_and_preserves_canonical_long_line(
     app_factory,
     session_factory,
 ) -> None:
@@ -821,9 +820,7 @@ async def test_read_file_honors_source_line_limit_and_splits_long_lines(
 
     lines = result["text"].splitlines()
     assert result["next_offset"] == 4
-    assert lines[0].startswith("00003 | ")
-    assert len(lines[0].removeprefix("00003 | ")) == MAX_READ_FILE_LINE_CHARS
-    assert lines[1] == "00003.1 | x"
+    assert lines == ["x" * (MAX_READ_FILE_LINE_CHARS + 1)]
 
 
 async def test_read_file_reports_line_limit_truncation(
@@ -842,7 +839,7 @@ async def test_read_file_reports_line_limit_truncation(
     )
 
     assert result["next_offset"] == 3
-    assert result["text"].splitlines() == ["00001 | Alpha", "00002 | Beta"]
+    assert result["text"].splitlines() == ["Alpha", "Beta"]
 
 
 async def test_read_file_reports_total_char_truncation(
@@ -886,7 +883,7 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
     text = result["text"]
     assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
     assert result["next_offset"] == 2
-    assert text.startswith("00001 | ")
+    assert text.startswith("x")
     assert text.endswith("[line truncated to fit total character limit]")
 
 
@@ -1006,7 +1003,7 @@ async def test_read_file_prefers_ocr_when_pdf_text_is_also_available(
         document_id=str(document_id),
     )
 
-    assert result["text"] == "00001 | Canonical OCR line"
+    assert result["text"] == "Canonical OCR line"
     assert "content_type" not in result
 
 
@@ -1031,11 +1028,12 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
     )
 
     assert result["text"].splitlines() == [
-        "00002 | Page one B",
-        "00003 | Page two",
+        "Page one B",
+        "Page two",
     ]
     assert result["next_offset"] is None
     assert artifact == {
+        "kind": "project",
         "documentId": str(document_id),
         "title": "paper.pdf",
         "requestedOffset": 2,
@@ -1048,7 +1046,7 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
     }
 
 
-async def test_raw_pdf_source_is_pinned_within_one_run(
+async def test_later_read_uses_new_ocr_after_raw_pdf_fallback(
     app_factory,
     session_factory,
 ) -> None:
@@ -1059,7 +1057,6 @@ async def test_raw_pdf_source_is_pinned_within_one_run(
         document_id,
         source_pdf=_pdf_with_page_lines(("Raw first", "Raw second")),
     )
-    registry = ReadFileSourceRegistry()
 
     first = await read_file_impl(
         session_factory=session_factory,
@@ -1067,7 +1064,6 @@ async def test_raw_pdf_source_is_pinned_within_one_run(
         document_id=str(document_id),
         offset=1,
         limit=1,
-        source_registry=registry,
     )
     await app_factory.add_artifact(document_id, ocr_markdown="OCR first\nOCR second")
     continued = await read_file_impl(
@@ -1076,7 +1072,6 @@ async def test_raw_pdf_source_is_pinned_within_one_run(
         document_id=str(document_id),
         offset=2,
         limit=1,
-        source_registry=registry,
     )
     separate_run = await read_file_impl(
         session_factory=session_factory,
@@ -1084,12 +1079,11 @@ async def test_raw_pdf_source_is_pinned_within_one_run(
         document_id=str(document_id),
         offset=2,
         limit=1,
-        source_registry=ReadFileSourceRegistry(),
     )
 
-    assert first["text"] == "00001 | Raw first"
-    assert continued["text"] == "00002 | Raw second"
-    assert separate_run["text"] == "00002 | OCR second"
+    assert first["text"] == "Raw first"
+    assert continued["text"] == "OCR second"
+    assert separate_run["text"] == "OCR second"
 
 
 async def test_raw_pdf_fallback_skips_chunk_overlap_query_and_creates_no_chunks(
@@ -1203,3 +1197,77 @@ async def test_read_file_rejects_offset_beyond_document(
             document_id=str(document_id),
             offset=3,
         )
+
+
+async def test_current_content_can_shift_or_invalidate_continuation(
+    app_factory,
+    session_factory,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="changing.pdf", ocr_markdown="First\nSecond\nThird"
+    )
+    first = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        limit=1,
+    )
+    assert first["next_offset"] == 2
+    await app_factory.add_artifact(
+        document_id, ocr_markdown="Inserted\nFirst\nSecond\nThird"
+    )
+    continued = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=first["next_offset"],
+        limit=1,
+    )
+    assert continued["text"] == "First"
+    await app_factory.add_artifact(document_id, ocr_markdown="Only line")
+    with pytest.raises(ModelToolInputError, match="restart at 1"):
+        await read_file_impl(
+            session_factory=session_factory,
+            project_id=project_id,
+            document_id=str(document_id),
+            offset=continued["next_offset"],
+        )
+    restarted = await read_file_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+        offset=1,
+    )
+    assert restarted == {
+        "source": "project",
+        "title": "changing.pdf",
+        "text": "Only line",
+        "next_offset": None,
+    }
+
+
+async def test_shortened_long_line_does_not_claim_full_line_geometry(
+    app_factory,
+    session_factory,
+    monkeypatch,
+) -> None:
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
+        title="long.pdf", ocr_markdown="x" * (MAX_READ_FILE_TOTAL_CHARS + 1)
+    )
+
+    async def unexpected_geometry(*args, **kwargs):
+        raise AssertionError("An omitted line suffix cannot be full-line evidence")
+
+    monkeypatch.setattr(
+        "app.chat.agent.tool.read_file.resolve_geometry_for_markdown_spans",
+        unexpected_geometry,
+    )
+    result, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=project_id,
+        document_id=str(document_id),
+    )
+    assert result["text"].endswith("[line truncated to fit total character limit]")
+    assert len(result["text"]) <= MAX_READ_FILE_TOTAL_CHARS
+    assert result["next_offset"] is None
+    assert artifact["source"] is None

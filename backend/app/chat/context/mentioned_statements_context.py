@@ -12,6 +12,7 @@ from app.statement_index.types import MentionedStatementSnapshot
 class MentionedStatementsContext:
     document_id: str
     document_title: str
+    document_reference: str
     mentioned_statements: tuple[MentionedStatementSnapshot, ...]
 
     def __post_init__(self) -> None:
@@ -22,5 +23,6 @@ class MentionedStatementsContext:
         return render_mentioned_statements_context(
             document_id=self.document_id,
             document_title=self.document_title,
+            document_reference=self.document_reference,
             statements=self.mentioned_statements,
         )

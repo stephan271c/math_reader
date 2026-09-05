@@ -36,8 +36,13 @@ def test_zai_message_serialization_falls_back_to_content_reasoning() -> None:
             ],
             tool_calls=[
                 {
-                    "name": "read_file",
-                    "args": {"document_id": "doc-1", "offset": 35, "limit": 29},
+                    "name": "read_source",
+                    "args": {
+                        "source": "project",
+                        "reference": "paper.pdf",
+                        "offset": 35,
+                        "limit": 29,
+                    },
                     "id": "call-read",
                     "type": "tool_call",
                 }
@@ -59,8 +64,10 @@ def test_zai_message_serialization_falls_back_to_content_reasoning() -> None:
                     "id": "call-read",
                     "type": "function",
                     "function": {
-                        "name": "read_file",
-                        "arguments": ('{"document_id":"doc-1","offset":35,"limit":29}'),
+                        "name": "read_source",
+                        "arguments": (
+                            '{"source":"project","reference":"paper.pdf","offset":35,"limit":29}'
+                        ),
                     },
                 }
             ],
@@ -108,7 +115,7 @@ def test_zai_request_payload_uses_raw_litellm_fields() -> None:
             {
                 "type": "function",
                 "function": {
-                    "name": "read_file",
+                    "name": "read_source",
                     "description": "Read file",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -132,7 +139,7 @@ def test_zai_request_payload_uses_raw_litellm_fields() -> None:
             {
                 "type": "function",
                 "function": {
-                    "name": "read_file",
+                    "name": "read_source",
                     "description": "Read file",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -370,8 +377,8 @@ def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
             SimpleNamespace(
                 id="call-read",
                 function=SimpleNamespace(
-                    name="read_file",
-                    arguments='{"document_id": "doc-1"}',
+                    name="read_source",
+                    arguments='{"source": "project", "reference": "paper.pdf"}',
                 ),
             )
         ],
@@ -387,8 +394,8 @@ def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
     assert parsed.additional_kwargs == {"reasoning_content": "private"}
     assert parsed.tool_calls == [
         {
-            "name": "read_file",
-            "args": {"document_id": "doc-1"},
+            "name": "read_source",
+            "args": {"source": "project", "reference": "paper.pdf"},
             "id": "call-read",
             "type": "tool_call",
         }
@@ -403,8 +410,8 @@ def test_zai_non_streaming_response_parses_reasoning_and_tool_calls() -> None:
                     "id": "call-read",
                     "type": "function",
                     "function": {
-                        "name": "read_file",
-                        "arguments": '{"document_id":"doc-1"}',
+                        "name": "read_source",
+                        "arguments": '{"source":"project","reference":"paper.pdf"}',
                     },
                 }
             ],
@@ -425,8 +432,8 @@ def test_zai_streaming_chunk_parses_reasoning_text_and_tool_call_chunks() -> Non
                             id="call-read",
                             index=0,
                             function=SimpleNamespace(
-                                name="read_file",
-                                arguments='{"document_id"',
+                                name="read_source",
+                                arguments='{"reference"',
                             ),
                         )
                     ],
@@ -445,8 +452,8 @@ def test_zai_streaming_chunk_parses_reasoning_text_and_tool_call_chunks() -> Non
     assert chunks[1].message.content_blocks == [{"type": "text", "text": "visible"}]
     assert chunks[2].message.tool_call_chunks == [
         {
-            "name": "read_file",
-            "args": '{"document_id"',
+            "name": "read_source",
+            "args": '{"reference"',
             "id": "call-read",
             "index": 0,
             "type": "tool_call_chunk",

@@ -14,7 +14,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.documents.models import Document
+from app.documents.models import Document, DocumentArtifact
 from app.statement_index.contracts import (
     StatementIndexContractError,
     StatementIndexStorageInvariantError,
@@ -393,10 +393,22 @@ class StatementIndexQueries:
         by_index = {record.statement_index: record for record in records}
         return [by_index[index] for index in indices if index in by_index]
 
-    async def get_document_title(self, *, document_id: UUID) -> str | None:
-        return await self.session.scalar(
-            select(Document.title).where(Document.id == document_id)
+    async def get_document_read_source(
+        self, *, document_id: UUID
+    ) -> tuple[str, str, str | None] | None:
+        """Return the display title, exact filename, and current canonical text."""
+
+        result = await self.session.execute(
+            select(
+                Document.title,
+                Document.original_filename,
+                DocumentArtifact.ocr_markdown,
+            )
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(Document.id == document_id)
         )
+        row = result.one_or_none()
+        return None if row is None else (row[0], row[1], row[2])
 
     async def list_document_statement_records(
         self,

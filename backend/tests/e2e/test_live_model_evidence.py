@@ -11,7 +11,7 @@ from tests.e2e.live_model_evidence import (
     LiveModelEvidenceError,
     _attempt_sequence,
     _require_arxiv_path,
-    _require_cech_path,
+    _require_sources_path,
     _require_persisted_final_answer,
     _provider_retry_count,
     _scenario_classification,
@@ -22,14 +22,45 @@ from tests.e2e.live_model_evidence import (
 
 pytestmark = [pytest.mark.domain, pytest.mark.fast]
 
+SYNTHETIC_ARXIV_ID = "2012.40071v3"
+UNRELATED_ARXIV_ID = "2011.39991v1"
+ARXIV_TOPIC_QUERY = "graph theory"
 
-def _successful_result(call_id: str, name: str, content: object) -> ToolMessage:
+
+def _successful_result(
+    call_id: str,
+    name: str,
+    content: object,
+    *,
+    article_id: str = SYNTHETIC_ARXIV_ID,
+) -> ToolMessage:
     return ToolMessage(
         content=json.dumps(content),
         name=name,
         tool_call_id=call_id,
         status="success",
-        artifact={"entries": []},
+        artifact=(
+            {
+                "kind": "external",
+                "entries": [
+                    {
+                        "source": "arxiv",
+                        "article_id": article_id,
+                        "upstream_source_key": article_id,
+                        "title": content["title"],
+                        "canonical_url": f"https://arxiv.org/abs/{article_id}",
+                        "section_label_or_tag": None,
+                        "exact_model_visible_text": content["text"],
+                        "canonical_text": content["text"],
+                        "display_markdown": content["text"],
+                        "result_kind": "fetch",
+                        "renderer": "official",
+                    }
+                ],
+            }
+            if name == "read_source"
+            else {"entries": []}
+        ),
     )
 
 
@@ -46,7 +77,7 @@ def _call(call_id: str, name: str, args: object) -> dict[str, object]:
     return {"args": args, "id": call_id, "name": name, "type": "tool_call"}
 
 
-def _cech_content(*, successful: bool = True) -> dict[str, object]:
+def _sources_content(*, successful: bool = True) -> dict[str, object]:
     return {
         "sources": [
             {
@@ -54,7 +85,8 @@ def _cech_content(*, successful: bool = True) -> dict[str, object]:
                     [
                         {
                             "linked_articles": [],
-                            "read_ref": f"opaque-{source}",
+                            "source": source,
+                            "reference": f"article-{source}",
                             "source_ref": f"source-{source}",
                             "text": source,
                             "title": source,
@@ -71,31 +103,39 @@ def _cech_content(*, successful: bool = True) -> dict[str, object]:
     }
 
 
-def _arxiv_search_content() -> dict[str, object]:
+def _arxiv_search_content(
+    *,
+    title: str = "A Completely Invented Paper Title",
+    reference: str = SYNTHETIC_ARXIV_ID,
+) -> dict[str, object]:
     return {
         "results": [
             {
                 "abstract": "Invented objects satisfy an invented relation.",
                 "authors": ["Example Author"],
-                "categories": ["cs.CL"],
+                "categories": ["cs.DS"],
                 "published": "2012-12-30",
-                "title": "Synthetic Lantern Graph Notes",
+                "title": title,
                 "updated": "2013-01-02",
-                "versioned_arxiv_id": "2012.40071v7",
+                "source": "arxiv",
+                "reference": reference,
             }
         ]
     }
 
 
-def _arxiv_read_content() -> dict[str, object]:
+def _arxiv_read_content(
+    *, title: str = "A Completely Invented Paper Title"
+) -> dict[str, object]:
     return {
         "next_offset": None,
+        "source": "arxiv",
         "text": "Every invented lantern has a synthetic blue edge.",
-        "title": "Synthetic Lantern Graph Notes",
+        "title": title,
     }
 
 
-def test_cech_evidence_requires_validated_two_source_search() -> None:
+def test_sources_evidence_requires_validated_two_source_search() -> None:
     messages = (
         AIMessage(
             content="",
@@ -103,37 +143,37 @@ def test_cech_evidence_requires_validated_two_source_search() -> None:
                 _call(
                     "search-1",
                     "external_source_search",
-                    {"query": "cech cohomology", "sources": ["nlab", "stacks"]},
+                    {"query": "category theory", "sources": ["nlab", "stacks"]},
                 )
             ],
         ),
-        _successful_result("search-1", "external_source_search", _cech_content()),
+        _successful_result("search-1", "external_source_search", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
 
-    assert _require_cech_path(calls, results) == ([], "search-1", False)
+    assert _require_sources_path(calls, results) == ([], "search-1", False)
 
 
 def test_unsuccessful_first_search_then_qualifying_search_is_recovered() -> None:
-    args = {"query": "cech cohomology", "sources": ["nlab", "stacks"]}
+    args = {"query": "category theory", "sources": ["nlab", "stacks"]}
     messages = (
         AIMessage(
             content="",
             tool_calls=[_call("search-1", "external_source_search", args)],
         ),
         _successful_result(
-            "search-1", "external_source_search", _cech_content(successful=False)
+            "search-1", "external_source_search", _sources_content(successful=False)
         ),
         AIMessage(
             content="",
             tool_calls=[_call("search-2", "external_source_search", args)],
         ),
-        _successful_result("search-2", "external_source_search", _cech_content()),
+        _successful_result("search-2", "external_source_search", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
-    _, qualifying_id, corrected = _require_cech_path(calls, results)
+    _, qualifying_id, corrected = _require_sources_path(calls, results)
 
     assert qualifying_id == "search-2"
     assert corrected is True
@@ -141,7 +181,7 @@ def test_unsuccessful_first_search_then_qualifying_search_is_recovered() -> None
 
 
 def test_failed_tool_result_then_successful_retry_can_recover() -> None:
-    args = {"query": "cech cohomology", "sources": ["nlab", "stacks"]}
+    args = {"query": "category theory", "sources": ["nlab", "stacks"]}
     messages = (
         AIMessage(
             content="",
@@ -152,11 +192,11 @@ def test_failed_tool_result_then_successful_retry_can_recover() -> None:
             content="",
             tool_calls=[_call("search-2", "external_source_search", args)],
         ),
-        _successful_result("search-2", "external_source_search", _cech_content()),
+        _successful_result("search-2", "external_source_search", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
-    _, qualifying_id, corrected = _require_cech_path(calls, results)
+    _, qualifying_id, corrected = _require_sources_path(calls, results)
 
     assert qualifying_id == "search-2"
     assert corrected is True
@@ -164,7 +204,7 @@ def test_failed_tool_result_then_successful_retry_can_recover() -> None:
     assert _scenario_classification(calls, corrected=corrected) == "recovered"
 
 
-def test_cech_evidence_rejects_implicit_source_defaults_without_retry() -> None:
+def test_sources_evidence_rejects_implicit_source_defaults_without_retry() -> None:
     messages = (
         AIMessage(
             content="",
@@ -172,7 +212,7 @@ def test_cech_evidence_rejects_implicit_source_defaults_without_retry() -> None:
                 _call(
                     "search-1",
                     "external_source_search",
-                    {"query": "cech cohomology"},
+                    {"query": "category theory"},
                 )
             ],
         ),
@@ -193,7 +233,7 @@ def test_cech_evidence_rejects_implicit_source_defaults_without_retry() -> None:
     calls, results = _tool_calls(messages)
 
     with pytest.raises(LiveModelEvidenceError, match="No successful.*both"):
-        _require_cech_path(calls, results)
+        _require_sources_path(calls, results)
 
 
 def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
@@ -204,7 +244,7 @@ def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
                 _call(
                     "search-1",
                     "arxiv_search",
-                    {"query": "synthetic lantern graph notes"},
+                    {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
@@ -214,12 +254,12 @@ def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
             tool_calls=[
                 _call(
                     "read-1",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": "2012.40071v7"},
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
                 )
             ],
         ),
-        _successful_result("read-1", "arxiv_read", _arxiv_read_content()),
+        _successful_result("read-1", "read_source", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -228,9 +268,65 @@ def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
         (call["message_index"], call["result_message_index"]) for call in calls
     ] == [(0, 1), (2, 3)]
     assert _require_arxiv_path(calls, results) == (
-        "2012.40071v7",
+        SYNTHETIC_ARXIV_ID,
         ("search-1", "read-1"),
         False,
+    )
+
+
+def test_arxiv_evidence_accepts_arbitrary_title_but_skips_unrelated_read() -> None:
+    arbitrary_title = "An Unexpected Study of Invented Amber Shapes"
+    messages = (
+        AIMessage(
+            content="",
+            tool_calls=[
+                _call("search-1", "arxiv_search", {"query": ARXIV_TOPIC_QUERY})
+            ],
+        ),
+        _successful_result(
+            "search-1",
+            "arxiv_search",
+            _arxiv_search_content(title=arbitrary_title),
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[
+                _call(
+                    "read-unrelated",
+                    "read_source",
+                    {"source": "arxiv", "reference": UNRELATED_ARXIV_ID},
+                )
+            ],
+        ),
+        _successful_result(
+            "read-unrelated",
+            "read_source",
+            _arxiv_read_content(title="A Different Invented Paper"),
+            article_id=UNRELATED_ARXIV_ID,
+        ),
+        AIMessage(
+            content="",
+            tool_calls=[
+                _call(
+                    "read-matching",
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                )
+            ],
+        ),
+        _successful_result(
+            "read-matching",
+            "read_source",
+            _arxiv_read_content(title=arbitrary_title),
+        ),
+    )
+
+    calls, results = _tool_calls(messages)
+
+    assert _require_arxiv_path(calls, results) == (
+        SYNTHETIC_ARXIV_ID,
+        ("search-1", "read-matching"),
+        True,
     )
 
 
@@ -241,19 +337,19 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
             tool_calls=[
                 _call(
                     "read-early",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": "2012.40071v7"},
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
                 )
             ],
         ),
-        _successful_result("read-early", "arxiv_read", _arxiv_read_content()),
+        _successful_result("read-early", "read_source", _arxiv_read_content()),
         AIMessage(
             content="",
             tool_calls=[
                 _call(
                     "search-late",
                     "arxiv_search",
-                    {"query": "synthetic lantern graph notes"},
+                    {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
@@ -262,7 +358,7 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
 
     calls, results = _tool_calls(messages)
 
-    with pytest.raises(LiveModelEvidenceError, match="followed by arxiv_read"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
         _require_arxiv_path(calls, results)
 
 
@@ -274,23 +370,23 @@ def test_arxiv_search_and_read_in_same_ai_message_do_not_satisfy_scenario() -> N
                 _call(
                     "search-1",
                     "arxiv_search",
-                    {"query": "synthetic lantern graph notes"},
+                    {"query": ARXIV_TOPIC_QUERY},
                 ),
                 _call(
                     "read-early",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": "2012.40071v7"},
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
                 ),
             ],
         ),
         _successful_result("search-1", "arxiv_search", _arxiv_search_content()),
-        _successful_result("read-early", "arxiv_read", _arxiv_read_content()),
+        _successful_result("read-early", "read_source", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
 
     assert calls[0]["result_message_index"] > calls[1]["message_index"]
-    with pytest.raises(LiveModelEvidenceError, match="followed by arxiv_read"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
         _require_arxiv_path(calls, results)
 
 
@@ -298,7 +394,7 @@ def test_arxiv_search_and_read_in_same_ai_message_do_not_satisfy_scenario() -> N
 def test_arxiv_invalid_search_or_read_does_not_satisfy_scenario(
     invalid_path: str,
 ) -> None:
-    read_id = "2012.40073v1" if invalid_path == "wrong_id" else "2012.40071v7"
+    read_id = UNRELATED_ARXIV_ID if invalid_path == "wrong_id" else SYNTHETIC_ARXIV_ID
     messages = (
         AIMessage(
             content="",
@@ -306,7 +402,7 @@ def test_arxiv_invalid_search_or_read_does_not_satisfy_scenario(
                 _call(
                     "search-1",
                     "arxiv_search",
-                    {"query": "synthetic lantern graph notes"},
+                    {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
@@ -320,21 +416,21 @@ def test_arxiv_invalid_search_or_read_does_not_satisfy_scenario(
             tool_calls=[
                 _call(
                     "read-1",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": read_id},
+                    "read_source",
+                    {"source": "arxiv", "reference": read_id},
                 )
             ],
         ),
         (
-            _failed_result("read-1", "arxiv_read")
+            _failed_result("read-1", "read_source")
             if invalid_path == "failed_read"
-            else _successful_result("read-1", "arxiv_read", _arxiv_read_content())
+            else _successful_result("read-1", "read_source", _arxiv_read_content())
         ),
     )
 
     calls, results = _tool_calls(messages)
 
-    with pytest.raises(LiveModelEvidenceError, match="followed by arxiv_read"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
         _require_arxiv_path(calls, results)
 
 
@@ -346,41 +442,41 @@ def test_arxiv_premature_read_can_recover_with_later_model_round() -> None:
                 _call(
                     "search-1",
                     "arxiv_search",
-                    {"query": "synthetic lantern graph notes"},
+                    {"query": ARXIV_TOPIC_QUERY},
                 ),
                 _call(
                     "read-premature",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": "2012.40071v7"},
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
                 ),
             ],
         ),
         _successful_result("search-1", "arxiv_search", _arxiv_search_content()),
-        _successful_result("read-premature", "arxiv_read", _arxiv_read_content()),
+        _successful_result("read-premature", "read_source", _arxiv_read_content()),
         AIMessage(
             content="",
             tool_calls=[
                 _call(
                     "read-corrected",
-                    "arxiv_read",
-                    {"versioned_arxiv_id": "2012.40071v7"},
+                    "read_source",
+                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
                 )
             ],
         ),
-        _successful_result("read-corrected", "arxiv_read", _arxiv_read_content()),
+        _successful_result("read-corrected", "read_source", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
     arxiv_id, qualifying_ids, corrected = _require_arxiv_path(calls, results)
 
-    assert arxiv_id == "2012.40071v7"
+    assert arxiv_id == SYNTHETIC_ARXIV_ID
     assert qualifying_ids == ("search-1", "read-corrected")
     assert corrected is True
     assert _scenario_classification(calls, corrected=corrected) == "recovered"
 
 
 def test_repeated_calls_keep_unique_ids_results_and_ordered_attempts() -> None:
-    args = {"query": "cech cohomology", "sources": ["nlab", "stacks"]}
+    args = {"query": "category theory", "sources": ["nlab", "stacks"]}
     messages = (
         AIMessage(
             content="",
@@ -390,7 +486,7 @@ def test_repeated_calls_keep_unique_ids_results_and_ordered_attempts() -> None:
             ],
         ),
         _failed_result("search-1", "external_source_search"),
-        _successful_result("search-2", "external_source_search", _cech_content()),
+        _successful_result("search-2", "external_source_search", _sources_content()),
         AIMessage(content="final answer"),
     )
 
@@ -412,7 +508,7 @@ def test_repeated_calls_keep_unique_ids_results_and_ordered_attempts() -> None:
 
 
 def test_duplicate_tool_call_id_is_rejected() -> None:
-    args = {"query": "cech cohomology", "sources": ["nlab", "stacks"]}
+    args = {"query": "category theory", "sources": ["nlab", "stacks"]}
     messages = (
         AIMessage(
             content="",
@@ -421,7 +517,7 @@ def test_duplicate_tool_call_id_is_rejected() -> None:
                 _call("duplicate", "external_source_search", args),
             ],
         ),
-        _successful_result("duplicate", "external_source_search", _cech_content()),
+        _successful_result("duplicate", "external_source_search", _sources_content()),
     )
 
     with pytest.raises(LiveModelEvidenceError, match="not unique"):
@@ -436,13 +532,13 @@ def test_provider_retries_remain_internal_to_one_logical_model_round() -> None:
             _call(
                 "search-1",
                 "external_source_search",
-                {"query": "cech cohomology", "sources": ["nlab", "stacks"]},
+                {"query": "category theory", "sources": ["nlab", "stacks"]},
             )
         ],
     )
     messages = (
         message,
-        _successful_result("search-1", "external_source_search", _cech_content()),
+        _successful_result("search-1", "external_source_search", _sources_content()),
     )
     calls, _ = _tool_calls(messages)
     sequence = _attempt_sequence(messages, calls)
@@ -474,7 +570,7 @@ def test_provider_retry_diagnostics_are_optional(
 
 
 def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> None:
-    args = {"query": "cech cohomology", "sources": ["nlab", "stacks"]}
+    args = {"query": "category theory", "sources": ["nlab", "stacks"]}
     messages = (
         AIMessage(
             content="",
@@ -485,7 +581,7 @@ def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> 
             content="",
             tool_calls=[_call("search-2", "external_source_search", args)],
         ),
-        _successful_result("search-2", "external_source_search", _cech_content()),
+        _successful_result("search-2", "external_source_search", _sources_content()),
     )
     calls, _ = _tool_calls(messages)
     document = MessagePartsDocumentV1.model_validate(

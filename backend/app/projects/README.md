@@ -70,6 +70,14 @@ repository, model, schema, or snapshot contract from its defining module.
   failures into the stable `project_name_conflict` API error.
 - A document may belong to multiple projects. `ProjectDocument` has a composite
   project/document primary key, and membership never implies exclusive ownership.
+- Exact stored filenames are unique within a project, with `C` collation preserving
+  case, punctuation, spaces, and Unicode. Membership rows carry the document's
+  filename; a composite foreign key enforces consistency and cascades filename
+  updates across every membership. A project/filename unique constraint rejects
+  conflicting concurrent writes. Display-title updates do not change filename identity.
+- Upload/import filename conflicts return HTTP 409 `document_filename_conflict`.
+  The complete rejected document/artifact/provenance transaction rolls back and
+  never reaches OCR dispatch. Equal filenames in different projects remain valid.
 - Repository mutations flush so generated values and constraint failures are
   visible, but route and service callers own commit and rollback.
 - Document upload/import records and membership must commit before OCR dispatch;

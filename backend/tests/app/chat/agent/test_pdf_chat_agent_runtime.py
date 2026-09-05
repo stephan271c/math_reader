@@ -304,8 +304,8 @@ async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
                     content="",
                     tool_calls=[
                         {
-                            "name": "read_file",
-                            "args": {"document_id": "doc-1"},
+                            "name": "read_source",
+                            "args": {"source": "project", "reference": "paper.pdf"},
                             "id": "call-1",
                             "type": "tool_call",
                         }
@@ -1300,7 +1300,7 @@ async def test_agent_binds_only_public_and_custom_tools(session_factory) -> None
         "list_project_documents",
         "retrieve_project_context",
         "statement_search",
-        "read_file",
+        "read_source",
         "custom_lookup",
     } <= bound_tool_names
 
@@ -1328,7 +1328,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_file",
+                        "name": "read_source",
                         "args": {},
                         "id": "call-invalid-read",
                         "type": "tool_call",
@@ -1350,9 +1350,10 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_file",
+                        "name": "read_source",
                         "args": {
-                            "document_id": document["id"],
+                            "source": "project",
+                            "reference": "scoped.pdf",
                             "offset": 1,
                             "limit": 1,
                         },
@@ -1365,9 +1366,10 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_file",
+                        "name": "read_source",
                         "args": {
-                            "document_id": document["id"],
+                            "source": "project",
+                            "reference": "scoped.pdf",
                             "offset": 2,
                             "limit": 1,
                         },
@@ -1399,19 +1401,25 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
         (message.name, message.status, message.tool_call_id)
         for message in tool_messages
     ] == [
-        ("read_file", "error", "call-invalid-read"),
+        ("read_source", "error", "call-invalid-read"),
         ("retrieve_project_context", "success", "call-retrieve"),
-        ("read_file", "success", "call-read-first"),
-        ("read_file", "success", "call-read-continuation"),
+        ("read_source", "success", "call-read-first"),
+        ("read_source", "success", "call-read-continuation"),
     ]
-    assert "This theorem statement is stored for retrieval." in tool_messages[1].content
-    assert json.loads(tool_messages[2].content) == {
+    assert "First evidence line." in tool_messages[1].content
+    first_read = json.loads(tool_messages[2].content)
+    continued_read = json.loads(tool_messages[3].content)
+    assert first_read == {
         "next_offset": 2,
-        "text": "00001 | First evidence line.",
+        "source": "project",
+        "title": "paper",
+        "text": "First evidence line.",
     }
-    assert json.loads(tool_messages[3].content) == {
+    assert continued_read == {
         "next_offset": 3,
-        "text": "00002 | Second evidence line.",
+        "source": "project",
+        "title": "paper",
+        "text": "Second evidence line.",
     }
     assert isinstance(result["messages"][-1], AIMessage)
     assert result["messages"][-1].content == (
@@ -1640,7 +1648,7 @@ async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
             captured_requests.append(request)
             return await handler(request)
 
-    def deterministic_generate(
+    async def deterministic_generate(
         self,
         messages,
         stop=None,
@@ -1654,7 +1662,7 @@ async def test_pdf_chat_agent_constructs_isolated_models_for_concurrent_runs(
             ]
         )
 
-    monkeypatch.setattr(ZaiChatModel, "_generate", deterministic_generate)
+    monkeypatch.setattr(ZaiChatModel, "_agenerate", deterministic_generate)
 
     def create_model_from_route(*, route: ResolvedLlmRoute, **kwargs):
         del kwargs

@@ -134,6 +134,13 @@ class ExternalSourceDocument(UUIDPrimaryKeyMixin, Base):
             "source", "source_key", name="uq_external_source_document_key"
         ),
         Index(
+            "uq_external_source_nlab_canonical_url",
+            "canonical_url",
+            unique=True,
+            postgresql_where=text("source = 'nlab'"),
+            sqlite_where=text("source = 'nlab'"),
+        ),
+        Index(
             "ix_external_source_documents_source_normalized_title",
             "source",
             "normalized_title",

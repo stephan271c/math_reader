@@ -79,6 +79,12 @@ their own sessions.
 
 ## Key invariants
 
+- Upload and arXiv import admission preserve the exact stored filename as the
+  `read_source(source="project", reference=...)` identity. Project membership
+  constraints reject duplicate filenames, including concurrent admissions, with
+  HTTP 409 `document_filename_conflict`. The rejected document, artifacts, and
+  provenance roll back before any processing is queued; a matching filename in
+  another project remains valid. Extracted display titles do not rename files.
 - State that a separate worker must observe is committed before task publication.
   Initial admission and OCR/RAG retries avoid duplicate work. Statement resume
   republishes `statements_pending` work only after its renewable task lease is

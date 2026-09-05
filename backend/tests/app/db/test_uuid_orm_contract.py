@@ -27,7 +27,15 @@ async def test_app_owned_uuid_columns_round_trip_as_uuids(session_factory) -> No
 
         project_id = project.id
         document_id = document.id
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                original_filename=select(Document.original_filename)
+                .where(Document.id == document_id)
+                .scalar_subquery(),
+                document_id=document_id,
+            )
+        )
         thread = ChatThread(project_id=project_id, title="UUID contract")
         session.add(thread)
         await session.flush()

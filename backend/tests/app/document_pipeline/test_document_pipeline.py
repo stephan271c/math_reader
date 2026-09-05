@@ -987,7 +987,15 @@ async def test_statement_rerun_clears_existing_rag_until_reindex(
         document.rag_indexing_run_token = uuid4()
         document.rag_embedding_plan_key = "a" * 64
         session.add(Project(id=project_id, name="Project"))
-        session.add(ProjectDocument(project_id=project_id, document_id=document_id))
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                original_filename=select(Document.original_filename)
+                .where(Document.id == document_id)
+                .scalar_subquery(),
+                document_id=document_id,
+            )
+        )
         session.add(
             DocumentChunk(
                 document_id=document_id,

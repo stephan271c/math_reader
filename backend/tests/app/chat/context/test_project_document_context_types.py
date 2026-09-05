@@ -19,6 +19,7 @@ def _snapshot_metadata() -> ProjectDocumentSnapshotMetadata:
     return {
         "id": "doc-1",
         "title": "Paper.pdf",
+        "original_filename": "Paper.pdf",
         "status": "uploaded",
         "pipeline_generation_id": "generation-1",
         "ocr_revision": 0,
@@ -29,6 +30,7 @@ def _snapshot() -> ProjectDocumentSnapshot:
     return ProjectDocumentSnapshot(
         id="doc-1",
         title="Paper.pdf",
+        original_filename="Paper.pdf",
         status="uploaded",
         pipeline_generation_id="generation-1",
         ocr_revision=0,
@@ -103,6 +105,7 @@ def test_project_document_snapshot_derives_ocr_and_serializes_canonical_metadata
     snapshot = ProjectDocumentSnapshot(
         id="doc-1",
         title="Ready.pdf",
+        original_filename="Ready.pdf",
         status="ocr_ready",
         pipeline_generation_id="generation-1",
         ocr_revision=1,
@@ -112,6 +115,7 @@ def test_project_document_snapshot_derives_ocr_and_serializes_canonical_metadata
     assert snapshot.to_metadata() == {
         "id": "doc-1",
         "title": "Ready.pdf",
+        "original_filename": "Ready.pdf",
         "status": "ocr_ready",
         "pipeline_generation_id": "generation-1",
         "ocr_revision": 1,

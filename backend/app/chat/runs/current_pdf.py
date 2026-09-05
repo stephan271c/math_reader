@@ -40,6 +40,7 @@ class ResolvedCurrentPdf:
             self.document.id != document_id
             or self.context.document_id != document_id
             or self.context.name != self.document.title
+            or self.context.reference != self.document.original_filename
         ):
             raise ValueError(
                 "Resolved current PDF facts do not describe the same document."
@@ -87,6 +88,7 @@ async def resolve_current_pdf_for_workspace(
     return ResolvedCurrentPdf(
         context=CurrentPdfContext(
             name=document.title,
+            reference=document.original_filename,
             document_id=str(active_document_id),
             page=page,
         ),

@@ -10,7 +10,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import DateTime, ForeignKey, UniqueConstraint, text
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
@@ -48,14 +54,28 @@ class ProjectDocument(Base):
     """Project/document membership row that does not imply exclusive ownership."""
 
     __tablename__ = "project_documents"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "original_filename", name="uq_project_documents_filename"
+        ),
+        ForeignKeyConstraint(
+            ["document_id", "original_filename"],
+            ["documents.id", "documents.original_filename"],
+            name="fk_project_documents_document_filename",
+            ondelete="CASCADE",
+            onupdate="CASCADE",
+        ),
+    )
 
     project_id: Mapped[UUID] = mapped_column(
         ForeignKey("projects.id", ondelete="CASCADE"),
         primary_key=True,
     )
     document_id: Mapped[UUID] = mapped_column(
-        ForeignKey("documents.id", ondelete="CASCADE"),
         primary_key=True,
+    )
+    original_filename: Mapped[str] = mapped_column(
+        NulStrippingString(255, collation="C"), nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

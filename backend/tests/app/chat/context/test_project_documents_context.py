@@ -34,6 +34,7 @@ def _snapshot(
     return ProjectDocumentSnapshot(
         id=document_id,
         title=title,
+        original_filename=title,
         status=status,
         pipeline_generation_id=pipeline_generation_id,
         ocr_revision=ocr_revision,
@@ -140,7 +141,8 @@ def test_project_document_context_keeps_oversized_first_item(
         {
             "id": "doc-1",
             "title": "First.pdf",
-            "status": "no_ocr_markdown",
+            "source": "project",
+            "reference": "First.pdf",
             "is_current": False,
         }
     ]

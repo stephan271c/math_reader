@@ -36,12 +36,10 @@ export const zActiveSelectionRequest = z.strictObject({
 export const zAssistantToolPartType = z.enum([
     'tool-list_project_documents',
     'tool-retrieve_project_context',
-    'tool-read_file',
+    'tool-read_source',
     'tool-statement_search',
     'tool-external_source_search',
-    'tool-external_source_fetch',
     'tool-arxiv_search',
-    'tool-arxiv_read',
     'tool-unavailable'
 ]);
 
