@@ -8,7 +8,7 @@ from typing import ClassVar, Literal
 from .content import ContentMatchScores, PreparedStatementContent, score_content
 
 
-STATEMENT_PAIR_EVIDENCE_VERSION = "statement-pair-evidence-v2"
+STATEMENT_PAIR_EVIDENCE_VERSION = "statement-pair-evidence-v1"
 
 ContainmentDirection = Literal[
     "equal",

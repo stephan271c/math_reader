@@ -14,16 +14,16 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
     Candidate,
     GoldStatement,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
-    EVIDENCE_V2_BASELINE_PROFILE,
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
+    EVIDENCE_V1_BASELINE_PROFILE,
     RECALL_FIRST_2026_POLICY_ID,
     STRONG_FIRST_2026_POLICY_ID,
-    compare_paper_v2,
-    compare_statement_pair_v2,
+    compare_paper_v1,
+    compare_statement_pair_v1,
     historical_checkpoint_by_id,
     policy_profile_by_id,
     run_production_baseline,
-    v2_reference_adapter,
+    v1_reference_adapter,
 )
 
 
@@ -71,7 +71,7 @@ def _candidate(
 def test_baseline_calls_canonical_matcher_and_matches_production(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
+    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 as v1
 
     alpha = PreparedStatementContent.from_text(
         "Every compact alpha space has a finite beta cover."
@@ -88,14 +88,14 @@ def test_baseline_calls_canonical_matcher_and_matches_production(
         OrderedStatementRow("part#1", 1, beta),
     )
 
-    canonical = v2.align_statements
+    canonical = v1.align_statements
     calls: list[object] = []
 
     def counted(*args: object, **kwargs: object) -> object:
         calls.append(kwargs.get("order_contract"))
         return canonical(*args, **kwargs)
 
-    monkeypatch.setattr(v2, "align_statements", counted)
+    monkeypatch.setattr(v1, "align_statements", counted)
     research = run_production_baseline(
         source_rows, candidate_rows, order_contract="trusted"
     )
@@ -108,17 +108,17 @@ def test_baseline_calls_canonical_matcher_and_matches_production(
 def test_historical_discovery_lane_explicitly_uses_untrusted_order(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
+    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 as v1
 
     observed: list[object] = []
-    canonical = v2.align_statements
+    canonical = v1.align_statements
 
     def counted(*args: object, **kwargs: object) -> object:
         observed.append(kwargs.get("order_contract"))
         return canonical(*args, **kwargs)
 
-    monkeypatch.setattr(v2, "align_statements", counted)
-    compare_paper_v2(
+    monkeypatch.setattr(v1, "align_statements", counted)
+    compare_paper_v1(
         [_gold(1, "Every compact alpha space has a finite beta cover.")],
         [_candidate(0, "Every compact alpha space has a finite beta cover.")],
     )
@@ -138,7 +138,7 @@ def test_production_baseline_uses_order_independent_assignment_for_crossing_anch
         _candidate(1, gold[0].content_raw),
     ]
 
-    baseline = compare_paper_v2(gold, candidates)
+    baseline = compare_paper_v1(gold, candidates)
     selected = [
         (match.gold_index, match.best_candidate.global_index)
         for match in baseline
@@ -158,7 +158,7 @@ def test_untrusted_reordered_fuzzy_pairs_are_both_selected() -> None:
         _candidate(1, f"{alpha} Clearly."),
     ]
 
-    matches = compare_paper_v2(gold, candidates)
+    matches = compare_paper_v1(gold, candidates)
 
     assert [
         (match.gold_index, match.best_candidate.global_index)
@@ -180,7 +180,7 @@ def test_assignment_diagnostics_preserve_real_canonical_reason(
 ) -> None:
     duplicate = "duplicate alpha beta gamma exact complete body"
 
-    matches = compare_paper_v2(
+    matches = compare_paper_v1(
         [_gold(index + 1, duplicate) for index in range(size)],
         [_candidate(index, duplicate) for index in range(size)],
         collect_diagnostics=True,
@@ -200,11 +200,11 @@ def test_assignment_diagnostics_preserve_real_canonical_reason(
 
 
 def test_confirmation_is_a_filter_of_selected_and_retention_is_not_assignment() -> None:
-    structurally_different = compare_paper_v2(
+    structurally_different = compare_paper_v1(
         [_gold(1, r"For all $\frac{n}{k}$ the bound holds.")],
         [_candidate(0, r"For all $\binom{n}{k}$ the bound holds.")],
     )[0]
-    suggestion = compare_paper_v2(
+    suggestion = compare_paper_v1(
         [_gold(1, "alpha beta gamma delta epsilon")],
         [_candidate(0, "alpha beta")],
         collect_diagnostics=True,
@@ -225,8 +225,8 @@ def test_type_and_completeness_metadata_cannot_change_core_assignment() -> None:
     source = _gold(1, text, statement_type="theorem", raw_type="Theorem")
     candidate = _candidate(0, text, statement_type="lemma", raw_type="Lemma")
 
-    mismatch = compare_paper_v2([source], [candidate])[0]
-    aligned = compare_paper_v2(
+    mismatch = compare_paper_v1([source], [candidate])[0]
+    aligned = compare_paper_v1(
         [replace(source, statement_type="lemma", raw_statement_type="Lemma")],
         [candidate],
     )[0]
@@ -246,9 +246,9 @@ def test_diagnostic_collection_is_optional(monkeypatch: pytest.MonkeyPatch) -> N
         _candidate(0, source.content_raw),
         _candidate(1, "A different weak alpha observation."),
     ]
-    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 as v2
+    import doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 as v1
 
-    original = v2.PreparedStatementContent.from_text
+    original = v1.PreparedStatementContent.from_text
     calls = 0
 
     def counted(text: str) -> PreparedStatementContent:
@@ -256,13 +256,13 @@ def test_diagnostic_collection_is_optional(monkeypatch: pytest.MonkeyPatch) -> N
         calls += 1
         return original(text)
 
-    monkeypatch.setattr(v2.PreparedStatementContent, "from_text", counted)
-    baseline = compare_paper_v2([source], candidates)[0]
+    monkeypatch.setattr(v1.PreparedStatementContent, "from_text", counted)
+    baseline = compare_paper_v1([source], candidates)[0]
     assert calls == 3
     assert baseline.alternatives == ()
 
     calls = 0
-    diagnostic = compare_paper_v2([source], candidates, collect_diagnostics=True)[0]
+    diagnostic = compare_paper_v1([source], candidates, collect_diagnostics=True)[0]
     assert calls == 3
     assert len(diagnostic.alternatives) == 1
     assert diagnostic.identity_selected == baseline.identity_selected
@@ -271,7 +271,7 @@ def test_diagnostic_collection_is_optional(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_pair_analysis_is_derived_from_shared_evidence() -> None:
-    evidence = compare_statement_pair_v2(
+    evidence = compare_statement_pair_v1(
         _gold(1, "alpha alpha beta gamma"),
         _candidate(0, "alpha beta beta gamma"),
     )
@@ -306,16 +306,16 @@ def test_historical_matchers_are_metadata_not_live_profiles() -> None:
 
 
 def test_reference_adapter_exposes_confirmed_selected_edges() -> None:
-    safe = compare_paper_v2(
+    safe = compare_paper_v1(
         [_gold(1, "Every compact alpha space has a finite beta cover.")],
         [_candidate(0, "Every compact alpha space has a finite beta cover.")],
     )[0]
-    structurally_different = compare_paper_v2(
+    structurally_different = compare_paper_v1(
         [_gold(2, r"For all $\frac{n}{k}$ the bound holds.")],
         [_candidate(1, r"For all $\binom{n}{k}$ the bound holds.")],
     )[0]
 
-    adapted_safe, adapted_structural = v2_reference_adapter(
+    adapted_safe, adapted_structural = v1_reference_adapter(
         [safe, structurally_different]
     )
     assert adapted_safe.result == "matched"
@@ -325,7 +325,7 @@ def test_reference_adapter_exposes_confirmed_selected_edges() -> None:
 
 
 def test_baseline_profile_pins_shared_core_assignment() -> None:
-    payload = EVIDENCE_V2_BASELINE_PROFILE.to_dict()
+    payload = EVIDENCE_V1_BASELINE_PROFILE.to_dict()
 
     assert payload["primary_assignment"] == {
         "method": "canonical_definitive_production_matcher",
@@ -336,6 +336,6 @@ def test_baseline_profile_pins_shared_core_assignment() -> None:
     assert payload["shared_core_policy"] == (
         DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload()
     )
-    assert EVIDENCE_V2_BASELINE_PROFILE.semantic_hash == (
-        "a351e4d67c2dd40f7c35f8984b41abc1f57c21303ae7cee46f761b467ed789cc"
+    assert EVIDENCE_V1_BASELINE_PROFILE.semantic_hash == (
+        "e010119ad38cd9b48bd0825044381a370a952f350008018decc5a39fba982f12"
     )

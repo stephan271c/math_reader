@@ -21,9 +21,9 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.report imp
     compute_verification_statuses,
     summarize_matches,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
-    EVIDENCE_V2_REPORT_NAME,
-    EVIDENCE_V2_SCHEMA_VERSION,
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
+    EVIDENCE_V1_REPORT_NAME,
+    EVIDENCE_V1_SCHEMA_VERSION,
     PRODUCTION_BASELINE_POLICY_ID,
 )
 
@@ -81,10 +81,10 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 report_name=None,
             )
 
-            self.assertEqual(report["schema_version"], EVIDENCE_V2_SCHEMA_VERSION)
+            self.assertEqual(report["schema_version"], EVIDENCE_V1_SCHEMA_VERSION)
             self.assertEqual(report["policy_id"], PRODUCTION_BASELINE_POLICY_ID)
             self.assertEqual(
-                report["report_path"], str(llm_output_dir / EVIDENCE_V2_REPORT_NAME)
+                report["report_path"], str(llm_output_dir / EVIDENCE_V1_REPORT_NAME)
             )
             self.assertEqual(report["config"]["mode"], "modern")
             self.assertFalse(report["config"]["collect_diagnostics"])

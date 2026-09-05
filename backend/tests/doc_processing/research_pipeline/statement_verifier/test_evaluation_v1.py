@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.evaluation_v2 import (
-    EVIDENCE_V2_EVALUATION_SCHEMA_VERSION,
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.evaluation_v1 import (
+    EVIDENCE_V1_EVALUATION_SCHEMA_VERSION,
     build_side_by_side_evaluation,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
     DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT,
     PRODUCTION_BASELINE_POLICY_ID,
 )
@@ -15,7 +15,7 @@ def test_empty_side_by_side_evaluation_is_valid_and_deterministic() -> None:
     second = build_side_by_side_evaluation([], [])
 
     assert first == second
-    assert first["schema_version"] == EVIDENCE_V2_EVALUATION_SCHEMA_VERSION
+    assert first["schema_version"] == EVIDENCE_V1_EVALUATION_SCHEMA_VERSION
     recall = first["labeled_metrics"][PRODUCTION_BASELINE_POLICY_ID][
         "candidate_recall_at_k"
     ]

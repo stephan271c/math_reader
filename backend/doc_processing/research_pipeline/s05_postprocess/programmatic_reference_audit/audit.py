@@ -87,7 +87,7 @@ def audit_comparable_reference_entries(
     )
 
 
-def audit_comparable_reference_entries_v2(
+def audit_comparable_reference_entries_v1(
     structured_entries: list[RelationComparableReferenceEntryPayload],
     programmatic_entries: list[RelationComparableReferenceEntryPayload],
     config: ReferenceRelationConfig | None = None,
@@ -228,7 +228,7 @@ def audit_references_for_statement(
     )
 
 
-def audit_references_for_statement_v2(
+def audit_references_for_statement_v1(
     statement: dict[str, Any],
     structured_refs: list[Mapping[str, Any]],
     config: ReferenceRelationConfig | None = None,
@@ -237,7 +237,7 @@ def audit_references_for_statement_v2(
     input_provenance: Mapping[str, object] | None = None,
     label_set_provenance: Mapping[str, object] | None = None,
 ) -> tuple[list[dict[str, Any]], ReferenceRelationAuditPayload]:
-    """Extract occurrence-preserving mentions and run the V2 research audit."""
+    """Extract occurrence-preserving mentions and run the V1 research audit."""
     if (
         not isinstance(statement_position, int)
         or isinstance(statement_position, bool)
@@ -265,7 +265,7 @@ def audit_references_for_statement_v2(
     }
     if input_provenance:
         provenance.update(input_provenance)
-    audit = audit_comparable_reference_entries_v2(
+    audit = audit_comparable_reference_entries_v1(
         structured_entries,
         programmatic_entries,
         config,
@@ -372,9 +372,9 @@ __all__ = [
     "ReferenceRelationAuditPayload",
     "attach_reference_audits_to_statements",
     "audit_comparable_reference_entries",
-    "audit_comparable_reference_entries_v2",
+    "audit_comparable_reference_entries_v1",
     "audit_references_for_statement",
-    "audit_references_for_statement_v2",
+    "audit_references_for_statement_v1",
     "build_reference_audit_attachment",
     "fold_reference_audit_totals",
     "new_reference_audit_totals",

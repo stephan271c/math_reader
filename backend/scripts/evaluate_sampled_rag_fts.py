@@ -1040,7 +1040,7 @@ def evaluate(args: argparse.Namespace) -> int:
             )
 
     output = {
-        "schema_version": 3,
+        "schema_version": 1,
         "generated_at": datetime.now(UTC).isoformat(),
         "git_sha": _git_sha(),
         "normalization_profile": SEARCH_NORMALIZATION_PROFILE,

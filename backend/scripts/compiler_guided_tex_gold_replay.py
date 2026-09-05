@@ -33,7 +33,7 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
     canonicalize_type,
     tokenize_norm,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
     prepare_research_rows,
     run_production_baseline,
 )

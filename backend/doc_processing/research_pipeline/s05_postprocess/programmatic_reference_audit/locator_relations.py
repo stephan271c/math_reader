@@ -1,6 +1,6 @@
 """Named, non-consuming locator relations for the research reference audit.
 
-V2 confirms only exact identities and unambiguous exact-locator/wrong-type pairs.
+V1 confirms only exact identities and unambiguous exact-locator/wrong-type pairs.
 Every other relation is review evidence: it proposes a partner while both source
 occurrences remain visible as one-sided entries.
 """
@@ -779,7 +779,7 @@ def audit_reference_locator_relations(
     input_provenance: Mapping[str, object] | None = None,
     label_set_provenance: Mapping[str, object] | None = None,
 ) -> ReferenceRelationAuditPayload:
-    """Run the V2 policy without consuming any non-exact locator suggestion."""
+    """Run the V1 policy without consuming any non-exact locator suggestion."""
     config = config or ReferenceRelationConfig()
     _validate_relation_entries(structured_entries, expected_origin="structured")
     _validate_relation_entries(programmatic_entries, expected_origin="programmatic")

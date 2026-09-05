@@ -9,19 +9,19 @@ from doc_processing.research_pipeline.s06_analysis.statement_verifier.types impo
     Candidate,
     GoldStatement,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
-    EVIDENCE_V2_BASELINE_PROFILE,
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
+    EVIDENCE_V1_BASELINE_PROFILE,
     PRODUCTION_BASELINE_POLICY_ID,
-    EvidenceV2PolicyProfile,
-    EvidenceV2Settings,
-    compare_paper_v2,
+    EvidenceV1PolicyProfile,
+    EvidenceV1Settings,
+    compare_paper_v1,
     policy_profile_by_id,
     recall_policy_profiles,
 )
 
 
 def test_policy_selection_contract_uses_current_schema() -> None:
-    assert POLICY_SELECTION_SCHEMA_VERSION == "statement-verifier-policy-selection-v2"
+    assert POLICY_SELECTION_SCHEMA_VERSION == "statement-verifier-policy-selection-v1"
 
 
 def _gold(index: int, text: str) -> GoldStatement:
@@ -54,16 +54,16 @@ def _candidate(index: int, text: str) -> Candidate:
 
 
 def test_settings_are_complete_validated_and_canonically_hashed() -> None:
-    settings = EvidenceV2Settings()
-    assert EvidenceV2Settings.from_dict(settings.to_dict()) == settings
+    settings = EvidenceV1Settings()
+    assert EvidenceV1Settings.from_dict(settings.to_dict()) == settings
     assert len(settings.settings_hash) == 64
 
     incomplete = settings.to_dict()
     incomplete.pop("min_full_overlap_tokens")
     with pytest.raises(ValueError, match="missing: min_full_overlap_tokens"):
-        EvidenceV2Settings.from_dict(incomplete)
+        EvidenceV1Settings.from_dict(incomplete)
     with pytest.raises(ValueError, match="min_full_source_recall"):
-        EvidenceV2Settings(min_full_source_recall=1.01)
+        EvidenceV1Settings(min_full_source_recall=1.01)
 
 
 def test_live_profile_sweep_contains_only_shared_core_interpretations() -> None:
@@ -85,9 +85,9 @@ def test_profile_metadata_cannot_change_selected_identity() -> None:
     beta = "Every complete gamma space has a countable delta basis."
     gold = [_gold(1, alpha), _gold(2, beta)]
     candidates = [_candidate(0, alpha), _candidate(1, beta)]
-    semantic_hash = EVIDENCE_V2_BASELINE_PROFILE.semantic_hash
-    baseline = compare_paper_v2(gold, candidates)
-    diagnostic = compare_paper_v2(gold, candidates, collect_diagnostics=True)
+    semantic_hash = EVIDENCE_V1_BASELINE_PROFILE.semantic_hash
+    baseline = compare_paper_v1(gold, candidates)
+    diagnostic = compare_paper_v1(gold, candidates, collect_diagnostics=True)
 
     def selected(matches):
         return {
@@ -97,24 +97,24 @@ def test_profile_metadata_cannot_change_selected_identity() -> None:
         }
 
     assert selected(baseline) == selected(diagnostic) == {(1, 0), (2, 1)}
-    assert EVIDENCE_V2_BASELINE_PROFILE.semantic_hash == semantic_hash
-    assert "collect_diagnostics" not in str(EVIDENCE_V2_BASELINE_PROFILE.to_dict())
+    assert EVIDENCE_V1_BASELINE_PROFILE.semantic_hash == semantic_hash
+    assert "collect_diagnostics" not in str(EVIDENCE_V1_BASELINE_PROFILE.to_dict())
 
 
 def test_custom_research_settings_classify_but_do_not_tune_assignment() -> None:
     text = "alpha beta gamma delta epsilon zeta"
     candidate = "alpha beta gamma delta epsilon"
-    strict = EvidenceV2PolicyProfile(
+    strict = EvidenceV1PolicyProfile(
         profile_id="strict-analysis-only",
-        settings=EvidenceV2Settings(
+        settings=EvidenceV1Settings(
             min_full_source_recall=1.0,
             min_full_candidate_precision=1.0,
             min_full_order_similarity=1.0,
         ),
     )
 
-    baseline = compare_paper_v2([_gold(1, text)], [_candidate(0, candidate)])[0]
-    classified = compare_paper_v2(
+    baseline = compare_paper_v1([_gold(1, text)], [_candidate(0, candidate)])[0]
+    classified = compare_paper_v1(
         [_gold(1, text)], [_candidate(0, candidate)], profile=strict
     )[0]
 
@@ -141,7 +141,7 @@ def test_confirmed_is_always_subset_of_selected_for_every_live_profile() -> None
     ]
 
     for profile in recall_policy_profiles():
-        matches = compare_paper_v2(gold, candidates, profile=profile)
+        matches = compare_paper_v1(gold, candidates, profile=profile)
         assert all(
             not match.identity_confirmed or match.identity_selected for match in matches
         )
@@ -156,5 +156,5 @@ def test_confirmed_is_always_subset_of_selected_for_every_live_profile() -> None
 
 
 def test_baseline_alias_resolves_to_versioned_production_profile() -> None:
-    assert policy_profile_by_id("evidence-v2") is EVIDENCE_V2_BASELINE_PROFILE
-    assert EVIDENCE_V2_BASELINE_PROFILE.profile_id == PRODUCTION_BASELINE_POLICY_ID
+    assert policy_profile_by_id("evidence-v1") is EVIDENCE_V1_BASELINE_PROFILE
+    assert EVIDENCE_V1_BASELINE_PROFILE.profile_id == PRODUCTION_BASELINE_POLICY_ID

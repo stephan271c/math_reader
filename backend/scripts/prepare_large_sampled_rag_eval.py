@@ -131,7 +131,7 @@ def prepare(args: argparse.Namespace) -> int:
         raise AssertionError((dict(final_counts), expected))
 
     payload = {
-        "schema_version": 2,
+        "schema_version": 1,
         "description": (
             "Deterministic 36-paper extension balanced across corpus-index "
             "quarters and OCR Markdown length tertiles."

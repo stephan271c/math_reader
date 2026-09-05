@@ -263,7 +263,7 @@ def rescore(args: argparse.Namespace) -> int:
     }
     output.update(
         {
-            "schema_version": 4 if args.papers else 3,
+            "schema_version": 1,
             "rescored_at": datetime.now(UTC).isoformat(),
             "locked_results_sha256": _sha256(args.locked_results),
             "cases_sha256": _sha256(args.cases),

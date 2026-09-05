@@ -8,7 +8,7 @@ import pytest
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.historical_reports import (
     read_historical_verifier_report,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v2 import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
     RECALL_FIRST_2026_POLICY_ID,
     STRONG_FIRST_2026_POLICY_ID,
     historical_checkpoint_by_id,
@@ -30,7 +30,7 @@ def test_frozen_legacy_report_is_readable_only_as_historical_evidence() -> None:
 def test_modern_report_cannot_enter_the_historical_adapter(tmp_path: Path) -> None:
     path = tmp_path / "modern.json"
     path.write_text(
-        '{"schema_version":"statement-verifier-report-v5","config":{"mode":"modern"}}',
+        '{"schema_version":"statement-verifier-report-v999","config":{"mode":"modern"}}',
         encoding="utf-8",
     )
 
@@ -41,8 +41,8 @@ def test_modern_report_cannot_enter_the_historical_adapter(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     ("schema_version", "policy_id"),
     [
-        ("statement-verifier-report-v3", RECALL_FIRST_2026_POLICY_ID),
-        ("statement-verifier-report-v2", STRONG_FIRST_2026_POLICY_ID),
+        ("statement-verifier-report-v1", RECALL_FIRST_2026_POLICY_ID),
+        ("statement-verifier-report-v1", STRONG_FIRST_2026_POLICY_ID),
     ],
 )
 def test_frozen_versioned_reports_are_read_only_historical_artifacts(
@@ -78,7 +78,7 @@ def test_unknown_historical_identity_is_rejected_clearly(tmp_path: Path) -> None
     path.write_text(
         json.dumps(
             {
-                "schema_version": "statement-verifier-report-v2",
+                "schema_version": "statement-verifier-report-v1",
                 "policy_id": "unknown-profile",
                 "config": {
                     "profile_id": "unknown-profile",

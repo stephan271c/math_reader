@@ -246,7 +246,7 @@ def finalize(args: argparse.Namespace) -> int:
     _write(
         args.output,
         {
-            "schema_version": 3,
+            "schema_version": 1,
             "description": (
                 "Consolidated blinded relevance judgments for the original and "
                 "pg_textsearch candidate pools."

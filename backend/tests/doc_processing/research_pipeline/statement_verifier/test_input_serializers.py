@@ -4,11 +4,11 @@ import hashlib
 
 from core.digests import canonical_json_bytes, checksummed_output_bundle
 from doc_processing.research_pipeline.s06_analysis.statement_verifier.engine import (
-    EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION,
-    evidence_v2_paper_input_payload_v1,
-    evidence_v2_paper_input_sha256_v1,
+    EVIDENCE_V1_PAPER_INPUT_HASH_SCHEMA_VERSION,
+    evidence_v1_paper_input_payload_v1,
+    evidence_v1_paper_input_sha256_v1,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.evaluation_v2 import (
+from doc_processing.research_pipeline.s06_analysis.statement_verifier.evaluation_v1 import (
     EVALUATION_CORPUS_HASH_SCHEMA_VERSION,
     EvaluationPaper,
     evaluation_corpus_payload_v1,
@@ -53,13 +53,13 @@ def _candidate(index: int, text: str) -> Candidate:
 def test_paper_report_input_hash_is_owned_by_named_v1_serializer() -> None:
     gold = [_gold(4, "Every café is compact.")]
     candidates = [_candidate(8, "Every café is compact.")]
-    payload = evidence_v2_paper_input_payload_v1(
+    payload = evidence_v1_paper_input_payload_v1(
         paper_id="paper-b",
         gold=gold,
         candidates=candidates,
     )
 
-    assert EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION.endswith("-v1")
+    assert EVIDENCE_V1_PAPER_INPUT_HASH_SCHEMA_VERSION.endswith("-v1")
     assert payload["candidates"] == [
         {
             "global_index": 8,
@@ -77,11 +77,14 @@ def test_paper_report_input_hash_is_owned_by_named_v1_serializer() -> None:
         b'"raw_statement_type":"Theorem"}],"paper_id":"paper-b"}'
     )
     assert canonical_json_bytes(payload, ensure_ascii=False) == expected_bytes
-    assert evidence_v2_paper_input_sha256_v1(
-        paper_id="paper-b",
-        gold=gold,
-        candidates=candidates,
-    ) == "697b15ef3d8df5d72796c1a781b69510012b67e93a468bc266c64b5c8282c626"
+    assert (
+        evidence_v1_paper_input_sha256_v1(
+            paper_id="paper-b",
+            gold=gold,
+            candidates=candidates,
+        )
+        == "697b15ef3d8df5d72796c1a781b69510012b67e93a468bc266c64b5c8282c626"
+    )
 
 
 def test_evaluation_corpus_serializer_sorts_papers_and_keeps_its_own_shape() -> None:

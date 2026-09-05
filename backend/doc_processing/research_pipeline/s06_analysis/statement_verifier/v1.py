@@ -5,7 +5,7 @@ the pinned production alignment policy once, and interpret the result.  The
 selected/confirmed/retained vocabulary in this module is research-only and is
 never written into the production statement-link payload.
 
-Historical legacy and legacy-assisted V2 policies are represented below only
+Historical legacy and legacy-assisted V1 policies are represented below only
 as frozen checkpoint metadata.  They are not runnable profiles and this module
 does not import the historical matcher.
 """
@@ -48,16 +48,16 @@ from .types import (
 
 
 LEGACY_POLICY_ID = "legacy-2026"
-EVIDENCE_V2_POLICY_ID = "evidence-v2"
-PRODUCTION_BASELINE_POLICY_ID = "production-baseline-v2"
-RECALL_FIRST_2026_POLICY_ID = "evidence-v2-recall-first-2026"
-STRONG_FIRST_2026_POLICY_ID = "evidence-v2-strong-first-2026"
+EVIDENCE_V1_POLICY_ID = "evidence-v1"
+PRODUCTION_BASELINE_POLICY_ID = "production-baseline-v1"
+RECALL_FIRST_2026_POLICY_ID = "evidence-v1-recall-first-2026"
+STRONG_FIRST_2026_POLICY_ID = "evidence-v1-strong-first-2026"
 
-EVIDENCE_V2_ALGORITHM_VERSION = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
-EVIDENCE_V2_SCHEMA_VERSION = "statement-verifier-report-v7"
-EVIDENCE_V2_REPORT_NAME = "verification_report.production-baseline-v2.json"
-EVIDENCE_V2_MARKDOWN_REPORT_NAME = "verification_report.production-baseline-v2.md"
-EVIDENCE_V2_NORMALIZATION_PROFILE_ID = "statement-identity-preparation-v1"
+EVIDENCE_V1_ALGORITHM_VERSION = STATEMENT_ALIGNMENT_ALGORITHM_VERSION
+EVIDENCE_V1_SCHEMA_VERSION = "statement-verifier-report-v1"
+EVIDENCE_V1_REPORT_NAME = "verification_report.production-baseline-v1.json"
+EVIDENCE_V1_MARKDOWN_REPORT_NAME = "verification_report.production-baseline-v1.md"
+EVIDENCE_V1_NORMALIZATION_PROFILE_ID = "statement-identity-preparation-v1"
 DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT = 5
 
 EvidenceTier = Literal["exact", "full_body", "contained", "weak", "none"]
@@ -78,7 +78,7 @@ ConfirmationDisposition = Literal["confirmed", "not_selected", "tier_not_confirm
 
 
 @dataclass(frozen=True, slots=True)
-class EvidenceV2Settings:
+class EvidenceV1Settings:
     """Research-only evidence classification settings.
 
     These thresholds do not control assignment.  Assignment always uses
@@ -121,7 +121,7 @@ class EvidenceV2Settings:
         return {field.name: getattr(self, field.name) for field in fields(self)}
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> EvidenceV2Settings:
+    def from_dict(cls, payload: dict[str, Any]) -> EvidenceV1Settings:
         expected = {field.name for field in fields(cls)}
         missing = expected - set(payload)
         unknown = set(payload) - expected
@@ -132,7 +132,7 @@ class EvidenceV2Settings:
             if unknown:
                 details.append(f"unknown: {', '.join(sorted(unknown))}")
             raise ValueError(
-                "Invalid EvidenceV2Settings payload (" + "; ".join(details) + ")"
+                "Invalid EvidenceV1Settings payload (" + "; ".join(details) + ")"
             )
         return cls(**payload)
 
@@ -142,17 +142,17 @@ class EvidenceV2Settings:
 
 
 @dataclass(frozen=True, slots=True)
-class EvidenceV2PolicyProfile:
+class EvidenceV1PolicyProfile:
     """One versioned research interpretation of the pinned production result."""
 
     profile_id: str
-    settings: EvidenceV2Settings = EvidenceV2Settings()
+    settings: EvidenceV1Settings = EvidenceV1Settings()
 
     def __post_init__(self) -> None:
         if not self.profile_id or self.profile_id.strip() != self.profile_id:
             raise ValueError("profile_id must be a non-empty stable identifier")
-        if not isinstance(self.settings, EvidenceV2Settings):
-            raise TypeError("profile settings must be EvidenceV2Settings")
+        if not isinstance(self.settings, EvidenceV1Settings):
+            raise TypeError("profile settings must be EvidenceV1Settings")
 
     @property
     def settings_hash(self) -> str:
@@ -166,7 +166,7 @@ class EvidenceV2PolicyProfile:
         payload: dict[str, Any] = {
             "profile_id": self.profile_id,
             "algorithm_version": STATEMENT_ALIGNMENT_ALGORITHM_VERSION,
-            "normalization_profile_id": EVIDENCE_V2_NORMALIZATION_PROFILE_ID,
+            "normalization_profile_id": EVIDENCE_V1_NORMALIZATION_PROFILE_ID,
             "shared_evidence_version": STATEMENT_PAIR_EVIDENCE_VERSION,
             "shared_core_policy": DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.to_payload(),
             "primary_assignment": {
@@ -188,7 +188,7 @@ class EvidenceV2PolicyProfile:
         return payload
 
 
-EVIDENCE_V2_BASELINE_PROFILE = EvidenceV2PolicyProfile(
+EVIDENCE_V1_BASELINE_PROFILE = EvidenceV1PolicyProfile(
     profile_id=PRODUCTION_BASELINE_POLICY_ID,
 )
 
@@ -198,7 +198,7 @@ class HistoricalCheckpoint:
     """Immutable metadata for a persisted comparison; never a live profile."""
 
     policy_id: str
-    kind: Literal["legacy", "legacy_assisted_v2"]
+    kind: Literal["legacy", "legacy_assisted_v1"]
     semantic_sha256: str | None
     execution: Literal["persisted_reports_only"] = "persisted_reports_only"
 
@@ -215,12 +215,12 @@ HISTORICAL_CHECKPOINTS = (
     HistoricalCheckpoint(LEGACY_POLICY_ID, "legacy", None),
     HistoricalCheckpoint(
         RECALL_FIRST_2026_POLICY_ID,
-        "legacy_assisted_v2",
+        "legacy_assisted_v1",
         "c4fc53f270ce0f778f29e9720c80fe775cc1a72e87817186a17bf22c10511725",
     ),
     HistoricalCheckpoint(
         STRONG_FIRST_2026_POLICY_ID,
-        "legacy_assisted_v2",
+        "legacy_assisted_v1",
         "e4c09b2ae1c7f38bc03fd0aa341ce934a62eb452c01d41f3d0600625335155a0",
     ),
 )
@@ -233,18 +233,18 @@ def historical_checkpoint_by_id(policy_id: str) -> HistoricalCheckpoint:
     raise ValueError(f"Unknown historical checkpoint: {policy_id}")
 
 
-def recall_policy_profiles() -> tuple[EvidenceV2PolicyProfile, ...]:
+def recall_policy_profiles() -> tuple[EvidenceV1PolicyProfile, ...]:
     """Return only live shared-core profiles; historical matchers are excluded."""
 
-    return (EVIDENCE_V2_BASELINE_PROFILE,)
+    return (EVIDENCE_V1_BASELINE_PROFILE,)
 
 
-def policy_profile_by_id(profile_id: str) -> EvidenceV2PolicyProfile:
+def policy_profile_by_id(profile_id: str) -> EvidenceV1PolicyProfile:
     for profile in recall_policy_profiles():
         if profile.profile_id == profile_id:
             return profile
-    if profile_id == EVIDENCE_V2_POLICY_ID:
-        return EVIDENCE_V2_BASELINE_PROFILE
+    if profile_id == EVIDENCE_V1_POLICY_ID:
+        return EVIDENCE_V1_BASELINE_PROFILE
     if profile_id in {item.policy_id for item in HISTORICAL_CHECKPOINTS}:
         raise ValueError(
             f"{profile_id!r} is a frozen historical checkpoint, not a live profile"
@@ -274,7 +274,7 @@ class ResearchPairClassification:
 
 
 @dataclass(frozen=True, slots=True)
-class V2CandidateReport:
+class V1CandidateReport:
     global_index: int
     part_file: str
     part_number: int
@@ -312,7 +312,7 @@ class AssignmentDiagnostic:
 
 
 @dataclass(frozen=True, slots=True)
-class V2MatchResult:
+class V1MatchResult:
     gold_index: int
     gold_type: str
     gold_label: str | None
@@ -327,8 +327,8 @@ class V2MatchResult:
     completeness: CompletenessAxis
     type_agreement: TypeAgreementAxis
     acceptance_reason: str
-    best_candidate: V2CandidateReport | None
-    alternatives: tuple[V2CandidateReport, ...]
+    best_candidate: V1CandidateReport | None
+    alternatives: tuple[V1CandidateReport, ...]
     assignment_diagnostics: tuple[AssignmentDiagnostic, ...] = ()
     reference_comparison: ReferenceStatementDiff | None = None
 
@@ -478,7 +478,7 @@ def classify_research_pair(
     shared: SharedStatementPairEvidence,
     *,
     type_agreement: TypeAgreementAxis,
-    settings: EvidenceV2Settings,
+    settings: EvidenceV1Settings,
 ) -> ResearchPairClassification:
     scores = shared.scores
     failed: list[str] = []
@@ -526,10 +526,10 @@ def classify_research_pair(
     )
 
 
-def compare_statement_pair_v2(
+def compare_statement_pair_v1(
     source: GoldStatement,
     candidate: Candidate,
-    settings: EvidenceV2Settings = EvidenceV2Settings(),
+    settings: EvidenceV1Settings = EvidenceV1Settings(),
 ) -> ResearchPairClassification:
     source_content = PreparedStatementContent.from_text(source.content_raw)
     candidate_content = PreparedStatementContent.from_text(candidate.statement_raw)
@@ -550,7 +550,7 @@ def _assessment_for_edge(
     edge: SelectedStatementEdge,
     source: GoldStatement,
     candidate: Candidate,
-    settings: EvidenceV2Settings,
+    settings: EvidenceV1Settings,
 ) -> ResearchPairClassification:
     return classify_research_pair(
         edge.evidence,
@@ -566,8 +566,8 @@ def _candidate_report(
     evidence: ResearchPairClassification,
     *,
     consumed_by_gold_index: int | None = None,
-) -> V2CandidateReport:
-    return V2CandidateReport(
+) -> V1CandidateReport:
+    return V1CandidateReport(
         global_index=candidate.global_index,
         part_file=candidate.part_file,
         part_number=candidate.part_number,
@@ -640,17 +640,17 @@ def _status(
     return "unmatched"
 
 
-def compare_paper_v2(
+def compare_paper_v1(
     gold_statements: list[GoldStatement],
     candidates: list[Candidate],
     *,
-    settings: EvidenceV2Settings | None = None,
-    profile: EvidenceV2PolicyProfile | None = None,
+    settings: EvidenceV1Settings | None = None,
+    profile: EvidenceV1PolicyProfile | None = None,
     collect_diagnostics: bool = False,
-) -> list[V2MatchResult]:
+) -> list[V1MatchResult]:
     """Run the shared production core once, then derive research semantics."""
 
-    active = profile or EVIDENCE_V2_BASELINE_PROFILE
+    active = profile or EVIDENCE_V1_BASELINE_PROFILE
     if settings is not None:
         if profile is not None and settings != profile.settings:
             raise ValueError("settings must match the supplied policy profile")
@@ -683,7 +683,7 @@ def compare_paper_v2(
         row.stable_id: row for row in core.unlinked_rows if row.side == "source"
     }
 
-    results: list[V2MatchResult] = []
+    results: list[V1MatchResult] = []
     for source in ordered_gold:
         source_id = _gold_id(source)
         edge = edge_by_source.get(source_id)
@@ -778,7 +778,7 @@ def compare_paper_v2(
 
         assessment_for_axes = chosen_assessment
         results.append(
-            V2MatchResult(
+            V1MatchResult(
                 gold_index=source.index,
                 gold_type=source.statement_type,
                 gold_label=source.label,
@@ -809,8 +809,8 @@ def compare_paper_v2(
     return results
 
 
-def summarize_v2_matches(
-    matches: list[V2MatchResult],
+def summarize_v1_matches(
+    matches: list[V1MatchResult],
     *,
     output_total: int,
     output_files: int,
@@ -856,23 +856,23 @@ def summarize_v2_matches(
     return dict(counts)
 
 
-def render_v2_markdown_report(
+def render_v1_markdown_report(
     *,
     paper_id: str,
-    matches: list[V2MatchResult],
+    matches: list[V1MatchResult],
     summary: dict[str, int],
     json_report_path: str,
-    profile: EvidenceV2PolicyProfile = EVIDENCE_V2_BASELINE_PROFILE,
+    profile: EvidenceV1PolicyProfile = EVIDENCE_V1_BASELINE_PROFILE,
 ) -> str:
     lines = [
         f"# Shared-core statement verification: {paper_id}",
         "",
-        f"- Schema: `{EVIDENCE_V2_SCHEMA_VERSION}`",
+        f"- Schema: `{EVIDENCE_V1_SCHEMA_VERSION}`",
         f"- Policy: `{profile.profile_id}`",
         f"- Policy semantic hash: `{profile.semantic_hash}`",
         f"- Shared core: `{DEFINITIVE_STATEMENT_ALIGNMENT_POLICY.policy_id}`",
         f"- Machine report: `{json_report_path}`",
-        "- Counts from older V2/legacy reports are not the same policy.",
+        "- Counts from older V1/legacy reports are not the same policy.",
         "- Input order: historical statements.json/source-discovery order; canonical production replay is owned by the separate evaluation lane.",
         "",
         "## Summary",
@@ -897,7 +897,7 @@ def render_v2_markdown_report(
     return "\n".join(lines) + "\n"
 
 
-def v2_reference_adapter(matches: list[V2MatchResult]) -> list[MatchResult]:
+def v1_reference_adapter(matches: list[V1MatchResult]) -> list[MatchResult]:
     """Expose only confirmed selected identities to reference analysis."""
 
     adapted: list[MatchResult] = []
@@ -949,9 +949,9 @@ def v2_reference_adapter(matches: list[V2MatchResult]) -> list[MatchResult]:
 
 
 def attach_reference_diffs(
-    matches: list[V2MatchResult],
+    matches: list[V1MatchResult],
     reference_diffs: dict[int, ReferenceStatementDiff],
-) -> list[V2MatchResult]:
+) -> list[V1MatchResult]:
     return [
         replace(match, reference_comparison=reference_diffs.get(match.gold_index))
         for match in matches
@@ -959,34 +959,34 @@ def attach_reference_diffs(
 
 
 __all__ = [
-    "EVIDENCE_V2_ALGORITHM_VERSION",
-    "EVIDENCE_V2_BASELINE_PROFILE",
-    "EVIDENCE_V2_MARKDOWN_REPORT_NAME",
-    "EVIDENCE_V2_NORMALIZATION_PROFILE_ID",
-    "EVIDENCE_V2_POLICY_ID",
-    "EVIDENCE_V2_REPORT_NAME",
-    "EVIDENCE_V2_SCHEMA_VERSION",
+    "EVIDENCE_V1_ALGORITHM_VERSION",
+    "EVIDENCE_V1_BASELINE_PROFILE",
+    "EVIDENCE_V1_MARKDOWN_REPORT_NAME",
+    "EVIDENCE_V1_NORMALIZATION_PROFILE_ID",
+    "EVIDENCE_V1_POLICY_ID",
+    "EVIDENCE_V1_REPORT_NAME",
+    "EVIDENCE_V1_SCHEMA_VERSION",
     "HISTORICAL_CHECKPOINTS",
     "LEGACY_POLICY_ID",
     "PRODUCTION_BASELINE_POLICY_ID",
     "RECALL_FIRST_2026_POLICY_ID",
     "STRONG_FIRST_2026_POLICY_ID",
     "AssignmentDiagnostic",
-    "EvidenceV2PolicyProfile",
-    "EvidenceV2Settings",
+    "EvidenceV1PolicyProfile",
+    "EvidenceV1Settings",
     "HistoricalCheckpoint",
     "ResearchPairClassification",
-    "V2MatchResult",
+    "V1MatchResult",
     "attach_reference_diffs",
     "classify_research_pair",
-    "compare_paper_v2",
-    "compare_statement_pair_v2",
+    "compare_paper_v1",
+    "compare_statement_pair_v1",
     "historical_checkpoint_by_id",
     "policy_profile_by_id",
     "prepare_research_rows",
     "recall_policy_profiles",
-    "render_v2_markdown_report",
+    "render_v1_markdown_report",
     "run_production_baseline",
-    "summarize_v2_matches",
-    "v2_reference_adapter",
+    "summarize_v1_matches",
+    "v1_reference_adapter",
 ]

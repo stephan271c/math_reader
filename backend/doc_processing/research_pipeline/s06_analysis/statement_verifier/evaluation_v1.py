@@ -1,4 +1,4 @@
-"""Labeled, side-by-side legacy/V2 statement-verifier evaluation.
+"""Labeled, side-by-side legacy/V1 statement-verifier evaluation.
 
 Historical review CSVs label candidate pairs, not completeness or truncation.
 This evaluator therefore reports pair-identity metrics only where labels support
@@ -35,19 +35,19 @@ from .types import (
     ThresholdConfig,
     classify_statement_type_agreement,
 )
-from .v2 import (
+from .v1 import (
     DEFAULT_DIAGNOSTIC_ALTERNATIVE_LIMIT,
-    EVIDENCE_V2_BASELINE_PROFILE,
-    EVIDENCE_V2_SCHEMA_VERSION,
+    EVIDENCE_V1_BASELINE_PROFILE,
+    EVIDENCE_V1_SCHEMA_VERSION,
     LEGACY_POLICY_ID,
-    EvidenceV2PolicyProfile,
-    V2MatchResult,
-    compare_paper_v2,
+    EvidenceV1PolicyProfile,
+    V1MatchResult,
+    compare_paper_v1,
     policy_profile_by_id,
     recall_policy_profiles,
 )
 
-EVIDENCE_V2_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v2"
+EVIDENCE_V1_EVALUATION_SCHEMA_VERSION = "statement-verifier-evaluation-v1"
 EVALUATION_CORPUS_HASH_SCHEMA_VERSION = "statement-verifier-evaluation-corpus-v1"
 REVIEWED_PAIRS_HASH_SCHEMA_VERSION = "statement-verifier-reviewed-pairs-v1"
 _SCORABLE_LABELS = {
@@ -96,7 +96,7 @@ def _legacy_tier(match: MatchResult) -> str:
     return "unaccepted"
 
 
-def _candidate_rank_v2(match: V2MatchResult, candidate_global_index: int) -> int | None:
+def _candidate_rank_v1(match: V1MatchResult, candidate_global_index: int) -> int | None:
     ranked = [match.best_candidate, *match.alternatives]
     for rank, candidate in enumerate(ranked, start=1):
         if candidate is not None and candidate.global_index == candidate_global_index:
@@ -180,7 +180,7 @@ def _evaluation_manifest(
 
 
 def _policy_configurations(
-    profile: EvidenceV2PolicyProfile = EVIDENCE_V2_BASELINE_PROFILE,
+    profile: EvidenceV1PolicyProfile = EVIDENCE_V1_BASELINE_PROFILE,
 ) -> dict[str, Any]:
     return {
         LEGACY_POLICY_ID: {
@@ -438,14 +438,14 @@ def _type_agreement_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _disagreement_slice(row: dict[str, Any], *, challenger: str) -> str:
     legacy = row[LEGACY_POLICY_ID]
-    v2 = row[challenger]
+    v1 = row[challenger]
     legacy_candidate = legacy["selected_candidate_global_index"]
-    v2_candidate = v2["selected_candidate_global_index"]
-    if legacy_candidate == v2_candidate:
+    v1_candidate = v1["selected_candidate_global_index"]
+    if legacy_candidate == v1_candidate:
         raise ValueError("disagreement slices require different selected candidates")
-    if legacy_candidate is None and v2_candidate is not None:
+    if legacy_candidate is None and v1_candidate is not None:
         return "newly_accepted"
-    if legacy_candidate is not None and v2_candidate is None:
+    if legacy_candidate is not None and v1_candidate is None:
         return "newly_rejected"
     return "changed_candidate"
 
@@ -516,11 +516,11 @@ def build_side_by_side_evaluation(
     reviewed_pairs: list[ReviewedPair],
     *,
     input_provenance: dict[str, Any] | None = None,
-    v2_profile: EvidenceV2PolicyProfile = EVIDENCE_V2_BASELINE_PROFILE,
+    v1_profile: EvidenceV1PolicyProfile = EVIDENCE_V1_BASELINE_PROFILE,
 ) -> dict[str, Any]:
     """Compare policies on reviewed candidate pairs and honest proxy counts."""
 
-    challenger = v2_profile.profile_id
+    challenger = v1_profile.profile_id
     reviews_by_paper: dict[str, list[ReviewedPair]] = defaultdict(list)
     for review in reviewed_pairs:
         reviews_by_paper[review.paper_id].append(review)
@@ -543,14 +543,14 @@ def build_side_by_side_evaluation(
             accept_covered=_LEGACY_EVALUATION_ACCEPT_COVERED,
             include_diagnostics=True,
         )
-        v2 = compare_paper_v2(
+        v1 = compare_paper_v1(
             paper.gold,
             paper.candidates,
-            profile=v2_profile,
+            profile=v1_profile,
             collect_diagnostics=True,
         )
         legacy_by_gold = {match.gold_index: match for match in legacy}
-        v2_by_gold = {match.gold_index: match for match in v2}
+        v1_by_gold = {match.gold_index: match for match in v1}
         gold_by_index = {item.index: item for item in paper.gold}
         candidate_by_index = {item.global_index: item for item in paper.candidates}
         for match in legacy:
@@ -568,7 +568,7 @@ def build_side_by_side_evaluation(
                 policy_counts[LEGACY_POLICY_ID]["estimated_context_tokens"] += len(
                     candidate_by_index[selected_legacy].statement_raw.split()
                 )
-        for match in v2:
+        for match in v1:
             policy_counts[challenger][f"identity:{match.identity}"] += 1
             policy_counts[challenger][f"completeness:{match.completeness}"] += 1
             policy_counts[challenger][f"type_agreement:{match.type_agreement}"] += 1
@@ -598,25 +598,25 @@ def build_side_by_side_evaluation(
 
         for review in reviews:
             legacy_match = legacy_by_gold.get(review.gold_index)
-            v2_match = v2_by_gold.get(review.gold_index)
-            if legacy_match is None or v2_match is None:
+            v1_match = v1_by_gold.get(review.gold_index)
+            if legacy_match is None or v1_match is None:
                 continue
             source = gold_by_index[review.gold_index]
             reviewed_candidate = candidate_by_index.get(review.candidate_global_index)
             legacy_candidate = _selected_legacy_candidate(legacy_match)
-            v2_candidate = (
-                v2_match.best_candidate.global_index
-                if v2_match.identity_selected and v2_match.best_candidate
+            v1_candidate = (
+                v1_match.best_candidate.global_index
+                if v1_match.identity_selected and v1_match.best_candidate
                 else None
             )
-            v2_confirmed_candidate = (
-                v2_match.best_candidate.global_index
-                if v2_match.identity_confirmed and v2_match.best_candidate
+            v1_confirmed_candidate = (
+                v1_match.best_candidate.global_index
+                if v1_match.identity_confirmed and v1_match.best_candidate
                 else None
             )
-            v2_retained_candidate = (
-                v2_match.best_candidate.global_index
-                if v2_match.index_eligible and v2_match.best_candidate
+            v1_retained_candidate = (
+                v1_match.best_candidate.global_index
+                if v1_match.index_eligible and v1_match.best_candidate
                 else None
             )
             rows.append(
@@ -653,29 +653,29 @@ def build_side_by_side_evaluation(
                         ),
                     },
                     challenger: {
-                        "selected_candidate_global_index": v2_candidate,
-                        "confirmed_candidate_global_index": v2_confirmed_candidate,
-                        "retained_candidate_global_index": v2_retained_candidate,
-                        "index_eligible": v2_match.index_eligible,
-                        "identity_selected": v2_match.identity_selected,
-                        "identity_confirmed": v2_match.identity_confirmed,
+                        "selected_candidate_global_index": v1_candidate,
+                        "confirmed_candidate_global_index": v1_confirmed_candidate,
+                        "retained_candidate_global_index": v1_retained_candidate,
+                        "index_eligible": v1_match.index_eligible,
+                        "identity_selected": v1_match.identity_selected,
+                        "identity_confirmed": v1_match.identity_confirmed,
                         "tier": (
-                            v2_match.best_candidate.evidence.tier
-                            if v2_match.best_candidate
+                            v1_match.best_candidate.evidence.tier
+                            if v1_match.best_candidate
                             else "none"
                         ),
-                        "reviewed_candidate_rank": _candidate_rank_v2(
-                            v2_match,
+                        "reviewed_candidate_rank": _candidate_rank_v1(
+                            v1_match,
                             review.candidate_global_index,
                         ),
                         "failed_gates": (
-                            list(v2_match.best_candidate.evidence.failed_gates)
-                            if v2_match.best_candidate
+                            list(v1_match.best_candidate.evidence.failed_gates)
+                            if v1_match.best_candidate
                             else []
                         ),
                         "consumed_by_gold_index": (
-                            v2_match.best_candidate.consumed_by_gold_index
-                            if v2_match.best_candidate
+                            v1_match.best_candidate.consumed_by_gold_index
+                            if v1_match.best_candidate
                             else None
                         ),
                     },
@@ -725,10 +725,10 @@ def build_side_by_side_evaluation(
     )
     challenger_selected = _identity_metrics(rows, policy=challenger)
     return {
-        "schema_version": EVIDENCE_V2_EVALUATION_SCHEMA_VERSION,
-        "verifier_report_schema_version": EVIDENCE_V2_SCHEMA_VERSION,
+        "schema_version": EVIDENCE_V1_EVALUATION_SCHEMA_VERSION,
+        "verifier_report_schema_version": EVIDENCE_V1_SCHEMA_VERSION,
         "policies": [LEGACY_POLICY_ID, challenger],
-        "policy_configurations": _policy_configurations(v2_profile),
+        "policy_configurations": _policy_configurations(v1_profile),
         "input_provenance": input_provenance or {},
         "input_manifest": _evaluation_manifest(papers, reviewed_pairs),
         "evaluation_coverage": {
@@ -859,7 +859,7 @@ def build_policy_sweep_evaluation(
     papers: list[EvaluationPaper],
     reviewed_pairs: list[ReviewedPair],
     *,
-    profiles: tuple[EvidenceV2PolicyProfile, ...] | None = None,
+    profiles: tuple[EvidenceV1PolicyProfile, ...] | None = None,
     split_name: str,
     input_provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -880,7 +880,7 @@ def build_policy_sweep_evaluation(
             papers,
             reviewed_pairs,
             input_provenance=input_provenance,
-            v2_profile=profile,
+            v1_profile=profile,
         )
         legacy_metrics = legacy_metrics or report["labeled_metrics"][LEGACY_POLICY_ID]
         legacy_operating = (
@@ -925,7 +925,7 @@ def build_paper_disjoint_policy_sweep(
     train_reviewed_pairs: list[ReviewedPair],
     evaluation_papers: list[EvaluationPaper],
     evaluation_reviewed_pairs: list[ReviewedPair],
-    profiles: tuple[EvidenceV2PolicyProfile, ...] | None = None,
+    profiles: tuple[EvidenceV1PolicyProfile, ...] | None = None,
 ) -> dict[str, Any]:
     validate_paper_disjoint_splits(train_papers, evaluation_papers)
     selected_profiles = profiles or recall_policy_profiles()
@@ -999,7 +999,7 @@ def load_evaluation_papers(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run labeled legacy-2026 versus evidence-v2 verifier evaluation."
+        description="Run labeled legacy-2026 versus evidence-v1 verifier evaluation."
     )
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_ROOT)
     parser.add_argument(
@@ -1008,12 +1008,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="GLM-5")
     parser.add_argument("--labels-csv", type=Path, required=True)
     parser.add_argument(
-        "--v2-profile",
+        "--v1-profile",
         action="append",
         choices=[profile.profile_id for profile in recall_policy_profiles()],
         help=(
             "Named complete profile to evaluate; repeat for a bounded sweep. "
-            "Defaults to the immutable evidence-v2 baseline."
+            "Defaults to the immutable evidence-v1 baseline."
         ),
     )
     parser.add_argument(
@@ -1026,7 +1026,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=DEFAULT_REPORTS_ROOT
         / "statement_verifier"
-        / "evidence-v2"
+        / "evidence-v1"
         / "labeled_side_by_side.json",
     )
     return parser
@@ -1049,11 +1049,11 @@ def main() -> int:
         "labels_csv_sha256": hashlib.sha256(args.labels_csv.read_bytes()).hexdigest(),
         "paper_count": len(papers),
     }
-    if args.sweep or (args.v2_profile and len(args.v2_profile) > 1):
+    if args.sweep or (args.v1_profile and len(args.v1_profile) > 1):
         selected = (
             recall_policy_profiles()
             if args.sweep
-            else tuple(policy_profile_by_id(item) for item in args.v2_profile)
+            else tuple(policy_profile_by_id(item) for item in args.v1_profile)
         )
         report = build_policy_sweep_evaluation(
             papers,
@@ -1064,22 +1064,22 @@ def main() -> int:
         )
     else:
         profile = policy_profile_by_id(
-            args.v2_profile[0]
-            if args.v2_profile
-            else EVIDENCE_V2_BASELINE_PROFILE.profile_id
+            args.v1_profile[0]
+            if args.v1_profile
+            else EVIDENCE_V1_BASELINE_PROFILE.profile_id
         )
         report = build_side_by_side_evaluation(
             papers,
             reviews,
             input_provenance=provenance,
-            v2_profile=profile,
+            v1_profile=profile,
         )
     args.output_json.parent.mkdir(parents=True, exist_ok=True)
     args.output_json.write_text(
         json.dumps(report, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    print(f"Wrote V2 evaluation: {args.output_json}")
+    print(f"Wrote V1 evaluation: {args.output_json}")
     return 0
 
 
@@ -1089,7 +1089,7 @@ if __name__ == "__main__":
 
 __all__ = [
     "EVALUATION_CORPUS_HASH_SCHEMA_VERSION",
-    "EVIDENCE_V2_EVALUATION_SCHEMA_VERSION",
+    "EVIDENCE_V1_EVALUATION_SCHEMA_VERSION",
     "EvaluationPaper",
     "REVIEWED_PAIRS_HASH_SCHEMA_VERSION",
     "ReviewedPair",

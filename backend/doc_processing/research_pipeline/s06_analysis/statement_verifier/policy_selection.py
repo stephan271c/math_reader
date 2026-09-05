@@ -6,10 +6,10 @@ import hashlib
 import json
 from typing import Any
 
-from .v2 import LEGACY_POLICY_ID
+from .v1 import LEGACY_POLICY_ID
 
 
-POLICY_SELECTION_SCHEMA_VERSION = "statement-verifier-policy-selection-v2"
+POLICY_SELECTION_SCHEMA_VERSION = "statement-verifier-policy-selection-v1"
 
 
 def _canonical_sha256(value: Any) -> str:
@@ -201,7 +201,7 @@ def build_policy_selection_report(
     train_report: dict[str, Any],
     confirmation_report: dict[str, Any],
     challenger: str,
-    original_v2_baseline: dict[str, Any],
+    original_v1_baseline: dict[str, Any],
     development_frontier: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Build a compact deterministic selection record from fixed-policy runs."""
@@ -269,7 +269,7 @@ def build_policy_selection_report(
             "operating_rates": confirmation_report["operating_rates"][challenger],
             "paper_overlap_with_train": [],
         },
-        "historical_original_v2_baseline": original_v2_baseline,
+        "historical_original_v1_baseline": original_v1_baseline,
         "development_pareto_frontier": development_frontier,
         "promotion_gate": gate,
         "bounded_uncertain_review_queue": review_queue,

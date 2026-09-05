@@ -6,7 +6,7 @@ post-processing: it records agreement, mismatches, and review candidates, but it
 does not choose targets or change reference resolution.
 
 The production post-processing facade in `../resolve_statement_references.py`
-attaches the frozen legacy audit after shared resolution completes. The V2
+attaches the frozen legacy audit after shared resolution completes. The V1
 named-relation policy is also exposed for research evaluation, where occurrence
 provenance and conservative, non-consuming suggestions are required.
 
@@ -18,11 +18,11 @@ provenance and conservative, non-consuming suggestions are required.
   text, including citation-backed semantic locators and self-reference filtering.
 - `comparable_entries.py`: payload validation and projection of structured and
   programmatic references into canonical statement, equation, or semantic
-  identities. It also preserves source order for V2 relation entries.
+  identities. It also preserves source order for V1 relation entries.
 - `locator_matching.py`: the frozen legacy policy for exact consumption,
   wrong-type pairing, fuzzy locator scoring, ordered matching, and ambiguity
   reporting.
-- `locator_relations.py`: the V2 named-relation policy. It confirms only exact or
+- `locator_relations.py`: the V1 named-relation policy. It confirms only exact or
   uniquely pairable same-locator/wrong-type occurrences and emits other relations
   as review evidence.
 - `audit_config.py`: policy identifiers, schema and normalization identifiers,
@@ -55,8 +55,8 @@ path. `build_reference_audit_attachment()` builds the same two statement fields
 without applying them.
 
 For occurrence-preserving research output, use
-`audit_references_for_statement_v2()` with a non-negative `statement_position`.
-Call `audit_comparable_reference_entries()` or its V2 counterpart only when the
+`audit_references_for_statement_v1()` with a non-negative `statement_position`.
+Call `audit_comparable_reference_entries()` or its V1 counterpart only when the
 caller already owns correctly projected entries. Analysis jobs also import the
 configuration and projection helpers directly when sweeping or evaluating audit
 policies.
@@ -76,7 +76,7 @@ and is intentionally not invoked here.
   or a linked reference object; malformed payloads fail validation.
 - Legacy matching consumes exact identities first, then same-locator/wrong-type
   pairs, and only then considers partition-compatible fuzzy locator candidates.
-- V2 preserves duplicate mentions and source order. Non-exact named relations are
+- V1 preserves duplicate mentions and source order. Non-exact named relations are
   suggestions only: both occurrences remain in the one-sided output.
 - `attach_reference_audits_to_statements()` mutates its statement dictionaries;
   audit results never feed back into link selection or equation bounding boxes.

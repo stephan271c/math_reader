@@ -344,7 +344,7 @@ def extract_programmatic_references(
 def extract_relation_audit_refs(
     statement: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Extract V2 inputs with field-local source positions and duplicate mentions."""
+    """Extract V1 inputs with field-local source positions and duplicate mentions."""
     return cast(
         list[dict[str, Any]],
         _extract_programmatic_references(statement, preserve_occurrences=True),

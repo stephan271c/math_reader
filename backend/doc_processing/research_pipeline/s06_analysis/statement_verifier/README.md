@@ -18,7 +18,7 @@ controlled comparisons; its tuning options do not apply to modern verification.
   JSON and Markdown reports.
 - `io.py` and `types.py`: validation, normalization, deterministic candidate
   identity, and the report data contracts shared by the verifier modules.
-- `v2.py`: adapter from verifier rows to the shared production matcher, plus
+- `v1.py`: adapter from verifier rows to the shared production matcher, plus
   research-only evidence classification, summaries, and Markdown rendering.
 - `match.py`, `scoring.py`, `match_status.py`, and `recovery.py`: the frozen
   threshold, lookahead, and reorder-recovery implementation used only by the
@@ -27,7 +27,7 @@ controlled comparisons; its tuning options do not apply to modern verification.
   with resolved references attached to confirmed statement identities.
 - `report.py` and `historical_reports.py`: historical report construction and
   strict read-only validation of frozen report artifacts.
-- `evaluation_v2.py`, `policy_eval.py`, and `policy_selection.py`: labeled-corpus
+- `evaluation_v1.py`, `policy_eval.py`, and `policy_selection.py`: labeled-corpus
   evaluation, legacy profile experiments, and promotion guardrails used by the
   surrounding `s06_analysis` research scripts.
 
@@ -66,7 +66,7 @@ threshold, selection, coverage, or recovery options are accepted. Callers that
 already own paths and configuration can use `engine.verify_paper()` directly.
 
 Analysis scripts under the parent directory also import loaders, DTOs,
-`compare_paper_v2()`, reference analysis, and the historical `compare_paper()`
+`compare_paper_v1()`, reference analysis, and the historical `compare_paper()`
 directly. These are research seams rather than a curated package-level API;
 `__init__.py` intentionally exports no convenience surface.
 

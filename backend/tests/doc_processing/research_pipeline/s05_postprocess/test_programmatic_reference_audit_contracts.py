@@ -6,9 +6,9 @@ import pytest
 
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
-    audit_comparable_reference_entries_v2,
+    audit_comparable_reference_entries_v1,
     audit_references_for_statement,
-    audit_references_for_statement_v2,
+    audit_references_for_statement_v1,
 )
 from doc_processing.research_pipeline.s05_postprocess.programmatic_reference_audit.audit_config import (
     LEGACY_REFERENCE_AUDIT_POLICY_ID,
@@ -836,7 +836,7 @@ def test_legacy_short_locator_evidence_and_singleton_margin_are_misleading() -> 
     )
 
 
-def test_v2_builder_preserves_mention_order_that_legacy_locator_sort_loses() -> None:
+def test_v1_builder_preserves_mention_order_that_legacy_locator_sort_loses() -> None:
     refs = [
         {
             "raw": "Theorem 2",
@@ -853,14 +853,14 @@ def test_v2_builder_preserves_mention_order_that_legacy_locator_sort_loses() -> 
     ]
 
     legacy = to_structured_comparable_entries(refs)
-    v2 = to_relation_structured_comparable_entries(refs)
+    v1 = to_relation_structured_comparable_entries(refs)
 
     assert [entry["locator"] for entry in legacy] == ["10", "2"]
-    assert [entry["locator"] for entry in v2] == ["2", "10"]
-    assert [entry["occurrence_index"] for entry in v2] == [0, 1]
+    assert [entry["locator"] for entry in v1] == ["2", "10"]
+    assert [entry["occurrence_index"] for entry in v1] == [0, 1]
 
 
-def test_v2_builder_preserves_identity_order_within_one_reference_group() -> None:
+def test_v1_builder_preserves_identity_order_within_one_reference_group() -> None:
     ref = {
         "raw": "Theorems 10 and 2",
         "comparison_identities": [
@@ -869,14 +869,14 @@ def test_v2_builder_preserves_identity_order_within_one_reference_group() -> Non
         ],
     }
 
-    v2 = to_relation_structured_comparable_entries([ref])
+    v1 = to_relation_structured_comparable_entries([ref])
 
-    assert [entry["locator"] for entry in v2] == ["10", "2"]
-    assert [entry["occurrence_index"] for entry in v2] == [0, 1]
-    assert [entry["raw_locator"] for entry in v2] == ["10", "2"]
+    assert [entry["locator"] for entry in v1] == ["10", "2"]
+    assert [entry["occurrence_index"] for entry in v1] == [0, 1]
+    assert [entry["raw_locator"] for entry in v1] == ["10", "2"]
 
 
-def test_v2_exact_duplicate_occurrences_pair_in_source_order() -> None:
+def test_v1_exact_duplicate_occurrences_pair_in_source_order() -> None:
     structured = [
         _relation_entry("structured", "2.1", 0),
         _relation_entry("structured", "2.1", 1),
@@ -886,7 +886,7 @@ def test_v2_exact_duplicate_occurrences_pair_in_source_order() -> None:
         _relation_entry("programmatic", "2.1", 1),
     ]
 
-    audit = audit_comparable_reference_entries_v2(structured, programmatic)
+    audit = audit_comparable_reference_entries_v1(structured, programmatic)
 
     assert audit["policy"]["policy_id"] == RELATION_REFERENCE_AUDIT_POLICY_ID
     assert audit["totals"]["exact_confirmed_total"] == 2
@@ -902,7 +902,7 @@ def test_v2_exact_duplicate_occurrences_pair_in_source_order() -> None:
     assert audit["programmatic_only"] == []
 
 
-def test_v2_full_pipeline_retains_duplicate_programmatic_mentions() -> None:
+def test_v1_full_pipeline_retains_duplicate_programmatic_mentions() -> None:
     refs = [
         {"raw": "Lemma 2", "kind": "absolute", "citation": None, "target": "2"},
         {"raw": "Lemma 2", "kind": "absolute", "citation": None, "target": "2"},
@@ -913,7 +913,7 @@ def test_v2_full_pipeline_retains_duplicate_programmatic_mentions() -> None:
     )
 
     legacy_programmatic, _legacy = audit_references_for_statement(statement, refs)
-    programmatic, audit = audit_references_for_statement_v2(
+    programmatic, audit = audit_references_for_statement_v1(
         statement,
         refs,
         statement_position=0,
@@ -927,17 +927,17 @@ def test_v2_full_pipeline_retains_duplicate_programmatic_mentions() -> None:
     ] == [0, 1]
 
 
-def test_v2_statement_audit_requires_valid_owning_provenance() -> None:
+def test_v1_statement_audit_requires_valid_owning_provenance() -> None:
     with pytest.raises(ValueError, match="statement_position"):
-        audit_references_for_statement_v2(
+        audit_references_for_statement_v1(
             _statement(),
             [],
             statement_position=-1,
         )
 
 
-def test_v2_confirms_only_unambiguous_same_locator_wrong_type() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_confirms_only_unambiguous_same_locator_wrong_type() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [_relation_entry("structured", "2.1", 0, statement_type="definition")],
         [_relation_entry("programmatic", "2.1", 0, statement_type="lemma")],
     )
@@ -946,7 +946,7 @@ def test_v2_confirms_only_unambiguous_same_locator_wrong_type() -> None:
     assert audit["confirmed"][0]["relation"] == "same_locator_wrong_type"
     assert audit["confirmed"][0]["confirmation_state"] == "confirmed"
 
-    duplicate_audit = audit_comparable_reference_entries_v2(
+    duplicate_audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry("structured", "2.1", 0, statement_type="definition"),
             _relation_entry("structured", "2.1", 1, statement_type="definition"),
@@ -972,12 +972,12 @@ def test_v2_confirms_only_unambiguous_same_locator_wrong_type() -> None:
         ("a.7", "a.8", "same_parent_terminal_number_changed"),
     ],
 )
-def test_v2_classifies_segment_relations_without_confirming_them(
+def test_v1_classifies_segment_relations_without_confirming_them(
     structured_locator: str,
     programmatic_locator: str,
     expected_relation: str,
 ) -> None:
-    audit = audit_comparable_reference_entries_v2(
+    audit = audit_comparable_reference_entries_v1(
         [_relation_entry("structured", structured_locator, 0)],
         [_relation_entry("programmatic", programmatic_locator, 0)],
     )
@@ -992,8 +992,8 @@ def test_v2_classifies_segment_relations_without_confirming_them(
     assert suggestion["partner"]["locator"] == programmatic_locator
 
 
-def test_v2_short_off_by_one_is_not_typo_or_confirmation() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_short_off_by_one_is_not_typo_or_confirmation() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry(
                 "structured", "4", 0, category="equation", statement_type=None
@@ -1017,8 +1017,8 @@ def test_v2_short_off_by_one_is_not_typo_or_confirmation() -> None:
     assert audit["confirmed"] == []
 
 
-def test_v2_representation_prefix_is_distinct_from_segment_loss() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_representation_prefix_is_distinct_from_segment_loss() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry(
                 "structured",
@@ -1036,7 +1036,7 @@ def test_v2_representation_prefix_is_distinct_from_segment_loss() -> None:
     assert suggestion["evidence"]["surviving_segments"] == ["3", "2"]
 
 
-def test_v2_shorthand_that_normalizes_to_identity_is_exact() -> None:
+def test_v1_shorthand_that_normalizes_to_identity_is_exact() -> None:
     structured = to_relation_structured_comparable_entries(
         [
             {
@@ -1049,18 +1049,18 @@ def test_v2_shorthand_that_normalizes_to_identity_is_exact() -> None:
     )
     programmatic = [_relation_entry("programmatic", "3.2", 0)]
 
-    audit = audit_comparable_reference_entries_v2(structured, programmatic)
+    audit = audit_comparable_reference_entries_v1(structured, programmatic)
 
     assert audit["confirmed"][0]["relation"] == "exact_identity"
     assert audit["confirmed"][0]["structured"]["raw_locator"] == "(3.2)"
     assert audit["confirmed"][0]["structured"]["locator"] == "3.2"
 
 
-def test_v2_shorthand_that_loses_locator_identity_stays_unpaired() -> None:
+def test_v1_shorthand_that_loses_locator_identity_stays_unpaired() -> None:
     structured = [_relation_entry("structured", None, 0)]
     programmatic = [_relation_entry("programmatic", "3.2", 0)]
 
-    audit = audit_comparable_reference_entries_v2(structured, programmatic)
+    audit = audit_comparable_reference_entries_v1(structured, programmatic)
     suggestion = _structured_suggestions(audit)[0]
 
     assert suggestion["relation"] is None
@@ -1068,8 +1068,8 @@ def test_v2_shorthand_that_loses_locator_identity_stays_unpaired() -> None:
     assert suggestion["disposition"] == "unpaired"
 
 
-def test_v2_totals_include_programmatic_only_dispositions_explicitly() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_totals_include_programmatic_only_dispositions_explicitly() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [],
         [_relation_entry("programmatic", "3.2", 0)],
     )
@@ -1080,10 +1080,10 @@ def test_v2_totals_include_programmatic_only_dispositions_explicitly() -> None:
     assert audit["totals"]["combined_review_queue_total"] == 0
 
 
-def test_v2_competing_nearby_numbers_expose_reciprocal_metadata_and_alternatives() -> (
+def test_v1_competing_nearby_numbers_expose_reciprocal_metadata_and_alternatives() -> (
     None
 ):
-    audit = audit_comparable_reference_entries_v2(
+    audit = audit_comparable_reference_entries_v1(
         [_relation_entry("structured", "3.21", 0)],
         [
             _relation_entry("programmatic", "3.20", 0),
@@ -1105,11 +1105,11 @@ def test_v2_competing_nearby_numbers_expose_reciprocal_metadata_and_alternatives
     )
 
 
-def test_v2_rejects_missing_duplicate_or_undeclared_occurrence_provenance() -> None:
+def test_v1_rejects_missing_duplicate_or_undeclared_occurrence_provenance() -> None:
     missing = _relation_entry("structured", "2.4", 0)
     del missing["occurrence_index"]
     with pytest.raises(ValueError, match="occurrence_index"):
-        audit_comparable_reference_entries_v2(
+        audit_comparable_reference_entries_v1(
             [missing],
             [_relation_entry("programmatic", "2.5", 0)],
         )
@@ -1117,13 +1117,13 @@ def test_v2_rejects_missing_duplicate_or_undeclared_occurrence_provenance() -> N
     undeclared = _relation_entry("structured", "2.4", 0)
     undeclared["statement_position"] = 0  # type: ignore[typeddict-unknown-key]
     with pytest.raises(ValueError, match="undeclared fields"):
-        audit_comparable_reference_entries_v2(
+        audit_comparable_reference_entries_v1(
             [undeclared],
             [_relation_entry("programmatic", "2.5", 0)],
         )
 
     with pytest.raises(ValueError, match="duplicates occurrence provenance"):
-        audit_comparable_reference_entries_v2(
+        audit_comparable_reference_entries_v1(
             [
                 _relation_entry("structured", "2.4", 0),
                 _relation_entry("structured", "2.6", 0),
@@ -1132,8 +1132,8 @@ def test_v2_rejects_missing_duplicate_or_undeclared_occurrence_provenance() -> N
         )
 
 
-def test_v2_single_candidate_has_no_fabricated_margin_confidence() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_single_candidate_has_no_fabricated_margin_confidence() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [_relation_entry("structured", "2.4", 0)],
         [_relation_entry("programmatic", "2.5", 0)],
     )
@@ -1145,7 +1145,7 @@ def test_v2_single_candidate_has_no_fabricated_margin_confidence() -> None:
     assert suggestion["alternatives"] == []
 
 
-def test_v2_uses_mention_order_not_lexicographic_locator_order() -> None:
+def test_v1_uses_mention_order_not_lexicographic_locator_order() -> None:
     structured = [
         _relation_entry("structured", "10", 0),
         _relation_entry("structured", "2", 1),
@@ -1155,7 +1155,7 @@ def test_v2_uses_mention_order_not_lexicographic_locator_order() -> None:
         _relation_entry("programmatic", "2", 1),
     ]
 
-    audit = audit_comparable_reference_entries_v2(structured, programmatic)
+    audit = audit_comparable_reference_entries_v1(structured, programmatic)
 
     assert [item["structured"]["locator"] for item in audit["confirmed"]] == [
         "10",
@@ -1163,8 +1163,8 @@ def test_v2_uses_mention_order_not_lexicographic_locator_order() -> None:
     ]
 
 
-def test_v2_marks_crossing_alternative_as_not_order_supported() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_marks_crossing_alternative_as_not_order_supported() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry("structured", "1.1", 0),
             _relation_entry("structured", "2.1", 1),
@@ -1198,13 +1198,13 @@ def test_v2_marks_crossing_alternative_as_not_order_supported() -> None:
         ("unknown", None, None, None),
     ],
 )
-def test_v2_partitions_named_relations_by_reference_category(
+def test_v1_partitions_named_relations_by_reference_category(
     category: str,
     statement_type: str | None,
     citation_items: list[str] | None,
     expected_relation: str | None,
 ) -> None:
-    audit = audit_comparable_reference_entries_v2(
+    audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry(
                 "structured",
@@ -1234,8 +1234,8 @@ def test_v2_partitions_named_relations_by_reference_category(
     )
 
 
-def test_v2_semantic_locator_requires_equal_citation_partition() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_semantic_locator_requires_equal_citation_partition() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [
             _relation_entry(
                 "structured",
@@ -1259,8 +1259,8 @@ def test_v2_semantic_locator_requires_equal_citation_partition() -> None:
     assert _structured_suggestions(audit)[0]["disposition"] == "unpaired"
 
 
-def test_v2_never_proposes_across_reference_categories() -> None:
-    audit = audit_comparable_reference_entries_v2(
+def test_v1_never_proposes_across_reference_categories() -> None:
+    audit = audit_comparable_reference_entries_v1(
         [_relation_entry("structured", "4", 0, statement_type="theorem")],
         [
             _relation_entry(
@@ -1272,7 +1272,7 @@ def test_v2_never_proposes_across_reference_categories() -> None:
     assert _structured_suggestions(audit)[0]["disposition"] == "unpaired"
 
 
-def test_v2_is_stable_under_construction_order_permutations_with_positions() -> None:
+def test_v1_is_stable_under_construction_order_permutations_with_positions() -> None:
     structured = [
         _relation_entry("structured", "1.1", 0),
         _relation_entry("structured", "2.1", 1),
@@ -1282,8 +1282,8 @@ def test_v2_is_stable_under_construction_order_permutations_with_positions() -> 
         _relation_entry("programmatic", "2.2", 1),
     ]
 
-    forward = audit_comparable_reference_entries_v2(structured, programmatic)
-    permuted = audit_comparable_reference_entries_v2(
+    forward = audit_comparable_reference_entries_v1(structured, programmatic)
+    permuted = audit_comparable_reference_entries_v1(
         list(reversed(structured)), list(reversed(programmatic))
     )
 

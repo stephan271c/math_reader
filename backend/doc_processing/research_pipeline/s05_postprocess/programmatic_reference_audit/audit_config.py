@@ -6,16 +6,16 @@ from typing import Final, Literal
 
 ReferenceAuditPolicyId = Literal[
     "legacy-composite-v1",
-    "named-locator-relations-v2",
+    "named-locator-relations-v1",
 ]
 
 LEGACY_REFERENCE_AUDIT_POLICY_ID: Final[ReferenceAuditPolicyId] = "legacy-composite-v1"
 RELATION_REFERENCE_AUDIT_POLICY_ID: Final[ReferenceAuditPolicyId] = (
-    "named-locator-relations-v2"
+    "named-locator-relations-v1"
 )
-RELATION_REFERENCE_AUDIT_SCHEMA_VERSION: Final[str] = "2.0"
+RELATION_REFERENCE_AUDIT_SCHEMA_VERSION: Final[str] = "1.0"
 RELATION_REFERENCE_NORMALIZATION_PROFILE_ID: Final[str] = (
-    "reference-locator-segments-v2"
+    "reference-locator-segments-v1"
 )
 
 REF_MATCH_AMBIG_MIN_COMPOSITE = 78.0
@@ -49,7 +49,7 @@ class ReferenceFuzzyConfig:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceRelationConfig:
-    """Proposal-only controls for the named-relation V2 audit.
+    """Proposal-only controls for the named-relation V1 audit.
 
     The edit threshold only bounds the weak ``generic_edit_nearby`` review queue.
     It never confirms a pair or changes one-sided classification.

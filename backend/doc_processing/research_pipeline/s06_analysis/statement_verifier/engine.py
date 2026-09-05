@@ -45,33 +45,33 @@ from .types import (
     VerifierConfig,
     VerifierMode,
 )
-from .v2 import (
-    EVIDENCE_V2_MARKDOWN_REPORT_NAME,
-    EVIDENCE_V2_NORMALIZATION_PROFILE_ID,
-    EVIDENCE_V2_POLICY_ID,
-    EVIDENCE_V2_REPORT_NAME,
-    EVIDENCE_V2_SCHEMA_VERSION,
-    EVIDENCE_V2_BASELINE_PROFILE,
+from .v1 import (
+    EVIDENCE_V1_MARKDOWN_REPORT_NAME,
+    EVIDENCE_V1_NORMALIZATION_PROFILE_ID,
+    EVIDENCE_V1_POLICY_ID,
+    EVIDENCE_V1_REPORT_NAME,
+    EVIDENCE_V1_SCHEMA_VERSION,
+    EVIDENCE_V1_BASELINE_PROFILE,
     attach_reference_diffs,
-    compare_paper_v2,
-    render_v2_markdown_report,
-    summarize_v2_matches,
-    v2_reference_adapter,
+    compare_paper_v1,
+    render_v1_markdown_report,
+    summarize_v1_matches,
+    v1_reference_adapter,
 )
 
 logger = logging.getLogger(__name__)
 
 
-EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION = "statement-verifier-paper-input-v1"
+EVIDENCE_V1_PAPER_INPUT_HASH_SCHEMA_VERSION = "statement-verifier-paper-input-v1"
 
 
-def evidence_v2_paper_input_payload_v1(
+def evidence_v1_paper_input_payload_v1(
     *,
     paper_id: str,
     gold: Sequence[Any],
     candidates: Sequence[Any],
 ) -> dict[str, Any]:
-    """Return the exact input identity payload owned by the V2 report producer."""
+    """Return the exact input identity payload owned by the V1 report producer."""
 
     return {
         "paper_id": paper_id,
@@ -96,16 +96,16 @@ def evidence_v2_paper_input_payload_v1(
     }
 
 
-def evidence_v2_paper_input_sha256_v1(
+def evidence_v1_paper_input_sha256_v1(
     *,
     paper_id: str,
     gold: Sequence[Any],
     candidates: Sequence[Any],
 ) -> str:
-    """Hash one paper exactly as an Evidence V2 report records it."""
+    """Hash one paper exactly as an Evidence V1 report records it."""
 
     return canonical_json_sha256(
-        evidence_v2_paper_input_payload_v1(
+        evidence_v1_paper_input_payload_v1(
             paper_id=paper_id,
             gold=gold,
             candidates=candidates,
@@ -349,8 +349,8 @@ def _verify_paper_modern(
 ) -> dict[str, Any]:
     """Run the production baseline without constructing historical matcher state."""
 
-    profile = EVIDENCE_V2_BASELINE_PROFILE
-    selected_report_name = report_name or EVIDENCE_V2_REPORT_NAME
+    profile = EVIDENCE_V1_BASELINE_PROFILE
+    selected_report_name = report_name or EVIDENCE_V1_REPORT_NAME
     selected_report_path = Path(selected_report_name)
     if selected_report_path.name != selected_report_name:
         raise ValueError(
@@ -359,14 +359,14 @@ def _verify_paper_modern(
     if selected_report_path.name == "verification_report.json":
         raise ValueError(
             "modern mode requires a distinct report filename; omit --report-name "
-            f"to use {EVIDENCE_V2_REPORT_NAME!r}"
+            f"to use {EVIDENCE_V1_REPORT_NAME!r}"
         )
     expected_suffix = f".{profile.profile_id}.json"
     if not selected_report_path.name.endswith(expected_suffix):
         raise ValueError(
             f"modern machine-readable report filename must end in {expected_suffix!r}"
         )
-    matches = compare_paper_v2(
+    matches = compare_paper_v1(
         list(gold_paper.statements),
         candidates,
         profile=profile,
@@ -380,7 +380,7 @@ def _verify_paper_modern(
         )
         reference_report, per_statement_ref_diff = analyze_references(
             gold_paper=gold_paper,
-            matches=v2_reference_adapter(matches),
+            matches=v1_reference_adapter(matches),
             resolved_data=resolved_data,
             unavailable_reason=unavailable_reason,
             include_diagnostics=collect_diagnostics,
@@ -396,7 +396,7 @@ def _verify_paper_modern(
             by_result_bucket={},
         )
 
-    summary = summarize_v2_matches(
+    summary = summarize_v1_matches(
         matches,
         output_total=len(candidates),
         output_files=file_count,
@@ -425,21 +425,21 @@ def _verify_paper_modern(
     if report_path.resolve() == legacy_report_path.resolve():
         raise ValueError("modern report path resolves to the historical report path")
     markdown_report_path = (
-        report_path.with_name(EVIDENCE_V2_MARKDOWN_REPORT_NAME)
-        if selected_report_name == EVIDENCE_V2_REPORT_NAME
+        report_path.with_name(EVIDENCE_V1_MARKDOWN_REPORT_NAME)
+        if selected_report_name == EVIDENCE_V1_REPORT_NAME
         else report_path.with_suffix(".md")
     )
     profile_config = profile.to_dict()
-    corpus_sha256 = evidence_v2_paper_input_sha256_v1(
+    corpus_sha256 = evidence_v1_paper_input_sha256_v1(
         paper_id=paper_id,
         gold=gold_paper.statements,
         candidates=candidates,
     )
     payload: dict[str, Any] = {
-        "schema_version": EVIDENCE_V2_SCHEMA_VERSION,
+        "schema_version": EVIDENCE_V1_SCHEMA_VERSION,
         "policy_id": profile.profile_id,
-        "policy_family_id": EVIDENCE_V2_POLICY_ID,
-        "normalization_profile_id": EVIDENCE_V2_NORMALIZATION_PROFILE_ID,
+        "policy_family_id": EVIDENCE_V1_POLICY_ID,
+        "normalization_profile_id": EVIDENCE_V1_NORMALIZATION_PROFILE_ID,
         "paper_id": paper_id,
         "status": status_strict,
         "status_strict": status_strict,
@@ -468,7 +468,7 @@ def _verify_paper_modern(
             },
         },
         "input_manifest": {
-            "corpus_hash_schema_version": (EVIDENCE_V2_PAPER_INPUT_HASH_SCHEMA_VERSION),
+            "corpus_hash_schema_version": (EVIDENCE_V1_PAPER_INPUT_HASH_SCHEMA_VERSION),
             "corpus_sha256": corpus_sha256,
             "labels_sha256": None,
             "labels_status": "not_applicable_unlabeled_per_paper_report",
@@ -486,7 +486,7 @@ def _verify_paper_modern(
         encoding="utf-8",
     )
     markdown_report_path.write_text(
-        render_v2_markdown_report(
+        render_v1_markdown_report(
             paper_id=paper_id,
             matches=matches,
             summary=summary,
@@ -495,7 +495,7 @@ def _verify_paper_modern(
         ),
         encoding="utf-8",
     )
-    logger.debug("Evidence V2 verification report written to %s", report_path)
+    logger.debug("Evidence V1 verification report written to %s", report_path)
     print(
         f"{status_strict.upper()} {paper_id} policy={profile.profile_id} "
         f"confirmed={summary.get('confirmed_identity_total', 0)}/{summary['gold_total']}"

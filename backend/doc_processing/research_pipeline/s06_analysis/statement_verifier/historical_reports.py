@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from .v2 import (
+from .v1 import (
     HISTORICAL_CHECKPOINTS,
     PRODUCTION_BASELINE_POLICY_ID,
     RECALL_FIRST_2026_POLICY_ID,
@@ -17,8 +17,8 @@ from .v2 import (
 
 HISTORICAL_VERIFIER_REPORT_ADAPTER_VERSION = "historical-legacy-report-reader-v1"
 _HISTORICAL_REPORT_SCHEMAS = {
-    RECALL_FIRST_2026_POLICY_ID: "statement-verifier-report-v3",
-    STRONG_FIRST_2026_POLICY_ID: "statement-verifier-report-v2",
+    RECALL_FIRST_2026_POLICY_ID: "statement-verifier-report-v1",
+    STRONG_FIRST_2026_POLICY_ID: "statement-verifier-report-v1",
 }
 _HISTORICAL_SEMANTIC_HASHES = {
     checkpoint.policy_id: checkpoint.semantic_sha256

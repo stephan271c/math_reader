@@ -17,7 +17,7 @@ from doc_processing.latex_utils.references.normalization import (
 
 from .equation_locator import canonical_equation_label
 
-EQUATION_LINK_SCHEMA_VERSION = 2
+EQUATION_LINK_SCHEMA_VERSION = 1
 
 EquationLinkStatus = Literal[
     "unresolved",
@@ -400,7 +400,7 @@ class EquationLink:
         return self.status == EQUATION_LINK_STATUS_LINKED_BBOX_ONLY
 
     def to_payload(self) -> dict[str, Any]:
-        """Serialize sparse canonical v2 state without legacy aliases."""
+        """Serialize sparse canonical v1 state without legacy aliases."""
         payload: dict[str, Any] = {
             "schema_version": EQUATION_LINK_SCHEMA_VERSION,
             "semantic_resolution": self.semantic_resolution.to_payload(),
@@ -686,7 +686,7 @@ def _validate_legacy_aliases(
         )
         if strict_projection and anchors:
             raise EquationLinkPayloadError(
-                "v2 compatibility projection cannot carry statement anchors"
+                "v1 compatibility projection cannot carry statement anchors"
             )
     parsed_matches: list[dict[str, Any]] | None = None
     if "equation_bbox_matches" in payload:
@@ -696,7 +696,7 @@ def _validate_legacy_aliases(
         parsed_matches = [_strict_legacy_match(item) for item in matches_value]
     # Purely legacy payloads use these arrays to construct the canonical
     # outcomes, so they cannot also be treated as a second truth to compare.
-    # Dual-form v2 payloads, by contrast, must agree exactly.
+    # Dual-form v1 payloads, by contrast, must agree exactly.
     if not validate_arrays:
         return
     if "linked_statement_indices" in payload:
@@ -780,7 +780,7 @@ def equation_link_from_payload(payload: object) -> EquationLink | None:
             "geometry_resolution",
             "equation_labels",
             "search_mode",
-            # Explicit compatibility projection may accompany canonical v2.
+            # Explicit compatibility projection may accompany canonical v1.
             "status",
             "statement_anchor_bboxes",
             "equation_bbox_matches",
@@ -788,7 +788,7 @@ def equation_link_from_payload(payload: object) -> EquationLink | None:
             "linked_bbox_refs",
         }
         if set(payload) - allowed:
-            raise EquationLinkPayloadError("equation link v2 has unknown fields")
+            raise EquationLinkPayloadError("equation link v1 has unknown fields")
 
     has_semantic = "semantic_resolution" in payload
     has_geometry = "geometry_resolution" in payload

@@ -170,7 +170,7 @@ def merge(args: argparse.Namespace) -> int:
     if all_ids & ids:
         raise ValueError("New and pilot case ids overlap")
     output = {
-        "schema_version": 2,
+        "schema_version": 1,
         "description": (
             "108 source-authored retrieval questions over 36 papers: the original "
             "36 pilot questions plus 72 blinded questions for 24 new papers."

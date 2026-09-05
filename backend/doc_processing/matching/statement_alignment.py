@@ -30,7 +30,7 @@ from .statement_identity import (
 )
 
 
-STATEMENT_ALIGNMENT_ALGORITHM_VERSION = "definitive-sparse-statement-alignment-v5"
+STATEMENT_ALIGNMENT_ALGORITHM_VERSION = "definitive-sparse-statement-alignment-v1"
 
 InputOrderContract = Literal["trusted", "untrusted"]
 OrderDisposition = Literal[
@@ -135,7 +135,7 @@ class StatementAlignmentPolicy:
 
 
 DEFINITIVE_STATEMENT_ALIGNMENT_POLICY = StatementAlignmentPolicy(
-    policy_id="statement-identity-definitive-objective-v2",
+    policy_id="statement-identity-definitive-objective-v1",
     admission_gates=(
         ContentGateThresholds(3, 0.80, 0.70, 0.70),
         ContentGateThresholds(6, 0.35, 0.82, 0.55),
