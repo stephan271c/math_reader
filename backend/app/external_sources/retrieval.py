@@ -228,15 +228,16 @@ class ExternalSourceRetrievalService:
         if row is None:
             return None
         section, document = row
-        chunk = next(
+        # Represented parent tags can span several passages; derived keys encode
+        # nested identities, not their source order.
+        chunk = min(
             (
                 candidate
-                for candidate in sorted(
-                    document.chunks, key=lambda item: item.chunk_key
-                )
+                for candidate in document.chunks
                 if section.section_key in candidate.represented_section_keys
             ),
-            None,
+            key=lambda item: (item.start_offset, item.chunk_key),
+            default=None,
         )
         if chunk is None:
             raise ExternalSourceRetrievalInvariantError(
@@ -256,7 +257,7 @@ class ExternalSourceRetrievalService:
             heading_path=tuple(chunk.heading_path),
             offset=_markdown_line_offset(
                 document.markdown,
-                chunk.start_offset,
+                section.start_offset,
             ),
             canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
             model_text=chunk.model_text,
@@ -620,6 +621,7 @@ def _project_result(
         select_stacks_tagged_section(
             document,
             section_keys=tuple(chunk.represented_section_keys),
+            source_span=(chunk.start_offset, chunk.end_offset),
         )
         if source is ExternalSource.STACKS
         else None

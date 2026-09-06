@@ -307,7 +307,7 @@ def discover_external_source_identities(
 def _nlab_structure(text: str) -> tuple[_StructuralSection, ...]:
     """Build shared nLab structure for full parsing and identity discovery."""
 
-    headings = _nlab_headings(text, _nlab_directive_spans(text))
+    headings = _nlab_headings(text, nlab_directive_spans(text))
     heading_sections = list(_heading_sections(text, headings, lead_title="Lead"))
     environments = _shared_environments(text, markdown_fences=True)
     structural_sections = list(
@@ -418,7 +418,7 @@ def _materialize_sections(
     )
 
 
-def _nlab_directive_spans(text: str) -> dict[int, int]:
+def nlab_directive_spans(text: str) -> dict[int, int]:
     """Pair bounded directive lines outside fences, including nested pairs."""
 
     spans: dict[int, int] = {}
@@ -1339,6 +1339,7 @@ def _nlab_url(title: str) -> str:
 
 
 __all__ = [
+    "nlab_directive_spans",
     "discover_external_source_identities",
     "parse_nlab_document",
     "parse_external_source_file",

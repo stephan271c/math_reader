@@ -35,7 +35,7 @@ from doc_processing.retrieval.search_normalization import SEARCH_NORMALIZATION_P
 
 EXTERNAL_SOURCE_PARSER_VERSION = "external-source-parser-v1"
 EXTERNAL_SOURCE_RESOLUTION_VERSION = "external-source-resolution-v1"
-EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v1"
+EXTERNAL_SOURCE_CHUNKER_VERSION = "external-source-chunker-v2"
 EXTERNAL_SOURCE_MODEL_RENDERER_VERSION = "external-source-model-renderer-v1"
 EXTERNAL_SOURCE_PIPELINE_ENVELOPE_VERSION = "external-source-pipeline-v1"
 

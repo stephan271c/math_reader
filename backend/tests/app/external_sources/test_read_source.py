@@ -124,12 +124,12 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
     document = ExternalSourceDocument(
         source=source,
         source_key="pages/fixture-sheaf.md",
-        title="Sheaf",
-        canonical_url=(
-            "https://stacks.math.columbia.edu/"
-            if source == "stacks"
-            else "https://ncatlab.org/nlab/show/Fixture+sheaf"
-        ),
+        title="Fixture sheaf",
+        canonical_url={
+            "nlab": "https://ncatlab.org/nlab/show/Fixture+sheaf",
+            "stacks": "https://stacks.math.columbia.edu/",
+            "wikipedia": "https://en.wikipedia.org/wiki/Fixture_sheaf",
+        }[source],
         markdown=(
             "First [line](https://example.test/raw).\n"
             "Second line.\nThird line.\nFourth line."
@@ -171,27 +171,21 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
     )
     first_entry = first_artifact["entries"][0]
     second_entry = second_artifact["entries"][0]
-    expected_keys = {"source", "title", "text", "next_offset"}
-    if source == "wikipedia":
-        assert "source_ref" not in first_entry
-        assert "source_ref" not in second_entry
-    else:
-        expected_keys.add("source_ref")
-        assert first["source_ref"] == first_entry["source_ref"] == "ext_001"
-        assert second["source_ref"] == second_entry["source_ref"] == "ext_002"
+    expected_keys = {"source", "title", "text", "next_offset", "source_ref"}
+    assert first["source_ref"] == first_entry["source_ref"] == "ext_001"
+    assert second["source_ref"] == second_entry["source_ref"] == "ext_002"
     assert set(first) == set(second) == expected_keys
     assert first["source"] == second["source"] == source
     assert first_artifact["kind"] == second_artifact["kind"] == "external"
-    if source != "wikipedia":
-        assert (first_entry["start_offset"], first_entry["end_offset"]) == (
-            0,
-            len("First [line](https://example.test/raw).\nSecond line."),
-        )
-        assert (
-            document.markdown[second_entry["start_offset"] : second_entry["end_offset"]]
-            == "Third line.\nFourth line."
-        )
-        assert first_entry["canonical_source_length"] == len(document.markdown)
+    assert (first_entry["start_offset"], first_entry["end_offset"]) == (
+        0,
+        len("First [line](https://example.test/raw).\nSecond line."),
+    )
+    assert (
+        document.markdown[second_entry["start_offset"] : second_entry["end_offset"]]
+        == "Third line.\nFourth line."
+    )
+    assert first_entry["canonical_source_length"] == len(document.markdown)
     assert first_entry["display_markdown"] == (
         "First [line](https://example.test/raw).\nSecond line."
     )
@@ -241,11 +235,11 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
         source=source,
         source_key="current/article",
         title="Current article",
-        canonical_url=(
-            "https://stacks.math.columbia.edu/"
-            if source == "stacks"
-            else "https://ncatlab.org/nlab/show/Current+article"
-        ),
+        canonical_url={
+            "nlab": "https://ncatlab.org/nlab/show/Current+article",
+            "stacks": "https://stacks.math.columbia.edu/",
+            "wikipedia": "https://en.wikipedia.org/wiki/Current_article",
+        }[source],
         markdown="One.\nTwo.\nThree.\nFour.",
         sections=[],
     )
@@ -669,11 +663,11 @@ async def test_crlf_size_boundary_bounds_model_text_and_preserves_canonical_evid
         source=source,
         source_key="crlf-boundary/article",
         title="CRLF boundary",
-        canonical_url=(
-            "https://stacks.math.columbia.edu/"
-            if source == "stacks"
-            else "https://ncatlab.org/nlab/show/CRLF+boundary"
-        ),
+        canonical_url={
+            "nlab": "https://ncatlab.org/nlab/show/CRLF+boundary",
+            "stacks": "https://stacks.math.columbia.edu/",
+            "wikipedia": "https://en.wikipedia.org/wiki/CRLF_boundary",
+        }[source],
         markdown="\r\n".join(lines),
         sections=[],
     )
@@ -694,11 +688,10 @@ async def test_crlf_size_boundary_bounds_model_text_and_preserves_canonical_evid
     assert entry["canonical_text"] == "\r\n".join(lines[:1000])
     assert len(entry["canonical_text"]) > EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
     assert content["next_offset"] == (1001 if line_count > 1000 else None)
-    if source != "wikipedia":
-        assert (
-            document.markdown[entry["start_offset"] : entry["end_offset"]]
-            == entry["canonical_text"]
-        )
+    assert (
+        document.markdown[entry["start_offset"] : entry["end_offset"]]
+        == entry["canonical_text"]
+    )
 
     if content["next_offset"] is not None:
         final, _ = await external_source_read_impl(
@@ -721,11 +714,11 @@ async def test_blank_line_window_retains_evidence_and_advances_to_following_cont
         source=source,
         source_key="blank-line/article",
         title="Blank line",
-        canonical_url=(
-            "https://stacks.math.columbia.edu/"
-            if source == "stacks"
-            else "https://ncatlab.org/nlab/show/Blank+line"
-        ),
+        canonical_url={
+            "nlab": "https://ncatlab.org/nlab/show/Blank+line",
+            "stacks": "https://stacks.math.columbia.edu/",
+            "wikipedia": "https://en.wikipedia.org/wiki/Synthetic_blank_line_entry",
+        }[source],
         markdown="Before.\n\nAfter.",
         sections=[],
     )
@@ -746,8 +739,7 @@ async def test_blank_line_window_retains_evidence_and_advances_to_following_cont
     assert entry["exact_model_visible_text"] == ""
     assert entry["canonical_text"] == "\n"
     assert entry["display_markdown"].strip()
-    if source != "wikipedia":
-        assert document.markdown[entry["start_offset"] : entry["end_offset"]] == "\n"
+    assert document.markdown[entry["start_offset"] : entry["end_offset"]] == "\n"
 
     after, _ = await external_source_read_impl(
         session_factory=session_factory,
@@ -859,11 +851,11 @@ async def test_external_source_read_size_bound_continues_at_first_unread_line(
         source=source,
         source_key="bounded/article",
         title="Bounded article",
-        canonical_url=(
-            "https://stacks.math.columbia.edu/"
-            if source == "stacks"
-            else "https://ncatlab.org/nlab/show/Bounded+article"
-        ),
+        canonical_url={
+            "nlab": "https://ncatlab.org/nlab/show/Bounded+article",
+            "stacks": "https://stacks.math.columbia.edu/",
+            "wikipedia": "https://en.wikipedia.org/wiki/Bounded_article",
+        }[source],
         markdown="\n".join(lines),
         sections=[],
     )
@@ -1107,9 +1099,9 @@ Complete statement conclusion.
 
     result = searched["sources"][0]["results"][0]
     assert result["source"] == "stacks"
-    assert result["reference"] == "descent.tex"
+    assert result["reference"] == "fixture-descent.tex"
     assert result["offset"] == projected.offset
-    assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE02")
+    assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE01")
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
     assert search_entry["exact_model_visible_text"] == projected.model_text
@@ -1128,6 +1120,107 @@ Complete statement conclusion.
     assert "**Lemma.**" in fetch_entry["display_markdown"]
     assert "**Proof.**" in fetch_entry["display_markdown"]
     assert fetch_entry["exact_model_visible_text"] == fetched["text"]
+
+
+async def test_combined_stacks_passage_discovers_every_tag_at_its_own_read_offset(
+    session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = r"""\section{Results}\label{section-results}
+Introductory context for both statements.
+\begin{lemma}\label{lemma-first}
+The first statement has a nested identity and item.
+\begin{equation}\label{equation-first}x=x\end{equation}
+\begin{enumerate}
+\item\label{item-first}A tagged detail.
+\end{enumerate}
+\end{lemma}
+\begin{proof}Proof of the first statement.\end{proof}
+Intervening explanatory context.
+\begin{lemma}\label{lemma-second}
+The second statement is independent of the first.
+\end{lemma}
+\begin{proof}Proof of the second statement.\end{proof}
+"""
+    parsed = parse_stacks_document(
+        "combined.tex",
+        source,
+        tags={
+            "section-results": "ZF01",
+            "lemma-first": "ZF02",
+            "equation-first": "ZF03",
+            "item-first": "ZF04",
+            "lemma-second": "ZF05",
+        },
+    )
+    [chunk] = build_external_source_chunks(parsed)
+    assert {"tag:ZF02:proof", "tag:ZF05:proof"} <= set(chunk.represented_section_keys)
+    async with session_factory() as session, session.begin():
+        stored = await ExternalSourceRepository(session).replace_document(
+            parsed, (chunk,)
+        )
+        await session.refresh(stored, ["reference_edges"])
+        generic = _project_bm25_result(
+            source=ExternalSource.STACKS,
+            chunk=stored.chunks[0],
+            document=stored,
+        )
+    assert generic.section_tag is None
+    assert generic.canonical_url == parsed.canonical_url
+
+    # Exercise the real persisted exact-tag lookup on SQLite; the lexical
+    # fallback is PostgreSQL-specific and is irrelevant to these exact hits.
+    monkeypatch.setattr(
+        "app.external_sources.retrieval._is_postgresql_session",
+        lambda _session: True,
+    )
+
+    async def exact_search(self, query, **_kwargs):
+        result = await self._exact_tag(query)
+        assert result is not None
+        return [result]
+
+    monkeypatch.setattr(ExternalSourceRetrievalService, "search", exact_search)
+    for section in parsed.sections:
+        if section.tag is None:
+            continue
+        searched, artifact = await external_source_search_impl(
+            session_factory=session_factory,
+            query=section.tag,
+            sources=("stacks",),
+        )
+        result = searched["sources"][0]["results"][0]
+        expected_line = source.count("\n", 0, section.start_offset) + 1
+        assert result["offset"] == expected_line
+        assert result["text"] == chunk.model_text
+        [evidence] = artifact["entries"]
+        assert evidence["section_label_or_tag"] == section.tag
+        assert evidence["canonical_url"].endswith(f"/tag/{section.tag}")
+        assert evidence["canonical_text"] == chunk.canonical_text
+        assert (evidence["start_offset"], evidence["end_offset"]) == (
+            chunk.start_offset,
+            chunk.end_offset,
+        )
+        assert (
+            source[evidence["start_offset"] : evidence["end_offset"]]
+            == (evidence["canonical_text"])
+        )
+        assert "Proof of the first statement." in evidence["exact_model_visible_text"]
+        assert "Proof of the second statement." in evidence["exact_model_visible_text"]
+
+        fetched, fetch_artifact = await external_source_read_impl(
+            session_factory=session_factory,
+            source=result["source"],
+            reference=result["reference"],
+            offset=result["offset"],
+            limit=1,
+        )
+        [read_evidence] = fetch_artifact["entries"]
+        assert (
+            read_evidence["start_offset"]
+            == source.rfind("\n", 0, section.start_offset) + 1
+        )
+        assert read_evidence["exact_model_visible_text"] == fetched["text"]
 
 
 async def test_wikipedia_search_and_fetch_use_source_native_article_key(
@@ -1163,14 +1256,12 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         kind="section",
         heading_path=("Definition",),
         offset=1,
-        canonical_text="A group has an associative operation and identity.",
-        model_text="A group has an associative operation and identity.",
-        display_markdown="A group has an associative operation and identity.",
+        canonical_text=markdown,
+        model_text=markdown,
+        display_markdown=markdown,
         start_offset=0,
-        end_offset=len("A group has an associative operation and identity."),
-        canonical_source_length=len(
-            "A group has an associative operation and identity."
-        ),
+        end_offset=len(markdown),
+        canonical_source_length=len(markdown),
     )
 
     async def fake_search(_self, *_args, **_kwargs):
@@ -1181,18 +1272,27 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         "app.external_sources.retrieval._is_postgresql_session",
         lambda _session: True,
     )
+    allocator = ExternalSourceCitationRefAllocator()
     content, artifact = await external_source_search_impl(
         session_factory=session_factory,
         query="fixture operation key",
         sources=("wikipedia",),
+        source_ref_allocator=allocator,
     )
 
     result = content["sources"][0]["results"][0]
     assert result["source"] == "wikipedia"
     assert result["reference"] == "Zeta widget (fixture)"
     assert result["offset"] == 1
-    assert "source_ref" not in result
-    assert artifact["entries"][0]["article_id"] == article_id
+    [search_evidence] = artifact["entries"]
+    assert result["source_ref"] == search_evidence["source_ref"] == "ext_001"
+    assert search_evidence["article_id"] == article_id
+    assert search_evidence["canonical_url"] == canonical_url
+    assert search_evidence["canonical_text"] == markdown
+    assert (search_evidence["start_offset"], search_evidence["end_offset"]) == (
+        0,
+        len(markdown),
+    )
 
     fetched, fetch_artifact = await external_source_read_impl(
         session_factory=session_factory,
@@ -1200,7 +1300,15 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         reference=result["reference"],
         offset=result["offset"],
         limit=10,
+        source_ref_allocator=allocator,
     )
     assert fetched["text"] == ("## Definition\n\nA zeta widget has a fixture key $e$.")
-    assert "source_ref" not in fetched
-    assert fetch_artifact["entries"][0]["article_id"] == article_id
+    [read_evidence] = fetch_artifact["entries"]
+    assert fetched["source_ref"] == read_evidence["source_ref"] == "ext_002"
+    assert read_evidence["article_id"] == article_id
+    assert read_evidence["canonical_url"] == canonical_url
+    assert read_evidence["canonical_source_length"] == len(markdown)
+    assert (
+        markdown[read_evidence["start_offset"] : read_evidence["end_offset"]]
+        == (read_evidence["canonical_text"])
+    )

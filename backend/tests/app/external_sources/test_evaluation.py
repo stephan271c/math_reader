@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -13,6 +14,11 @@ from scripts.evaluate_external_source_search import (
     QueryObservation,
     calculate_source_metrics,
     load_judgments,
+    observe_passage,
+)
+from app.external_sources.retrieval import (
+    ExternalSourceMatchKind,
+    ExternalSourceSearchResult,
 )
 from app.external_sources.models import ExternalSource
 from app.external_sources.sync import (
@@ -59,7 +65,7 @@ def test_sync_command_distinguishes_current_and_forced_rebuild_progress() -> Non
         )
         == "nlab: rebuilding documents 2/5; parsed=0, chunks=0, "
         "vectors(reused=0, computed=0); "
-        "inference(calls=0, requested=0, batches=(), oversized=0)"
+        "inference(calls=0, requested=0, batches=(), oversized=0, isolated-over-target=0)"
     )
     assert (
         _result_state(
@@ -206,16 +212,17 @@ def test_sync_command_reports_gpu_fallback_and_device_before_corpus_work(
 def test_checked_in_external_source_judgments_define_a_supported_cutoff() -> None:
     fixture = (
         Path(__file__).resolve().parents[2]
-        / "fixtures/external_source_search/judged_queries.json"
+        / "fixtures/external_source_search/synthetic_judged_queries.json"
     )
 
     cutoff, queries = load_judgments(fixture)
 
     assert cutoff == 5
     assert {query.case_id for query in queries} >= {
-        "nlab-exact-title",
-        "stacks-exact-tag",
-        "negative",
+        "fixture-nlab-title",
+        "fixture-stacks-tag",
+        "fixture-wikipedia-title",
+        "fixture-negative",
     }
 
 
@@ -257,3 +264,84 @@ def test_source_metrics_calculate_recall_mrr_negative_hits_and_latency() -> None
     assert metrics["negative_query_hit_count"] == 2
     assert metrics["negative_query_hits"] == {"negative": 2}
     assert metrics["latency_ms"] == pytest.approx({"p50": 2.0, "p95": 3.8})
+
+
+def test_evaluation_credits_combined_tags_at_passage_rank_and_checks_source_evidence() -> (
+    None
+):
+    markdown = "Chapter\n\nDefinition. A flat module.\nProof. It is flat."
+    result = ExternalSourceSearchResult(
+        source=ExternalSource.STACKS,
+        source_rank=1,
+        match_kind=ExternalSourceMatchKind.EXACT_TAG,
+        source_key="fixture-algebra.tex",
+        section_tag="Z0HT",
+        title="Algebra",
+        canonical_url="https://stacks.math.columbia.edu/tag/Z0HT",
+        chunk_key="passage:1",
+        section_keys=("tag:Z0HS", "tag:Z0HT", "tag:Z0HT:proof"),
+        kind="passage",
+        heading_path=("Algebra",),
+        offset=34,
+        canonical_text=markdown[9:],
+        model_text=markdown[9:],
+        display_markdown=markdown[9:],
+        start_offset=9,
+        end_offset=len(markdown),
+        canonical_source_length=len(markdown),
+    )
+    passage = observe_passage(result, ("module", "proof"), markdown)
+    assert set(passage.identities) == {"stacks:Z0HS", "stacks:Z0HT"}
+    assert passage.read_offset != passage.start_offset
+    assert passage.evidence_matches_source
+    observation = QueryObservation(
+        case_id="combined",
+        source="stacks",
+        kind="tag",
+        relevant=("stacks:Z0HS", "stacks:Z0HT"),
+        returned=("stacks:Z0HT",),
+        first_relevant_rank=1,
+        elapsed_ms=1,
+        passages=(passage,),
+        passage_terms=("module", "proof"),
+    )
+    metrics = calculate_source_metrics((observation,), cutoff=1)
+    assert metrics["recall_at_1"] == 1
+    assert metrics["passage_context_hit_rate_at_1"] == 1
+    assert metrics["passage_evidence_mismatch_count"] == 0
+
+    broken = observe_passage(replace(result, start_offset=10), ("descent",), markdown)
+    assert not broken.evidence_matches_source
+    assert broken.missing_passage_terms == ("descent",)
+    metrics = calculate_source_metrics(
+        (replace(observation, passages=(broken,)),), cutoff=1
+    )
+    assert metrics["passage_context_hit_rate_at_1"] == 0
+    assert metrics["passage_evidence_mismatch_count"] == 1
+
+
+def test_evaluation_uses_wikipedia_identity_and_case_insensitive_context() -> None:
+    result = ExternalSourceSearchResult(
+        source=ExternalSource.WIKIPEDIA,
+        source_rank=1,
+        match_kind=ExternalSourceMatchKind.EXACT_TITLE,
+        source_key="Vector_fixture",
+        section_tag=None,
+        title="Vector fixture",
+        canonical_url="https://en.wikipedia.org/wiki/Vector_fixture",
+        chunk_key="lead",
+        section_keys=("lead",),
+        kind="passage",
+        heading_path=(),
+        offset=0,
+        canonical_text="Fixture composition",
+        model_text="Fixture composition",
+        display_markdown="Fixture composition",
+        start_offset=0,
+        end_offset=19,
+        canonical_source_length=19,
+    )
+    passage = observe_passage(result, ("fixture", "composition"), result.canonical_text)
+    assert passage.identities == ("wikipedia:vector-fixture",)
+    assert passage.missing_passage_terms == ()
+    assert passage.evidence_matches_source

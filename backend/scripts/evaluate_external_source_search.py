@@ -1,4 +1,4 @@
-"""Evaluate the synchronized nLab and Stacks PostgreSQL lexical indexes."""
+"""Evaluate synchronized external-source lexical rankings and passage evidence."""
 
 from __future__ import annotations
 
@@ -34,9 +34,8 @@ from app.external_sources.retrieval import (
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_FIXTURE = (
     REPOSITORY_ROOT
-    / "backend/tests/fixtures/external_source_search/judged_queries.json"
+    / "backend/evaluation/benchmarks/external_source_search/judged_queries.json"
 )
-_SOURCES = (ExternalSource.NLAB, ExternalSource.STACKS)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +45,24 @@ class JudgedQuery:
     sources: tuple[ExternalSource, ...]
     relevant: tuple[str, ...]
     kind: str
+    passage_terms: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PassageObservation:
+    """Returned context, including identities hidden by a mixed passage URL."""
+
+    identities: tuple[str, ...]
+    chunk_key: str
+    heading_path: tuple[str, ...]
+    read_offset: int
+    start_offset: int
+    end_offset: int
+    canonical_chars: int
+    model_input_chars: int
+    evidence_matches_source: bool
+    missing_passage_terms: tuple[str, ...]
+    context_excerpt: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +74,8 @@ class QueryObservation:
     returned: tuple[str, ...]
     first_relevant_rank: int | None
     elapsed_ms: float
+    passages: tuple[PassageObservation, ...] = ()
+    passage_terms: tuple[str, ...] = ()
 
 
 def load_judgments(path: Path) -> tuple[int, tuple[JudgedQuery, ...]]:
@@ -100,6 +119,13 @@ def load_judgments(path: Path) -> tuple[int, tuple[JudgedQuery, ...]]:
             )
         sources = tuple(dict.fromkeys(ExternalSource(value) for value in raw_sources))
         relevant = tuple(raw_relevant)
+        passage_terms = raw.get("passage_terms", [])
+        if not isinstance(passage_terms, list) or any(
+            not isinstance(term, str) or not term.strip() for term in passage_terms
+        ):
+            raise ValueError(
+                f"External-source judgment {case_id} has invalid passage terms."
+            )
         allowed_prefixes = {f"{source.value}:" for source in sources}
         if any(
             not any(value.startswith(prefix) for prefix in allowed_prefixes)
@@ -115,6 +141,7 @@ def load_judgments(path: Path) -> tuple[int, tuple[JudgedQuery, ...]]:
                 sources=sources,
                 relevant=relevant,
                 kind=_required_string(raw, "kind"),
+                passage_terms=tuple(passage_terms),
             )
         )
     return cutoff, tuple(queries)
@@ -128,7 +155,7 @@ def calculate_source_metrics(
     positive = [observation for observation in observations if observation.relevant]
     relevant_count = sum(len(set(observation.relevant)) for observation in positive)
     recalled_count = sum(
-        len(set(observation.relevant) & set(observation.returned[:cutoff]))
+        len(set(observation.relevant) & _returned_identities(observation, cutoff))
         for observation in positive
     )
     reciprocal_ranks = [
@@ -143,6 +170,17 @@ def calculate_source_metrics(
         if observation.kind == "negative"
     }
     latencies = [observation.elapsed_ms for observation in observations]
+    passages = [passage for item in observations for passage in item.passages[:cutoff]]
+    context_judgments = [item for item in positive if item.passage_terms]
+    context_hits = sum(
+        any(
+            set(passage.identities) & set(item.relevant)
+            and not passage.missing_passage_terms
+            and passage.evidence_matches_source
+            for passage in item.passages[:cutoff]
+        )
+        for item in context_judgments
+    )
     return {
         "positive_query_count": len(positive),
         "relevant_item_count": relevant_count,
@@ -151,6 +189,22 @@ def calculate_source_metrics(
         "mrr_positive": _rounded_mean(reciprocal_ranks),
         "negative_query_hit_count": sum(negative_hits.values()),
         "negative_query_hits": negative_hits,
+        "passage_evidence_mismatch_count": sum(
+            not passage.evidence_matches_source for passage in passages
+        ),
+        "passage_context_judgment_count": len(context_judgments),
+        f"passage_context_hit_rate_at_{cutoff}": _rounded_ratio(
+            context_hits, len(context_judgments)
+        ),
+        "returned_model_input_chars": {
+            "p50": _rounded_number(
+                _percentile([p.model_input_chars for p in passages], 0.50)
+            ),
+            "p95": _rounded_number(
+                _percentile([p.model_input_chars for p in passages], 0.95)
+            ),
+            "maximum": max((p.model_input_chars for p in passages), default=0),
+        },
         "latency_ms": {
             "p50": round(_percentile(latencies, 0.50), 3),
             "p95": round(_percentile(latencies, 0.95), 3),
@@ -177,7 +231,16 @@ async def evaluate(
                 limit_per_source=cutoff,
             )
             elapsed_ms = (perf_counter() - started) * 1_000
-            returned = tuple(_evaluation_identity(result) for result in results)
+            returned = tuple(_evaluation_identities(result)[0] for result in results)
+            passages = []
+            for result in results:
+                markdown = await session.scalar(
+                    select(ExternalSourceDocument.markdown).where(
+                        ExternalSourceDocument.source == result.source.value,
+                        ExternalSourceDocument.source_key == result.source_key,
+                    )
+                )
+                passages.append(observe_passage(result, judged.passage_terms, markdown))
             relevant = tuple(
                 value
                 for value in judged.relevant
@@ -186,8 +249,8 @@ async def evaluate(
             first_rank = next(
                 (
                     rank
-                    for rank, value in enumerate(returned, start=1)
-                    if value in relevant
+                    for rank, passage in enumerate(passages, start=1)
+                    if set(passage.identities) & set(relevant)
                 ),
                 None,
             )
@@ -200,6 +263,8 @@ async def evaluate(
                     returned=returned,
                     first_relevant_rank=first_rank,
                     elapsed_ms=round(elapsed_ms, 3),
+                    passages=tuple(passages),
+                    passage_terms=judged.passage_terms,
                 )
             )
     return tuple(observations)
@@ -215,13 +280,16 @@ async def build_report(
     """Build a report inside a caller-enforced read-only transaction."""
 
     settings = get_settings()
+    sources = tuple(
+        dict.fromkeys(source for query in queries for source in query.sources)
+    )
     commits = {
         source.value: await session.scalar(
             select(ExternalSourceSyncState.upstream_commit).where(
                 ExternalSourceSyncState.source == source.value
             )
         )
-        for source in _SOURCES
+        for source in sources
     }
     missing = [source for source, commit in commits.items() if commit is None]
     if missing:
@@ -230,7 +298,7 @@ async def build_report(
             + ", ".join(missing)
         )
     structure = {
-        source.value: await _structural_summary(session, source) for source in _SOURCES
+        source.value: await _structural_summary(session, source) for source in sources
     }
     observations = await evaluate(session, queries, cutoff=cutoff)
     metrics = {
@@ -242,14 +310,16 @@ async def build_report(
             ),
             cutoff=cutoff,
         )
-        for source in _SOURCES
+        for source in sources
     }
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "run_metadata": {
             "generated_at": datetime.now(UTC).isoformat(),
-            "fixture": str(fixture.resolve().relative_to(REPOSITORY_ROOT)),
+            "fixture": str(fixture.resolve()),
             "timing_clock": "time.perf_counter",
+            "retrieval_mode": "lexical_exact_first",
+            "embedding_evaluation": "Not run: model-input character lengths are not token counts or truncation measurements.",
         },
         "cutoff": cutoff,
         "chunk_soft_chars": {
@@ -317,13 +387,56 @@ async def _size_summary(
     }
 
 
-def _evaluation_identity(result: ExternalSourceSearchResult) -> str:
+def _evaluation_identities(result: ExternalSourceSearchResult) -> tuple[str, ...]:
     if result.source is ExternalSource.STACKS:
-        tag = result.section_tag
-        if tag is not None:
-            return f"stacks:{tag.upper()}"
-        return f"stacks:document:{result.source_key}"
-    return f"nlab:{_slug(result.title)}"
+        tags = ([result.section_tag] if result.section_tag else []) + [
+            key.split(":")[1] for key in result.section_keys if key.startswith("tag:")
+        ]
+        return tuple(dict.fromkeys(f"stacks:{tag.upper()}" for tag in tags)) or (
+            f"stacks:document:{result.source_key}",
+        )
+    return (f"{result.source.value}:{_slug(result.title)}",)
+
+
+def _returned_identities(observation: QueryObservation, cutoff: int) -> set[str]:
+    if observation.passages:
+        return {
+            identity
+            for passage in observation.passages[:cutoff]
+            for identity in passage.identities
+        }
+    return set(observation.returned[:cutoff])
+
+
+def observe_passage(
+    result: ExternalSourceSearchResult,
+    passage_terms: tuple[str, ...],
+    markdown: str | None,
+) -> PassageObservation:
+    """Check citation evidence against canonical source, independently of read offset."""
+
+    return PassageObservation(
+        identities=_evaluation_identities(result),
+        chunk_key=result.chunk_key,
+        heading_path=result.heading_path,
+        read_offset=result.offset,
+        start_offset=result.start_offset,
+        end_offset=result.end_offset,
+        canonical_chars=len(result.canonical_text),
+        model_input_chars=len(result.model_text),
+        evidence_matches_source=(
+            markdown is not None
+            and 0 <= result.start_offset < result.end_offset <= len(markdown)
+            and markdown[result.start_offset : result.end_offset]
+            == result.canonical_text
+        ),
+        missing_passage_terms=tuple(
+            term
+            for term in passage_terms
+            if term.casefold() not in result.model_text.casefold()
+        ),
+        context_excerpt=result.model_text[:1200],
+    )
 
 
 def _slug(value: str) -> str:

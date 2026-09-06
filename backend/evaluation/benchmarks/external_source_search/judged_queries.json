@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "cutoff": 5,
+  "description": "Small lexical baseline spanning exact identity, terminology, formulas, ambiguity, and intentional misses. Passage terms are case-insensitive required substrings in a relevant returned passage, a context smoke check rather than a semantic quality judgment.",
+  "queries": [
+    {
+      "id": "nlab-exact-title",
+      "query": "sheaf",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:sheaf"
+      ],
+      "kind": "exact_title",
+      "passage_terms": [
+        "sheaf"
+      ]
+    },
+    {
+      "id": "nlab-alias",
+      "query": "Yoneda embedding",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:yoneda-embedding"
+      ],
+      "kind": "alias"
+    },
+    {
+      "id": "nlab-definition",
+      "query": "representable functor definition",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:representable-functor"
+      ],
+      "kind": "definition",
+      "passage_terms": [
+        "representable",
+        "functor"
+      ]
+    },
+    {
+      "id": "nlab-formula",
+      "query": "pi_1 X x",
+      "sources": [
+        "nlab"
+      ],
+      "relevant": [
+        "nlab:fundamental-group"
+      ],
+      "kind": "formula"
+    },
+    {
+      "id": "stacks-exact-tag",
+      "query": "00HT",
+      "sources": [
+        "stacks"
+      ],
+      "relevant": [
+        "stacks:00HT"
+      ],
+      "kind": "tag"
+    },
+    {
+      "id": "stacks-theorem",
+      "query": "descent finite presentation",
+      "sources": [
+        "stacks"
+      ],
+      "relevant": [
+        "stacks:00HT"
+      ],
+      "kind": "theorem"
+    },
+    {
+      "id": "ambiguous-flat",
+      "query": "flat",
+      "sources": [
+        "nlab",
+        "stacks"
+      ],
+      "relevant": [],
+      "kind": "ambiguous"
+    },
+    {
+      "id": "negative",
+      "query": "quantum banana upholstery",
+      "sources": [
+        "nlab",
+        "stacks"
+      ],
+      "relevant": [],
+      "kind": "negative"
+    },
+    {
+      "id": "wikipedia-exact-title",
+      "query": "Group (mathematics)",
+      "sources": [
+        "wikipedia"
+      ],
+      "relevant": [
+        "wikipedia:group-mathematics"
+      ],
+      "kind": "exact_title",
+      "passage_terms": [
+        "group",
+        "operation"
+      ]
+    },
+    {
+      "id": "wikipedia-definition",
+      "query": "vector space scalar multiplication",
+      "sources": [
+        "wikipedia"
+      ],
+      "relevant": [
+        "wikipedia:vector-space"
+      ],
+      "kind": "definition",
+      "passage_terms": [
+        "scalar",
+        "multiplication"
+      ]
+    },
+    {
+      "id": "wikipedia-topology",
+      "query": "topological space open sets",
+      "sources": [
+        "wikipedia"
+      ],
+      "relevant": [
+        "wikipedia:topological-space"
+      ],
+      "kind": "definition",
+      "passage_terms": [
+        "open",
+        "sets"
+      ]
+    },
+    {
+      "id": "wikipedia-negative",
+      "query": "quantum banana upholstery",
+      "sources": [
+        "wikipedia"
+      ],
+      "relevant": [],
+      "kind": "negative"
+    }
+  ]
+}

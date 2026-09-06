@@ -7,6 +7,7 @@ from threading import Event
 from uuid import UUID
 
 import pytest
+import app.external_sources.indexing as indexing_module
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
@@ -363,19 +364,19 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
     [
         ("external_source_chunk_soft_min_chars", 601),
         ("external_source_chunk_soft_max_chars", 9_999),
+        ("EXTERNAL_SOURCE_CHUNKER_VERSION", "external-source-chunker-next"),
     ],
 )
-async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
+async def test_chunk_policy_change_republishes_same_wikipedia_snapshot_exactly_once(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     setting_name: str,
-    replacement: int,
+    replacement: int | str,
 ) -> None:
     settings = _settings(tmp_path)
 
     async def synchronize_once(
-        checkpoint: str,
         current_settings: Settings,
         runtime: _EmbeddingRuntime,
     ) -> None:
@@ -385,18 +386,34 @@ async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
             settings=current_settings,
             embedding_runtime=runtime,
             snapshot_provider=_Provider(
-                checkpoint, _Reader(_articles()), tmp_path / "cache"
+                "checkpoint-1", _Reader(_articles()), tmp_path / "cache"
             ),
         ).synchronize_admitted(lease_token=token, preference_version=version)
 
     baseline_runtime = _EmbeddingRuntime(1024)
-    await synchronize_once("checkpoint-1", settings, baseline_runtime)
+    await synchronize_once(settings, baseline_runtime)
     assert baseline_runtime.calls == 2
+    original = await _documents(session_factory)
 
-    changed_settings = settings.model_copy(update={setting_name: replacement})
+    if setting_name == "EXTERNAL_SOURCE_CHUNKER_VERSION":
+        monkeypatch.setattr(indexing_module, setting_name, replacement)
+        changed_settings = settings
+    else:
+        changed_settings = settings.model_copy(update={setting_name: replacement})
     changed_runtime = _EmbeddingRuntime(1024)
-    await synchronize_once("checkpoint-2", changed_settings, changed_runtime)
+    await synchronize_once(changed_settings, changed_runtime)
     assert changed_runtime.calls == 2
+    refreshed = await _documents(session_factory)
+    for source_key, record in refreshed.items():
+        previous = original[source_key]
+        assert record.id == previous.id
+        assert record.markdown == previous.markdown
+        assert record.canonical_url == previous.canonical_url
+        assert record.index_fingerprint != previous.index_fingerprint
+        assert {section.section_key for section in record.sections} == {
+            section.section_key for section in previous.sections
+        }
+        assert all(chunk.embedding is not None for chunk in record.chunks)
 
     def expensive_work_would_be_repeated(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("fresh Wikipedia content was rebuilt again")
@@ -406,8 +423,16 @@ async def test_chunk_bound_change_republishes_wikipedia_articles_exactly_once(
         expensive_work_would_be_repeated,
     )
     retry_runtime = _EmbeddingRuntime(1024)
-    await synchronize_once("checkpoint-3", changed_settings, retry_runtime)
+    await synchronize_once(changed_settings, retry_runtime)
     assert retry_runtime.calls == 0
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "wikipedia")
+        assert state is not None
+        assert state.upstream_commit == "checkpoint-1"
+        assert (
+            state.completed_index_fingerprint
+            == next(iter(refreshed.values())).index_fingerprint
+        )
 
 
 async def test_changed_article_replaces_one_document_and_removed_article_disappears(

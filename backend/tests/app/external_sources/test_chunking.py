@@ -6,15 +6,49 @@ from app.external_sources.contracts import (
     ExternalSourceChunkingConfig,
     ExternalSourceReference,
     ExternalSourceSection,
+    ExternalSourceSearchChunk,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
+from app.external_sources.wikipedia_sync import wikipedia_article_to_document
 from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
     resolve_document_links,
 )
 
 
-def test_chunker_combines_lead_with_first_child_and_short_child_siblings_only() -> None:
+def _assert_source_coverage(
+    source: str, chunks: tuple[ExternalSourceSearchChunk, ...]
+) -> None:
+    """Allow trimmed whitespace while covering every nonblank character once."""
+
+    cursor = 0
+    for chunk in chunks:
+        assert cursor <= chunk.start_offset < chunk.end_offset <= len(source)
+        assert not source[cursor : chunk.start_offset].strip()
+        assert chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
+        cursor = chunk.end_offset
+    assert not source[cursor:].strip()
+
+
+def _assert_represented_sections(
+    document: ParsedExternalSourceDocument,
+    chunks: tuple[ExternalSourceSearchChunk, ...],
+) -> None:
+    for chunk in chunks:
+        assert chunk.represented_section_keys == tuple(
+            section.key
+            for section in document.sections
+            if document.markdown[
+                max(chunk.start_offset, section.start_offset) : min(
+                    chunk.end_offset, section.end_offset
+                )
+            ].strip()
+            and section.start_offset < chunk.end_offset
+            and chunk.start_offset < section.end_offset
+        )
+
+
+def test_chunker_combines_short_sections_across_heading_levels() -> None:
     source = (
         "Short lead.\n\n"
         "# First\n"
@@ -33,11 +67,12 @@ def test_chunker_combines_lead_with_first_child_and_short_child_siblings_only() 
         config=ExternalSourceChunkingConfig(soft_min_chars=200, soft_max_chars=500),
     )
 
-    assert len(chunks) == 2
-    assert chunks[0].canonical_text == source[: source.index("# Unrelated")]
-    assert len(chunks[0].represented_section_keys) == 4
-    assert chunks[1].canonical_text.startswith("# Unrelated top level")
-    assert chunks[1].represented_section_keys == (document.sections[-1].key,)
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].kind == "passage"
+    assert chunks[0].heading_path == ()
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)
     assert all(
         term in chunks[0].search_text
         for term in ("short lead", "first", "child one", "child two")
@@ -91,20 +126,19 @@ def test_combined_chunk_identity_hashes_oversized_structural_key() -> None:
     )
 
 
-def test_chunker_does_not_merge_independently_useful_short_definition() -> None:
+def test_chunker_combines_short_definition_with_adjacent_prose() -> None:
     source = "# Topic\nIntro.\n\n## Definition\nA widget is ...\n\n## Notes\nTiny.\n"
-    document = parse_nlab_document("groups.md", source)
+    document = parse_nlab_document("widgets.md", source)
 
     chunks = build_external_source_chunks(
         document,
         config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=500),
     )
 
-    definition = next(
-        chunk for chunk in chunks if "## Definition" in chunk.canonical_text
-    )
-    assert definition.represented_section_keys == (document.sections[2].key,)
-    assert "## Notes" not in definition.canonical_text
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].kind == "passage"
+    _assert_represented_sections(document, chunks)
 
 
 def test_whole_file_environment_has_one_canonical_chunk() -> None:
@@ -122,7 +156,7 @@ def test_whole_file_environment_has_one_canonical_chunk() -> None:
         }
 
         assert len(chunks) == 1
-        assert chunks[0].canonical_text == source
+        assert chunks[0].canonical_text == source.strip()
         assert semantic_keys <= set(chunks[0].represented_section_keys)
 
 
@@ -153,7 +187,7 @@ def test_chunker_splits_at_safe_paragraphs_without_splitting_display_math() -> N
         "oversized_conservatively_protected_environment"
         in display_chunks[0].diagnostics
     )
-    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    _assert_source_coverage(source, chunks)
 
 
 def test_chunker_keeps_linked_statement_and_proof_in_one_atomic_chunk() -> None:
@@ -173,10 +207,8 @@ def test_chunker_keeps_linked_statement_and_proof_in_one_atomic_chunk() -> None:
 
     assert len(chunks) == 2
     statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
-    assert statement.represented_section_keys == (
-        "tag:ZABC",
-        "tag:ZABC:proof",
-    )
+    assert {"tag:ZABC", "tag:ZABC:proof"} <= set(statement.represented_section_keys)
+    _assert_represented_sections(document, chunks)
     assert statement.is_oversized
     assert statement.diagnostics == ("oversized_statement_proof_atom",)
     assert "\\begin{lemma}" in statement.canonical_text
@@ -223,7 +255,7 @@ def test_chunker_partitions_stacks_heading_text_without_duplicate_tag_content() 
         config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
     )
 
-    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    _assert_source_coverage(source, chunks)
     assert sum("Body." in chunk.canonical_text for chunk in chunks) == 1
 
 
@@ -255,17 +287,17 @@ After.
 
     chunks = build_external_source_chunks(
         document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
     )
 
-    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    _assert_source_coverage(source, chunks)
     represented = {key for chunk in chunks for key in chunk.represented_section_keys}
     assert {"tag:ZC01", "tag:ZC02", "tag:ZC03", "tag:ZC04"} <= represented
     statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
     assert {"tag:ZC02", "tag:ZC03", "tag:ZC04"} <= set(
         statement.represented_section_keys
     )
-    assert source[source.index("\\begin{lemma}") :] == statement.canonical_text
+    assert source[source.index("\\begin{lemma}") :].strip() == statement.canonical_text
 
 
 def test_chunker_keeps_nested_statement_structure_with_linked_proof_atomic() -> None:
@@ -291,10 +323,10 @@ After.
 
     chunks = build_external_source_chunks(
         document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
     )
 
-    assert "".join(chunk.canonical_text for chunk in chunks) == source.rstrip()
+    _assert_source_coverage(source, chunks)
     statement = next(chunk for chunk in chunks if chunk.kind == "tagged_statement")
     assert {
         "tag:ZC02",
@@ -325,9 +357,10 @@ Afterward.
     )
 
     statement = next(chunk for chunk in chunks if chunk.kind == "statement")
-    assert statement.represented_section_keys == tuple(
-        section.key for section in document.sections[2:5]
+    assert {section.key for section in document.sections[2:5]} <= set(
+        statement.represented_section_keys
     )
+    _assert_represented_sections(document, chunks)
     assert "Proposition (comparison)" in statement.canonical_text
     assert "First proof" in statement.canonical_text
     assert "Second proof" in statement.canonical_text
@@ -362,15 +395,7 @@ Example.
         config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
     )
 
-    coverage = [0] * len(source)
-    for chunk in chunks:
-        for position in range(chunk.start_offset, chunk.end_offset):
-            coverage[position] += 1
-    assert all(
-        count == 1
-        for count, character in zip(coverage, source)
-        if not character.isspace()
-    )
+    _assert_source_coverage(source, chunks)
     assert sum(chunk.canonical_text.count("+--") for chunk in chunks) == 3
     assert sum(chunk.canonical_text.count("=--") for chunk in chunks) == 3
 
@@ -397,17 +422,7 @@ Outer conclusion.
         config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
     )
 
-    coverage = [0] * len(source)
-    for chunk in chunks:
-        assert chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
-        for position in range(chunk.start_offset, chunk.end_offset):
-            coverage[position] += 1
-    assert all(
-        count == 1
-        for count, character in zip(coverage, source)
-        if not character.isspace()
-    )
-    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    _assert_source_coverage(source, chunks)
     assert sum(chunk.canonical_text.count("Nested claim.") for chunk in chunks) == 1
     assert sum(chunk.canonical_text.count("Outer conclusion.") for chunk in chunks) == 1
     represented = {key for chunk in chunks for key in chunk.represented_section_keys}
@@ -463,7 +478,7 @@ By inspection.
     chunks = build_external_source_chunks(parse_nlab_document("mixed.md", source))
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
     assert chunks[0].represented_section_keys == (
         "heading:proposition",
         "heading:proposition:proof",
@@ -485,7 +500,7 @@ def test_generic_statement_wrapper_has_one_canonical_statement_key() -> None:
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
     assert chunks[0].represented_section_keys == (statement.key,)
 
 
@@ -502,7 +517,7 @@ Concluding context.
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
     assert "Concluding context." in chunks[0].model_text
 
 
@@ -527,19 +542,7 @@ Introductory prose.
             ),
         )
 
-        coverage = [0] * len(source)
-        for chunk in chunks:
-            for position in range(chunk.start_offset, chunk.end_offset):
-                coverage[position] += 1
-        assert all(
-            count == 1
-            for count, character in zip(coverage, source)
-            if not character.isspace()
-        )
-        assert all(
-            chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
-            for chunk in chunks
-        )
+        _assert_source_coverage(source, chunks)
         for body in ("First body.", "Second body.", "Only body."):
             if body in source:
                 assert sum(chunk.model_text.count(body) for chunk in chunks) == 1
@@ -560,7 +563,7 @@ Proof of A.
 
     chunks = build_external_source_chunks(
         parse_nlab_document("explicit-inner-proof.md", source),
-        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
     )
 
     lemma_chunk = next(
@@ -571,7 +574,7 @@ Proof of A.
     )
     assert lemma_chunk is not proof_chunk
     assert "Proof of A." not in lemma_chunk.canonical_text
-    assert proof_chunk.diagnostics == ("noncontiguous_explicit_proof_owner",)
+    assert "noncontiguous_explicit_proof_owner" in proof_chunk.diagnostics
     assert all(
         chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
         for chunk in chunks
@@ -590,7 +593,10 @@ Proof of A.
 """
 
     document = parse_nlab_document("barrier.md", source)
-    chunks = build_external_source_chunks(document)
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=40),
+    )
     represented = {
         key: chunk.canonical_text
         for chunk in chunks
@@ -604,9 +610,10 @@ Proof of A.
         chunk for chunk in chunks if "Proof of A" in chunk.canonical_text
     )
     proof = next(section for section in document.sections if section.kind == "proof")
-    assert proof_chunk.represented_section_keys == (proof.key,)
-    assert proof_chunk.diagnostics == ("noncontiguous_explicit_proof_owner",)
-    assert "".join(chunk.canonical_text for chunk in chunks) == source
+    assert proof.key in proof_chunk.represented_section_keys
+    _assert_represented_sections(document, chunks)
+    assert "noncontiguous_explicit_proof_owner" in proof_chunk.diagnostics
+    _assert_source_coverage(source, chunks)
     assert all(
         chunk.canonical_text == source[chunk.start_offset : chunk.end_offset]
         for chunk in chunks
@@ -621,7 +628,7 @@ def test_chunker_keeps_nested_nlab_statement_without_a_proof_atomic() -> None:
 
     chunks = build_external_source_chunks(
         document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=10_000),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
     )
 
     statement = next(chunk for chunk in chunks if chunk.kind == "statement")
@@ -785,7 +792,7 @@ def test_chunker_omits_svg_markup_without_changing_authoritative_source() -> Non
     assert document.raw_source == source
     assert document.markdown == source
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
     assert "<svg" not in chunks[0].model_text
     assert "<path" not in chunks[0].model_text
     assert "Before." in chunks[0].canonical_text
@@ -843,12 +850,15 @@ def test_display_only_omission_reserves_first_same_base_chunk_ordinal() -> None:
 
     assert [chunk.chunk_key for chunk in chunks] == ["lead:part:2", "lead:part:3"]
     assert [chunk.model_text for chunk in chunks] == [
-        "Visible alpha paragraph.\n\n",
-        "Visible beta paragraph.\n",
+        "Visible alpha paragraph.",
+        "Visible beta paragraph.",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
-        (source.index("Visible alpha"), source.index("Visible beta")),
-        (source.index("Visible beta"), len(source)),
+        (
+            source.index("Visible alpha"),
+            source.index("Visible alpha") + len("Visible alpha paragraph."),
+        ),
+        (source.index("Visible beta"), len(source.rstrip())),
     ]
 
 
@@ -867,12 +877,12 @@ def test_display_only_omission_reserves_middle_same_base_chunk_ordinal() -> None
 
     assert [chunk.chunk_key for chunk in chunks] == ["lead", "lead:part:3"]
     assert [chunk.model_text for chunk in chunks] == [
-        "Visible alpha paragraph.\n\n",
-        "Visible beta paragraph.\n",
+        "Visible alpha paragraph.",
+        "Visible beta paragraph.",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
-        (0, source.index("[[!include")),
-        (source.index("Visible beta"), len(source)),
+        (0, len("Visible alpha paragraph.")),
+        (source.index("Visible beta"), len(source.rstrip())),
     ]
 
 
@@ -883,7 +893,7 @@ def test_chunker_preserves_short_meaningful_nlab_content() -> None:
     chunks = build_external_source_chunks(document)
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
 
 
 def test_chunker_returns_no_search_chunks_for_svg_only_document() -> None:
@@ -911,10 +921,10 @@ def test_chunker_builds_display_from_same_resolved_span_without_changing_model()
 
     [chunk] = build_external_source_chunks(resolved)
 
-    assert chunk.canonical_text == source
+    assert chunk.canonical_text == source.strip()
     assert (
         chunk.model_text
-        == "# Result\nSee the result (reference: Target) and \\(x+y\\).\n"
+        == "# Result\nSee the result (reference: Target) and \\(x+y\\)."
     )
     assert (
         "[the result](https://ncatlab.org/nlab/show/Target)" in chunk.display_markdown
@@ -932,6 +942,261 @@ def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source
+    assert chunks[0].canonical_text == source.strip()
     assert chunks[0].is_oversized
     assert chunks[0].diagnostics == ("oversized_prose_no_admitted_boundary",)
+
+
+def test_short_statements_linked_proofs_definition_and_prose_share_a_passage() -> None:
+    source = r"""\section{Results}
+An introduction.
+\begin{lemma}\label{first}First assertion.\end{lemma}
+\begin{proof}First argument.\end{proof}
+Some context.
+\begin{definition}\label{definition}A useful definition.\end{definition}
+\begin{lemma}\label{second}Second assertion.\end{lemma}
+\begin{proof}Second argument.\end{proof}
+Concluding prose.
+"""
+    document = parse_stacks_document(
+        "short-results.tex",
+        source,
+        tags={"first": "ZA01", "definition": "ZA02", "second": "ZA03"},
+    )
+    chunks = build_external_source_chunks(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].kind == "passage"
+    assert {
+        "tag:ZA01",
+        "tag:ZA01:proof",
+        "tag:ZA02",
+        "tag:ZA03",
+        "tag:ZA03:proof",
+    } <= set(chunks[0].represented_section_keys)
+    assert not chunks[0].is_oversized
+    assert chunks[0].diagnostics == ()
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)
+    assert build_external_source_chunks(document) == chunks
+
+
+def test_wikipedia_sections_combine_with_exact_blank_separators() -> None:
+    document = wikipedia_article_to_document(
+        "Zeta_widget_(fixture)",
+        "Zeta widget",
+        "<p>A zeta widget is a fixture structure.</p>"
+        "<h2>Definition</h2><p>A fixture set with an operation.</p>"
+        "<h2>Examples</h2><p>The zeta samples under composition.</p>",
+    )
+    assert len(document.sections) == 3
+    assert all(
+        document.markdown[left.end_offset : right.start_offset].isspace()
+        for left, right in zip(document.sections, document.sections[1:])
+    )
+
+    chunks = build_external_source_chunks(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].canonical_text == document.markdown.strip()
+    assert chunks[0].kind == "passage"
+    _assert_source_coverage(document.markdown, chunks)
+    _assert_represented_sections(document, chunks)
+
+
+def test_heading_boundary_is_preferred_to_later_paragraph_boundary() -> None:
+    first = "# First\n" + "First topic. " * 5
+    second = "# Second\n" + "Second topic. " * 3
+    source = first + "\n\n" + second + "\n\n" + "More context. " * 6
+    document = parse_nlab_document("heading-preference.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=150),
+    )
+
+    assert chunks[0].canonical_text == first.strip()
+    assert chunks[1].canonical_text.startswith("# Second")
+    _assert_source_coverage(source, chunks)
+
+
+def test_stacks_document_environment_allows_chapter_to_split() -> None:
+    source = (
+        "\\begin{document}\n"
+        "\\section{First}\n" + "First topic. " * 8 + "\n\n"
+        "\\section{Second}\n" + "Second topic. " * 8 + "\n"
+        "\\end{document}\n"
+    )
+    document = parse_stacks_document("chapter.tex", source, tags={})
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=150),
+    )
+
+    assert len(chunks) > 1
+    assert not any(
+        "First topic." in chunk.canonical_text
+        and "Second topic." in chunk.canonical_text
+        for chunk in chunks
+    )
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)
+
+
+def test_code_display_math_and_nlab_wrapper_remain_intact_when_splitting() -> None:
+    protected_blocks = (
+        "```text\n" + "First line.\n\nSecond line.\n" * 5 + "```",
+        "\\[\n" + "x = y\n\n" * 20 + "\\]",
+        "+-- {: .proof}\n###### Proof\n" + "Argument.\n\n" * 15 + "=--",
+    )
+    for protected in protected_blocks:
+        source = "Introductory prose.\n\n" + protected + "\n\nFinal prose.\n"
+        document = parse_nlab_document("protected-block.md", source)
+        chunks = build_external_source_chunks(
+            document,
+            config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=80),
+        )
+
+        assert sum(protected in chunk.canonical_text for chunk in chunks) == 1
+        protected_chunk = next(
+            chunk for chunk in chunks if protected in chunk.canonical_text
+        )
+        assert protected_chunk.is_oversized
+        _assert_source_coverage(source, chunks)
+        _assert_represented_sections(document, chunks)
+
+
+def test_planning_does_not_bridge_nonblank_source_omitted_between_units() -> None:
+    source = "First passage.\n\nDeliberately omitted.\n\nSecond passage."
+    first_end = len("First passage.")
+    second_start = source.index("Second passage.")
+    document = ParsedExternalSourceDocument(
+        source="wikipedia",
+        source_key="Omitted_content",
+        title="Omitted content",
+        canonical_url="https://en.wikipedia.org/wiki/Omitted_content",
+        raw_source=source,
+        markdown=source,
+        sections=tuple(
+            ExternalSourceSection(
+                key=f"section:{index}",
+                kind="section",
+                title=f"Passage {index}",
+                heading_path=(),
+                parent_key=None,
+                ordinal=index,
+                start_offset=start,
+                end_offset=end,
+                content=source[start:end],
+            )
+            for index, (start, end) in enumerate(
+                ((0, first_end), (second_start, len(source)))
+            )
+        ),
+    )
+
+    chunks = build_external_source_chunks(document)
+
+    assert [chunk.canonical_text for chunk in chunks] == [
+        "First passage.",
+        "Second passage.",
+    ]
+    assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
+        (0, first_end),
+        (second_start, len(source)),
+    ]
+    _assert_represented_sections(document, chunks)
+
+
+def test_combined_passage_projects_references_from_every_statement() -> None:
+    source = (
+        "# Results\n"
+        "###### Lemma\nSee [[First target|first result]].\n\n"
+        "###### Proposition\nSee [[Second target|second result]].\n"
+    )
+    document = parse_nlab_document("combined-links.md", source)
+    catalog = ExternalSourceReferenceCatalog()
+    for target in ("First target", "Second target"):
+        catalog.add(
+            source="nlab",
+            lookup=target,
+            title=target,
+            source_key=f"pages/{target}/content.md",
+        )
+    document = resolve_document_links(document, catalog)
+
+    chunks = build_external_source_chunks(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].kind == "passage"
+    assert tuple(reference.title for reference in chunks[0].references) == (
+        "First target",
+        "Second target",
+    )
+    assert "first result (reference: First target)" in chunks[0].model_text
+    assert "second result (reference: Second target)" in chunks[0].model_text
+    assert "https://ncatlab.org/nlab/show/First+target" in chunks[0].display_markdown
+    assert "https://ncatlab.org/nlab/show/Second+target" in chunks[0].display_markdown
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)
+
+
+def test_mixed_tail_keeps_search_context_from_headings_outside_its_span() -> None:
+    source = (
+        "# Rare lineage\n"
+        + "Initial discussion. " * 7
+        + "\n\n"
+        + "Trailing explanation. " * 3
+        + "\n\n# Other topic\nShort conclusion.\n"
+    )
+    document = parse_nlab_document("inherited-context.md", source, title="Context")
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=100, soft_max_chars=180),
+    )
+
+    tail = next(
+        chunk for chunk in chunks if "Trailing explanation." in chunk.canonical_text
+    )
+    assert "# Rare lineage" not in tail.canonical_text
+    assert "# Other topic" in tail.canonical_text
+    assert tail.kind == "passage"
+    assert tail.heading_path == ()
+    assert "rare lineage" in tail.search_text
+    assert "other topic" in tail.search_text
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)
+
+
+def test_combined_stacks_passage_keeps_source_commands_and_projects_display() -> None:
+    source = r"""\begin{document}
+\section{Result}
+\begin{lemma}A useful assertion.\end{lemma}
+\input{chapter-footer}
+\bibliography{chapter-references}
+\bibliographystyle{alpha}
+\end{document}
+"""
+    document = parse_stacks_document("framing.tex", source, tags={})
+
+    chunks = build_external_source_chunks(document)
+
+    assert len(chunks) == 1
+    assert chunks[0].kind == "passage"
+    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].model_text == source.strip()
+    assert "A useful assertion." in chunks[0].display_markdown
+    for command in (
+        "input",
+        "bibliography",
+        "bibliographystyle",
+        "begin{document}",
+        "end{document}",
+    ):
+        assert "\\" + command not in chunks[0].display_markdown
+    assert "chapter-footer" not in chunks[0].display_markdown
+    assert "chapter-references" not in chunks[0].display_markdown
+    _assert_source_coverage(source, chunks)
+    _assert_represented_sections(document, chunks)

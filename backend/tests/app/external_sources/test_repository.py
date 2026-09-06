@@ -426,10 +426,8 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
         ),
         catalog,
     )
-    chunks = build_external_source_chunks(
-        document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0),
-    )
+    config = ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=45)
+    chunks = build_external_source_chunks(document, config=config)
     assert len(chunks) == 2
     embeddings = tuple(
         tuple(float(index + 1) for _ in range(1024))
@@ -453,6 +451,7 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
             (
                 identity.lookup_kind,
                 identity.lookup_identity,
+                identity.scope_source_key,
                 identity.target_source_key,
                 identity.target_section_key,
             ): identity.id
@@ -551,6 +550,7 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
             (
                 identity.lookup_kind,
                 identity.lookup_identity,
+                identity.scope_source_key,
                 identity.target_source_key,
                 identity.target_section_key,
             ): identity.id
@@ -588,7 +588,7 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
     )
     changed_chunks = build_external_source_chunks(
         changed_document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+        config=config,
     )
     changed_chunks = (
         changed_chunks[0],
@@ -631,8 +631,8 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
             chunk.chunk_key: tuple(float(value) for value in chunk.embedding)
             for chunk in stored.chunks
         } == {
-            chunks[0].chunk_key: embeddings[0],
-            chunks[1].chunk_key: embeddings[1],
+            chunk.chunk_key: embedding
+            for chunk, embedding in zip(changed_chunks, changed_embeddings, strict=True)
         }
 
     async with session_factory() as session, session.begin():
@@ -693,15 +693,18 @@ async def test_page_reference_edge_uniqueness_treats_null_section_as_equal(
         stored = await ExternalSourceRepository(session).replace_document(
             document, build_external_source_chunks(document)
         )
-        stored.reference_edges.extend(
+        session.add_all(
             ExternalSourceReferenceEdge(
+                document_id=stored.id,
                 target_source="nlab",
                 target_source_key="pages/target.md",
                 target_section_key=None,
             )
             for _ in range(2)
         )
-        with pytest.raises(IntegrityError):
+        with pytest.raises(
+            IntegrityError, match="uq_external_source_reference_edge_page"
+        ):
             await session.flush()
 
 
@@ -727,7 +730,7 @@ async def test_document_references_are_one_compact_document_edge_projection(
     )
     chunks = build_external_source_chunks(
         document,
-        config=ExternalSourceChunkingConfig(soft_min_chars=0),
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=40),
     )
     assert len(chunks) == 2
 
@@ -780,7 +783,7 @@ async def test_republishing_with_new_chunk_boundaries_only_changes_membership(
         document,
         config=ExternalSourceChunkingConfig(
             soft_min_chars=0,
-            soft_max_chars=1_000,
+            soft_max_chars=90,
         ),
     )
     combined_chunks = build_external_source_chunks(
@@ -1012,7 +1015,7 @@ async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_ow
         statement
         for statement in statements
         if statement.startswith("select")
-        and "external_source_resolution_dependencies" in statement
+        and "join external_source_resolution_dependencies" in statement
     ]
     identity_queries = [
         statement
@@ -1021,6 +1024,7 @@ async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_ow
         and "external_source_catalog_identities" in statement
     ]
     assert len(dependency_queries) == 1
+    assert "for update of external_source_documents" in dependency_queries[0]
     assert len(identity_queries) == 1
     async with session_factory() as session:
         stale = list(await session.scalars(select(ExternalSourceProjectionStale)))
@@ -1373,8 +1377,14 @@ async def test_removing_one_ambiguous_candidate_invalidates_the_lookup(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     targets = (
-        parse_nlab_document("pages/first/content.md", "First.\n", title="Duplicate"),
-        parse_nlab_document("pages/second/content.md", "Second.\n", title="Duplicate"),
+        parse_nlab_document(
+            "pages/first/content.md", "!redirect [[Duplicate]]\nFirst.\n", title="First"
+        ),
+        parse_nlab_document(
+            "pages/second/content.md",
+            "!redirect [[Duplicate]]\nSecond.\n",
+            title="Second",
+        ),
     )
     async with session_factory() as session, session.begin():
         repository = ExternalSourceRepository(session)
@@ -1404,13 +1414,18 @@ async def test_removing_one_ambiguous_candidate_invalidates_the_lookup(
             ExternalSourceProjectionStale, ("nlab", source.source_key)
         )
         assert stale is not None
+        catalog = await stored_reference_catalog(session)
+    refreshed = resolve_document_links(source, catalog)
+    assert refreshed.link_occurrences[0].resolution_status == "resolved"
+    assert refreshed.link_occurrences[0].target is not None
+    assert refreshed.link_occurrences[0].target_source_key == targets[0].source_key
 
 
 async def test_adding_second_exact_candidate_invalidates_resolved_lookup(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     first_target = parse_nlab_document(
-        "pages/first/content.md", "First.\n", title="Duplicate"
+        "pages/first/content.md", "!redirect [[Duplicate]]\nFirst.\n", title="First"
     )
     async with session_factory() as session, session.begin():
         await ExternalSourceRepository(session).replace_document(
@@ -1432,7 +1447,7 @@ async def test_adding_second_exact_candidate_invalidates_resolved_lookup(
         )
 
     second_target = parse_nlab_document(
-        "pages/second/content.md", "Second.\n", title="Duplicate"
+        "pages/second/content.md", "!redirect [[Duplicate]]\nSecond.\n", title="Second"
     )
     async with session_factory() as session, session.begin():
         await ExternalSourceRepository(session).replace_document(
@@ -1444,7 +1459,10 @@ async def test_adding_second_exact_candidate_invalidates_resolved_lookup(
             ExternalSourceProjectionStale,
             ("nlab", dependent.source_key),
         )
+        catalog = await stored_reference_catalog(session)
     assert stale is not None
+    refreshed = resolve_document_links(dependent, catalog)
+    assert refreshed.link_occurrences[0].resolution_status == "ambiguous"
 
 
 async def test_deleting_projection_stale_owner_retires_its_logical_work_key(

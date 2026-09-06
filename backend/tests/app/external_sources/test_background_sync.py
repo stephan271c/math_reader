@@ -518,12 +518,15 @@ def test_display_only_omission_preserves_surviving_keys_and_vectors() -> None:
         "lead:part:3",
     ]
     assert [chunk.model_text for chunk in projected] == [
-        "Visible alpha paragraph.\n\n",
-        "Visible beta paragraph.\n",
+        "Visible alpha paragraph.",
+        "Visible beta paragraph.",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in projected] == [
-        (source.index("Visible alpha"), source.index("Visible beta")),
-        (source.index("Visible beta"), len(source)),
+        (
+            source.index("Visible alpha"),
+            source.index("Visible alpha") + len("Visible alpha paragraph."),
+        ),
+        (source.index("Visible beta"), len(source.rstrip())),
     ]
     assert reusable == ((2.0, 2.0, 2.0), (3.0, 3.0, 3.0))
 
@@ -1051,14 +1054,15 @@ async def test_lightweight_catalog_resolves_link_to_later_candidate(
     [
         ("external_source_chunk_soft_min_chars", 601),
         ("external_source_chunk_soft_max_chars", 9_999),
+        ("EXTERNAL_SOURCE_CHUNKER_VERSION", "external-source-chunker-next"),
     ],
 )
-async def test_chunk_bound_change_republishes_without_reembedding_unchanged_inputs(
+async def test_chunk_policy_change_republishes_without_reembedding_unchanged_inputs(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     setting_name: str,
-    replacement: int,
+    replacement: int | str,
 ) -> None:
     await _initialize_preferences(session_factory)
     settings = Settings(
@@ -1104,7 +1108,21 @@ async def test_chunk_bound_change_republishes_without_reembedding_unchanged_inpu
     assert baseline.effective_batch_sizes == (2,)
     assert baseline.oversized_single_item_batches == 0
 
-    changed_settings = settings.model_copy(update={setting_name: replacement})
+    if setting_name == "EXTERNAL_SOURCE_CHUNKER_VERSION":
+        monkeypatch.setattr(indexing_module, setting_name, replacement)
+        changed_settings = settings
+    else:
+        changed_settings = settings.model_copy(update={setting_name: replacement})
+    rebuilt_sources: list[str] = []
+    build_chunks = stored_projection_module.build_external_source_chunks
+
+    def record_rebuild(document, *, config):
+        rebuilt_sources.append(document.source_key)
+        return build_chunks(document, config=config)
+
+    monkeypatch.setattr(
+        stored_projection_module, "build_external_source_chunks", record_rebuild
+    )
     changed_runtime = _EmbeddingRuntime(1024)
     changed = await synchronize_once(
         changed_settings, changed_runtime, permit_workspace=False
@@ -1114,6 +1132,16 @@ async def test_chunk_bound_change_republishes_without_reembedding_unchanged_inpu
     assert changed.vectors_reused == 2
     assert changed.vectors_computed == 0
     assert changed_runtime.calls == 0
+    assert sorted(rebuilt_sources) == ["pages/1/content.md", "pages/2/content.md"]
+    assert changed.current_commit == baseline.current_commit
+    async with session_factory() as session:
+        records = list(await session.scalars(select(ExternalSourceDocument)))
+        assert len(records) == 2
+        assert all(
+            record.index_fingerprint
+            == external_source_index_fingerprint(changed_settings)
+            for record in records
+        )
 
     monkeypatch.setattr(
         sync_module,
@@ -1133,6 +1161,7 @@ async def test_chunk_bound_change_republishes_without_reembedding_unchanged_inpu
     retry = await synchronize_once(changed_settings, retry_runtime)
     assert retry.changed_documents == 0
     assert retry_runtime.calls == 0
+    assert len(rebuilt_sources) == 2
 
 
 async def test_display_projection_migration_uses_only_stored_snapshot_and_vectors(

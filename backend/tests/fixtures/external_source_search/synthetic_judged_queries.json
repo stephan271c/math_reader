@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "cutoff": 5,
+  "description": "Synthetic loader fixture. It validates judgment parsing without naming entries from a synchronized external corpus.",
+  "queries": [
+    {
+      "id": "fixture-nlab-title",
+      "query": "zeta widget",
+      "sources": ["nlab"],
+      "relevant": ["nlab:zeta-widget-fixture"],
+      "kind": "exact_title",
+      "passage_terms": ["zeta", "widget"]
+    },
+    {
+      "id": "fixture-stacks-tag",
+      "query": "Z0AA",
+      "sources": ["stacks"],
+      "relevant": ["stacks:Z0AA"],
+      "kind": "tag"
+    },
+    {
+      "id": "fixture-wikipedia-title",
+      "query": "Zeta widget (fixture)",
+      "sources": ["wikipedia"],
+      "relevant": ["wikipedia:zeta-widget-fixture"],
+      "kind": "exact_title",
+      "passage_terms": ["zeta", "widget"]
+    },
+    {
+      "id": "fixture-negative",
+      "query": "quasaric banana upholstery",
+      "sources": ["nlab", "stacks", "wikipedia"],
+      "relevant": [],
+      "kind": "negative"
+    }
+  ]
+}

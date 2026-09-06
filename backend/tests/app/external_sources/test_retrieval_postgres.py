@@ -390,6 +390,49 @@ async def test_exact_tag_rejects_persisted_section_without_representing_chunk(
             )
 
 
+async def test_exact_tag_selects_persisted_source_opening(
+    postgres_session_factory,
+) -> None:
+    parsed = parse_stacks_document(
+        "test.tex",
+        "\\section{First}\n\\label{first}\n\\begin{lemma}\\label{high}"
+        + ("Opening lemma. " * 150)
+        + "\\end{lemma}\n\n\\begin{lemma}\\label{low}"
+        + ("Later lemma. " * 170)
+        + "\\end{lemma}\n",
+        tags={"first": "Z001", "high": "ZZZZ", "low": "ZAAA"},
+    )
+    opening, later = build_external_source_chunks(parsed)
+    assert opening.chunk_key > later.chunk_key
+    async with postgres_session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            parsed, (later, opening)
+        )
+
+    async with postgres_session_factory() as session:
+        service = ExternalSourceRetrievalService(session)
+        for tag, expected in (("Z001", opening), ("ZZZZ", opening), ("ZAAA", later)):
+            [result] = await service.search(
+                tag, sources=(ExternalSource.STACKS,), limit_per_source=1
+            )
+            section = next(section for section in parsed.sections if section.tag == tag)
+            assert result.match_kind is ExternalSourceMatchKind.EXACT_TAG
+            assert result.section_tag == tag
+            assert section.key in result.section_keys
+            assert result.chunk_key == expected.chunk_key
+            assert result.canonical_text == expected.canonical_text
+            assert result.model_text == expected.model_text
+            assert result.display_markdown == expected.display_markdown
+            assert (result.start_offset, result.end_offset) == (
+                expected.start_offset,
+                expected.end_offset,
+            )
+            assert (
+                result.offset
+                == parsed.markdown.count("\n", 0, section.start_offset) + 1
+            )
+
+
 async def test_exact_title_observes_only_committed_atomic_replacements(
     postgres_database,
 ) -> None:
@@ -494,11 +537,11 @@ The quasaric frobnicator argument proves the assertion uniquely.
     assert statement.content in result["text"]
     assert proof.content in result["text"]
     search_evidence = search_artifact["entries"][0]
-    assert search_evidence["section_label_or_tag"] == "ZE02"
+    assert search_evidence["section_label_or_tag"] == "ZE01"
     assert search_evidence["exact_model_visible_text"] == result["text"]
     assert search_evidence["canonical_text"] == statement_proof_chunk.canonical_text
     assert search_evidence["canonical_url"] == (
-        "https://stacks.math.columbia.edu/tag/ZE02"
+        "https://stacks.math.columbia.edu/tag/ZE01"
     )
 
     fetched, fetch_artifact = await external_source_read_impl(
@@ -515,7 +558,7 @@ The quasaric frobnicator argument proves the assertion uniquely.
         fetched_text
     )
     fetch_evidence = fetch_artifact["entries"][0]
-    assert fetch_evidence["section_label_or_tag"] == "ZE02"
+    assert fetch_evidence["section_label_or_tag"] == "ZE01"
     assert fetch_evidence["canonical_url"] == (
-        "https://stacks.math.columbia.edu/tag/ZE02"
+        "https://stacks.math.columbia.edu/tag/ZE01"
     )

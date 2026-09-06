@@ -19,6 +19,8 @@ from app.external_sources.display_markdown import (
 from app.external_sources.references import (
     render_model_text,
 )
+from app.external_sources.parsing import nlab_directive_spans
+from doc_processing.markdown.planning import ProtectedSpan, plan_chunk_spans
 from doc_processing.retrieval.search_normalization import normalize_search_text
 from doc_processing.tex_source.latex_utils.syntax.environments import (
     scan_latex_environment_spans,
@@ -26,7 +28,7 @@ from doc_processing.tex_source.latex_utils.syntax.environments import (
 )
 
 
-_INDEPENDENT_TITLE_RE = re.compile(
+_PROTECTED_TITLE_RE = re.compile(
     r"^(?:axiom|claim|conjecture|construction|definition|equation|example|"
     r"exercise|fact|lemma|proposition|remark|theorem|warning)\b",
     re.IGNORECASE,
@@ -60,11 +62,10 @@ class _Unit:
     kind: str
     title: str
     heading_path: tuple[str, ...]
-    parent_key: str | None
     start_offset: int
     end_offset: int
     text: str
-    independent: bool = False
+    protected: bool = False
     statement_proof_atom: bool = False
     diagnostics: tuple[str, ...] = ()
     synthetic_prefix: str = ""
@@ -96,15 +97,32 @@ def build_external_source_chunks(
         for unit in units
         for page in _paginate_oversized_markdown_tables(unit, config.soft_max_chars)
     )
-    split_units = tuple(
-        split
-        for unit in table_units
-        for split in _split_unit(unit, config.soft_max_chars)
-    )
-    combined_units = _combine_short_units(split_units, config)
+    planned_units = _plan_units(document, table_units, config)
     chunks: list[ExternalSourceSearchChunk] = []
     key_counts: dict[str, int] = {}
-    for unit in combined_units:
+    for unit in planned_units:
+        source_spans = (
+            *unit.repeated_source_spans,
+            (unit.start_offset, unit.end_offset),
+        )
+        represented_sections = tuple(
+            section
+            for section in document.sections
+            if any(
+                section.start_offset < right
+                and left < section.end_offset
+                and document.markdown[
+                    max(left, section.start_offset) : min(right, section.end_offset)
+                ].strip()
+                for left, right in source_spans
+            )
+        )
+        unit = replace(
+            unit,
+            represented_section_keys=tuple(
+                section.key for section in represented_sections
+            ),
+        )
         canonical_text = document.markdown[unit.start_offset : unit.end_offset]
         model_text, display_markdown, displayed_occurrences = _project_displayed_text(
             document,
@@ -122,7 +140,18 @@ def build_external_source_chunks(
             # Display-only projection changes must not transfer this model-visible
             # unit's stable ordinal to a later chunk sharing the same base key.
             continue
-        diagnostics = unit.diagnostics
+        diagnostics = tuple(
+            dict.fromkeys(
+                (
+                    *unit.diagnostics,
+                    *(
+                        diagnostic
+                        for section in represented_sections
+                        for diagnostic in section.diagnostics
+                    ),
+                )
+            )
+        )
         if model_text != projected_model_text:
             diagnostics = (*diagnostics, "svg_omitted")
         references = tuple(
@@ -136,7 +165,11 @@ def build_external_source_chunks(
             part
             for part in (
                 document.title,
-                *unit.heading_path,
+                *dict.fromkeys(
+                    heading
+                    for section in represented_sections
+                    for heading in section.heading_path
+                ),
                 model_text,
                 *(reference.title for reference in references),
             )
@@ -423,38 +456,40 @@ def _statement_atom_unit(
         kind=section.kind,
         title=section.title,
         heading_path=section.heading_path,
-        parent_key=section.parent_key,
         start_offset=section.start_offset,
         end_offset=end_offset,
         text=projection[section.start_offset : end_offset],
-        independent=True,
+        protected=True,
         statement_proof_atom=True,
+        diagnostics=tuple(
+            dict.fromkeys(
+                diagnostic
+                for candidate in (section, *proofs)
+                for diagnostic in candidate.diagnostics
+            )
+        ),
     )
 
 
 def _section_unit(section: ExternalSourceSection) -> _Unit | None:
     if not section.content.strip():
         return None
-    independent = (
-        bool(section.tag)
-        or section.kind
-        in {
-            "tagged_statement",
-            "statement",
-            "proof",
-        }
-        or bool(_INDEPENDENT_TITLE_RE.match(section.title))
-    )
+    protected = section.kind in {
+        "tagged_statement",
+        "statement",
+        "proof",
+        "tagged_equation",
+        "tagged_item",
+    } or bool(_PROTECTED_TITLE_RE.match(section.title))
     return _Unit(
         represented_section_keys=(section.key,),
         kind=section.kind,
         title=section.title,
         heading_path=section.heading_path,
-        parent_key=section.parent_key,
         start_offset=section.start_offset,
         end_offset=section.end_offset,
         text=section.content,
-        independent=independent,
+        protected=protected,
         diagnostics=section.diagnostics,
     )
 
@@ -475,7 +510,6 @@ def _span_unit(
         kind=kind,
         title=section.title,
         heading_path=section.heading_path,
-        parent_key=section.parent_key,
         start_offset=start,
         end_offset=end,
         text=content,
@@ -487,7 +521,7 @@ def _paginate_oversized_markdown_tables(
 ) -> tuple[_Unit, ...]:
     """Page large Markdown tables by whole rows with repeated column headers."""
 
-    if unit.independent:
+    if unit.protected:
         return (unit,)
     tables = tuple(
         table
@@ -587,7 +621,7 @@ def _paginate_markdown_table(
                 start_offset=unit.start_offset + row_start,
                 end_offset=unit.start_offset + row_end,
                 text=page_text,
-                independent=True,
+                protected=True,
                 diagnostics=diagnostics,
                 synthetic_prefix=synthetic_prefix,
                 repeated_source_spans=(
@@ -619,110 +653,22 @@ def _slice_unit(unit: _Unit, start: int, end: int) -> _Unit:
     )
 
 
-def _split_unit(unit: _Unit, soft_max_chars: int) -> tuple[_Unit, ...]:
-    if len(unit.text) <= soft_max_chars:
-        return (unit,)
-    if "oversized_table_row" in unit.diagnostics:
-        return (unit,)
-    if unit.independent:
-        return (
-            replace(
-                unit,
-                diagnostics=(
-                    *unit.diagnostics,
-                    (
-                        "oversized_semantic_section"
-                        if _SEMANTIC_SECTION_TITLE_RE.match(unit.title)
-                        else "oversized_statement_proof_atom"
-                    )
-                    if unit.statement_proof_atom
-                    else "oversized_semantic_section",
-                ),
-            ),
-        )
-
-    boundaries = _safe_boundaries(unit.text)
-    if not boundaries:
-        return (
-            replace(
-                unit,
-                diagnostics=(
-                    *unit.diagnostics,
-                    _oversized_unstructured_diagnostic(unit.text),
-                ),
-            ),
-        )
-
-    spans: list[tuple[int, int]] = []
-    start = 0
-    last_safe = 0
-    for boundary in (*boundaries, len(unit.text)):
-        if boundary <= start:
-            continue
-        if boundary - start <= soft_max_chars:
-            last_safe = boundary
-            continue
-        if last_safe > start:
-            spans.append((start, last_safe))
-            start = last_safe
-        # The next safe block itself exceeds the target. Retain it whole.
-        if boundary - start > soft_max_chars:
-            spans.append((start, boundary))
-            start = boundary
-        last_safe = boundary
-    if start < len(unit.text):
-        spans.append((start, len(unit.text)))
-    if len(spans) <= 1:
-        return (
-            replace(
-                unit,
-                diagnostics=(*unit.diagnostics, "oversized_no_safe_boundary"),
-            ),
-        )
-    return tuple(
-        replace(
-            unit,
-            start_offset=unit.start_offset + start,
-            end_offset=unit.start_offset + end,
-            text=unit.text[start:end],
-            diagnostics=(
-                (
-                    *unit.diagnostics,
-                    _oversized_unstructured_diagnostic(unit.text[start:end]),
-                )
-                if end - start > soft_max_chars
-                else unit.diagnostics
-            ),
-        )
-        for start, end in spans
-        if unit.text[start:end].strip()
-    )
-
-
-def _safe_boundaries(text: str) -> tuple[int, ...]:
-    protected = _protected_spans(text)
-    boundaries: set[int] = set()
-    for pattern in (_BLANK_BOUNDARY_RE, _LIST_BOUNDARY_RE):
-        for match in pattern.finditer(text):
-            boundary = match.end() if pattern is _BLANK_BOUNDARY_RE else match.start()
-            if (
-                boundary
-                and boundary < len(text)
-                and not _inside_spans(boundary, protected)
-            ):
-                boundaries.add(boundary)
-    return tuple(sorted(boundaries))
-
-
 def _protected_spans(text: str) -> tuple[tuple[int, int], ...]:
     spans = [
         (match.start(), match.end())
-        for pattern in (_FENCED_BLOCK_RE, _DISPLAY_DOLLAR_RE, _DISPLAY_BRACKET_RE)
+        for pattern in (
+            _FENCED_BLOCK_RE,
+            _DISPLAY_DOLLAR_RE,
+            _DISPLAY_BRACKET_RE,
+            _SVG_BLOCK_RE,
+            _SVG_SELF_CLOSING_RE,
+        )
         for match in pattern.finditer(text)
     ]
     spans.extend(
         (environment.start, environment.end)
         for environment in scan_latex_environment_spans(text)
+        if environment.base_name != "document"
     )
     spans.extend(
         (start, len(text)) for start in unmatched_latex_environment_starts(text)
@@ -743,69 +689,127 @@ def _oversized_unstructured_diagnostic(text: str) -> str:
     return "oversized_prose_no_admitted_boundary"
 
 
-def _inside_spans(position: int, spans: tuple[tuple[int, int], ...]) -> bool:
-    return any(start < position < end for start, end in spans)
-
-
-def _combine_short_units(
-    units: tuple[_Unit, ...], config: ExternalSourceChunkingConfig
+def _plan_units(
+    document: ParsedExternalSourceDocument,
+    units: tuple[_Unit, ...],
+    config: ExternalSourceChunkingConfig,
 ) -> tuple[_Unit, ...]:
-    combined: list[_Unit] = []
-    index = 0
-    while index < len(units):
-        current = units[index]
-        index += 1
-        while (
-            len(current.text) < config.soft_min_chars
-            and index < len(units)
-            and _can_combine(current, units[index], config.soft_max_chars)
+    """Plan canonical spans before projection; tables and omitted source fence runs."""
+
+    planned: list[_Unit] = []
+    run: list[_Unit] = []
+    for unit in units:
+        if run and (
+            unit.kind == "table"
+            or document.markdown[run[-1].end_offset : unit.start_offset].strip()
         ):
-            following = units[index]
-            current = replace(
-                current,
-                represented_section_keys=tuple(
-                    dict.fromkeys(
-                        (
-                            *current.represented_section_keys,
-                            *following.represented_section_keys,
-                        )
-                    )
-                ),
-                kind="passage",
-                end_offset=following.end_offset,
-                text=current.text + following.text,
-                diagnostics=(*current.diagnostics, *following.diagnostics),
-            )
-            index += 1
-        combined.append(current)
-    return tuple(combined)
+            planned.extend(_plan_run(document, run, config))
+            run = []
+        if unit.kind == "table":
+            planned.append(unit)
+        else:
+            run.append(unit)
+    if run:
+        planned.extend(_plan_run(document, run, config))
+    return tuple(planned)
 
 
-def _can_combine(left: _Unit, right: _Unit, soft_max_chars: int) -> bool:
-    if left.independent or right.independent:
-        return False
-    if left.end_offset != right.start_offset:
-        return False
-    if len(left.text) + len(right.text) > soft_max_chars:
-        return False
-    left_keys = set(left.represented_section_keys)
-    right_keys = set(right.represented_section_keys)
-    if left_keys != right_keys and any(
-        key.startswith("tag:") for key in left_keys | right_keys
-    ):
-        # A chunk must have one unambiguous preferred Stacks identity. This is
-        # especially important when a tagged statement is partitioned around
-        # a nested tagged equation or item.
-        return False
-    introduction_with_first_child = right.parent_key in left_keys
-    lead_with_first_heading = left.kind == "lead" and right.kind in {
-        "section",
-        "passage",
-    }
-    sibling_sections = (
-        left.parent_key is not None and left.parent_key == right.parent_key
+def _plan_run(
+    document: ParsedExternalSourceDocument,
+    units: list[_Unit],
+    config: ExternalSourceChunkingConfig,
+) -> list[_Unit]:
+    start, end = units[0].start_offset, units[-1].end_offset
+    text = document.markdown[start:end]
+    protected = [
+        ProtectedSpan(left, right, "source_syntax")
+        for left, right in _protected_spans(text)
+    ]
+    if document.source == "nlab":
+        protected.extend(
+            ProtectedSpan(left, right, "nlab_wrapper")
+            for left, right in nlab_directive_spans(text).items()
+        )
+    protected.extend(
+        ProtectedSpan(unit.start_offset - start, unit.end_offset - start, "semantic")
+        for unit in units
+        if unit.protected
     )
-    return introduction_with_first_child or lead_with_first_heading or sibling_sections
+    # Occurrences are projected only by their complete owning span.
+    protected.extend(
+        ProtectedSpan(link.start_offset - start, link.end_offset - start, "link")
+        for link in document.link_occurrences
+        if start <= link.start_offset and link.end_offset <= end
+    )
+    boundaries = {unit.start_offset - start for unit in units}
+    boundaries.update(unit.end_offset - start for unit in units)
+    for pattern in (_BLANK_BOUNDARY_RE, _LIST_BOUNDARY_RE):
+        boundaries.update(
+            match.end() if pattern is _BLANK_BOUNDARY_RE else match.start()
+            for match in pattern.finditer(text)
+        )
+    headings = sorted(
+        {
+            section.start_offset - start
+            for section in document.sections
+            if start <= section.start_offset < end and section.kind == "section"
+        }
+    )
+    spans = plan_chunk_spans(
+        text,
+        max_chars=config.soft_max_chars,
+        min_chunk_chars=config.soft_min_chars,
+        boundary_positions={"heading": headings, "paragraph": sorted(boundaries)},
+        protected_spans=protected,
+        boundary_priority=("heading", "paragraph"),
+    )
+    result: list[_Unit] = []
+    for span in spans:
+        left, right = start + span.start, start + span.end
+        represented_units = [
+            unit
+            for unit in units
+            if unit.start_offset < right
+            and left < unit.end_offset
+            and document.markdown[
+                max(left, unit.start_offset) : min(right, unit.end_offset)
+            ].strip()
+        ]
+        first = represented_units[0]
+        heading_path = first.heading_path
+        for unit in represented_units[1:]:
+            common = 0
+            for a, b in zip(heading_path, unit.heading_path):
+                if a != b:
+                    break
+                common += 1
+            heading_path = heading_path[:common]
+        diagnostics = [d for unit in represented_units for d in unit.diagnostics]
+        if right - left > config.soft_max_chars:
+            for unit in represented_units:
+                if unit.protected and len(unit.text.strip()) > config.soft_max_chars:
+                    diagnostics.append(
+                        "oversized_statement_proof_atom"
+                        if unit.statement_proof_atom
+                        and not _SEMANTIC_SECTION_TITLE_RE.match(unit.title)
+                        else "oversized_semantic_section"
+                    )
+            if not any(d.startswith("oversized_") for d in diagnostics):
+                diagnostics.append(
+                    _oversized_unstructured_diagnostic(text[span.start : span.end])
+                )
+        result.append(
+            replace(
+                first,
+                kind=first.kind if len(represented_units) == 1 else "passage",
+                heading_path=heading_path,
+                start_offset=left,
+                end_offset=right,
+                text=document.markdown[left:right],
+                diagnostics=tuple(dict.fromkeys(diagnostics)),
+            )
+        )
+    return result
 
 
 __all__ = ["build_external_source_chunks"]

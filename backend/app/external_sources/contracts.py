@@ -275,8 +275,8 @@ class ParsedExternalSourceDocument:
 class ExternalSourceChunkingConfig:
     """Soft passage targets; they are never hard content validity limits."""
 
-    soft_min_chars: int = 600
-    soft_max_chars: int = 10_000
+    soft_min_chars: int = 1_000
+    soft_max_chars: int = 4_000
 
     def __post_init__(self) -> None:
         if type(self.soft_min_chars) is not int or type(self.soft_max_chars) is not int:

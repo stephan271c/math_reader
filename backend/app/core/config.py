@@ -138,8 +138,8 @@ class Settings(BaseSettings):
     external_source_sync_git_timeout_seconds: float = Field(default=300.0, gt=0.0)
     external_source_task_soft_time_limit_seconds: int = Field(default=21_600, gt=0)
     external_source_task_time_limit_seconds: int = Field(default=21_900, gt=0)
-    external_source_chunk_soft_min_chars: int = Field(default=600, ge=0)
-    external_source_chunk_soft_max_chars: int = Field(default=10_000, ge=1)
+    external_source_chunk_soft_min_chars: int = Field(default=1_000, ge=0)
+    external_source_chunk_soft_max_chars: int = Field(default=4_000, ge=1)
     external_source_embedding_group_max_documents: int = Field(default=32, ge=1)
     external_source_embedding_group_max_input_chars: int = Field(
         default=1_000_000, ge=1

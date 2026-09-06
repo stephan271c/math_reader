@@ -11,6 +11,7 @@ import app.external_sources.indexing as indexing_module
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
     ExternalSourceDocumentPreparation,
     ExternalSourcePreparationGroupBounds,
@@ -77,6 +78,37 @@ def test_reusable_vectors_reference_the_publication_expectation_snapshot() -> No
     assert reusable[0] is vector
 
 
+def test_default_external_limits_match_pdf_and_rebuild_previous_projections() -> None:
+    settings = Settings(_env_file=None)
+    config = ExternalSourceChunkingConfig()
+    assert (
+        (
+            settings.external_source_chunk_soft_min_chars,
+            settings.external_source_chunk_soft_max_chars,
+        )
+        == (config.soft_min_chars, config.soft_max_chars)
+        == (
+            settings.app_rag_min_chunk_chars,
+            settings.app_rag_chunk_max_chars,
+        )
+        == (1_000, 4_000)
+    )
+    previous = Settings(
+        _env_file=None,
+        external_source_chunk_soft_min_chars=600,
+        external_source_chunk_soft_max_chars=10_000,
+    )
+    migration = external_source_pipeline_migration(
+        external_source_index_fingerprint(previous), settings
+    )
+    assert migration.model_projection
+    assert not migration.requires_source_enumeration
+    current = external_source_pipeline_migration(
+        external_source_index_fingerprint(settings), settings
+    )
+    assert not current.model_projection
+
+
 def test_pipeline_fingerprint_serializes_only_canonical_v1() -> None:
     revisions = external_source_pipeline_revisions(Settings(_env_file=None))
 
@@ -109,8 +141,13 @@ def test_pipeline_migration_fails_closed_for_unknown_or_malformed_fingerprint(
         external_source_pipeline_migration(fingerprint, Settings(_env_file=None))
 
 
+@pytest.mark.parametrize(
+    "model_version_name",
+    ["EXTERNAL_SOURCE_MODEL_RENDERER_VERSION", "EXTERNAL_SOURCE_CHUNKER_VERSION"],
+)
 def test_pipeline_migration_classifies_split_projection_dimensions(
     monkeypatch: pytest.MonkeyPatch,
+    model_version_name: str,
 ) -> None:
     settings = Settings(_env_file=None)
     completed = external_source_index_fingerprint(settings)
@@ -135,8 +172,8 @@ def test_pipeline_migration_classifies_split_projection_dimensions(
 
     monkeypatch.setattr(
         indexing_module,
-        "EXTERNAL_SOURCE_MODEL_RENDERER_VERSION",
-        "external-source-model-renderer-test",
+        model_version_name,
+        "external-source-model-projection-test",
     )
     model_projection = external_source_pipeline_migration(completed, settings)
     assert model_projection.model_projection

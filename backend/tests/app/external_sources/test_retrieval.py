@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import models as _db_models  # noqa: F401 - registers ORM relationships
+from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import (
     ExternalSourceDocument,
     ExternalSourceReferenceEdge,
@@ -16,6 +17,7 @@ from app.external_sources.models import (
     normalize_external_sources,
 )
 from app.external_sources.errors import ExternalSourceUnavailableError
+from app.external_sources.parsing import parse_stacks_document
 from app.external_sources.retrieval import (
     MAX_EXTERNAL_SOURCE_RESULTS_PER_SOURCE,
     ExternalSourceRetrievalInvariantError,
@@ -188,6 +190,82 @@ async def test_exact_tag_requires_representing_persisted_chunk() -> None:
 
     with pytest.raises(ExternalSourceRetrievalInvariantError, match="persisted"):
         await service._exact_tag("Z0AA")
+
+
+@pytest.mark.parametrize("reverse_chunks", [False, True])
+async def test_exact_tag_selects_source_opening_with_reverse_alphabetical_tags(
+    reverse_chunks: bool,
+) -> None:
+    parsed = parse_stacks_document(
+        "test.tex",
+        "\\section{First}\n\\label{first}\n\\begin{lemma}\\label{high}"
+        + ("Opening lemma. " * 150)
+        + "\\end{lemma}\n\n\\begin{lemma}\\label{low}"
+        + ("Later lemma. " * 170)
+        + "\\end{lemma}\n",
+        tags={"first": "Z001", "high": "ZZZZ", "low": "ZAAA"},
+    )
+    opening, later = build_external_source_chunks(parsed)
+    assert opening.chunk_key > later.chunk_key
+    assert all(
+        "tag:Z001" in chunk.represented_section_keys for chunk in (opening, later)
+    )
+    document = ExternalSourceDocument(
+        source="stacks",
+        source_key=parsed.source_key,
+        title=parsed.title,
+        canonical_url=parsed.canonical_url,
+        markdown=parsed.markdown,
+        reference_edges=[],
+        chunks=[
+            ExternalSourceSearchChunk(
+                chunk_key=chunk.chunk_key,
+                represented_section_keys=list(chunk.represented_section_keys),
+                kind=chunk.kind,
+                heading_path=list(chunk.heading_path),
+                model_text=chunk.model_text,
+                display_markdown=chunk.display_markdown,
+                search_text=chunk.search_text,
+                start_offset=chunk.start_offset,
+                end_offset=chunk.end_offset,
+            )
+            for chunk in ((later, opening) if reverse_chunks else (opening, later))
+        ],
+    )
+    row = MagicMock()
+    row.unique.return_value = row
+    service = object.__new__(ExternalSourceRetrievalService)
+    service.session = AsyncMock(spec=AsyncSession)
+    service.session.execute.return_value = row
+
+    for tag, expected in (("Z001", opening), ("ZZZZ", opening), ("ZAAA", later)):
+        section = next(section for section in parsed.sections if section.tag == tag)
+        row.one_or_none.return_value = (
+            ExternalSourceSection(
+                section_key=section.key, start_offset=section.start_offset
+            ),
+            document,
+        )
+        result = await service._exact_tag(tag)
+
+        assert result is not None
+        assert result.section_tag == tag
+        assert section.key in result.section_keys
+        assert result.canonical_url == f"https://stacks.math.columbia.edu/tag/{tag}"
+        assert result.chunk_key == expected.chunk_key
+        assert result.canonical_text == expected.canonical_text
+        assert result.model_text == expected.model_text
+        assert result.display_markdown == expected.display_markdown
+        assert (result.start_offset, result.end_offset) == (
+            expected.start_offset,
+            expected.end_offset,
+        )
+        assert result.offset == parsed.markdown.count("\n", 0, section.start_offset) + 1
+
+    nested = next(section for section in parsed.sections if section.tag == "ZZZZ")
+    assert opening.start_offset < nested.start_offset < opening.end_offset
+    assert "Opening lemma." in opening.canonical_text
+    assert "Later lemma." not in opening.canonical_text
 
 
 async def test_exact_title_skips_non_searchable_document_without_chunks() -> None:
@@ -401,6 +479,26 @@ def test_stacks_tag_selection_uses_persisted_proof_owner() -> None:
     assert selected is not None
     assert selected.tag == "Z0HT"
 
+    proof_chunk = ExternalSourceSearchChunk(
+        chunk_key="proof-passage",
+        represented_section_keys=["tag:Z0AA", "tag:Z0HT:proof"],
+        kind="proof",
+        heading_path=[],
+        model_text="proof",
+        display_markdown="**Proof.** proof",
+        search_text="proof",
+        start_offset=10,
+        end_offset=15,
+        embedding=None,
+    )
+    projected = _project_bm25_result(
+        source=ExternalSource.STACKS,
+        chunk=proof_chunk,
+        document=document,
+    )
+    assert projected.section_tag == "Z0HT"
+    assert projected.canonical_text == "proof"
+
 
 def test_stacks_tag_selection_rejects_span_across_unrelated_tags() -> None:
     document = ExternalSourceDocument(
@@ -450,6 +548,12 @@ def test_stacks_tag_selection_rejects_span_across_unrelated_tags() -> None:
     )
 
     assert select_stacks_tagged_section(document, source_span=(0, 12)) is None
+    assert (
+        select_stacks_tagged_section(
+            document, section_keys=("tag:Z0BB", "tag:Z0CC", "tag:Z0AA")
+        )
+        is None
+    )
 
 
 def test_bm25_projection_uses_compact_document_reference_edges() -> None:
