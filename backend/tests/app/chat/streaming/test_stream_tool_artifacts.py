@@ -355,7 +355,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "results": [
                     {
                         "title": "Descent",
-                        "text": "Synthetic lemma fixture text.",
+                        "text": "Lemma. Exact source text.",
                         "source": "stacks",
                         "reference": "descent",
                         "source_ref": "ext_001",
@@ -373,10 +373,11 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "status": "success",
                 "results": [
                     {
-                        "title": "Zeta widget (fixture)",
+                        "title": "Fixture Group (mathematics)",
                         "text": "A model has an identity $e$.",
                         "source": "wikipedia",
-                        "reference": "Zeta widget (fixture)",
+                        "reference": "Fixture Group (mathematics)",
+                        "source_ref": "ext_002",
                         "linked_articles": [],
                     }
                 ],
@@ -392,9 +393,9 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "title": "Descent",
                 "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
                 "section_label_or_tag": "Z0HT",
-                "exact_model_visible_text": "Synthetic lemma fixture text.",
+                "exact_model_visible_text": "Lemma. Exact source text.",
                 "canonical_text": "Lemma. [[Exact source|Exact source text]].",
-                "display_markdown": "**Synthetic lemma.** Fixture text.",
+                "display_markdown": "**Lemma.** Exact source text.",
                 "result_kind": "search",
                 "source_ref": "ext_001",
                 "start_offset": 12,
@@ -404,14 +405,18 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
             {
                 "source": "wikipedia",
                 "article_id": "wikipedia:signed-article",
-                "upstream_source_key": "A/Zeta_widget_(fixture)",
-                "title": "Zeta widget (fixture)",
-                "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                "upstream_source_key": "A/Fixture_Group_(mathematics)",
+                "title": "Fixture Group (mathematics)",
+                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Group_(mathematics)",
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "A model has an identity $e$.",
                 "canonical_text": "A model has an identity $e$.",
                 "display_markdown": "A model has an identity $e$.",
                 "result_kind": "search",
+                "source_ref": "ext_002",
+                "start_offset": 0,
+                "end_offset": len("A model has an identity $e$."),
+                "canonical_source_length": len("A model has an identity $e$."),
             },
         ]
     }
@@ -429,7 +434,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     assert chunks[0].type == "data-external-source-tool-result"
     assert chunks[0].data.entries[0].canonical_url.endswith("/Z0HT")
     assert chunks[0].data.entries[0].exact_model_visible_text == (
-        "Synthetic lemma fixture text."
+        "Lemma. Exact source text."
     )
     assert chunks[0].data.entries[0].canonical_text == (
         "Lemma. [[Exact source|Exact source text]]."
@@ -438,7 +443,7 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     assert chunks[0].data.entries[0].start_offset == 12
     assert chunks[0].data.entries[0].end_offset == 54
     assert chunks[0].data.entries[1].upstream_source_key == (
-        "A/Fixture_Zeta_widget_(fixture)"
+        "A/Fixture_Group_(mathematics)"
     )
     assert [(item.source, item.status) for item in chunks[0].data.source_statuses] == [
         ("stacks", "success"),
@@ -454,17 +459,18 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
                 "title": "Descent",
                 "canonical_url": "https://stacks.math.columbia.edu/tag/Z0HT",
                 "section": "Z0HT",
-                "content": "Synthetic lemma fixture text.",
-                "previewMarkdown": "**Synthetic lemma.** Fixture text.",
+                "content": "Lemma. Exact source text.",
+                "previewMarkdown": "**Lemma.** Exact source text.",
                 "sourceRef": "ext_001",
             },
             {
                 "source": "wikipedia",
-                "source_key": "A/Zeta_widget_(fixture)",
-                "title": "Zeta widget (fixture)",
-                "canonical_url": "https://en.wikipedia.org/wiki/Zeta_widget_(fixture)",
+                "source_key": "A/Fixture_Group_(mathematics)",
+                "title": "Fixture Group (mathematics)",
+                "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Group_(mathematics)",
                 "content": "A model has an identity $e$.",
                 "previewMarkdown": "A model has an identity $e$.",
+                "sourceRef": "ext_002",
             },
         ],
         "source_statuses": [
@@ -475,18 +481,27 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
     }
 
 
-def test_live_local_artifact_cannot_omit_citation_locator() -> None:
+@pytest.mark.parametrize(
+    "source,canonical_url",
+    [
+        ("nlab", "https://ncatlab.org/nlab/show/Fixture+Topic"),
+        ("wikipedia", "https://en.wikipedia.org/wiki/Fixture_Topic"),
+    ],
+)
+def test_live_local_artifact_cannot_omit_citation_locator(
+    source: str, canonical_url: str
+) -> None:
     content = {
         "sources": [
             {
-                "source": "nlab",
+                "source": source,
                 "status": "success",
                 "results": [
                     {
-                        "title": "Sheaf",
+                        "title": "Fixture Topic",
                         "text": "Exact text.",
-                        "source": "nlab",
-                        "reference": "sheaf",
+                        "source": source,
+                        "reference": "fixture-topic",
                         "source_ref": "ext_001",
                         "linked_articles": [],
                     }
@@ -497,11 +512,11 @@ def test_live_local_artifact_cannot_omit_citation_locator() -> None:
     artifact = {
         "entries": [
             {
-                "source": "nlab",
-                "article_id": "nlab:pages%2Ffixture-sheaf.md",
-                "upstream_source_key": "pages/fixture-sheaf.md",
-                "title": "Sheaf",
-                "canonical_url": "https://ncatlab.org/nlab/show/Fixture+sheaf",
+                "source": source,
+                "article_id": "nlab:pages%2Ffixture-topic.md",
+                "upstream_source_key": "pages/fixture-topic.md",
+                "title": "Fixture Topic",
+                "canonical_url": canonical_url,
                 "section_label_or_tag": None,
                 "exact_model_visible_text": "Exact text.",
                 "canonical_text": "Exact text.",
@@ -528,9 +543,9 @@ def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown
     entry = {
         "source": "wikipedia",
         "article_id": "wikipedia:fixture-group",
-        "upstream_source_key": "Fixture_Zeta_widget_(fixture)",
+        "upstream_source_key": "Fixture_Group_(mathematics)",
         "title": "Fixture Group",
-        "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Zeta_widget_(fixture)",
+        "canonical_url": "https://en.wikipedia.org/wiki/Fixture_Group_(mathematics)",
         "section_label_or_tag": None,
         "exact_model_visible_text": "A model has an identity.",
         "canonical_text": "A model has an identity.",
@@ -550,10 +565,11 @@ def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown
                             "status": "success",
                             "results": [
                                 {
-                                    "title": "Group",
+                                    "title": "Fixture Group",
                                     "text": "A model has an identity.",
                                     "source": "wikipedia",
-                                    "reference": "Group",
+                                    "reference": "Fixture Group",
+                                    "source_ref": "ext_001",
                                     "linked_articles": [],
                                 }
                             ],

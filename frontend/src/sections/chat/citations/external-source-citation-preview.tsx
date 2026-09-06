@@ -186,7 +186,11 @@ export function ExternalSourceCitationMarker({
               {target.entry.title}
             </a>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {target.entry.source === "nlab" ? "nLab" : "Stacks Project"}
+              {target.entry.source === "wikipedia"
+                ? "Wikipedia contributors · CC BY-SA"
+                : target.entry.source === "nlab"
+                  ? "nLab"
+                  : "Stacks Project"}
               {target.entry.section ? ` · ${target.entry.section}` : ""}
             </p>
           </div>

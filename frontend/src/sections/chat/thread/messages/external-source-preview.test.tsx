@@ -70,18 +70,25 @@ function target(
   return {
     id: "assistant-external:external-source:ext_001",
     kind: "external-source",
-    label: overrides.title ?? "Exactness",
+    label: overrides.title ?? "Synthetic Fixture Concept",
     sourceRef: "ext_001",
     snippet: overrides.content ?? "Exact source text",
     entry: {
       source,
-      source_key: source === "nlab" ? "exactness" : "tag-Z1V4",
-      title: overrides.title ?? "Exactness",
+      source_key:
+        source === "nlab"
+          ? "synthetic-fixture-concept"
+          : source === "wikipedia"
+            ? "Synthetic_fixture_concept"
+            : "tag-ZT05",
+      title: overrides.title ?? "Synthetic Fixture Concept",
       canonical_url:
         overrides.canonical_url ??
-        (source === "nlab"
-          ? "https://ncatlab.org/nlab/show/synthetic+fixture+concept"
-          : "https://stacks.math.columbia.edu/tag/Z1V4"),
+        (source === "wikipedia"
+          ? "https://en.wikipedia.org/wiki/Synthetic_fixture_concept"
+          : source === "nlab"
+            ? "https://ncatlab.org/nlab/show/synthetic+fixture+concept"
+            : "https://stacks.math.columbia.edu/tag/ZT05"),
       section: "Lemma",
       content: overrides.content ?? "Exact source text",
       previewMarkdown: overrides.previewMarkdown ?? "Exact source text",
@@ -548,8 +555,8 @@ test("marker Enter and the card source link preserve canonical new-context navig
   await unmountPreview(view);
 });
 
-test("nLab and Stacks previews render message-owned GFM and math through MarkdownText", async () => {
-  for (const source of ["nlab", "stacks"] as const) {
+test("Indexed source previews render message-owned GFM and math through MarkdownText", async () => {
+  for (const source of ["nlab", "stacks", "wikipedia"] as const) {
     const view = render(
       <PreviewHarness
         target={target({
@@ -564,6 +571,15 @@ test("nLab and Stacks previews render message-owned GFM and math through Markdow
     assert.ok(dialog.querySelector("strong"));
     assert.ok(dialog.querySelector("table"));
     assert.ok(dialog.querySelector(".katex"));
+    if (source === "wikipedia") {
+      assert.ok(
+        within(dialog).getByText("Wikipedia contributors · CC BY-SA · Lemma"),
+      );
+      assert.equal(
+        view.getByRole("link", { name: "1" }).getAttribute("href"),
+        "https://en.wikipedia.org/wiki/Synthetic_fixture_concept",
+      );
+    }
     await unmountPreview(view);
   }
 });

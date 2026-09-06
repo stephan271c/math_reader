@@ -8,15 +8,14 @@ Markdown or is made visible as inert TeX/HTML.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from dataclasses import dataclass
 import html
 import re
-from typing import Literal
 import unicodedata
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import quote, urlparse
 
-from app.external_sources.contracts import ExternalSourceLinkOccurrence
 from doc_processing.latex_utils.statements.types import ENV_TO_TYPE
 from doc_processing.tex_source.latex_utils.syntax.environments import (
     LatexEnvironmentSpan,
@@ -32,6 +31,7 @@ from doc_processing.tex_source.latex_utils.syntax.math_spans import (
     EQUATION_ENV_PATTERN,
 )
 
+from app.external_sources.contracts import ExternalSourceLinkOccurrence
 
 EXTERNAL_SOURCE_DISPLAY_MARKDOWN_CONTRACT_VERSION = (
     "external-source-display-markdown-v1"
@@ -193,7 +193,7 @@ class _Edit:
 
 
 def render_external_source_display_markdown(
-    source: Literal["nlab", "stacks"] | str,
+    source: Literal["nlab", "stacks", "wikipedia"] | str,
     source_fragment: str,
     source_start_offset: int = 0,
     link_occurrences: Iterable[ExternalSourceLinkOccurrence] = (),
@@ -220,6 +220,10 @@ def render_external_source_display_markdown(
         return _StacksRenderer(
             source_fragment, source_start_offset, occurrences
         ).render()
+    if normalized_source == "wikipedia":
+        # The Wikipedia parser has already produced Markdown with protected TeX.
+        # Preserve source labels rather than the model's added reading references.
+        return _finalize_output(source_fragment)
     raise ValueError(f"unsupported external source: {source!r}")
 
 

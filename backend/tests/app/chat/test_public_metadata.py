@@ -1034,3 +1034,29 @@ def test_present_non_object_metadata_fails_loudly() -> None:
         project_public_chat_message_metadata(
             message_id=uuid4(), role=ChatMessageRole.ai, metadata=[]
         )
+
+
+def test_wikipedia_citation_survives_durable_metadata_round_trip() -> None:
+    from app.chat.message_parts_v1 import StoredExternalSourceToolDisplayData
+
+    values = _located_external_entry().model_dump()
+    values.update(
+        source="wikipedia",
+        article_id="wikipedia:Fixture_article",
+        upstream_source_key="Fixture_article_(mathematics)",
+        title="Fixture Article (mathematics)",
+        canonical_url="https://en.wikipedia.org/wiki/Fixture_article_(mathematics)",
+    )
+    live = AssistantExternalSourceToolDisplayData(
+        result_kind="search",
+        entries=(AssistantExternalSourceArtifactEntry.model_validate(values),),
+    )
+    stored = StoredExternalSourceToolDisplayData.model_validate_json(
+        live.model_dump_json(by_alias=True)
+    )
+    public = project_public_external_source_data(stored).model_dump(
+        mode="json", by_alias=True
+    )
+    assert public["entries"][0]["sourceRef"] == "ext_001"
+    assert public["entries"][0]["canonical_url"] == values["canonical_url"]
+    assert public["entries"][0]["previewMarkdown"] == values["display_markdown"]

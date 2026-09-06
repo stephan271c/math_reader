@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from hashlib import sha256
-import re
 from urllib.parse import quote
 from uuid import UUID
 
@@ -32,16 +33,11 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
 )
 from app.external_sources.html_markdown import html_to_markdown
-from app.external_sources.references import (
-    extract_wikipedia_link_occurrences,
-    resolved_projection_fingerprint,
-    resolve_document_links,
-)
 from app.external_sources.indexing import (
     ExternalSourceIndexState,
     external_source_content_hash,
-    external_source_index_fingerprint,
     external_source_index_state_is_fresh,
+    external_source_pipeline_revisions,
     external_source_publication_expectation,
     prepare_external_source_document,
     publish_external_source_projection_metadata,
@@ -53,7 +49,13 @@ from app.external_sources.models import (
     ExternalSourceSearchChunk,
     ExternalSourceSyncState,
 )
+from app.external_sources.references import (
+    extract_wikipedia_link_occurrences,
+    resolve_document_links,
+    resolved_projection_fingerprint,
+)
 from app.external_sources.repository import ExternalSourceRepository
+from app.external_sources.wikipedia_sample import LocalWikipediaSampleProvider
 from app.external_sources.wikipedia_zim import (
     KiwixWikipediaSnapshotProvider,
     PreparedWikipediaSnapshot,
@@ -62,8 +64,8 @@ from app.external_sources.wikipedia_zim import (
 )
 from app.rag.embeddings import EmbeddingRuntime
 
-
 WIKIPEDIA_SOURCE = ExternalSource.WIKIPEDIA
+WIKIPEDIA_PROJECTION_VERSION = "wikipedia-html-v2"
 _HEADING_RE = re.compile(r"(?m)^(?P<marks>#{1,6})[ \t]+(?P<title>.+?)\s*$")
 
 
@@ -82,8 +84,10 @@ class WikipediaExternalSourceSynchronizer:
         self.session_factory = session_factory
         self.settings = settings
         self.embedding_runtime = embedding_runtime
-        self.snapshot_provider = snapshot_provider or KiwixWikipediaSnapshotProvider(
-            settings
+        self.snapshot_provider = snapshot_provider or (
+            LocalWikipediaSampleProvider(settings.external_source_wikipedia_sample_path)
+            if settings.external_source_wikipedia_sample_path is not None
+            else KiwixWikipediaSnapshotProvider(settings)
         )
         self.after_document = after_document
 
@@ -148,7 +152,15 @@ class WikipediaExternalSourceSynchronizer:
         lease_token: UUID,
         preference_version: int,
     ) -> None:
-        fingerprint = external_source_index_fingerprint(self.settings)
+        revisions = external_source_pipeline_revisions(self.settings)
+        # HTML conversion and relative-link support are Wikipedia-specific.
+        # Updating them must reconcile Wikipedia without rebuilding the Git corpora.
+        fingerprint = replace(
+            revisions,
+            parser=sha256(
+                f"{revisions.parser}:{WIKIPEDIA_PROJECTION_VERSION}".encode()
+            ).hexdigest()[:16],
+        ).serialize()
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,

@@ -18,38 +18,38 @@ from pydantic import (
 )
 from pydantic.experimental.missing_sentinel import MISSING
 
+from app.chat import message_parts_v1 as stored
 from app.chat.assistant_payloads import (
     EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES,
     EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
-    TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
+    TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
     TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
-from app.chat.context.model_document_status import ModelDocumentStatus
-from app.chat.context.snapshot import ChatContextSnapshot
 from app.chat.context import assistant_metadata as assistant
-from app.chat.context.selection_types import (
-    ChatSelection,
-)
 from app.chat.context.message_metadata_types import (
     HumanChatMessageMetadataDecodeError,
     human_metadata_from_storage,
 )
+from app.chat.context.model_document_status import ModelDocumentStatus
+from app.chat.context.selection_types import (
+    ChatSelection,
+)
+from app.chat.context.snapshot import ChatContextSnapshot
 from app.chat.enums import ChatMessageRole
-from app.chat import message_parts_v1 as stored
 from app.chat.message_parts import MessagePartsDocumentV1
 from app.documents.schemas import CitationRegionRead
-from app.selection.geometry import StrictSelectionRect
 from app.external_sources.citations import (
+    CITABLE_EXTERNAL_SOURCES,
     validate_local_external_source_canonical_url,
     validate_local_external_source_locator,
 )
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
 )
-
+from app.selection.geometry import StrictSelectionRect
 
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 BoundedAssistantDurationMs = Annotated[
@@ -262,7 +262,7 @@ class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
     @model_validator(mode="after")
     def require_valid_local_locator(self) -> PublicExternalSourceArtifactEntry:
         located = self.source_ref is not MISSING
-        if self.source not in {"nlab", "stacks"} and located:
+        if self.source not in CITABLE_EXTERNAL_SOURCES and located:
             raise ValueError("unlocated external source cannot publish a locator")
         return self
 
@@ -765,7 +765,7 @@ def project_public_external_source_data(
 
     entries = []
     for entry in value.entries:
-        if entry.source in {"nlab", "stacks"}:
+        if entry.source in CITABLE_EXTERNAL_SOURCES:
             validate_local_external_source_canonical_url(
                 source=entry.source,
                 canonical_url=entry.canonical_url,

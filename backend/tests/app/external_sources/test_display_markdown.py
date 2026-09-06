@@ -723,9 +723,14 @@ def test_renderer_is_deterministic_versioned_and_rejects_invalid_inputs() -> Non
     assert render_external_source_display_markdown("nlab", "text") == "text"
     assert render_external_source_display_markdown("nlab", "text") == "text"
     with pytest.raises(ValueError, match="unsupported external source"):
-        render_external_source_display_markdown("wikipedia", "text")
+        render_external_source_display_markdown("unknown", "text")
     with pytest.raises(ValueError, match="non-negative"):
         render_external_source_display_markdown("nlab", "text", -1)
+
+
+def test_wikipedia_display_preserves_markdown_labels_and_exact_tex() -> None:
+    source = "A **widget** has [a fixture key](./Fixture_key) $e$ with $ex=x$."
+    assert render_external_source_display_markdown("wikipedia", source) == source
 
 
 def test_fetch_line_window_span_preserves_crlf_and_truncated_prefixes() -> None:

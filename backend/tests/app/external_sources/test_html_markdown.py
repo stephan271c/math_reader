@@ -19,7 +19,7 @@ def test_conversion_preserves_tex_and_ordinary_structure() -> None:
 
     assert "$x & y$" in document.markdown
     assert "$$\na^2+b^2=c^2\n$$" in document.markdown
-    assert "**group**" in document.markdown
+    assert "A **widget** has:" in document.markdown
     assert "- closure" in document.markdown
     assert "discard me" not in document.markdown
     assert [section.title for section in document.sections] == [
@@ -64,3 +64,12 @@ def test_conversion_ignores_complete_head_and_starts_with_body_content() -> None
     assert "discard style" not in document.markdown
     assert document.markdown.startswith("# Real heading")
     assert "Substantive article text." in document.sections[0].markdown
+
+
+def test_inline_formatting_preserves_word_boundaries() -> None:
+    assert (
+        html_to_markdown(
+            "<p>A <b>widget</b> is <i>composable</i> and <code>bounded</code> here.</p>"
+        ).markdown
+        == "A **widget** is *composable* and `bounded` here."
+    )

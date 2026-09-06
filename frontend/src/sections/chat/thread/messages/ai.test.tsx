@@ -115,6 +115,60 @@ test("restored Wikipedia evidence renders artifact Markdown safely", async () =>
   assert.equal(view.queryByRole("img", { name: "unsafe image" }), null);
 });
 
+test("Wikipedia answer markers render from message-owned evidence after restoration", async () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-wikipedia-citation",
+    role: "assistant",
+    parts: [
+      {
+        type: "text",
+        text: "A test widget has a neutral token [source:ext_001].",
+        state: "done",
+      },
+      {
+        type: "data-external-source-tool-result",
+        id: "wikipedia-read",
+        data: {
+          source_statuses: [],
+          entries: [
+            {
+              source: "wikipedia",
+              source_key: "Synthetic_fixture_article",
+              title: "Synthetic Fixture Article",
+              canonical_url:
+                "https://en.wikipedia.org/wiki/Synthetic_fixture_article",
+              content: "A neutral token satisfies $n \\diamond x=x$.",
+              previewMarkdown: "A neutral token satisfies $n \\diamond x=x$.",
+              sourceRef: "ext_001",
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const restored = JSON.parse(JSON.stringify(message)) as AssistantChatMessage;
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => {
+        throw new Error("External citations must not navigate the PDF");
+      },
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message: restored }],
+  );
+  const marker = await view.findByRole("link", {
+    name: "Synthetic Fixture Article",
+  });
+  assert.equal(
+    marker.getAttribute("href"),
+    "https://en.wikipedia.org/wiki/Synthetic_fixture_article",
+  );
+  assert.equal(marker.getAttribute("target"), "_blank");
+  assert.equal(view.queryByText(/\[source:ext_001\]/), null);
+  await act(async () => view.unmount());
+});
+
 test("restored arXiv evidence shows exact text and canonical link", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-arxiv",

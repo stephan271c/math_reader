@@ -7,11 +7,13 @@ from urllib.parse import urlsplit
 
 from app.external_sources.errors import ExternalSourceInvariantError
 
-
 _TRUSTED_CANONICAL_HOSTS = {
     "nlab": "ncatlab.org",
     "stacks": "stacks.math.columbia.edu",
+    "wikipedia": "en.wikipedia.org",
 }
+
+CITABLE_EXTERNAL_SOURCES = frozenset(_TRUSTED_CANONICAL_HOSTS)
 
 
 @dataclass(slots=True)
@@ -85,6 +87,7 @@ def validate_local_external_source_canonical_url(
 
 
 __all__ = [
+    "CITABLE_EXTERNAL_SOURCES",
     "ExternalSourceCitationRefAllocator",
     "validate_local_external_source_canonical_url",
     "validate_local_external_source_locator",

@@ -6,9 +6,9 @@ Artifact identities and retrieval diagnostics stay behind this boundary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
 import re
+from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import quote, quote_plus, unquote_plus, urlsplit
 
@@ -16,12 +16,20 @@ from sqlalchemy import Select, select
 from sqlalchemy.exc import (
     InterfaceError,
     OperationalError,
+)
+from sqlalchemy.exc import (
     TimeoutError as SQLAlchemyTimeoutError,
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
 
 from app.core.config import Settings
+from app.external_sources.catalog import stored_reference_catalog
+from app.external_sources.citations import (
+    CITABLE_EXTERNAL_SOURCES,
+    ExternalSourceCitationRefAllocator,
+    validate_local_external_source_locator,
+)
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
     ExternalSourceEvidence,
@@ -29,11 +37,6 @@ from app.external_sources.contracts import (
     ExternalSourceReadReference,
     ExternalSourceReference,
 )
-from app.external_sources.citations import (
-    ExternalSourceCitationRefAllocator,
-    validate_local_external_source_locator,
-)
-from app.external_sources.catalog import stored_reference_catalog
 from app.external_sources.display_markdown import (
     _markdown_inline_code_spans,
     render_external_source_display_markdown,
@@ -45,22 +48,24 @@ from app.external_sources.errors import (
     ExternalSourceUnavailableError,
 )
 from app.external_sources.models import (
-    ExternalSourceDocument,
     ExternalSource,
+    ExternalSourceDocument,
     ExternalSourceSearchChunk,
     ExternalSourceSection,
 )
 from app.external_sources.parsing import parse_external_source_file
-from app.external_sources.references import resolve_document_links
+from app.external_sources.read_limits import (
+    EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
+    EXTERNAL_SOURCE_READ_MAX_LIMIT,
+)
+from app.external_sources.references import (
+    resolve_document_links,
+)
 from app.external_sources.retrieval import (
     ExternalSourceRetrievalService,
     ExternalSourceSearchResult,
     select_stacks_tagged_section,
     stacks_tag_url,
-)
-from app.external_sources.read_limits import (
-    EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
-    EXTERNAL_SOURCE_READ_MAX_LIMIT,
 )
 from app.external_sources.wikipedia import required_wikipedia_article_path
 from app.line_window import LineWindow, render_line_window
@@ -220,7 +225,7 @@ async def _search_external_source(
             )
             refs = (
                 source_ref_allocator.reserve(len(raw_results))
-                if source_name in {"nlab", "stacks"}
+                if source_name in CITABLE_EXTERNAL_SOURCES
                 else (None,) * len(raw_results)
             )
             items = await _search_items(session, raw_results, refs)
@@ -335,7 +340,7 @@ async def _fetch_external_source(
         window = _read_markdown_lines(document.markdown, offset=offset, limit=limit)
         source_ref = (
             source_ref_allocator.reserve(1)[0]
-            if source_value in {ExternalSource.NLAB, ExternalSource.STACKS}
+            if source_value in CITABLE_EXTERNAL_SOURCES
             else None
         )
         start_offset, end_offset = _line_window_character_span(
@@ -615,6 +620,13 @@ async def _render_fetch_display_markdown(
         # projection intact because table chunks may carry synthetic header context.
         return "\n\n".join(
             display_markdown for _chunk_key, display_markdown in overlapping_chunks
+        )
+
+    if source is ExternalSource.WIKIPEDIA:
+        return render_external_source_display_markdown(
+            source.value,
+            canonical_text,
+            start_offset,
         )
 
     stacks_tags = (

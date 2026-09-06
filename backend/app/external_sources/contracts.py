@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from app.external_sources.citations import CITABLE_EXTERNAL_SOURCES
 
 EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS = 50_000
 
@@ -171,7 +172,7 @@ class ExternalSourceEvidence:
             > EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS
         ):
             raise ValueError("external-source display Markdown exceeds its limit")
-        if self.source not in {"nlab", "stacks"}:
+        if self.source not in CITABLE_EXTERNAL_SOURCES:
             return
         if self.source_ref is None or not self.source_ref.strip():
             raise ValueError("local external-source evidence requires a source_ref")

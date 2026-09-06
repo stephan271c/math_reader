@@ -222,8 +222,6 @@ def _project_displayed_text(
                 start_offset,
                 occurrences,
             )
-            if document.source in {"nlab", "stacks"}
-            else model_parts[-1]
         )
         displayed_occurrences.extend(occurrences)
     return (

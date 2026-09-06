@@ -25,8 +25,10 @@ include an explicit truncation marker; artifact canonical evidence covers only
 the returned source prefix, excluding the marker and omitted text.
 
 Reads preserve exact evidence spans and source-specific display Markdown in
-external artifacts. nLab and Stacks retain existing citation support; Wikipedia
-does not receive synthetic citation references. Empty or unavailable source
+external artifacts. nLab, Stacks, and Wikipedia share response-scoped `ext_...`
+citation references, exact source spans, trusted canonical links, and the same
+preview components. Older unlocated Wikipedia evidence remains displayable.
+Empty or unavailable source
 content is an availability error, and missing names or invalid positions return
 corrective guidance. Execution authorization and current source settings remain
 the chat tool boundary's responsibility.
@@ -34,3 +36,39 @@ the chat tool boundary's responsibility.
 Database definitions are updated in the existing baseline migration. Recreate
 development databases through the repository's documented reset workflow when
 adopting the new baseline; there is no historical reader-payload conversion.
+
+## Bounded Wikipedia trial
+
+To try real Wikipedia articles without the Kiwix archive, run from `backend`:
+
+```sh
+source .venv/bin/activate
+uv run python -m scripts.fetch_wikipedia_sample --limit 10
+uv run python -m scripts.fetch_wikipedia_sample --limit 100
+```
+
+The checked-in `scripts/wikipedia_sample_titles.txt` selects 100 connected math
+articles. The downloader requests HTML and revision metadata, caches compressed
+HTML without downloading images, honors bounded rate-limit retries, and resumes
+from cached articles. Use `--titles` and `--destination` to select another fixed
+list or cache directory. The manifest admits at most 100 unique canonical pages;
+failed fetches do not publish a partial selection. `report.json` records conversion
+and chunk counts. To fetch newer revisions, use a new destination directory.
+
+Set `EXTERNAL_SOURCE_WIKIPEDIA_SAMPLE_PATH` in the repository `.env` to the
+absolute `.runtime/external_sources/wikipedia-sample` directory, restart the local
+application, and enable Wikipedia in source settings. The worker then uses that
+manifest through the ordinary Wikipedia synchronization pipeline, including
+embeddings and PostgreSQL publication. A missing or corrupt configured sample
+fails the job; it never falls back to downloading Kiwix. No sample code runs in
+chat requests. Leave this setting unset for the full Kiwix import.
+
+Treat the sample as the complete Wikipedia corpus in a development database:
+ordinary reconciliation removes previously indexed Wikipedia articles absent
+from the selected manifest. nLab and Stacks are unaffected. A sample checkpoint
+depends on its manifest and exact HTML hashes, so resizing the sample triggers
+reconciliation while repeated imports of the same snapshot reuse fresh rows.
+
+This trial covers article conversion, local links, retrieval, line reading,
+inline citations, previews, and restored evidence. Kiwix archive acquisition and
+full-corpus performance remain separate checks.

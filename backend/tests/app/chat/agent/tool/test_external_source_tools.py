@@ -505,7 +505,7 @@ def test_source_evidence_has_one_exact_artifact_projection(
     renderer: str | None,
     renderer_expected: bool,
 ) -> None:
-    is_located = source in {"nlab", "stacks"}
+    is_located = source in {"nlab", "stacks", "wikipedia"}
     canonical_text = "Exact source text $x$."
     canonical_length = len(canonical_text)
     evidence = ExternalSourceEvidence(
@@ -554,13 +554,13 @@ def test_source_evidence_has_one_exact_artifact_projection(
 
 
 def test_artifact_handles_remain_internal_canonical_identifiers() -> None:
-    source_key = "pages/fixture-sheaf.md"
+    source_key = "pages/fixture-topic.md"
     article_id = encode_article_id(ExternalSource.NLAB, source_key)
 
-    assert article_id == "nlab:pages%2Ffixture-sheaf.md"
-    wikipedia_path = "Fixture_Zeta_widget_(fixture)"
+    assert article_id == "nlab:pages%2Ffixture-topic.md"
+    wikipedia_path = "Fixture_Group_(mathematics)"
     wikipedia_article_id = encode_article_id("wikipedia", wikipedia_path)
-    assert wikipedia_article_id == "wikipedia:Fixture_Zeta_widget_%28fixture%29"
+    assert wikipedia_article_id == "wikipedia:Fixture_Group_%28mathematics%29"
 
 
 async def test_external_source_search_serializes_direct_read_reference(

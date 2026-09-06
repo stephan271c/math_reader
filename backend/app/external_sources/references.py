@@ -17,6 +17,7 @@ from app.external_sources.contracts import (
     ExternalSourceReference,
     ParsedExternalSourceDocument,
 )
+from app.external_sources.wikipedia import required_wikipedia_article_path
 from doc_processing.latex_utils.references.commands import scan_reference_commands
 from doc_processing.tex_source.latex_utils.syntax.environments import (
     scan_latex_document,
@@ -775,6 +776,12 @@ def _local_target_identity(target: str, default_source: str) -> tuple[str, str] 
         return source, path.removeprefix("/nlab/show/").replace("+", " ")
     if source == "wikipedia" and path.startswith("/wiki/"):
         return source, path.removeprefix("/wiki/")
+    if source == "wikipedia" and not parsed.scheme and hostname is None:
+        # Parsoid and Kiwix both emit article-relative links such as ./Group.
+        try:
+            return source, required_wikipedia_article_path(path.removeprefix("./"))
+        except ValueError:
+            return None
     if source == "stacks" and path.startswith("/tag/"):
         return source, path.removeprefix("/tag/").strip("/")
     return None

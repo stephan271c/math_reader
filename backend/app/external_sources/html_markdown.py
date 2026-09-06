@@ -199,7 +199,7 @@ class _MarkdownParser(HTMLParser):
             if self.parts and not self.parts[-1].endswith((" ", "\n")):
                 self.parts.append(" ")
             return
-        if self.parts and self.parts[-1].endswith((" ", "\n", "[", "*", "`")):
+        if self.parts and self.parts[-1].endswith((" ", "\n", "[")):
             collapsed = collapsed.lstrip()
         self.parts.append(collapsed)
 

@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  CITABLE_EXTERNAL_SOURCE_HOSTS,
+  isCitableExternalSource,
+} from "./external-sources";
 
 import {
   zCitationRegionRead,
@@ -102,7 +106,7 @@ export const externalSourceToolDisplayDataSchema =
     .superRefine(({ entries }, context) => {
       const sourceRefIndexes = new Map<string, number>();
       entries.forEach((entry, index) => {
-        const isLocal = entry.source === "nlab" || entry.source === "stacks";
+        const isLocal = isCitableExternalSource(entry.source);
         if (!isLocal && entry.sourceRef !== undefined) {
           context.addIssue({
             code: "custom",
@@ -123,11 +127,8 @@ export const externalSourceToolDisplayDataSchema =
             sourceRefIndexes.set(entry.sourceRef!, index);
           }
         }
-        if (isLocal) {
-          const expectedHost =
-            entry.source === "nlab"
-              ? "ncatlab.org"
-              : "stacks.math.columbia.edu";
+        if (isCitableExternalSource(entry.source)) {
+          const expectedHost = CITABLE_EXTERNAL_SOURCE_HOSTS[entry.source];
           try {
             const url = new URL(entry.canonical_url);
             if (

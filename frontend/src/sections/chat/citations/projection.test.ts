@@ -41,6 +41,30 @@ function messageWithExternalCitation(text: string): AssistantChatMessage {
   };
 }
 
+test("Wikipedia markers use the shared streaming and restored citation projection", () => {
+  const message = messageWithExternalCitation("Use [source:ext_001].");
+  const part = message.parts[0];
+  assert.equal(part?.type, "data-external-source-tool-result");
+  if (part?.type !== "data-external-source-tool-result") return;
+  part.data.entries[0] = {
+    ...part.data.entries[0]!,
+    source: "wikipedia",
+    canonical_url: "https://en.wikipedia.org/wiki/Synthetic_topic_alpha",
+  };
+  const restored = JSON.parse(JSON.stringify(message)) as AssistantChatMessage;
+  for (const projection of [
+    buildStreamingAssistantCitationProjection(message),
+    buildAssistantCitationProjection(restored),
+  ]) {
+    assert.equal(projection.citationTargets.length, 1);
+    assert.equal(projection.citationTargets[0]?.kind, "external-source");
+  }
+  assert.match(
+    buildAssistantCitationProjection(restored).annotations[1]?.markdown ?? "",
+    /citation:assistant-external%3Aexternal-source%3Aext_001/,
+  );
+});
+
 test("external source markers resolve to message-scoped non-PDF targets", () => {
   const projection = buildAssistantCitationProjection(
     messageWithExternalCitation("Use [source:ext_001] twice [source:ext_001]."),

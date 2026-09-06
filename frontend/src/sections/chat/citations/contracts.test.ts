@@ -24,6 +24,37 @@ const locatedEntry = {
   sourceRef: "ext_001",
 };
 
+test("Wikipedia citation ingress requires its own trusted host and permits retained unlocated evidence", () => {
+  const wikipedia = {
+    ...locatedEntry,
+    source: "wikipedia",
+    canonical_url: "https://en.wikipedia.org/wiki/Synthetic_topic_alpha",
+  };
+  for (const sourceRef of ["ext_001", undefined]) {
+    assert.equal(
+      externalSourceToolDisplayDataSchema.safeParse({
+        entries: [{ ...wikipedia, sourceRef }],
+        source_statuses: [],
+      }).success,
+      true,
+    );
+  }
+  for (const canonical_url of [
+    "https://ncatlab.org/nlab/show/synthetic+topic+alpha",
+    "https://en.wikipedia.org.evil.test/wiki/Synthetic_topic_alpha",
+    "http://en.wikipedia.org/wiki/Synthetic_topic_alpha",
+    "https://user@en.wikipedia.org/wiki/Synthetic_topic_alpha",
+  ]) {
+    assert.equal(
+      externalSourceToolDisplayDataSchema.safeParse({
+        entries: [{ ...wikipedia, canonical_url }],
+        source_statuses: [],
+      }).success,
+      false,
+    );
+  }
+});
+
 test("citation data boundaries are composed from generated OpenAPI validators", () => {
   assert.notEqual(
     statementMentionAnnotationsDataSchema,

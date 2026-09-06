@@ -48,10 +48,10 @@ from app.documents.regions import (
     normalize_pdf_regions_for_app,
     pdf_regions_to_payload,
 )
+from app.external_sources.citations import CITABLE_EXTERNAL_SOURCES
 from app.external_sources.contracts import (
     EXTERNAL_SOURCE_PREVIEW_MARKDOWN_MAX_CODE_POINTS,
 )
-
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
@@ -472,15 +472,11 @@ class AssistantExternalSourceSearchSourceResult(AssistantPayload):
             raise ValueError("empty or failed external source cannot contain results")
         if any(result.source != self.source for result in self.results):
             raise ValueError("external discovery result source must match its group")
-        if self.source in {"nlab", "stacks"} and any(
+        if self.source in CITABLE_EXTERNAL_SOURCES and any(
             result.source_ref is None or not result.source_ref.strip()
             for result in self.results
         ):
             raise ValueError("local external-source results require source_ref")
-        if self.source == "wikipedia" and any(
-            result.source_ref is not None for result in self.results
-        ):
-            raise ValueError("Wikipedia results cannot contain local source_ref")
         return self
 
 
@@ -529,7 +525,7 @@ class AssistantExternalSourceArtifactEntry(AssistantPayload):
             self.end_offset,
             self.canonical_source_length,
         )
-        if self.source in {"nlab", "stacks"}:
+        if self.source in CITABLE_EXTERNAL_SOURCES:
             # Retained unlocated entries remain displayable but cannot become a
             # citation target. Live tool artifacts must carry every locator field.
             if all(value is None for value in fields):

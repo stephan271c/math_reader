@@ -7,20 +7,18 @@ from threading import Event
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-from sqlalchemy.orm import selectinload
-
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
+from app.external_sources.citations import ExternalSourceCitationRefAllocator
 from app.external_sources.models import (
     ExternalSourceDocument,
+    ExternalSourceSearchChunk,
     ExternalSourcePreferenceSource,
     ExternalSourceSyncState,
 )
-from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.parsing import parse_nlab_document
+from app.external_sources.repository import ExternalSourceRepository
 from app.external_sources.service import (
     fetch_external_source,
     search_external_sources,
@@ -36,6 +34,10 @@ from app.external_sources.wikipedia_zim import (
     WikipediaZimImportError,
 )
 from app.settings.external_sources import ExternalSourceSettingsService
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import selectinload
+from tests.app.external_sources.test_wikipedia_sample import write_sample
 
 
 class _EmbeddingRuntime:
@@ -285,15 +287,17 @@ async def test_snapshot_import_skips_unchanged_embedding_after_identity_pass(
         assert state is not None and state.upstream_commit == "checkpoint-2"
 
 
+@pytest.mark.parametrize("link_prefix", ["/wiki/", "./", ""])
 async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
+    link_prefix: str,
 ) -> None:
     articles = {
         "Source": (
             "Source",
-            '<p>See <a href="/wiki/Target#Definition">the definition</a> and '
-            '<a href="/wiki/Absent#Definition">an absent page</a>.</p>',
+            f'<p>See <a href="{link_prefix}Target#Definition">the definition</a> and '
+            f'<a href="{link_prefix}Absent#Definition">an absent page</a>.</p>',
         ),
         "Target": (
             "Target",
@@ -814,30 +818,28 @@ async def test_cancellation_rejoins_archive_read_before_unlinking_real_candidate
 async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows(
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = _settings(tmp_path)
+    write_sample(
+        tmp_path, html=_articles(include_ring=False)["Zeta_widget_(fixture)"][1]
+    )
+    settings = _settings(tmp_path).model_copy(
+        update={"external_source_wikipedia_sample_path": tmp_path}
+    )
+    refs = ExternalSourceCitationRefAllocator()
     runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
     await WikipediaExternalSourceSynchronizer(
         session_factory,
         settings=settings,
         embedding_runtime=runtime,
-        snapshot_provider=_Provider(
-            "checkpoint-e2e",
-            _Reader(_articles(include_ring=False)),
-            tmp_path / "cache",
-        ),
     ).synchronize_admitted(lease_token=token, preference_version=version)
-    monkeypatch.setattr(
-        "app.external_sources.retrieval._is_postgresql_session", lambda _session: True
-    )
 
     response = await search_external_sources(
         session_factory=session_factory,
         query="Zeta widget (fixture)",
         sources=("wikipedia",),
         limit_per_source=1,
+        source_ref_allocator=refs,
         settings=settings,
         embedding_runtime=runtime,
     )
@@ -849,9 +851,38 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
         source=result.reference.source,
         reference=result.reference.reference,
         offset=result.reference.offset,
+        source_ref_allocator=refs,
     )
     assert response.groups[0].source == "wikipedia"
     assert "composable fixture operation" in result.text
     assert "$e$" in fetched.text
     assert fetched.evidence.source == "wikipedia"
     assert fetched.evidence.article_id == "wikipedia:Zeta_widget_%28fixture%29"
+
+    assert result.source_ref == "ext_001"
+    assert fetched.source_ref == "ext_002"
+    assert fetched.evidence.source_ref == "ext_002"
+    assert fetched.evidence.end_offset - fetched.evidence.start_offset == len(
+        fetched.evidence.canonical_text
+    )
+
+    # Source reading remains citable when the selected span has no indexed chunk.
+    async with session_factory() as session, session.begin():
+        await session.execute(
+            delete(ExternalSourceSearchChunk).where(
+                ExternalSourceSearchChunk.document_id.in_(
+                    select(ExternalSourceDocument.id).where(
+                        ExternalSourceDocument.source == "wikipedia"
+                    )
+                )
+            )
+        )
+    unindexed = await fetch_external_source(
+        session_factory=session_factory,
+        source="wikipedia",
+        reference=result.reference.reference,
+        offset=1,
+        source_ref_allocator=refs,
+    )
+    assert unindexed.source_ref == "ext_003"
+    assert "$e$" in unindexed.evidence.display_markdown

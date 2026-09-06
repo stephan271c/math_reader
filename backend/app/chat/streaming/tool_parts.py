@@ -7,55 +7,55 @@ create structured source events unless a contract is defined in this module.
 
 from __future__ import annotations
 
-from copy import deepcopy
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Literal, NoReturn, cast
 
 from langchain_core.messages import ToolMessage
 from pydantic import TypeAdapter, ValidationError
 
+from app.chat.agent.tool.artifacts import retrieval_citation_refs_from_identities
+from app.chat.agent.tool.types import ToolArtifact
 from app.chat.assistant_payloads import (
+    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
+    TOOL_DOCUMENT_TITLE_MAX_CHARS,
+    TOOL_RESULT_PREVIEW_MAX_CHARS,
     AssistantArxivSearchOutput,
-    AssistantReadSourceInput,
-    AssistantReadSourceOutput,
-    AssistantReadSourceArtifact,
-    AssistantProjectDocumentDisplay,
-    AssistantProjectDocumentsArtifact,
-    AssistantProjectDocumentsDisplayData,
-    AssistantProjectDocumentsResult,
-    AssistantRagSourcesPayload,
-    AssistantRagSourcesData,
     AssistantExternalReadSourceToolArtifact,
     AssistantExternalSourceSearchOutput,
     AssistantExternalSourceStatus,
     AssistantExternalSourceToolArtifact,
     AssistantExternalSourceToolDisplayData,
-    AssistantReadFileCitationSource,
+    AssistantProjectDocumentDisplay,
+    AssistantProjectDocumentsArtifact,
+    AssistantProjectDocumentsDisplayData,
+    AssistantProjectDocumentsResult,
+    AssistantRagSourcesData,
+    AssistantRagSourcesPayload,
     AssistantReadFileArtifact,
+    AssistantReadFileCitationSource,
     AssistantReadFileDisplayData,
+    AssistantReadSourceArtifact,
+    AssistantReadSourceInput,
+    AssistantReadSourceOutput,
     AssistantRetrievalResult,
-    AssistantStatementSearchSourceData,
     AssistantStatementSearchArtifact,
     AssistantStatementSearchArtifactSource,
     AssistantStatementSearchMatch,
     AssistantStatementSearchResult,
+    AssistantStatementSearchSourceData,
     AssistantToolInput,
     AssistantToolInputSummary,
-    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
-    TOOL_DOCUMENT_TITLE_MAX_CHARS,
-    TOOL_RESULT_PREVIEW_MAX_CHARS,
     compact_tool_input_summary,
     safe_tool_error_text,
 )
-from app.chat.agent.tool.types import ToolArtifact
-from app.chat.agent.tool.artifacts import retrieval_citation_refs_from_identities
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
+    DataExternalSourceToolResultChunk,
+    DataProjectDocumentsResultChunk,
     DataRagSourcesChunk,
     DataReadFileResultChunk,
-    DataProjectDocumentsResultChunk,
-    DataExternalSourceToolResultChunk,
     DataStatementSearchSourceChunk,
     ReasoningProviderMetadata,
     ReasoningTimingMetadata,
@@ -64,6 +64,7 @@ from app.chat.streaming.protocol import (
     ToolOutputErrorChunk,
 )
 from app.documents.regions import RegionGeometryContractError
+from app.external_sources.citations import CITABLE_EXTERNAL_SOURCES
 
 _TOOL_STEP_TITLES = {
     "retrieve_project_context": "Retrieving context",
@@ -310,7 +311,7 @@ class ExternalSourcesArtifact:
                 f"{tool_name} artifact is malformed: {exc}"
             ) from exc
         if any(
-            entry.source in {"nlab", "stacks"} and entry.source_ref is None
+            entry.source in CITABLE_EXTERNAL_SOURCES and entry.source_ref is None
             for entry in data.entries
         ):
             raise ChatStreamArtifactContractError(
@@ -944,7 +945,7 @@ def _validated_success_tool_artifact(
             return ReadFileCitationArtifact(data=admitted)
         assert isinstance(admitted, AssistantExternalReadSourceToolArtifact)
         if any(
-            entry.source in {"nlab", "stacks"} and entry.source_ref is None
+            entry.source in CITABLE_EXTERNAL_SOURCES and entry.source_ref is None
             for entry in admitted.entries
         ):
             _raise_artifact_contract(

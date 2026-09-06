@@ -81,6 +81,8 @@ class Settings(BaseSettings):
         default=100 * 1024 * 1024,
         ge=1,
     )
+    # A local, bounded snapshot replaces Kiwix acquisition when configured.
+    external_source_wikipedia_sample_path: Path | None = None
     external_source_wikipedia_zim_path: Path | None = Field(
         default_factory=lambda: (
             _REPOSITORY_ROOT

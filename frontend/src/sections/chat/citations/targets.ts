@@ -1,3 +1,7 @@
+import {
+  isCitableExternalSource,
+  type CitableExternalSource,
+} from "./external-sources";
 import type {
   AssistantChatMessage,
   ExternalSourceArtifactEntryData,
@@ -58,7 +62,7 @@ export type ExternalSourceCitationTarget = CitationTargetBase &
     kind: "external-source";
     sourceRef: string;
     entry: ExternalSourceArtifactEntryData & {
-      source: "nlab" | "stacks";
+      source: CitableExternalSource;
       sourceRef: string;
     };
     documentId?: never;
@@ -260,7 +264,7 @@ export function citationTargetsFromMessageParts(
     if (part.type === "data-external-source-tool-result") {
       for (const entry of part.data.entries) {
         if (
-          (entry.source !== "nlab" && entry.source !== "stacks") ||
+          !isCitableExternalSource(entry.source) ||
           entry.sourceRef === undefined
         ) {
           continue;
