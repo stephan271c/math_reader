@@ -19,6 +19,7 @@ export function seedChatAnnotationHistory(state: SidebarWorkflowState): void {
     ),
     `${REPEATED_CHAT_QUOTE} appears again near the end.`,
     "Inspect **bold Unicode 🧮** carefully beside $x^2$.",
+    "**Theorem 11.7** says: if $q$ is a **balanced** mirror score ($q(-t)=q(t)$), then $q$ is a fixture expression in the invented $\\mu$-coordinate: $q(t)=R(\\mu(t))$ for some synthetic expression $R$ with fixed marker coefficients.",
     "```typescript\nconst annotationExample = 2143;\n```",
     "Final selectable response text.",
   ].join("\n\n");

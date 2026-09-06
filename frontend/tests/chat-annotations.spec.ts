@@ -113,6 +113,161 @@ async function saveComment(page: Page, comment: string): Promise<void> {
   await expect(page.getByPlaceholder("Add optional comment")).toHaveCount(0);
 }
 
+test("saved comments dismiss unchanged and only re-edits show the save cue", async ({
+  page,
+}) => {
+  const log = await setupSidebarWorkflowMocks(page, {
+    chatAnnotationHistory: true,
+    includeThreadRead: true,
+  });
+  await page.goto(THREAD_URL);
+  await addAnnotation(page, REPEATED_CHAT_QUOTE);
+  await saveComment(page, "Saved comment");
+  const marker = page.getByRole("button", {
+    name: "Edit chat annotation 1",
+    exact: true,
+  });
+  const editor = page.getByPlaceholder("Add optional comment");
+  const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await marker.click();
+  await expect(editor).toHaveValue("Saved comment");
+  await composer.click();
+  await expect(editor).toHaveCount(0);
+  // Closing clears the persisted buffer, so reload cannot reopen the editor.
+  await page.reload();
+  await expect(marker).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  await marker.click();
+  await editor.fill("Changed comment");
+  await composer.click();
+  await expect(
+    page.getByRole("status").filter({ hasText: SAVE_CUE }),
+  ).toBeVisible();
+  await editor.fill("Saved comment");
+  await page.keyboard.press("Escape");
+  await expect(editor).toHaveCount(0);
+  await marker.click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  expect(log.startBodies[0]).toMatchObject({
+    chat_annotations: [{ comment: "Saved comment" }],
+  });
+});
+
+test("bold text and math share continuous highlight strokes that follow wrapping", async ({
+  page,
+}, testInfo) => {
+  await setupSidebarWorkflowMocks(page, {
+    chatAnnotationHistory: true,
+    includeThreadRead: true,
+  });
+  await page.goto(THREAD_URL);
+  const source = sourceBody(page);
+  const paragraph = source
+    .locator("p")
+    .filter({ hasText: "Theorem 11.7 says:" });
+  await expect(paragraph.locator(".katex").first()).toBeVisible();
+  await paragraph.scrollIntoViewIfNeeded();
+  const point = await paragraph.evaluate(async (element) => {
+    await document.fonts.ready;
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x + 5, y: rect.y + 5 };
+  });
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.up();
+  await page
+    .getByRole("button", { name: "Add to context", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  const highlights = source
+    .locator("..")
+    .locator("[data-chat-annotation-highlights]");
+  await expect(highlights.locator("path")).toHaveAttribute("d", /^M/);
+  for (const width of [1000, 760]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(async () => {
+      const geometry = await paragraph.evaluate((element) => {
+        const source = element.closest("[data-chat-annotation-source]")!;
+        const bounds = source.getBoundingClientRect();
+        const path = source.parentElement!.querySelector(
+          "[data-chat-annotation-highlights] path",
+        )!;
+        const strokes = [
+          ...path
+            .getAttribute("d")!
+            .matchAll(/M([\d.-]+),([\d.-]+)h([\d.-]+)v([\d.-]+)h[\d.-]+Z/g),
+        ].map((match) => ({
+          left: Number(match[1]) + bounds.left,
+          top: Number(match[2]) + bounds.top,
+          width: Number(match[3]),
+          height: Number(match[4]),
+        }));
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const textRects: DOMRect[] = [];
+        while (walker.nextNode()) {
+          const node = walker.currentNode;
+          if (
+            node.parentElement?.closest(".katex-mathml") ||
+            !node.textContent?.trim()
+          )
+            continue;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          textRects.push(...range.getClientRects());
+        }
+        return {
+          strokes,
+          textRects: textRects.map((rect) => ({
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+          })),
+          lineCount: Math.round(
+            element.getBoundingClientRect().height /
+              parseFloat(getComputedStyle(element).lineHeight),
+          ),
+        };
+      });
+      expect(geometry.strokes.length).toBe(geometry.lineCount);
+      for (const rect of geometry.textRects) {
+        expect(
+          geometry.strokes.some(
+            (stroke) =>
+              stroke.left <= rect.left + 1 &&
+              stroke.left + stroke.width >= rect.right - 1 &&
+              stroke.top <= rect.top + 1 &&
+              stroke.top + stroke.height >= rect.bottom - 1,
+          ),
+        ).toBe(true);
+      }
+      for (const stroke of geometry.strokes) {
+        const lineText = geometry.textRects.filter(
+          (rect) =>
+            rect.top >= stroke.top - 1 &&
+            rect.bottom <= stroke.top + stroke.height + 1,
+        );
+        expect(stroke.left).toBeCloseTo(
+          Math.min(...lineText.map((rect) => rect.left)),
+          0,
+        );
+        expect(stroke.left + stroke.width).toBeCloseTo(
+          Math.max(...lineText.map((rect) => rect.right)),
+          0,
+        );
+      }
+    }).toPass();
+  }
+  await paragraph.screenshot({
+    path: testInfo.outputPath("math-highlight.png"),
+  });
+});
+
 test("native repeated and cross-node quotations keep their source and renumber after deletion", async ({
   page,
 }) => {

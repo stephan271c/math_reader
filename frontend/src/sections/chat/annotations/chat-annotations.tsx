@@ -12,7 +12,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { MessageSquarePlus } from "lucide-react";
+import { MessageSquare } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -21,6 +21,7 @@ import {
 } from "@/providers/chat-annotations";
 import { useCommentEditor } from "@/sections/chat/attachments/comment-editor";
 import { AttachmentReviewBadge } from "@/sections/chat/attachments/attachment-review-badge";
+import { transcriptHighlightRects } from "./transcript-highlight";
 import {
   captureTranscriptRange,
   restoreTranscriptRange,
@@ -138,6 +139,7 @@ export function ChatAnnotationsProvider({
     const opened = editor.open({
       key,
       initialValue: entry.commentBuffer ?? entry.comment ?? "",
+      savedValue: entry.comment ?? "",
       onChange: (value) => {
         draft.store.updateCommentBuffer(draft.scope, id, value);
       },
@@ -394,14 +396,7 @@ function ActiveAnnotationSource({
           continue;
         const range = sourceRange(source, entry);
         if (!range) continue;
-        const rects = [...range.getClientRects()]
-          .filter((rect) => rect.width > 0 && rect.height > 0)
-          .map((rect) => ({
-            top: rect.top - bounds.top,
-            left: rect.left - bounds.left,
-            width: rect.width,
-            height: rect.height,
-          }));
+        const rects = transcriptHighlightRects(root, range, bounds);
         const last = rects.at(-1);
         if (!last) continue;
         // A reserved gutter keeps markers beside the quotation without
@@ -545,21 +540,25 @@ function ActiveAnnotationSource({
       >
         {children}
       </div>
-      <div
+      <svg
         data-annotation-exclude
-        className="pointer-events-none absolute inset-0"
+        data-chat-annotation-highlights
+        className="pointer-events-none absolute inset-0 h-full w-full overflow-visible text-brand/20"
         aria-hidden="true"
       >
-        {visibleDecorations.flatMap((entry) =>
-          entry.rects.map((rect, index) => (
-            <span
-              key={`${entry.id}:${index}`}
-              className="absolute rounded-sm bg-brand/15 ring-1 ring-brand/20"
-              style={rect}
-            />
-          )),
-        )}
-      </div>
+        {/* One fill paints overlapping math/annotation regions only once. */}
+        <path
+          fill="currentColor"
+          d={visibleDecorations
+            .flatMap((entry) =>
+              entry.rects.map(
+                ({ left, top, width, height }) =>
+                  `M${left},${top}h${width}v${height}h${-width}Z`,
+              ),
+            )
+            .join(" ")}
+        />
+      </svg>
       {visibleDecorations.map((entry) => (
         <button
           key={entry.id}
@@ -568,11 +567,15 @@ function ActiveAnnotationSource({
           disabled={entry.locked}
           type="button"
           onClick={() => context.open(entry.id)}
-          className="absolute z-10 flex h-6 min-w-6 select-none items-center justify-center gap-0.5 rounded-full border border-brand/30 bg-card px-1 text-xs text-brand shadow-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
+          className="absolute z-10 flex size-6 select-none items-center justify-center rounded-full border border-brand/30 bg-card text-brand shadow-sm focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60"
           style={{ top: entry.top, left: entry.left }}
         >
-          <MessageSquarePlus className="size-3" aria-hidden="true" />
-          {entry.number}
+          <span className="relative size-5" aria-hidden="true">
+            <MessageSquare className="size-5" strokeWidth={1.5} />
+            <span className="absolute inset-x-0 top-px text-center text-[9px] leading-[14px] font-semibold tabular-nums">
+              {entry.number}
+            </span>
+          </span>
         </button>
       ))}
       {eligible && action ? (
