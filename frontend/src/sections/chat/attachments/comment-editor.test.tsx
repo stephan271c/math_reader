@@ -27,6 +27,7 @@ function harness() {
   const config: CommentEditorConfig = {
     key: "entry-a",
     initialValue: "",
+    savedValue: "",
     onChange: (text) => events.push(`buffer:${text}`),
     onSave: (text) => events.push(`saved:${text}`),
     onDismissEmpty: () => events.push("dismiss-empty"),
@@ -46,12 +47,16 @@ test("nonempty outside click, Escape, Send and another editor retain the uncheck
   }) as HTMLTextAreaElement;
   assert.equal(view.queryByRole("button", { name: "Save comment" }), null);
   await userEvent.setup().type(field, "Literal comment{Enter}second line");
-  fireEvent.pointerDown(view.getByRole("button", { name: "Outside" }));
+  const outside = view.getByRole("button", { name: "Outside" });
+  outside.focus();
+  fireEvent.pointerDown(outside);
+  assert.equal(document.activeElement, outside);
   fireEvent.keyDown(document, { key: "Escape" });
   await act(async () => {
     assert.equal(controls().guardSend(), false);
     assert.equal(controls().open({ ...config, key: "entry-b" }), false);
   });
+  assert.equal(document.activeElement, field);
   assert.equal(field.value, "Literal comment\nsecond line");
   assert.equal(controls().activeKey, "entry-a");
   assert.match(view.getByRole("status").textContent!, /Save comment/);
@@ -70,7 +75,11 @@ test("nonempty outside click, Escape, Send and another editor retain the uncheck
 test("clearing a reopened saved comment dismisses without a check and leaves the quotation intact", async () => {
   const { view, events, config, controls } = harness();
   await act(async () => {
-    controls().open({ ...config, initialValue: "Old saved value" });
+    controls().open({
+      ...config,
+      initialValue: "Old saved value",
+      savedValue: "Old saved value",
+    });
   });
   const field = view.getByRole("textbox", { name: "Add optional comment" });
   await userEvent.setup().clear(field);
@@ -79,6 +88,62 @@ test("clearing a reopened saved comment dismisses without a check and leaves the
   fireEvent.keyDown(document, { key: "Escape" });
   assert.equal(view.queryByRole("dialog"), null);
   assert.deepEqual(events, ["buffer:", "dismiss-empty"]);
+});
+
+test("saved comments close unchanged, but re-edits require saving until reverted", async () => {
+  const { view, events, config, controls } = harness();
+  const user = userEvent.setup();
+  await act(async () => {
+    controls().open(config);
+  });
+  await user.type(view.getByRole("textbox"), "Saved comment");
+  await user.click(view.getByRole("button", { name: "Save comment" }));
+  const saved = {
+    ...config,
+    initialValue: "Saved comment",
+    savedValue: "Saved comment",
+  };
+  await act(async () => {
+    controls().open(saved);
+  });
+  await user.click(view.getByRole("button", { name: "Outside" }));
+  assert.equal(view.queryByRole("dialog"), null);
+  assert.equal(events.includes("dismiss-empty"), false);
+
+  await act(async () => {
+    controls().open(saved);
+  });
+  const field = view.getByRole("textbox");
+  await user.type(field, " changed");
+  await user.click(view.getByRole("button", { name: "Outside" }));
+  assert.match(view.getByRole("status").textContent!, /Save comment/);
+  await user.clear(field);
+  await user.type(field, "Saved comment");
+  await user.keyboard("{Escape}");
+  assert.equal(view.queryByRole("dialog"), null);
+  assert.equal(events.at(-1), "saved:Saved comment");
+
+  await act(async () => {
+    controls().open(saved);
+    assert.equal(controls().guardSend(), true);
+  });
+  assert.equal(view.queryByRole("dialog"), null);
+});
+
+test("restored unsaved text still requires confirmation against the saved value", async () => {
+  const { view, config, controls } = harness();
+  await act(async () => {
+    controls().open({
+      ...config,
+      initialValue: "Restored edit",
+      savedValue: "Saved comment",
+    });
+  });
+  await userEvent.setup().click(view.getByRole("button", { name: "Outside" }));
+  assert.match(view.getByRole("status").textContent!, /Save comment/);
+  await act(async () => {
+    assert.equal(controls().guardSend(), false);
+  });
 });
 
 test("navigation suspends without confirmation or data loss and trash explicitly deletes", async () => {
@@ -100,7 +165,12 @@ test("navigation suspends without confirmation or data loss and trash explicitly
       view.getByRole("textbox", { name: "Add optional comment" }),
     ),
   );
-  fireEvent.click(view.getByRole("button", { name: "Delete attachment" }));
+  await act(async () => {
+    fireEvent.click(view.getByRole("button", { name: "Delete attachment" }));
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => resolve()),
+    );
+  });
   assert.deepEqual(events, ["delete"]);
   assert.equal(view.queryByRole("dialog"), null);
 });

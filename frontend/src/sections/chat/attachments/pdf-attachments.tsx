@@ -46,7 +46,8 @@ export function usePdfCommentActions(
   const { geometry } = usePdfAdapterGeometry();
   const documents = usePdfViewerDocument();
   const highlights = usePdfViewerHighlights();
-  const { open, guardSend, suspend, getRevision } = useCommentEditor();
+  const { activeKey, open, guardSend, suspend, getRevision } =
+    useCommentEditor();
   const navigationRevision = useRef(0);
   const mounted = useRef(true);
   useEffect(() => {
@@ -56,10 +57,10 @@ export function usePdfCommentActions(
     };
   }, []);
 
-  const sourceRect = useCallback(
-    (id: string): DOMRect | null => {
+  const sourceRects = useCallback(
+    (id: string): DOMRect[] => {
       const entry = getPendingSelection(id);
-      if (!entry) return null;
+      if (!entry) return [];
       const documentId =
         documents.viewerIdentity.openViewerDocumentIdForBackendId(
           entry.backendDocumentId,
@@ -68,11 +69,11 @@ export function usePdfCommentActions(
         documents.getViewerSnapshot().viewerState.activeDocumentId !==
         documentId
       )
-        return null;
+        return [];
       const layout = geometry.getViewerLayoutElements();
-      if (!layout) return null;
+      if (!layout) return [];
       const origin = layout.scrollerElement.getBoundingClientRect();
-      const viewport = layout.viewportElement.getBoundingClientRect();
+      const rects: DOMRect[] = [];
       for (const region of entry.highlightRegions) {
         const rect = geometry.getPageRectContentPosition(
           documentId,
@@ -82,16 +83,9 @@ export function usePdfCommentActions(
         if (!rect) continue;
         const left = origin.left + rect.origin.x;
         const top = origin.top + rect.origin.y;
-        if (
-          top + rect.size.height < viewport.top ||
-          top > viewport.bottom ||
-          left + rect.size.width < viewport.left ||
-          left > viewport.right
-        )
-          continue;
-        return new DOMRect(left, top, rect.size.width, rect.size.height);
+        rects.push(new DOMRect(left, top, rect.size.width, rect.size.height));
       }
-      return null;
+      return rects;
     },
     [documents, geometry, getPendingSelection],
   );
@@ -110,7 +104,11 @@ export function usePdfCommentActions(
   const edit = useCallback(
     async (id: string, navigate = true, returnFocus?: HTMLElement | null) => {
       const entry = getPendingSelection(id);
-      if (!entry || entry.submissionId || !guardSend()) return false;
+      if (!entry || entry.submissionId) return false;
+      const key = pdfCommentEditorKey(scope.projectId, id);
+      // Revealing this editor must preserve its unchecked buffer. Switching
+      // entries still requires confirmation of the current comment.
+      if (activeKey !== key && !guardSend()) return false;
       const requestRevision = ++navigationRevision.current;
       const editorRevision = getRevision();
       if (navigate) {
@@ -131,8 +129,9 @@ export function usePdfCommentActions(
       const current = getPendingSelection(id);
       if (!current || current.submissionId) return false;
       const accepted = open({
-        key: pdfCommentEditorKey(scope.projectId, id),
+        key,
         initialValue: current.commentBuffer ?? current.comment ?? "",
+        savedValue: current.comment ?? "",
         onChange: (text) => setPendingSelectionCommentBuffer(id, text),
         onSave: (text) => {
           setPendingSelectionCommentBuffer(id, text);
@@ -140,7 +139,15 @@ export function usePdfCommentActions(
         },
         onDismissEmpty: () => dismissPendingSelectionComment(id),
         onDelete: () => remove(id),
-        getAnchorRect: () => sourceRect(id),
+        // Page layout normally survives virtualization. If it is temporarily
+        // unavailable, keep Save/Delete reachable in the PDF pane; the entry's
+        // pencil uses the existing source navigation to restore its geometry.
+        getAnchorRect: () =>
+          sourceRects(id)[0] ??
+          geometry
+            .getViewerLayoutElements()
+            ?.viewportElement.getBoundingClientRect() ??
+          null,
         getBoundaryRect: () =>
           geometry
             .getViewerLayoutElements()
@@ -173,6 +180,7 @@ export function usePdfCommentActions(
       return accepted;
     },
     [
+      activeKey,
       beginPendingSelectionComment,
       dismissPendingSelectionComment,
       geometry,
@@ -185,10 +193,10 @@ export function usePdfCommentActions(
       savePendingSelectionComment,
       scope.projectId,
       setPendingSelectionCommentBuffer,
-      sourceRect,
+      sourceRects,
     ],
   );
-  return { edit, remove, sourceRect };
+  return { edit, remove, sourceRects };
 }
 
 export function PendingPdfAttachmentBadge({
@@ -242,7 +250,7 @@ export function PendingPdfCommentMarkers() {
 function PopulatedPdfCommentMarkers() {
   const { pendingSelections, scope } = useSelection();
   const { removePendingEntries } = usePdfViewerSelection();
-  const { edit, sourceRect } = usePdfCommentActions(removePendingEntries);
+  const { edit, sourceRects } = usePdfCommentActions(removePendingEntries);
   const { geometry } = usePdfAdapterGeometry();
   const { viewerState } = usePdfViewerDocument();
   const { activeKey, suspend } = useCommentEditor();
@@ -261,7 +269,13 @@ function PopulatedPdfCommentMarkers() {
       const next: Record<string, { left: number; top: number }> = {};
       const occupied: { left: number; top: number }[] = [];
       for (const entry of pendingSelections) {
-        const rect = sourceRect(entry.id);
+        const rect = sourceRects(entry.id).find(
+          (candidate) =>
+            candidate.bottom >= viewport.top &&
+            candidate.top <= viewport.bottom &&
+            candidate.right >= viewport.left &&
+            candidate.left <= viewport.right,
+        );
         if (!rect) continue;
         // Keep the numbered bubble in the page gutter, away from words that
         // follow the quotation on the same printed line.
@@ -312,7 +326,7 @@ function PopulatedPdfCommentMarkers() {
       }
       setPositions(next);
     },
-    [geometry, pendingSelections, sourceRect],
+    [geometry, pendingSelections, sourceRects],
   );
   const overlayRef = useViewerLayoutObservation({
     activeViewerDocumentId: viewerState.activeDocumentId,

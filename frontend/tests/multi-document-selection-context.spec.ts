@@ -617,3 +617,84 @@ test("two locations in one PDF append highlights and clear independently", async
     })
     .toBe(2);
 });
+
+test("unchecked PDF comment stays reachable after scrolling and its pencil reveals the source", async ({
+  page,
+}) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 600 });
+  const { log } = await setupSelectionFixture(page);
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+  await enterFirstThread(page);
+  await showDocuments(page);
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+  const probe = await selectText(page, {
+    startY: 132,
+    endY: 158,
+    expected: ALPHA_FIRST,
+  });
+  await page.getByRole("button", { name: "Add to context" }).click();
+  const editor = page.getByRole("dialog", {
+    name: "Optional attachment comment",
+  });
+  const field = page.getByPlaceholder("Add optional comment");
+  const comment =
+    "Keep this exact unchecked comment\nwith its original quotation";
+  await field.fill(comment);
+  const marker = page
+    .getByTestId("pending-pdf-comment-markers")
+    .getByRole("button", { name: "Edit selection 1 comment" });
+  await expect(marker).toBeVisible();
+  for (let step = 0; step < 4; step += 1) {
+    await page.getByRole("button", { name: "Zoom Menu", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Zoom In", exact: true }).click();
+  }
+  const viewerBox = await page.locator("embedpdf-container").boundingBox();
+  if (!viewerBox) throw new Error("PDF viewer must have browser geometry.");
+  await page.mouse.move(
+    viewerBox.x + viewerBox.width / 2,
+    viewerBox.y + viewerBox.height - 40,
+  );
+  await expect
+    .poll(async () => {
+      await page.mouse.wheel(0, 1600);
+      return marker.count();
+    })
+    .toBe(0);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect(editor).toBeVisible();
+  await expect(editor).toBeInViewport({ ratio: 1 });
+  await expect(field).toHaveValue(comment);
+  await expect(field).toBeFocused();
+  await expect(editor.getByRole("status")).toContainText("Click Save comment");
+  expect(log.startBodies).toHaveLength(0);
+  await showSelectionReview(page);
+  await selectionRow(page, probe.text)
+    .getByRole("button", { name: "Edit selection 1 comment", exact: true })
+    .click();
+  await expect(marker).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue(comment);
+  await page.getByRole("button", { name: "Save comment", exact: true }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await expect.poll(() => log.startBodies.length).toBe(1);
+  expect(log.startBodies[0]).toMatchObject({
+    text: "",
+    selections: [
+      {
+        document_id: DOC_INDEXED_ID,
+        selected_text: probe.text,
+        text: probe.text,
+        comment,
+      },
+    ],
+  });
+  await expect(marker).toHaveCount(0);
+  await expect(
+    page
+      .locator("[data-chat-composer]")
+      .getByRole("button", { name: "1 selection", exact: true }),
+  ).toHaveCount(0);
+});

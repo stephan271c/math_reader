@@ -21,6 +21,7 @@ export const MAX_ATTACHMENT_COMMENT_CODE_POINTS = 20_000;
 export interface CommentEditorConfig {
   key: string;
   initialValue: string;
+  savedValue: string;
   onChange: (value: string) => void;
   onSave: (value: string) => void;
   onDismissEmpty: () => void;
@@ -76,7 +77,6 @@ export function CommentEditorProvider({ children }: { children?: ReactNode }) {
 
   const cueSave = useCallback(() => {
     setSaveCue((count) => count + 1);
-    fieldRef.current?.focus({ preventScroll: true });
     const box = boxRef.current;
     if (
       box &&
@@ -107,17 +107,26 @@ export function CommentEditorProvider({ children }: { children?: ReactNode }) {
     [publish],
   );
 
-  const guardSend = useCallback(() => {
-    const current = editorRef.current;
-    if (!current) return true;
-    if (current.value.length > 0) {
-      cueSave();
-      return false;
-    }
-    current.config.onDismissEmpty();
-    close(false);
-    return true;
-  }, [close, cueSave]);
+  const guardSend = useCallback(
+    (focusEditor = true) => {
+      const current = editorRef.current;
+      if (!current) return true;
+      if (
+        current.value.length > 0 &&
+        current.value !== current.config.savedValue
+      ) {
+        cueSave();
+        if (focusEditor) fieldRef.current?.focus({ preventScroll: true });
+        return false;
+      }
+      // End the persisted editing session even when its buffer is unchanged.
+      if (current.value.length === 0) current.config.onDismissEmpty();
+      else current.config.onSave(current.value);
+      close(false);
+      return true;
+    },
+    [close, cueSave],
+  );
 
   const open = useCallback(
     (config: CommentEditorConfig) => {
@@ -154,8 +163,9 @@ export function CommentEditorProvider({ children }: { children?: ReactNode }) {
         boxRef.current?.contains(event.target)
       )
         return;
-      // Keep navigation usable; only the editor's dismissal is refused.
-      guardSend();
+      // Keep the pointer target alive through its click. Moving focus into the
+      // editor here can dismiss a review popover before its pencil runs.
+      guardSend(false);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing) return;
