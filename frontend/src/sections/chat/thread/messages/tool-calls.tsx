@@ -1,5 +1,6 @@
 import { CheckCircle2, ChevronDown, LoaderCircle, XCircle } from "lucide-react";
 import { getToolName, type UIMessagePart } from "ai";
+import type { ReactNode } from "react";
 
 import type { PdfChatDataParts, PdfChatTools } from "@/lib/chat/types";
 import { cn } from "@/lib/utils";
@@ -116,6 +117,25 @@ export function ToolResult({
   );
 }
 
+function SourceResultsWindow({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      tabIndex={0}
+      className="max-h-[min(32rem,60dvh)] space-y-2 overflow-y-auto overscroll-contain border-t border-border px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/35 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar]:w-1.5"
+    >
+      {children}
+    </div>
+  );
+}
+
 function ToolPresentationDetails({
   messageId,
   presentation,
@@ -129,12 +149,7 @@ function ToolPresentationDetails({
 }) {
   if (presentation.kind === "retrieve") {
     return (
-      <div
-        role="region"
-        aria-label="Retrieved context sources"
-        tabIndex={0}
-        className="max-h-[min(32rem,60dvh)] space-y-2 overflow-y-auto overscroll-contain border-t border-border px-3 py-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/35 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar]:w-1.5"
-      >
+      <SourceResultsWindow label="Retrieved context sources">
         {presentation.sources.length ? (
           presentation.sources.map((source, index) => (
             <SourcePreviewRow
@@ -150,7 +165,7 @@ function ToolPresentationDetails({
             No source previews returned.
           </p>
         )}
-      </div>
+      </SourceResultsWindow>
     );
   }
 
@@ -235,7 +250,7 @@ function ToolPresentationDetails({
   if (presentation.kind === "external-source") {
     const { result } = presentation;
     return (
-      <div className="space-y-2 border-t border-border px-3 py-2">
+      <SourceResultsWindow label="External source results">
         {result.source_statuses.map((item) =>
           item.status === "success" ? null : (
             <p key={item.source} className="text-xs text-muted-foreground">
@@ -297,7 +312,7 @@ function ToolPresentationDetails({
             No external-source passages returned.
           </p>
         ) : null}
-      </div>
+      </SourceResultsWindow>
     );
   }
 
