@@ -27,6 +27,7 @@ import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
 import { ChatSurfaceProvider } from "@/sections/chat/run/chat-surface-context";
+import { ProjectFolderExpansionProvider } from "@/sections/navigation/project-folder-expansion";
 import {
   INITIAL_NAVIGATION_PRESENTATION,
   WorkspaceNavigationCoordinator,
@@ -324,7 +325,9 @@ export function WorkspaceNavigationProvider({
     <ChatSurfaceProvider>
       <WorkspaceNavigationCommandContext.Provider value={commands}>
         <WorkspaceNavigationPresentationContext.Provider value={presentation}>
-          {children}
+          <ProjectFolderExpansionProvider>
+            {children}
+          </ProjectFolderExpansionProvider>
         </WorkspaceNavigationPresentationContext.Provider>
       </WorkspaceNavigationCommandContext.Provider>
     </ChatSurfaceProvider>

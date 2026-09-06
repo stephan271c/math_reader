@@ -33,7 +33,7 @@ interface ProjectFolderRowProps {
   onDeleteProject: (project: ProjectRead) => void;
   onNewThread: (project: ProjectRead) => void;
   onSelectThread: (project: ProjectRead, threadId: string) => void;
-  onToggleExpanded: (projectId: string) => void;
+  onSelectProject: (projectId: string) => void;
   onVisibleThreadCountChange: (
     projectId: string,
     visibleThreadCount: number,
@@ -56,7 +56,7 @@ export function ProjectFolderRow({
   onDeleteProject,
   onNewThread,
   onSelectThread,
-  onToggleExpanded,
+  onSelectProject,
   onVisibleThreadCountChange,
 }: ProjectFolderRowProps) {
   return (
@@ -86,7 +86,8 @@ export function ProjectFolderRow({
             type="button"
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35"
             aria-expanded={expanded}
-            onClick={() => onToggleExpanded(project.id)}
+            aria-current={active ? "true" : undefined}
+            onClick={() => onSelectProject(project.id)}
           >
             {expanded ? (
               <FolderOpen className="size-4 shrink-0 text-brand" />

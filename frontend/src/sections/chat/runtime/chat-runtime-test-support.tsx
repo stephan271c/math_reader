@@ -69,6 +69,9 @@ import {
   useWorkspaceScope,
 } from "@/sections/workspace/workspace-scope";
 import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
+import { PdfViewerAdapterRuntime } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-runtime";
+import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { PdfViewerUploadRuntime } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import {
   ChatRuntimeProvider,
@@ -349,10 +352,19 @@ function ProjectKeyedChatPanel({
 }
 
 function ProjectNavigation() {
+  const { activeProjectId } = useWorkspaceScope();
   return (
-    <ProjectActionsProvider>
-      <NavigationSidebar onCollapse={() => undefined} />
-    </ProjectActionsProvider>
+    <WorkspaceSelectionScope projectId={activeProjectId}>
+      <ProjectActionsProvider>
+        <PdfViewerAdapterRuntime>
+          <PdfViewerUploadRuntime>
+            <PdfViewerIdentityRuntime>
+              <NavigationSidebar onCollapse={() => undefined} />
+            </PdfViewerIdentityRuntime>
+          </PdfViewerUploadRuntime>
+        </PdfViewerAdapterRuntime>
+      </ProjectActionsProvider>
+    </WorkspaceSelectionScope>
   );
 }
 

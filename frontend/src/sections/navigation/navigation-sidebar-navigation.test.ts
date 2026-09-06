@@ -132,6 +132,71 @@ test("project folder hides Show more without an over-fetch row", async (t) => {
   assert.equal(threadRequests[0].searchParams.get("limit"), "6");
 });
 
+test("project rows select and expand projects while collapse preserves the active chat", async (t) => {
+  useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
+  const projects = [
+    { id: "project-1", name: "Project 1" },
+    { id: "project-2", name: "Project 2" },
+  ];
+  const data = initialData({ projects });
+  let latestSearchParams = new URLSearchParams({
+    projectId: "project-1",
+    threadId: "project-1-thread-1",
+    documentIds: "doc-a",
+  });
+  const restoreFetch = installSidebarFetchMock({
+    projects,
+    threadsByProject: {
+      "project-1": data.threads ?? [],
+      "project-2": [threadFixture("project-2", 1)],
+    },
+  });
+  t.after(restoreFetch);
+  const user = userEvent.setup();
+  const view = render(
+    createElement(SidebarHarness, {
+      initialData: data,
+      initialSearchParams: latestSearchParams.toString(),
+      onUrlUpdate: (event) => {
+        latestSearchParams = new URLSearchParams(event.searchParams);
+      },
+    }),
+  );
+  let firstProject = await view.findByRole("button", { name: "Project 1" });
+  await user.click(firstProject);
+  await view.findByText("Thread project-1 1");
+  await user.click(firstProject);
+  assert.equal(firstProject.getAttribute("aria-expanded"), "false");
+  assert.equal(firstProject.getAttribute("aria-current"), "true");
+  assert.equal(latestSearchParams.get("threadId"), "project-1-thread-1");
+  assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+
+  await user.click(firstProject);
+  let secondProject = view.getByRole("button", { name: "Project 2" });
+  await user.click(secondProject);
+  await view.findByText("Thread project-2 1");
+  await waitFor(() => {
+    secondProject = view.getByRole("button", { name: "Project 2" });
+    assert.equal(secondProject.getAttribute("aria-current"), "true");
+    assert.equal(latestSearchParams.get("projectId"), "project-2");
+    assert.equal(latestSearchParams.get("threadId"), null);
+    assert.equal(latestSearchParams.get("documentIds"), null);
+  });
+  firstProject = view.getByRole("button", { name: "Project 1" });
+  assert.equal(firstProject.getAttribute("aria-current"), null);
+  assert.ok(view.getByRole("heading", { name: "Projects" }));
+
+  // An already expanded, inactive project becomes active without collapsing.
+  await user.click(firstProject);
+  await waitFor(() => {
+    firstProject = view.getByRole("button", { name: "Project 1" });
+    assert.equal(latestSearchParams.get("projectId"), "project-1");
+    assert.equal(firstProject.getAttribute("aria-current"), "true");
+  });
+  assert.equal(firstProject.getAttribute("aria-expanded"), "true");
+  assert.ok(view.getByText("Thread project-1 1"));
+});
+
 test("cross-project thread click writes project and thread together and opens Chats detail", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
@@ -176,7 +241,7 @@ test("cross-project thread click writes project and thread together and opens Ch
   await waitFor(() => {
     assert.equal(latestSearchParams.get("projectId"), "project-2");
     assert.equal(latestSearchParams.get("threadId"), "project-2-thread-1");
-    assert.equal(latestSearchParams.get("documentIds"), "doc-a");
+    assert.equal(latestSearchParams.get("documentIds"), null);
   });
   assert.equal(
     view.getByRole("button", { name: "Chats" }).getAttribute("aria-pressed"),

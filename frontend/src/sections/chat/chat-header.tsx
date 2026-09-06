@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { WorkspacePanelHeader } from "@/components/workspace-panel-header";
 
 interface ChatHeaderProps {
+  newChatDisabled: boolean;
   onNewThread: () => void;
 }
 
@@ -35,8 +36,11 @@ export function ChatHeader(props: ChatHeaderProps) {
       <Button
         variant="ghost"
         size="icon"
-        title="New chat"
+        title={
+          props.newChatDisabled ? "Select a project to start a chat" : "New chat"
+        }
         aria-label="New chat"
+        disabled={props.newChatDisabled}
         onClick={props.onNewThread}
       >
         <SquarePen className="size-4" />

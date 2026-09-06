@@ -27,7 +27,7 @@ import type {
 } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThread } from "@/lib/chat/types";
-import { SelectionProvider } from "@/providers/selection";
+import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
 import {
   SessionCleanupProvider,
   type SessionCleanupActions,
@@ -37,7 +37,10 @@ import { PdfViewerAdapterRuntime } from "@/sections/pdf-viewer/adapter/pdf-viewe
 import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { PdfViewerUploadRuntime } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import {
+  useWorkspaceScope,
+  WorkspaceScopeProvider,
+} from "@/sections/workspace/workspace-scope";
 import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,
@@ -134,6 +137,15 @@ function initialData(options: InitialDataOptions = {}): NavigationInitialData {
   };
 }
 
+function SidebarSelectionScope({ children }: { children?: ReactNode }) {
+  const { activeProjectId } = useWorkspaceScope();
+  return createElement(
+    WorkspaceSelectionScope,
+    { projectId: activeProjectId },
+    children,
+  );
+}
+
 function SidebarHarness({
   initialData,
   initialSearchParams,
@@ -183,13 +195,13 @@ function SidebarHarness({
     [onUrlUpdate],
   );
   const navigationContent = createElement(
-    SelectionProvider,
-    { scope: { projectId: "project-1" } },
+    WorkspaceScopeProvider,
+    null,
     createElement(
-      WorkspaceScopeProvider,
+      WorkspaceNavigationProvider,
       null,
       createElement(
-        WorkspaceNavigationProvider,
+        SidebarSelectionScope,
         null,
         createElement(
           SessionCleanupProvider,

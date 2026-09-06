@@ -70,6 +70,38 @@ async function submitComposer(
   await user.click(send);
 }
 
+test("New chat creates its thread in the project selected from a folder row", async (t) => {
+  const harness = renderRuntimeHarness(t, {
+    initialProjectId: projectA,
+    renderChatPanel: true,
+    renderProjectNavigation: true,
+  });
+  const controls = within(harness.container);
+  const user = userEvent.setup();
+  await user.click(await controls.findByRole("button", { name: "Project B" }));
+  await waitFor(() => {
+    assert.equal(harness.snapshot().projectId, projectB);
+    assert.equal(
+      controls
+        .getByRole("button", { name: "Project B" })
+        .getAttribute("aria-expanded"),
+      "true",
+    );
+  }, boundedWait);
+  await user.click(controls.getByRole("button", { name: "New chat" }));
+  assert.ok(controls.getByRole("heading", { name: "Projects" }));
+  assert.ok(controls.getByRole("heading", { name: "Agent Chat" }));
+  await submitComposer(harness, "Question for project B");
+  await waitFor(() => {
+    assert.equal(harness.createRequests.length, 1);
+    assert.equal(harness.createRequests[0]!.projectId, projectB);
+  }, boundedWait);
+  const threadId = harness.createRequests[0]!.threadId;
+  await waitForStream(harness, threadId);
+  await act(async () => harness.stream(threadId).finish());
+  await waitForStopped(harness.snapshot().controller, [threadId]);
+});
+
 function canonicalThreadCards(
   harness: RuntimeHarness,
   canonicalTitle: string,

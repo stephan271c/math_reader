@@ -299,7 +299,10 @@ export function ChatPanel() {
           hidden={panelView === "context"}
           inert={panelView === "context"}
         >
-          <ChatHeader onNewThread={handleNewThread} />
+          <ChatHeader
+            newChatDisabled={!projectId}
+            onNewThread={handleNewThread}
+          />
 
           <MessageList
             assistantRendering={assistantRendering}

@@ -12,6 +12,7 @@ import { useProjectActions } from "@/hooks/use-project-actions";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { ProjectFolderRow } from "@/sections/navigation/ProjectFolderRow";
+import { useProjectFolderExpansion } from "@/sections/navigation/project-folder-expansion";
 import {
   CreateProjectInlineForm,
   DeleteProjectDialog,
@@ -34,12 +35,10 @@ export function ProjectFolderSidebar({
 }) {
   const { activeProjectId, apiUrl, loading, projects, threadId } =
     useWorkspaceScope();
-  const { selectProjectThread, startNewThreadInProject } =
+  const { selectProject, selectProjectThread, startNewThreadInProject } =
     useWorkspaceNavigation();
   const projectActions = useProjectActions();
-  const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
-    () => new Set(),
-  );
+  const [expandedProjectIds, setExpandedProjectIds] = useProjectFolderExpansion();
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
   const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
@@ -83,12 +82,14 @@ export function ProjectFolderSidebar({
         ? currentCounts
         : nextCounts;
     });
-  }, [projects]);
+  }, [projects, setExpandedProjectIds]);
 
-  const toggleProjectExpanded = (projectId: string) => {
+  const selectProjectRow = (projectId: string) => {
+    const isActive = projectId === activeProjectId;
+    if (!isActive) void selectProject(projectId);
     setExpandedProjectIds((currentProjectIds) => {
       const nextProjectIds = new Set(currentProjectIds);
-      if (nextProjectIds.has(projectId)) {
+      if (isActive && nextProjectIds.has(projectId)) {
         nextProjectIds.delete(projectId);
       } else {
         nextProjectIds.add(projectId);
@@ -213,7 +214,7 @@ export function ProjectFolderSidebar({
               onBeginProjectAction={beginProjectAction}
               onNewThread={startNewThread}
               onSelectThread={selectThread}
-              onToggleExpanded={toggleProjectExpanded}
+              onSelectProject={selectProjectRow}
               onVisibleThreadCountChange={setProjectVisibleThreadCount}
             />
           ))}
