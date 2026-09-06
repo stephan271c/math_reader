@@ -32,6 +32,8 @@ from app.chat.agent.compaction import (
     is_compaction_memory,
 )
 from app.chat.agent.model_history_lowering import lower_model_history
+from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.rendering import render_chat_annotations_context
 from app.chat.context.snapshot import (
     ChatContextRetrySafety,
     ChatContextRunAccumulator,
@@ -529,13 +531,98 @@ async def test_compaction_summarizes_attachment_only_humans_without_stranding_em
         request, lambda value: _answer_handler(captured, value)
     )
     assert isinstance(result, ExtendedModelResponse)
-    assert any(
-        "question about quote" in str(message.content) for message in model.calls[0]
-    )
+    summary_input = "\n".join(str(message.content) for message in model.calls[0])
+    assert summary_input.count("question about quote") == 1
+    assert summary_input.count("quoted answer") == 1
     assert not any(
         message.id == "attachment-only-human" for message in captured[0].messages
     )
     assert raw_messages[2].content == ""
+
+
+@pytest.mark.parametrize("compact_history", [False, True])
+async def test_attachment_only_current_turn_fits_short_prompt_budget(compact_history):
+    quote = "theorem proof " * 3_000
+    annotation = ChatAnnotation(
+        id="large-annotation",
+        source_message_id=uuid4(),
+        source_role="assistant",
+        selected_text=quote,
+        comment="explain this saved quotation",
+        locator={"body_index": 0, "start": 0, "end": len(quote)},
+    )
+    attachment_context = render_chat_annotations_context([annotation])
+    base = SystemMessage(content="base instructions")
+    current_context = SystemMessage(content=attachment_context, id="current-context")
+    current_human = HumanMessage(content="", id="current-human")
+    raw_messages = [base]
+    if compact_history:
+        raw_messages.extend(
+            [
+                HumanMessage(content="old question"),
+                AIMessage(content="old answer " * 4_000),
+            ]
+        )
+    raw_messages.extend([current_context, current_human])
+    original = [message.model_dump() for message in raw_messages]
+    model = _SummaryModel()
+    request, accumulator = _request(
+        messages=raw_messages, model=model, threshold=10_000_000
+    )
+    execution_ref = request.runtime.context["runModelExecutionRef"]
+    short_prompt_request = request.override(
+        messages=lower_model_history(
+            [base, current_context, current_human.model_copy(update={"content": "?"})],
+            target=execution_ref,
+        )
+    )
+    short_prompt_tokens = accumulator.estimate_request_tokens(short_prompt_request)
+    attachment_only_request = request.override(
+        messages=lower_model_history(
+            [base, current_context, current_human], target=execution_ref
+        )
+    )
+    attachment_only_tokens = accumulator.estimate_request_tokens(
+        attachment_only_request
+    )
+    # A role transfer changes only small request overhead, not an attachment-sized
+    # token contribution. This budget fits one copy but cannot accommodate two.
+    assert abs(attachment_only_tokens - short_prompt_tokens) < 100
+    threshold = short_prompt_tokens + 512
+    duplicated_request = attachment_only_request.override(
+        messages=[base, current_context, attachment_only_request.messages[-1]]
+    )
+    assert accumulator.estimate_request_tokens(duplicated_request) > threshold
+    request.runtime.context["agentRuntimeOverride"] = AgentRuntimeOverride(
+        resolved_route=_route(threshold=threshold, limit=threshold + 512),
+        execution_ref=execution_ref,
+    )
+    request = request.override(
+        messages=lower_model_history(raw_messages, target=execution_ref)
+    )
+    captured = []
+    result = await DynamicPdfChatCompactionMiddleware().awrap_model_call(
+        request, lambda value: _answer_handler(captured, value)
+    )
+    assert len(captured) == 1
+    assert accumulator.estimate_request_tokens(captured[0]) < threshold
+    projected_text = "\n".join(str(message.content) for message in captured[0].messages)
+    assert projected_text.count(quote) == 1
+    assert projected_text.count(annotation.comment) == 1
+    assert captured[0].messages[-1].content == attachment_context
+    assert [message.model_dump() for message in raw_messages] == original
+    assert len(model.calls) == int(compact_history)
+    if compact_history:
+        assert isinstance(result, ExtendedModelResponse)
+        checkpoint_messages = result.command.update["messages"][1:]
+        saved_human = next(m for m in checkpoint_messages if m.id == "current-human")
+        saved_context = next(
+            m for m in checkpoint_messages if m.id == "current-context"
+        )
+        assert saved_human.content == ""
+        assert saved_context.content == attachment_context
+        replay = lower_model_history(checkpoint_messages, target=execution_ref)
+        assert "\n".join(str(message.content) for message in replay).count(quote) == 1
 
 
 @pytest.mark.parametrize(

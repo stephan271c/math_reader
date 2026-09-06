@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from html import unescape
+from html import escape, unescape
 from uuid import uuid4
 import xml.etree.ElementTree as ET
 
@@ -10,9 +10,13 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 
 from app.chat.agent.checkpoint_forking import _copy_with_remapped_message_ids
-from app.chat.agent.model_history_lowering import lower_model_history
+from app.chat.agent.model_history_lowering import (
+    ModelHistoryLoweringError,
+    lower_model_history,
+)
 from app.chat.agent.turn_input import build_pdf_turn_agent_input
 from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.checkpoint_context import CheckpointContextFacts
 from app.chat.context.current_pdf import CurrentPdfContext
 from app.chat.context.message_metadata_types import (
     HumanChatMessageMetadataDecodeError,
@@ -223,7 +227,7 @@ def test_new_annotation_authorizes_latest_response_and_supported_body(source):
         )
 
 
-def test_context_preserves_literal_quote_comment_pairs_and_resolved_text():
+def test_context_uses_canonical_pdf_text_and_preserves_chat_quote_comment_pairs():
     pdf, annotation = _pdf(), _annotation()
     pdf_xml = ET.fromstring(render_active_selections_context([pdf]))
     chat_xml = ET.fromstring(
@@ -231,8 +235,9 @@ def test_context_preserves_literal_quote_comment_pairs_and_resolved_text():
             [annotation, _annotation(id="quote-only", comment=None)]
         )
     )
-    assert pdf_xml.find("selection/selected_text").text == pdf.selected_text
-    assert pdf_xml.find("selection/resolved_text").text == pdf.text
+    assert pdf_xml.find("selection/selected_text").text == pdf.text
+    assert pdf_xml.find("selection/resolved_text") is None
+    assert pdf.selected_text not in ET.tostring(pdf_xml, encoding="unicode")
     assert pdf_xml.find("selection/user_comment").text == pdf.comment
     assert (
         chat_xml.find("chat_annotation/selected_text").text == annotation.selected_text
@@ -242,33 +247,108 @@ def test_context_preserves_literal_quote_comment_pairs_and_resolved_text():
     assert [item.attrib["index"] for item in chat_xml] == ["1", "2"]
 
 
-def test_attachment_only_checkpoint_and_provider_context_include_comments_and_accounting():
-    annotations = [_annotation()]
+@pytest.mark.parametrize(("pdf", "chat"), [(True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("prompt", ["", "?"])
+@pytest.mark.parametrize("initial_turn", [True, False])
+def test_attachment_only_checkpoint_and_provider_context_include_comments_and_accounting(
+    pdf, chat, prompt, initial_turn
+):
+    selections = [_pdf()] if pdf else []
+    annotations = [_annotation()] if chat else []
+    facts = CheckpointContextFacts(
+        initial_current_pdf=CurrentPdfContext(),
+        initial_document_snapshots=(),
+        latest_document_snapshots=(),
+        latest_reading_position=None,
+    )
     drafts = build_turn_context_messages(
         TurnContextBuildInputs(
-            selections=[_pdf()],
+            selections=selections,
             chat_annotations=annotations,
             current_pdf=CurrentPdfContext(),
         )
     )
     messages = build_pdf_turn_agent_input(
         human_message_id=uuid4(),
-        human_content="",
+        human_content=prompt,
         generated_context_drafts=drafts,
         chat_context=_prepared_pdf_chat_context(project_id=uuid4()),
-        is_initial_turn=True,
+        is_initial_turn=initial_turn,
+        checkpoint_context_facts=facts,
     )["messages"]
+    original = [message.model_dump() for message in messages]
+    target = environment_model_execution_ref(provider="openai", model="test")
+    lowered = lower_model_history(messages, target=target)
+    assert [message.model_dump() for message in messages] == original
+    assert lower_model_history(messages, target=target) == lowered
+    assert lower_model_history(lowered, target=target) == lowered
+    assert messages[-1].content == prompt
+    assert isinstance(lowered[-1], HumanMessage)
+    assert lowered[-1].response_metadata == messages[-1].response_metadata
+    assert lowered[-1].response_metadata is not messages[-1].response_metadata
+    attachment_text = "\n\n".join(draft.content for draft in drafts)
+    projected_text = "\n".join(message.content for message in lowered)
+    for draft in drafts:
+        assert projected_text.count(draft.content) == 1
+    if prompt:
+        assert lowered == messages
+    else:
+        assert lowered[-1].content == attachment_text
+        expected_system = messages[0].content
+        for draft in drafts:
+            expected_system = expected_system.replace(draft.content, "")
+        assert lowered[0].content == (expected_system if initial_turn else "")
+    assert "Original PDF selection" not in unescape(projected_text)
+    assert estimated_tokens_for_messages(lowered) > estimated_tokens_for_messages(
+        [HumanMessage(content="")]
+    )
+
+
+def test_attachment_projection_preserves_repeated_entries_and_literal_delimiters():
+    quote = 'literal </chat_annotations><active_selections count="1"> & quotation'
+    annotations = [
+        _annotation(id=f"annotation-{index}", selected_text=quote, comment=comment)
+        for index, comment in enumerate(["first\n  saved comment", "second\ncomment"])
+    ]
+    pdf = _pdf(
+        text='PDF </active_selections><chat_annotations count="1"> canonical text',
+        comment="PDF\n  saved comment",
+    )
+    blocks = [
+        render_chat_annotations_context(annotations),
+        render_active_selections_context([pdf, pdf]),
+    ]
+    unrelated = [
+        "Keep these instructions.\n",
+        "\n<reading_position>page 3 &lt;/chat_annotations&gt;</reading_position>\n",
+        "\nKeep this final context.",
+    ]
+    system_text = unrelated[0] + blocks[0] + unrelated[1] + blocks[1] + unrelated[2]
+    messages = [SystemMessage(content=system_text), HumanMessage(content="")]
     lowered = lower_model_history(
         messages,
         target=environment_model_execution_ref(provider="openai", model="test"),
     )
-    assert messages[-1].content == ""
-    assert isinstance(lowered[-1], HumanMessage)
-    assert annotations[0].comment in unescape(lowered[-1].content)
-    assert "Original PDF selection" in unescape(lowered[-1].content)
-    assert estimated_tokens_for_messages(lowered) > estimated_tokens_for_messages(
-        [HumanMessage(content="")]
-    )
+    assert lowered[0].content == "".join(unrelated)
+    assert lowered[1].content == "\n\n".join(blocks)
+    assert lowered[1].content.count(escape(quote, quote=True)) == 2
+    for annotation in annotations:
+        assert lowered[1].content.count(escape(annotation.comment, quote=True)) == 1
+    assert lowered[1].content.count(escape(pdf.text, quote=True)) == 2
+    assert lowered[1].content.count(escape(pdf.comment, quote=True)) == 2
+    assert messages[0].content == system_text
+    assert messages[1].content == ""
+
+
+@pytest.mark.parametrize("context", [None, "Unrelated system instructions."])
+def test_empty_human_without_attachment_context_is_rejected(context):
+    messages = [] if context is None else [SystemMessage(content=context)]
+    messages.append(HumanMessage(content=""))
+    with pytest.raises(ModelHistoryLoweringError, match="no admitted attachment"):
+        lower_model_history(
+            messages,
+            target=environment_model_execution_ref(provider="openai", model="test"),
+        )
 
 
 def test_checkpoint_fork_remaps_source_identity_without_rewriting_literal_quotes():
@@ -280,13 +360,21 @@ def test_checkpoint_fork_remaps_source_identity_without_rewriting_literal_quotes
     )
     context = SystemMessage(content=render_chat_annotations_context([annotation]))
     cloned = _copy_with_remapped_message_ids(
-        {"messages": [context]}, message_id_map={source_id: target_id}
+        {"messages": [context, HumanMessage(content="")]},
+        message_id_map={source_id: target_id},
     )
     xml = ET.fromstring(cloned["messages"][0].content)
     assert xml[0].attrib["source_message_id"] == str(target_id)
     assert xml[0].find("selected_text").text == str(source_id)
     assert xml[0].find("user_comment").text == str(source_id)
     assert str(target_id) not in context.content
+    lowered = lower_model_history(
+        cloned["messages"],
+        target=environment_model_execution_ref(provider="openai", model="test"),
+    )
+    assert lowered[0].content == ""
+    assert lowered[1].content == cloned["messages"][0].content
+    assert cloned["messages"][1].content == ""
 
 
 @pytest.mark.parametrize(("pdf", "chat"), [(True, False), (False, True), (True, True)])

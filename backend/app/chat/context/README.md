@@ -96,6 +96,9 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   storage retains the compact four-field shape when original/resolved text match
   and the comment is null; otherwise it adds `resolved_text` and `comment` to the
   exact compact object. `selected_text` always stores the original quotation.
+- Model-facing PDF attachment blocks expose only the canonical aligned Markdown
+  as `<selected_text>`. The original viewer quotation remains UI/history metadata
+  and is never emitted as a second `<resolved_text>` model field.
 - Attachment-only humans retain empty canonical text. Provider projection fills
   their model-visible human body with the actual submitted attachment blocks,
   satisfying providers that reject empty user messages; accounting observes the

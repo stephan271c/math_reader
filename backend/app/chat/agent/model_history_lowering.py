@@ -18,7 +18,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from app.chat.context.rendering import attachment_context_from_turn_text
+from app.chat.context.rendering import split_attachment_context_from_turn_text
 
 from app.llm_registry.provenance import (
     MODEL_EXECUTION_REF_METADATA_KEY,
@@ -82,11 +82,11 @@ def lower_model_history(
             and not message.content.strip()
         ):
             previous = messages[index - 1] if index else None
-            attachment_context = (
-                attachment_context_from_turn_text(previous.content)
+            attachment_context, remaining_context = (
+                split_attachment_context_from_turn_text(previous.content)
                 if isinstance(previous, SystemMessage)
                 and isinstance(previous.content, str)
-                else ""
+                else ("", "")
             )
             if not attachment_context:
                 raise ModelHistoryLoweringError(
@@ -95,6 +95,9 @@ def lower_model_history(
             # Canonical text remains empty. Providers that require a nonempty
             # human body receive the actual submitted context, never invented
             # user prose. Accounting observes this same lowered request.
+            # Keep the detached system message (even when empty) so compaction
+            # retains positional identity with the canonical checkpoint history.
+            lowered[-1].content = remaining_context
             lowered.append(
                 message.model_copy(deep=True, update={"content": attachment_context})
             )
