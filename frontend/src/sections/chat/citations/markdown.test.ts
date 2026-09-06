@@ -304,6 +304,54 @@ test("external source markers resolve known refs and preserve unknown tokens", (
   );
 });
 
+test("adjacent source markers each render as citations", () => {
+  const first = externalSourceTarget();
+  const second = externalSourceTarget({
+    id: "assistant-1:external-source:ext_002",
+    sourceRef: "ext_002",
+    entry: { ...first.entry, sourceRef: "ext_002" },
+  });
+  for (const prefix of ["source", "citation", "SOURCE"]) {
+    assert.equal(
+      annotateMarkdownWithCitations(
+        `Use [${prefix}:ext_001][source:ext_002][source:ext_001].`,
+        [first, second],
+      ).markdown,
+      "Use [Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001)[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_002)[Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001).",
+    );
+  }
+});
+
+test("unknown adjacent source markers do not prevent known citations", () => {
+  assert.equal(
+    annotateMarkdownWithCitations(
+      "[source:unknown][source:ext_001][source:missing]",
+      [externalSourceTarget()],
+    ).markdown,
+    "[source:unknown][Synthetic Lemma: ZT01](citation:assistant-1%3Aexternal-source%3Aext_001)[source:missing]",
+  );
+});
+
+test("source markers inside code math and Markdown links remain protected", () => {
+  for (const text of [
+    "`[source:ext_001][source:ext_001]`",
+    "```text\n[source:ext_001][source:ext_001]\n```",
+    "$[source:ext_001][source:ext_001]$",
+    "$$[source:ext_001][source:ext_001]$$",
+    "[label [source:ext_001][source:ext_001]](https://example.test)",
+    "[label [source:ext_001][source:ext_001]][ref]",
+    "![source:ext_001][source:ext_001]",
+    "[source:ext_001](https://example.test)",
+    "[source:ext_001][ref]",
+    "[label][source:ext_001]",
+  ]) {
+    assert.equal(
+      annotateMarkdownWithCitations(text, [externalSourceTarget()]).markdown,
+      text,
+    );
+  }
+});
+
 test("bare external refs reuse canonical source marker rendering", () => {
   const target = externalSourceTarget();
   assert.equal(

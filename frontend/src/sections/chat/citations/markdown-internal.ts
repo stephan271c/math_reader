@@ -101,6 +101,16 @@ function markdownLinkEnd(text: string, start: number): number | null {
   }
   if (text[next] === "[") {
     const closeReference = findBalancedClose(text, next, "[", "]");
+    // Consecutive explicit citations are not a Markdown [label][reference].
+    // Keep image references and labels containing nested markers protected.
+    if (
+      closeReference >= 0 &&
+      /^(?:\[(?:source|citation):[^\[\]]+\]){2}$/i.test(
+        text.slice(start, closeReference + 1),
+      )
+    ) {
+      return null;
+    }
     return closeReference >= 0 ? closeReference + 1 : text.length;
   }
   return null;
