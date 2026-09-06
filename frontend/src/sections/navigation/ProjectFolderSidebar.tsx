@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { FolderPlus, PanelLeftClose, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { WorkspacePanelHeader } from "@/components/workspace-panel-header";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ProjectRead } from "@/lib/api/backend";
@@ -116,59 +117,54 @@ export function ProjectFolderSidebar({
 
   return (
     <>
-      <div className="border-b border-border px-3 py-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold uppercase tracking-wider text-muted-foreground">
-              Workspace
-            </p>
-            <h2 className="truncate text-xl font-semibold text-foreground">
-              Projects
-            </h2>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <SettingsDialog apiUrl={apiUrl} />
-            <ThemeToggle />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="Search chats"
-              aria-label="Search chats"
-              onClick={(event) => onSearch(null, event.currentTarget)}
-            >
-              <Search className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="New project"
-              aria-label="New project"
-              disabled={loading || projectActions.isCreatingProject}
-              onClick={createDraft.openDraft}
-            >
-              <FolderPlus className="size-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              title="Collapse navigation panel"
-              aria-label="Collapse navigation panel"
-              onClick={onCollapse}
-            >
-              <PanelLeftClose className="size-4" />
-            </Button>
-          </div>
+      <WorkspacePanelHeader>
+        <div className="min-w-0">
+          <h2 className="truncate text-xl font-semibold text-foreground">
+            Projects
+          </h2>
         </div>
-      </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <SettingsDialog apiUrl={apiUrl} />
+          <ThemeToggle />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            title="Search chats"
+            aria-label="Search chats"
+            onClick={(event) => onSearch(null, event.currentTarget)}
+          >
+            <Search className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            title="New project"
+            aria-label="New project"
+            disabled={loading || projectActions.isCreatingProject}
+            onClick={createDraft.openDraft}
+          >
+            <FolderPlus className="size-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            title="Collapse navigation panel"
+            aria-label="Collapse navigation panel"
+            onClick={onCollapse}
+          >
+            <PanelLeftClose className="size-4" />
+          </Button>
+        </div>
+      </WorkspacePanelHeader>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        <div className="flex flex-col gap-2">
+      <div className="min-h-0 flex-1 overflow-y-auto px-1 py-2">
+        <div className="flex flex-col gap-1">
           {loading &&
             Array.from({ length: 6 }).map((_, index) => (
-              <Skeleton key={index} className="h-11 w-full rounded-xl" />
+              <Skeleton key={index} className="h-9 w-full rounded-lg" />
             ))}
 
           {createDraft.showingCreate && (

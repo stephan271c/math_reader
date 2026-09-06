@@ -23,7 +23,7 @@ const PdfViewerCenter = dynamic(
 
 function PdfViewerCenterLoading() {
   return (
-    <div className="flex h-full w-full items-center justify-center rounded-[28px] border border-border bg-card shadow-[0_24px_60px_-30px_var(--workspace-shadow)]">
+    <div className="flex h-full w-full items-center justify-center rounded-b-[28px] border border-border bg-card shadow-[0_24px_60px_-30px_var(--workspace-shadow)]">
       <div className="flex flex-col items-center gap-4">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-border/50 border-t-foreground" />
         <p className="text-sm font-medium tracking-tight text-muted-foreground">

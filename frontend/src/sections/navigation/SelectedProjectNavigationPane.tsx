@@ -4,24 +4,20 @@ import type { ReactNode } from "react";
 import {
   ArrowLeft,
   FileText,
-  Folder,
   MessageSquareText,
   PanelLeftClose,
   Search,
 } from "lucide-react";
 
+import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { Button } from "@/components/ui/button";
+import {
+  WorkspacePanelHeader,
+  WorkspacePanelRow,
+} from "@/components/workspace-panel-header";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { useProjectActions } from "@/hooks/use-project-actions";
 import { ProjectDocumentsContent } from "@/sections/navigation/ProjectDocumentsContent";
 import { ProjectThreadHistory } from "@/sections/navigation/ProjectThreadHistory";
-import { ProjectActionMenu } from "@/sections/navigation/ProjectActionMenu";
-import { SettingsDialog } from "@/sections/navigation/settings-dialog";
-import {
-  DeleteProjectDialog,
-  RenameProjectInlineForm,
-} from "@/sections/navigation/project-management-controls";
-import { useProjectManagementActions } from "@/sections/navigation/use-project-management-actions";
 import { cn } from "@/lib/utils";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import {
@@ -52,10 +48,10 @@ function DetailTabButton({
       type="button"
       aria-pressed={active}
       className={cn(
-        "inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35",
+        "inline-flex h-full min-w-0 flex-1 items-center justify-center gap-2 px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand/35",
         active
-          ? "border-brand bg-brand/10 text-brand"
-          : "border-border bg-card text-foreground/80 hover:bg-muted",
+          ? "bg-brand/10 text-brand"
+          : "bg-card text-foreground/80 hover:bg-muted",
       )}
       onClick={onClick}
     >
@@ -77,20 +73,10 @@ export function SelectedProjectNavigationPane({
     selectProjectThread,
     showProjectThreadHistory,
   } = useWorkspaceNavigation();
-  const projectActions = useProjectActions();
   const selectedProjectId = requestedProjectId;
   const selectedProject =
     projects.find((project) => project.id === selectedProjectId) ?? null;
-  const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
-    useProjectManagementActions({
-      onDeleteSuccess: onBack,
-      projectActions,
-      projects,
-      resetKey: selectedProjectId,
-    });
   const projectTitle = selectedProject?.name ?? "Project";
-  const renamingSelectedProject =
-    !!selectedProject && renameAction.renamingProjectId === selectedProject.id;
   const selectedTab: SelectedProjectHighlightedTab =
     presentation.highlightedTab;
   const showingDocuments = presentation.content === "documents";
@@ -118,85 +104,60 @@ export function SelectedProjectNavigationPane({
 
   return (
     <>
-      <div className="border-b border-border px-3 py-4">
-        <div className="flex min-h-10 items-center gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="Back to projects"
-            onClick={onBack}
-          >
-            <ArrowLeft className="size-4" />
-          </Button>
-          <Folder className="size-4 shrink-0 text-brand" />
-          {renamingSelectedProject && selectedProject ? (
-            <RenameProjectInlineForm
-              ariaLabel={`Rename project ${selectedProject.name}`}
-              inputClassName="h-9 rounded-lg bg-card pr-9 text-sm"
-              name={renameAction.renameName}
-              pending={renameAction.renamePending}
-              onCancel={renameAction.cancelRename}
-              onNameChange={renameAction.setRenameName}
-              onSubmit={() => renameAction.submitRename(selectedProject)}
-            />
-          ) : (
-            <h2 className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">
-              {projectTitle}
-            </h2>
-          )}
-          <div className="flex shrink-0 items-center gap-1">
-            <SettingsDialog apiUrl={apiUrl} />
-            <ThemeToggle />
-            {selectedProject ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
-                title={showingDocuments ? "Search documents" : "Search chats"}
-                aria-label={
-                  showingDocuments ? "Search documents" : "Search chats"
-                }
-                onClick={(event) =>
-                  onSearch(
-                    {
-                      projectId: selectedProject.id,
-                      projectName: selectedProject.name,
-                    },
-                    event.currentTarget,
-                  )
-                }
-              >
-                <Search className="size-4" />
-              </Button>
-            ) : null}
-            {selectedProject && (
-              <ProjectActionMenu
-                disabled={renameAction.renamePending}
-                projectName={selectedProject.name}
-                onBeginProjectAction={beginProjectAction}
-                onDelete={() => requestDelete(selectedProject)}
-                onRename={() => renameAction.startRename(selectedProject)}
-              />
-            )}
+      <WorkspacePanelHeader>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Back to projects"
+          onClick={onBack}
+        >
+          <ArrowLeft className="size-4" />
+        </Button>
+        <h2 className="min-w-0 flex-1 text-base font-semibold text-foreground">
+          <HoverScrollText>{projectTitle}</HoverScrollText>
+        </h2>
+        <div className="flex shrink-0 items-center gap-1">
+          <ThemeToggle />
+          {selectedProject ? (
             <Button
               type="button"
               variant="ghost"
               size="icon"
               className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
-              title="Collapse navigation panel"
-              aria-label="Collapse navigation panel"
-              onClick={onCollapse}
+              title={showingDocuments ? "Search documents" : "Search chats"}
+              aria-label={
+                showingDocuments ? "Search documents" : "Search chats"
+              }
+              onClick={(event) =>
+                onSearch(
+                  {
+                    projectId: selectedProject.id,
+                    projectName: selectedProject.name,
+                  },
+                  event.currentTarget,
+                )
+              }
             >
-              <PanelLeftClose className="size-4" />
+              <Search className="size-4" />
             </Button>
-          </div>
+          ) : null}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-8 text-muted-foreground hover:bg-accent hover:text-foreground"
+            title="Collapse navigation panel"
+            aria-label="Collapse navigation panel"
+            onClick={onCollapse}
+          >
+            <PanelLeftClose className="size-4" />
+          </Button>
         </div>
-      </div>
+      </WorkspacePanelHeader>
 
-      <div className="border-b border-border px-3 py-3">
-        <div className="flex gap-2">
+      <WorkspacePanelRow className="h-9">
+        <div className="flex h-full divide-x divide-border">
           <DetailTabButton
             active={selectedTab === "chats"}
             onClick={() => selectDetailTab("chats")}
@@ -212,7 +173,7 @@ export function SelectedProjectNavigationPane({
             Documents
           </DetailTabButton>
         </div>
-      </div>
+      </WorkspacePanelRow>
 
       {!selectedProject && !loading ? (
         <div className="min-h-0 flex-1 px-4 py-4 text-sm text-muted-foreground">
@@ -228,20 +189,12 @@ export function SelectedProjectNavigationPane({
         <ProjectThreadHistory
           activeThreadId={threadId ?? null}
           apiUrl={apiUrl}
-          className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
           projectId={selectedProject.id}
           onSelectThread={selectThread}
         />
       ) : (
         <div className="min-h-0 flex-1 px-3 py-3" />
       )}
-
-      <DeleteProjectDialog
-        deleting={deleteDialog.deletePending}
-        project={deleteDialog.pendingDeleteProject}
-        onConfirm={deleteDialog.confirmDelete}
-        onOpenChange={deleteDialog.handleDeleteDialogOpenChange}
-      />
     </>
   );
 }

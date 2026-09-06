@@ -43,11 +43,11 @@ export function ProjectFolderThreadList({
   };
 
   return (
-    <div className="ml-8 mt-1 flex flex-col gap-1 border-l border-border pl-3">
+    <div className="ml-4 mt-1 flex flex-col border-l border-border pl-1">
       {threadsQuery.isLoadingInitial &&
         Array.from({ length: pagination.initialVisibleCount }).map(
           (_, index) => (
-            <Skeleton key={index} className="h-9 w-full rounded-lg" />
+            <Skeleton key={index} className="h-8 w-full rounded-lg" />
           ),
         )}
 
@@ -65,7 +65,7 @@ export function ProjectFolderThreadList({
             type="button"
             aria-current={selected ? "page" : undefined}
             className={cn(
-              "flex min-h-9 items-center rounded-lg px-2 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35",
+              "flex min-h-8 items-center rounded-lg px-2 py-1 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35",
               selected
                 ? "bg-brand/10 text-brand"
                 : "text-foreground/80 hover:bg-brand/10 dark:hover:bg-accent",

@@ -3,6 +3,7 @@
 import type { MouseEvent } from "react";
 import { Folder, FolderOpen, Plus } from "lucide-react";
 
+import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { Button } from "@/components/ui/button";
 import type { ProjectRead } from "@/lib/api/backend";
 import { cn } from "@/lib/utils";
@@ -61,8 +62,9 @@ export function ProjectFolderRow({
   return (
     <div className="group">
       <div
+        data-hover-scroll
         className={cn(
-          "flex min-h-11 items-center gap-2 rounded-xl border px-2 py-1.5 transition-colors",
+          "flex min-h-9 items-center gap-1 rounded-lg border pl-2 pr-0.5 transition-colors",
           active
             ? "border-brand/40 bg-brand/8"
             : "border-transparent hover:border-border hover:bg-muted",
@@ -91,7 +93,7 @@ export function ProjectFolderRow({
             ) : (
               <Folder className="size-4 shrink-0 text-muted-foreground" />
             )}
-            <span className="truncate">{project.name}</span>
+            <HoverScrollText>{project.name}</HoverScrollText>
           </button>
         )}
 

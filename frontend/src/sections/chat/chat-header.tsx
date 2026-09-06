@@ -4,6 +4,7 @@ import Image from "next/image";
 import { SquarePen } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { WorkspacePanelHeader } from "@/components/workspace-panel-header";
 
 interface ChatHeaderProps {
   onNewThread: () => void;
@@ -11,37 +12,35 @@ interface ChatHeaderProps {
 
 export function ChatHeader(props: ChatHeaderProps) {
   return (
-    <div className="border-b border-border bg-card/40 px-4 py-3 backdrop-blur">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="rounded-xl border border-border bg-card/80 p-1">
-            <Image
-              src="/new_favicon.png"
-              alt=""
-              width={32}
-              height={32}
-              aria-hidden="true"
-              className="rounded-lg"
-              priority
-            />
-          </div>
-          <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold text-foreground">
-              Agent Chat
-            </h2>
-          </div>
+    <WorkspacePanelHeader className="bg-card/40 backdrop-blur">
+      <div className="flex min-w-0 items-center gap-2">
+        <div className="flex size-9 items-center justify-center rounded-lg border border-border bg-card/80">
+          <Image
+            src="/new_favicon.png"
+            alt=""
+            width={24}
+            height={24}
+            aria-hidden="true"
+            className="rounded-lg"
+            priority
+          />
         </div>
-
-        <Button
-          variant="ghost"
-          size="icon"
-          title="New chat"
-          aria-label="New chat"
-          onClick={props.onNewThread}
-        >
-          <SquarePen className="size-4" />
-        </Button>
+        <div className="min-w-0">
+          <h2 className="truncate text-base font-semibold text-foreground">
+            Agent Chat
+          </h2>
+        </div>
       </div>
-    </div>
+
+      <Button
+        variant="ghost"
+        size="icon"
+        title="New chat"
+        aria-label="New chat"
+        onClick={props.onNewThread}
+      >
+        <SquarePen className="size-4" />
+      </Button>
+    </WorkspacePanelHeader>
   );
 }

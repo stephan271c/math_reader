@@ -235,9 +235,8 @@ test("project row plus opens a new-thread detail and preserves global controls",
 
   await view.findByLabelText("Back to projects");
   assertButtonOrder([
-    view.getByRole("button", { name: "Settings" }),
     await view.findByRole("button", { name: "Switch to light mode" }),
-    view.getByRole("button", { name: "Project actions for Project 1" }),
+    view.getByRole("button", { name: "Search chats" }),
     view.getByRole("button", { name: "Collapse navigation panel" }),
   ]);
   assert.equal(document.documentElement.classList.contains("dark"), true);

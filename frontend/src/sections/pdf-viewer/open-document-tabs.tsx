@@ -17,7 +17,7 @@ export function OpenDocumentTabs() {
   return (
     <nav
       aria-label="Open documents"
-      className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-3 py-2"
+      className="flex shrink-0 gap-1 overflow-x-auto border-b border-border px-1 py-0.5"
     >
       {viewerState.openDocumentIds.map((id) => {
         const backendId = viewerIdentity.backendDocumentIdForViewerId(id);
@@ -40,7 +40,7 @@ export function OpenDocumentTabs() {
               type="button"
               aria-current={active ? "page" : undefined}
               title={title}
-              className="max-w-64 truncate rounded-lg px-3 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-brand"
+              className="max-w-64 truncate rounded-lg px-2 py-1 text-sm focus-visible:outline-2 focus-visible:outline-brand"
               onClick={() => activateDocument(id)}
             >
               {title}

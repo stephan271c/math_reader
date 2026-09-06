@@ -3,6 +3,7 @@
 import { Pencil, Trash2 } from "lucide-react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -82,7 +83,7 @@ export function ThreadList(props: ThreadListProps) {
     <div className="flex flex-col">
       {props.loading &&
         Array.from({ length: 10 }).map((_, index) => (
-          <Skeleton key={index} className="h-8 w-full rounded-xl" />
+          <Skeleton key={index} className="h-8 w-full rounded-lg" />
         ))}
 
       {!props.loading && props.threads.length === 0 && (
@@ -94,8 +95,10 @@ export function ThreadList(props: ThreadListProps) {
       {props.threads.map((thread) => (
         <div
           key={thread.id}
+          data-thread-row
+          data-hover-scroll
           className={cn(
-            "group flex min-h-8 items-center gap-2 rounded-xl px-3 text-left transition-colors",
+            "group flex min-h-8 items-center gap-2 rounded-lg pl-3 pr-0.5 text-left transition-colors",
             thread.id === props.activeThreadId
               ? "bg-brand/12 dark:bg-brand/8"
               : "bg-transparent hover:bg-brand/10 dark:hover:bg-accent",
@@ -121,9 +124,9 @@ export function ThreadList(props: ThreadListProps) {
                 onClick={() => props.onSelectThread(thread.id)}
                 className="min-w-0 flex-1 text-left"
               >
-                <p className="truncate text-sm font-medium text-foreground">
+                <HoverScrollText className="text-sm font-medium text-foreground">
                   {thread.title}
-                </p>
+                </HoverScrollText>
               </button>
               <ThreadActionMenu
                 deleting={props.deletingThreadId === thread.id}
