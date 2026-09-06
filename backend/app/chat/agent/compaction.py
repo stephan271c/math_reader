@@ -172,11 +172,29 @@ class DynamicPdfChatCompactionMiddleware(
             raw_partition = _partition_history(
                 raw_messages,
                 active_start_index=lowered_partition.active_start_index,
-                selected_human_indices=lowered_partition.selected_human_indices,
+                # The verbatim tail retains only human text, not its preceding
+                # generated context. Attachment-only turns are fully included
+                # in the summary; retaining their empty canonical human alone
+                # would leave no context for the next provider projection.
+                selected_human_indices=tuple(
+                    index
+                    for index in lowered_partition.selected_human_indices
+                    if not (
+                        isinstance(raw_content := raw_messages[index].content, str)
+                        and not raw_content.strip()
+                    )
+                ),
             )
-            if len(lowered_partition.summary_messages) != len(
-                raw_partition.summary_messages
-            ) or lowered_partition.base_count != raw_partition.base_count:
+            lowered_partition = _partition_history(
+                request.messages,
+                active_start_index=raw_partition.active_start_index,
+                selected_human_indices=raw_partition.selected_human_indices,
+            )
+            if (
+                len(lowered_partition.summary_messages)
+                != len(raw_partition.summary_messages)
+                or lowered_partition.base_count != raw_partition.base_count
+            ):
                 raise PdfChatCompactionError(
                     "Chat history projections disagree during compaction."
                 )
@@ -307,10 +325,7 @@ def _partition_history(
                 continue
             candidate_indices = [index, *selected]
             candidate = [values[item] for item in candidate_indices]
-            if (
-                estimated_tokens_for_messages(candidate)
-                > COMPACTION_RECENT_TAIL_TOKENS
-            ):
+            if estimated_tokens_for_messages(candidate) > COMPACTION_RECENT_TAIL_TOKENS:
                 break
             selected = candidate_indices
     else:
@@ -362,7 +377,9 @@ async def _summarize_history(
     context: PdfChatModelCallContext,
 ) -> str:
     try:
-        return await _summarize_once(request=request, messages=messages, context=context)
+        return await _summarize_once(
+            request=request, messages=messages, context=context
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:

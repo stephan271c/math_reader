@@ -11,6 +11,7 @@ import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfWorkspaceHydrationFailure } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-context";
 import { PdfWorkspaceHydrationFailureSurface } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-surface";
 import { AddToContextOverlay } from "@/sections/pdf-viewer/selection/add-to-context-overlay";
+import { PendingPdfCommentMarkers } from "@/sections/chat/attachments/pdf-attachments";
 import { OpenDocumentTabs } from "./open-document-tabs";
 
 export function PdfViewerCenter() {
@@ -52,6 +53,7 @@ export function PdfViewerCenter() {
           <EmbedPdfViewerHost className="h-full w-full" />
           <ChatAnchorOverlay />
           <AddToContextOverlay />
+          <PendingPdfCommentMarkers />
         </div>
 
         {process.env.NEXT_PUBLIC_E2E === "1" && (

@@ -247,13 +247,26 @@ export function createSelectionResolutionController({
     });
   };
 
+  const suspendAttempts = (
+    currentContext: SelectionResolutionContext,
+  ): void => {
+    for (const attempt of attempts.values()) {
+      attempt.controller.abort();
+      currentContext.completePendingSelectionWithRawFallback(attempt.entry.id);
+      currentContext.clearTransientHighlightOwner(
+        attempt.entry.viewerDocumentId,
+        attempt.entry.highlightOwner,
+      );
+    }
+    attempts.clear();
+  };
+
   const publishRawFallback = (attempt: EntryAttempt, error?: unknown): void => {
     if (!attemptCurrent(attempt) || !context) return;
     if (!context.completePendingSelectionWithRawFallback(attempt.entry.id)) {
       finishAttempt(attempt);
       return;
     }
-    installHighlight(attempt, attempt.entry.highlightRegions);
     if (attemptCurrent(attempt) && error !== undefined) {
       report({
         type: "resolution-failed",
@@ -306,7 +319,6 @@ export function createSelectionResolutionController({
         return;
       }
       if (outcome === "limit-fallback") {
-        installHighlight(attempt, attempt.entry.highlightRegions);
         if (attemptCurrent(attempt)) {
           report({
             type: "resolution-limit-fallback",
@@ -423,21 +435,19 @@ export function createSelectionResolutionController({
         transportApiUrl: currentContext.transportApiUrl,
       };
       attempts.set(result.entry.id, attempt);
+      installHighlight(attempt, result.entry.highlightRegions);
       void resolveEntry(attempt);
       return result;
     },
     dispose: () => {
       if (disposed) return;
       const retiringContext = context;
-      const retiringEntries = [...attempts.values()].map(
-        (attempt) => attempt.entry,
-      );
       disposed = true;
       capture = null;
       consumedRevision = null;
       publishDraft(null);
       if (retiringContext) {
-        retireEntries(retiringContext, retiringEntries);
+        suspendAttempts(retiringContext);
       } else {
         attempts.forEach((attempt) => attempt.controller.abort());
         attempts.clear();
@@ -478,13 +488,10 @@ export function createSelectionResolutionController({
       if (disposed) return;
       if (context && contextKey(context) !== contextKey(nextContext)) {
         const previousContext = context;
-        const retiringEntries = [...attempts.values()].map(
-          (attempt) => attempt.entry,
-        );
         capture = null;
         consumedRevision = null;
         publishDraft(null);
-        retireEntries(previousContext, retiringEntries);
+        suspendAttempts(previousContext);
       }
       context = nextContext;
       reconcileDraftBackendDocumentId(nextContext);

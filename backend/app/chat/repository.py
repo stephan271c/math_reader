@@ -64,6 +64,11 @@ from app.chat.context.selection_types import (
     ChatSelection,
     compact_chat_selections_to_storage,
 )
+from app.chat.context.chat_annotation_types import (
+    ChatAnnotation,
+    chat_annotations_to_storage,
+    remap_chat_annotation_sources,
+)
 from app.chat.thread_workspace_state import (
     THREAD_WORKSPACE_STATE_METADATA_KEY,
     ThreadWorkspaceState,
@@ -1190,12 +1195,15 @@ class ChatRepository:
         content: str,
         selections: Sequence[ChatSelection],
         turn_id: UUID,
+        chat_annotations: Sequence[ChatAnnotation] = (),
     ) -> ChatMessage:
         """Serialize the admitted Edit selection tuple once at its SQL owner."""
 
         metadata: dict[str, Any] = {}
         if selections:
             metadata["selections"] = compact_chat_selections_to_storage(selections)
+        if chat_annotations:
+            metadata["chat_annotations"] = chat_annotations_to_storage(chat_annotations)
         parts = human_message_parts(message_id=message.id, text=content)
         message.parts_json = message_parts_to_storage(parts)
         message.search_text = project_chat_message_search(parts).search_text
@@ -1280,6 +1288,7 @@ def _forked_message(
         canonical_index=message.canonical_index,
         metadata_json=_forked_message_metadata(
             message,
+            message_id_map=message_id_map,
         ),
         input_checkpoint_id=message.input_checkpoint_id,
         turn_id=message.turn_id,
@@ -1288,6 +1297,8 @@ def _forked_message(
 
 def _forked_message_metadata(
     message: ChatMessage,
+    *,
+    message_id_map: Mapping[UUID, UUID],
 ) -> dict[str, Any] | None:
     """Copy display metadata; the cloned row implies checkpoint ownership."""
 
@@ -1301,7 +1312,15 @@ def _forked_message_metadata(
         return (
             None
             if human_metadata is None
-            else human_metadata_to_storage(human_metadata)
+            else human_metadata_to_storage(
+                human_metadata.model_copy(
+                    update={
+                        "chat_annotations": remap_chat_annotation_sources(
+                            human_metadata.chat_annotations, message_id_map
+                        )
+                    }
+                )
+            )
         )
     if message.role != ChatMessageRole.ai:
         raise CanonicalCheckpointError(

@@ -216,7 +216,12 @@ test("retirement preserves the captured highlight owner while admission removes 
     harness.entries.map(({ id }) => id),
     [admittedA.entry.id, admittedB.entry.id],
   );
-  assert.deepEqual(harness.installedHighlights, ["viewer-a", "viewer-b"]);
+  assert.deepEqual(harness.installedHighlights, [
+    "viewer-a",
+    "viewer-a",
+    "viewer-b",
+    "viewer-b",
+  ]);
   assert.deepEqual(harness.clearedHighlights, []);
 
   assert.equal(

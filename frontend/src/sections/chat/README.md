@@ -2,7 +2,7 @@
 
 This directory owns the user-facing research chat surface in the reader
 workspace. It combines the active project and thread, captured PDF workspace
-state, pending selections, assistant settings, and the chat runtime into the
+state, pending selections and chat quotations, assistant settings, and the chat runtime into the
 conversation panel developers interact with.
 
 Backend chat APIs, canonical thread/cache models, workspace routing, selection
@@ -13,13 +13,15 @@ and rich-message concerns; this level coordinates them.
 ## Structure
 
 - `chat-panel.tsx`: primary UI entry point. It assembles the header, message
-  viewport, pending-selection previews, and composer, and coordinates submit,
+  viewport, attachment badges, and composer, and coordinates submit,
   new-thread, fork, and display-setting behavior.
 - `chat-composer.tsx` and `chat-header.tsx`: top-level conversation controls,
   including send/stop readiness, reasoning and tool visibility, and new-chat
   creation.
-- `pending-selection-card.tsx`: compact preview and removal control for PDF
-  selections that will accompany the next accepted message.
+- `attachments/`: shared optional-comment editor and aggregate review badges,
+  plus PDF source geometry/navigation adapters.
+- `annotations/`: previous-response selection capture, exact transcript ranges,
+  draft source markers, and scroll-to-quotation editing.
 - `messages/`: assistant-ui thread traversal and action admission. It maps
   runtime messages to role-specific renderers and owns edit, retry, reload, and
   the single thread-level activity indicator.
@@ -41,7 +43,9 @@ presentation modules.
    renders `ChatPanel` beside the PDF viewer.
 2. `ChatPanel` reads the visible project/thread scope. Before a send or
    edit, it captures the matching reader workspace plus current agent settings;
-   a new send also prepares a handoff of ready pending PDF selections.
+   a new send also captures ready PDF selections and chat quotations with their
+   saved comments. Prompt and unchecked comment buffers persist locally in the
+   draft's scope until matching admission.
 3. The runtime admits the action, creates or reuses the appropriate thread,
    sends the captured context to the backend, and exposes parser and backend
    activity through assistant-ui.
@@ -53,7 +57,7 @@ presentation modules.
    navigation.
 
 ```text
-PDF workspace + selections + settings
+PDF workspace + selections + chat quotations + settings
                  |
              ChatPanel -> chat runtime -> backend thread/stream APIs
                  |             |

@@ -28,8 +28,10 @@ export const zActiveSelectionPageRequest = z.strictObject({
  * Compact resolved selection carried into chat context generation.
  */
 export const zActiveSelectionRequest = z.strictObject({
+    comment: z.string().max(20000).nullish(),
     document_id: z.uuid(),
     pages: z.array(zActiveSelectionPageRequest).min(1),
+    selected_text: z.string().min(1).max(50000).nullish(),
     text: z.string().min(1).max(50000)
 });
 
@@ -42,6 +44,27 @@ export const zAssistantToolPartType = z.enum([
     'tool-arxiv_search',
     'tool-unavailable'
 ]);
+
+/**
+ * ChatAnnotationLocator
+ */
+export const zChatAnnotationLocator = z.strictObject({
+    body_index: z.int().gte(0),
+    end: z.int().gte(1),
+    start: z.int().gte(0)
+});
+
+/**
+ * ChatAnnotation
+ */
+export const zChatAnnotation = z.strictObject({
+    comment: z.string().max(20000).nullish(),
+    id: z.string().min(1).max(128),
+    locator: zChatAnnotationLocator,
+    selected_text: z.string().min(1).max(50000),
+    source_message_id: z.uuid(),
+    source_role: z.literal('assistant')
+});
 
 /**
  * ChatContextBreakdown
@@ -632,7 +655,7 @@ export const zChatStreamEditRequest = z.strictObject({
         'max'
     ]).nullish(),
     targetMessageId: z.uuid(),
-    text: z.string().min(1).max(20000),
+    text: z.string().max(20000),
     workspaceState: zChatThreadWorkspaceStateUpdate
 });
 
@@ -663,6 +686,7 @@ export const zChatStreamRegenerateRequest = z.strictObject({
  * Minimal command for one new human turn.
  */
 export const zChatStreamSubmitRequest = z.strictObject({
+    chat_annotations: z.array(zChatAnnotation).max(32).optional(),
     command: z.literal('submit'),
     modelRoute: zProviderModelRefSchema.nullish(),
     reasoningEffort: z.enum([
@@ -676,7 +700,7 @@ export const zChatStreamSubmitRequest = z.strictObject({
         'max'
     ]).nullish(),
     selections: z.array(zActiveSelectionRequest).optional(),
-    text: z.string().min(1).max(20000),
+    text: z.string().max(20000),
     workspaceState: zChatThreadWorkspaceStateUpdate
 });
 
@@ -732,9 +756,11 @@ export const zPublicChatSelectionPage = z.strictObject({
  * Selection fields used by sent cards and PDF navigation.
  */
 export const zPublicChatSelection = z.strictObject({
+    comment: z.string().nullish(),
     document_id: z.string().min(1),
     document_title: z.string().nullable(),
     pages: z.array(zPublicChatSelectionPage).min(1),
+    selected_text: z.string().min(1).nullish(),
     text: z.string().min(1)
 });
 
@@ -886,6 +912,7 @@ export const zPublicTextPart = z.strictObject({
  * Consumer-shaped human history row with ordered application parts.
  */
 export const zChatHumanHistoryMessageRead = z.strictObject({
+    chat_annotations: z.array(zChatAnnotation).optional(),
     id: z.uuid(),
     parts: z.tuple([zPublicTextPart]),
     role: z.literal('human'),

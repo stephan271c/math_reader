@@ -1,8 +1,8 @@
 import { ActionBarPrimitive, MessagePrimitive } from "@assistant-ui/react";
-import { ChevronDown, Pencil, RotateCcw } from "lucide-react";
-import { memo, useState } from "react";
+import { Pencil, RotateCcw } from "lucide-react";
+import { memo } from "react";
 
-import type { ChatMessageSelection, HumanChatMessage } from "@/lib/chat/types";
+import type { HumanChatMessage } from "@/lib/chat/types";
 import {
   formatSelectionPages,
   selectionDocumentTitle,
@@ -11,64 +11,15 @@ import {
 import { contentToString } from "@/sections/chat/messages/chat-message-transforms";
 import { cn } from "@/lib/utils";
 import { TooltipIconButton } from "../tooltip-icon-button";
-import { MarkdownText } from "../markdown-text";
+import { AttachmentReviewBadge } from "@/sections/chat/attachments/attachment-review-badge";
 
 const emptyProjectDocuments: SelectionDocumentTitleSource[] = [];
-
-function SentSelectionCard({
-  projectDocuments,
-  selection,
-}: {
-  projectDocuments: SelectionDocumentTitleSource[];
-  selection: ChatMessageSelection;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const title = selectionDocumentTitle(selection, projectDocuments);
-
-  return (
-    <div className="ml-auto min-w-0 max-w-sm rounded-2xl border border-brand/20 bg-brand/5 px-3 py-2 text-xs text-muted-foreground">
-      <button
-        type="button"
-        className="flex w-full min-w-0 items-start justify-between gap-3 text-left"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
-      >
-        <span className="min-w-0">
-          <span className="block font-semibold uppercase tracking-[0.16em] text-brand">
-            Selection sent
-          </span>
-          <span className="mt-1 block break-words text-muted-foreground">
-            {title}, {formatSelectionPages(selection.pages)}
-          </span>
-        </span>
-        <ChevronDown
-          className={cn(
-            "mt-0.5 size-4 shrink-0 text-brand transition-transform",
-            expanded && "rotate-180",
-          )}
-        />
-      </button>
-      <div
-        className={cn(
-          "mt-2 min-w-0 text-foreground/80",
-          !expanded && "line-clamp-2",
-        )}
-      >
-        <MarkdownText
-          suppressLinksAndImages
-          className="text-xs leading-5 [&_blockquote]:my-1 [&_blockquote]:pl-3 [&_h1]:my-1 [&_h1]:text-sm [&_h2]:my-1 [&_h2]:text-sm [&_h3]:my-1 [&_h3]:text-sm [&_h4]:my-1 [&_h4]:text-sm [&_li]:mt-0 [&_ol]:my-1 [&_ol]:ml-4 [&_p]:my-0 [&_p]:leading-5 [&_pre]:my-1 [&_table]:my-1 [&_ul]:my-1 [&_ul]:ml-4"
-        >
-          {selection.text}
-        </MarkdownText>
-      </div>
-    </div>
-  );
-}
 
 interface HumanMessageProps {
   messageId: string;
   message: HumanChatMessage;
   isLoading: boolean;
+  canEdit?: boolean;
   onRetry?: () => void;
   projectDocuments?: SelectionDocumentTitleSource[];
 }
@@ -77,11 +28,13 @@ export const HumanMessage = memo(function HumanMessage({
   messageId,
   message,
   isLoading,
+  canEdit = true,
   onRetry,
   projectDocuments = emptyProjectDocuments,
 }: HumanMessageProps) {
   const contentString = contentToString(message);
   const selections = message.metadata?.selections ?? [];
+  const annotations = message.metadata?.chat_annotations ?? [];
 
   return (
     <MessagePrimitive.Root
@@ -91,17 +44,34 @@ export const HumanMessage = memo(function HumanMessage({
       )}
     >
       <div className="flex min-w-0 max-w-full flex-col items-end gap-2">
-        <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
-          {contentString}
-        </p>
-        {selections.map((selection, index) => (
-          <SentSelectionCard
-            key={`${messageId}:sent-selection:${index}`}
-            projectDocuments={projectDocuments}
-            selection={selection}
+        <div className="flex max-w-full flex-wrap justify-end gap-1.5">
+          <AttachmentReviewBadge
+            kind="pdf"
+            compact
+            entries={selections.map((selection, index) => ({
+              id: `${messageId}:selection:${index}`,
+              selectedText: selection.selected_text ?? selection.text,
+              comment: selection.comment,
+              sourceLabel: `${selectionDocumentTitle(selection, projectDocuments)}, ${formatSelectionPages(selection.pages)}`,
+            }))}
           />
-        ))}
-        <ActionBarPrimitive.Root className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+          <AttachmentReviewBadge
+            kind="chat"
+            compact
+            entries={annotations.map((annotation) => ({
+              id: annotation.id,
+              selectedText: annotation.selected_text,
+              comment: annotation.comment,
+              sourceLabel: "Assistant response",
+            }))}
+          />
+        </div>
+        {contentString ? (
+          <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">
+            {contentString}
+          </p>
+        ) : null}
+        <ActionBarPrimitive.Root className="ml-auto flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
           {onRetry ? (
             <TooltipIconButton
               variant="ghost"
@@ -118,8 +88,12 @@ export const HumanMessage = memo(function HumanMessage({
               <TooltipIconButton
                 variant="ghost"
                 className="size-8"
-                disabled={isLoading}
-                tooltip="Edit"
+                disabled={isLoading || !canEdit}
+                tooltip={
+                  canEdit
+                    ? "Edit"
+                    : "Send or remove draft annotations before editing"
+                }
               />
             }
           >

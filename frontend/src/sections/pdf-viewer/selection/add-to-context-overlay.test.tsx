@@ -71,6 +71,7 @@ test("overlay positions the accessible button, preserves selection on pointer-do
       addedRevisions.push(revision);
       return null;
     },
+    openPendingSelectionComment: async () => false,
     handoffPendingEntries: () => undefined,
     removePendingEntries: () => undefined,
     viewerSelectionDraft: draft("backend-a"),
@@ -183,6 +184,7 @@ test("overlay explains unsynced drafts and hides stale active-document drafts", 
     acknowledgeActiveThreadSelectionHandoff: () => undefined,
     activeThreadSelectionHandoff: null,
     addDraftToContext: () => null,
+    openPendingSelectionComment: async () => false,
     handoffPendingEntries: () => undefined,
     removePendingEntries: () => undefined,
     viewerSelectionDraft: draft(null),

@@ -37,6 +37,8 @@ import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-id
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useCommentEditor } from "@/sections/chat/attachments/comment-editor";
+import { usePdfCommentActions } from "@/sections/chat/attachments/pdf-attachments";
 import {
   createSelectionResolutionController,
   type SelectionResolutionBackendPort,
@@ -371,6 +373,9 @@ export function PdfViewerSelectionRuntime({
   const removePendingEntries = useCallback<
     PdfViewerSelectionContextValue["removePendingEntries"]
   >((entries) => controllerRef.current?.removeEntries(entries), []);
+  const { edit: editComment } = usePdfCommentActions(removePendingEntries);
+  const { guardSend } = useCommentEditor();
+  const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const [viewerSelectionDraft, setViewerSelectionDraft] =
     useState<ViewerSelectionDraft | null>(null);
   const {
@@ -384,7 +389,54 @@ export function PdfViewerSelectionRuntime({
     removeCapturedPendingSelections,
     reservePendingSelection,
     resolvePendingSelection,
+    releasePendingSelections,
+    rebindPendingSelectionDocument,
   } = useSelection();
+
+  useEffect(() => {
+    const restored = pendingSelections.filter(
+      (entry) => entry.needsDocumentRebind,
+    );
+    for (const entry of restored) {
+      const liveId = viewerIdentity.openViewerDocumentIdForBackendId(
+        entry.backendDocumentId,
+      );
+      if (!liveId) continue;
+      rebindPendingSelectionDocument(entry.backendDocumentId, liveId);
+      replaceTransientHighlightOwner(
+        liveId,
+        entry.highlightOwner,
+        entry.highlightRegions,
+        { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+      );
+    }
+  }, [
+    pendingSelections,
+    rebindPendingSelectionDocument,
+    replaceTransientHighlightOwner,
+    viewerIdentity,
+    documentFacade.viewerState.openDocumentIds,
+  ]);
+
+  useLayoutEffect(
+    () =>
+      registerSubmissionSettlementHandler((settlement) => {
+        if (settlement.projectId !== projectId) return;
+        const captured = pendingSelections.filter(
+          (entry) => entry.submissionId === settlement.submissionId,
+        );
+        if (!captured.length) return;
+        if (settlement.outcome === "admitted") removePendingEntries(captured);
+        else releasePendingSelections(settlement.submissionId);
+      }),
+    [
+      pendingSelections,
+      projectId,
+      registerSubmissionSettlementHandler,
+      releasePendingSelections,
+      removePendingEntries,
+    ],
+  );
 
   const selectionContext = useMemo<SelectionResolutionContext>(
     () => ({
@@ -424,9 +476,13 @@ export function PdfViewerSelectionRuntime({
   );
 
   const addDraftToContext = useCallback(
-    (revision: number) =>
-      controllerRef.current?.addDraftToContext(revision) ?? null,
-    [],
+    (revision: number) => {
+      if (!guardSend()) return null;
+      const result = controllerRef.current?.addDraftToContext(revision) ?? null;
+      if (result?.ok) void editComment(result.entry.id, false);
+      return result;
+    },
+    [editComment, guardSend],
   );
   usePendingSelectionDocumentCleanup({
     pendingSelections,
@@ -440,6 +496,7 @@ export function PdfViewerSelectionRuntime({
       acknowledgeActiveThreadSelectionHandoff,
       activeThreadSelectionHandoff,
       addDraftToContext,
+      openPendingSelectionComment: editComment,
       handoffPendingEntries,
       removePendingEntries,
       viewerSelectionDraft,
@@ -448,6 +505,7 @@ export function PdfViewerSelectionRuntime({
       acknowledgeActiveThreadSelectionHandoff,
       activeThreadSelectionHandoff,
       addDraftToContext,
+      editComment,
       handoffPendingEntries,
       removePendingEntries,
       viewerSelectionDraft,

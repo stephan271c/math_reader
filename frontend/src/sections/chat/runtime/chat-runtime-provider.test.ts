@@ -120,6 +120,54 @@ test("submit and edit share the 20,000 Unicode code-point boundary", () => {
   assert.equal(isChatHumanMessageOverLimit(overLimit), true);
 });
 
+test("attachment-only submit transmits the exact quotation and saved comment without prompt prose", () => {
+  const annotation = {
+    id: "annotation-1",
+    source_message_id: "11111111-1111-4111-8111-111111111111",
+    source_role: "assistant" as const,
+    selected_text: "Repeated quotation 😀",
+    locator: { body_index: 3, start: 40, end: 61 },
+    comment: "Literal <comment>\nExplain this.",
+  };
+  const request = prepareMathReaderStreamRequest({
+    apiUrl: "http://api.test",
+    canonicalThreadId: canonicalThreadId("thread-id"),
+    action: buildMathReaderStreamAction({
+      messages: [userMessage("local-human", "")],
+      requestMetadata: {
+        custom: {
+          mathReader: { ...runContext, chatAnnotations: [annotation] },
+        },
+      },
+      trigger: "submit-message",
+    }),
+  });
+  assert.equal(request.body.command, "submit");
+  if (request.body.command !== "submit") throw new Error("Expected submission");
+  assert.equal(request.body.text, "");
+  assert.deepEqual(request.body.chat_annotations, [annotation]);
+  assert.deepEqual(request.body.selections, []);
+});
+
+test("empty edit preserves the original human attachments without substituting current drafts", () => {
+  const annotation = {
+    id: "original",
+    source_message_id: "11111111-1111-4111-8111-111111111111",
+    source_role: "assistant" as const,
+    selected_text: "Original quotation",
+    locator: { body_index: 0, start: 0, end: 18 },
+  };
+  const edited = userMessage("local-edit", "", "canonical-human");
+  edited.metadata = { ...edited.metadata, chat_annotations: [annotation] };
+  const action = buildMathReaderStreamAction({
+    messages: [edited],
+    requestMetadata: { custom: { mathReader: runContext } },
+    trigger: "submit-message",
+  });
+  assert.equal(action.kind, "edit");
+  assert.equal("chatAnnotations" in action, false);
+});
+
 test("selected registry routes are serialized without credential secrets", () => {
   const route = {
     providerSlug: "provider-test",

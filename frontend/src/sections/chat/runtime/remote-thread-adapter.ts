@@ -1,6 +1,7 @@
 import type { RemoteThreadListAdapter } from "@assistant-ui/react";
 import type { QueryClient } from "@tanstack/react-query";
 
+import { chatDraftStore } from "@/lib/chat/drafts";
 import {
   createProjectChatThreadForApi,
   deleteProjectChatThreadForApi,
@@ -167,9 +168,26 @@ export function createRemoteThreadAdapter({
       if (!capturedWorkspace) {
         throw new Error("The reader workspace is not ready for chat.");
       }
+      const draftScope = chatDraftStore.bindRuntime(
+        ownership.projectId,
+        localThreadId,
+        null,
+      );
+      const creation = chatDraftStore.prepareCreation(draftScope, {
+        creationToken: initializingOwnership.lifecycle.creationToken,
+        title: initializingOwnership.lifecycle.title,
+        workspaceState: capturedWorkspace,
+      });
       const pendingOwnership = captureThreadInitializationWorkspace(
-        initializingOwnership,
-        capturedWorkspace,
+        {
+          ...initializingOwnership,
+          lifecycle: {
+            ...initializingOwnership.lifecycle,
+            creationToken: creation.creationToken,
+            title: creation.title,
+          },
+        },
+        creation.workspaceState,
       );
       const pending = pendingOwnership.lifecycle;
       ownerships.set(pendingOwnership);
@@ -187,6 +205,7 @@ export function createRemoteThreadAdapter({
         );
         const current = ownerships.get(localThreadId) ?? ownership;
         const settledThreadId = thread.id;
+        chatDraftStore.promote(draftScope, settledThreadId);
         ownerships.set(completeThreadInitialization(current, settledThreadId));
       } catch (error) {
         if (ownerships.get(localThreadId)?.lifecycle.state !== "ready") {

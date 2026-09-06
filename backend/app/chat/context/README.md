@@ -17,6 +17,8 @@ statement resolution also remain in their owning document and index packages.
   and resolution of a visible PDF page to an optional OCR markdown line window.
 - `selection_types.py`: admitted immutable PDF selections, collection limits,
   runtime construction facts, and the compact product-attachment codec.
+- `chat_annotation_types.py`: immutable user quotations/comments, source message
+  identities, and rendered text locators for the previous assistant response.
 - `project_documents.py`, `project_document_context_types.py`, and
   `model_document_status.py`: bounded document manifests, checkpoint-relative
   diffs, generated context events, and internal availability states.
@@ -82,7 +84,23 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
 - PDF page indexes are zero-based, while OCR markdown lines and `read_source`
   offsets are one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed
-  documents, reading position, mentioned statements, then active selections.
+  documents, reading position, mentioned statements, active selections, and chat
+  annotations. Attachment quotation/comment fields escape structural delimiters
+  while preserving their literal contents without trimming or truncation.
+- Chat locators use the canonical assistant part index and UTF-16 offsets into
+  selectable rendered text. Browser range reconstruction owns that mapping;
+  new-submit admission authorizes the latest thread response and its text part.
+  Replay uses the admitted snapshots. Forks remap source message IDs in both SQL
+  metadata and checkpoint context while leaving quotation/comment text intact.
+- Human metadata omits empty categories and is null when both are empty. PDF
+  storage retains the compact four-field shape when original/resolved text match
+  and the comment is null; otherwise it adds `resolved_text` and `comment` to the
+  exact compact object. `selected_text` always stores the original quotation.
+- Attachment-only humans retain empty canonical text. Provider projection fills
+  their model-visible human body with the actual submitted attachment blocks,
+  satisfying providers that reject empty user messages; accounting observes the
+  same projection. Edits preserve attachments and validate resulting nonemptiness
+  against canonical metadata, never current client drafts.
 - Model-facing manifests contain document IDs, display titles, exact filename
   references with `source="project"`, and the current-document
   flag without lifecycle status or tool tutorials. Manifests and selection

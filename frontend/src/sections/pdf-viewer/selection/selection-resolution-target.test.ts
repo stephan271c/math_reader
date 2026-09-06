@@ -38,6 +38,11 @@ test("selection end creates only a live draft and one exact-revision click reser
   assert.deepEqual(harness.clearedNative, ["viewer-a"]);
   assert.equal(harness.draft, null);
   assert.equal(calls.length, 1);
+  assert.deepEqual(
+    harness.installedHighlights,
+    ["viewer-a"],
+    "raw source stays highlighted before resolution returns",
+  );
 
   resolution.resolve(resolvedSelection("backend-a", "resolved"));
   await harness.waitForAttemptSettlement("entry-1");

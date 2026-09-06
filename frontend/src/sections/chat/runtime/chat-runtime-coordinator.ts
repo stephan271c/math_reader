@@ -1,4 +1,5 @@
 import type { ComposerState } from "@assistant-ui/react";
+import { chatDraftStore } from "@/lib/chat/drafts";
 
 import {
   canonicalThreadId,
@@ -234,15 +235,41 @@ export function createChatRuntimeCoordinator(
       }
       const initialComposerState = initialThread.composer.getState();
       const initialPending = readPendingSelections();
+      const draftScope = chatDraftStore.bindRuntime(
+        actionScope.projectId,
+        localThreadId,
+        runtime.getThreadItem(localThreadId).getState().remoteId ?? null,
+      );
+      let chatAnnotations = chatDraftStore.getSnapshot(draftScope).annotations;
+      const initialHasAttachments =
+        initialPending.length > 0 || chatAnnotations.length > 0;
       if (
         initialThread.getState().isRunning ||
-        !initialComposerState.canSend ||
-        initialPending.some((entry) => entry.status === "resolving")
+        (!initialComposerState.canSend &&
+          !(initialHasAttachments && !initialComposerState.text.trim())) ||
+        initialPending.some(
+          (entry) =>
+            entry.status === "resolving" ||
+            entry.commentBuffer ||
+            entry.submissionId,
+        ) ||
+        chatAnnotations.some(
+          (entry) => entry.commentBuffer || entry.submissionId,
+        )
       ) {
         return { type: "ignored" };
       }
 
-      const title = initialComposerState.text.trim();
+      const title =
+        initialComposerState.text.trim() ||
+        initialPending[0]?.selection.document_title?.trim() ||
+        Array.from(
+          initialPending[0]?.rawSelection.text.trim() ??
+            chatAnnotations[0]?.selected_text.trim() ??
+            "",
+        )
+          .slice(0, 80)
+          .join("");
       if (!title) return { type: "ignored" };
 
       remoteThreadId = runtime.getThreadItem(localThreadId).getState().remoteId;
@@ -268,11 +295,22 @@ export function createChatRuntimeCoordinator(
         composerState = submittingComposer.getState();
         submittedText = composerState.text.trim();
         pending = readPendingSelections();
+        chatAnnotations = chatDraftStore.getSnapshot(draftScope).annotations;
+        const hasAttachments = pending.length > 0 || chatAnnotations.length > 0;
         if (
           submittingThread.getState().isRunning ||
-          !composerState.canSend ||
-          pending.some((entry) => entry.status === "resolving") ||
-          !submittedText.trim()
+          (!composerState.canSend &&
+            !(hasAttachments && !submittedText.trim())) ||
+          pending.some(
+            (entry) =>
+              entry.status === "resolving" ||
+              entry.commentBuffer ||
+              entry.submissionId,
+          ) ||
+          chatAnnotations.some(
+            (entry) => entry.commentBuffer || entry.submissionId,
+          ) ||
+          (!submittedText.trim() && !hasAttachments)
         ) {
           return { type: "ignored" };
         }
@@ -308,7 +346,11 @@ export function createChatRuntimeCoordinator(
           ? { reasoningEffort: runtimeSelection.reasoningEffort }
           : {}),
         selections: backendSelectionsForChat(
-          pending.map((entry) => entry.selection),
+          pending.map((entry) => ({
+            ...entry.selection,
+            selected_text: entry.rawSelection.text,
+            comment: entry.comment ?? null,
+          })),
         ),
         workspaceState,
       };
@@ -319,6 +361,19 @@ export function createChatRuntimeCoordinator(
         return { type: "blocked", reason: "opening" };
       }
       const submittedThreadId = canonicalThreadId(submittedRemoteThreadId);
+      chatDraftStore.promote(draftScope, submittedThreadId);
+      const capturedAnnotations = chatDraftStore.capture(
+        draftScope,
+        submissionId,
+        submittedText,
+        context.selections,
+      );
+      const submittedContext: MathReaderRunContext = {
+        ...context,
+        ...(capturedAnnotations.length
+          ? { chatAnnotations: capturedAnnotations }
+          : {}),
+      };
       onPreparedSubmission?.({
         entries: pending,
         scope: {
@@ -339,16 +394,24 @@ export function createChatRuntimeCoordinator(
         submittingThread.append({
           role: "user",
           content: [{ type: "text", text: submittedText }],
-          runConfig: { custom: { mathReader: context } },
+          runConfig: { custom: { mathReader: submittedContext } },
         });
       } catch (error) {
+        const restoredCapturedPrompt = chatDraftStore.settle(
+          draftScope,
+          submissionId,
+          "rejected",
+        );
         dependencies.reportSubmissionSettlement({
           outcome: "rejected",
           projectId: actionScope.projectId,
           submissionId,
           threadId: submittedThreadId,
         });
-        if (submittingComposer.getState().text === "") {
+        if (
+          restoredCapturedPrompt &&
+          submittingComposer.getState().text === ""
+        ) {
           dependencies.commitComposerText(submittingComposer, submittedText);
         }
         throw error;

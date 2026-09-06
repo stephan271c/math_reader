@@ -19,6 +19,7 @@ export function usePendingSelectionDocumentCleanup({
 
   useEffect(() => {
     const closedEntries = pendingSelections.filter((entry) => {
+      if (entry.needsDocumentRebind) return false;
       const viewerDocumentOpen = openDocumentIds.includes(
         entry.viewerDocumentId,
       );

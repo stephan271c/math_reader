@@ -10,11 +10,13 @@ from app.chat.context.mentioned_statements_context import MentionedStatementsCon
 from app.chat.context.project_document_context_types import ProjectDocumentContextEvent
 from app.chat.context.rendering import (
     render_active_selections_context,
+    render_chat_annotations_context,
     render_project_documents_added_context,
     render_project_documents_changed_context,
     render_reading_position_context,
 )
 from app.chat.context.selection_types import ChatSelection
+from app.chat.context.chat_annotation_types import ChatAnnotation
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +28,7 @@ class TurnContextMessage:
 class TurnContextBuildInputs:
     selections: Sequence[ChatSelection]
     current_pdf: CurrentPdfContext
+    chat_annotations: Sequence[ChatAnnotation] = ()
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
     project_documents_changed: Sequence[ProjectDocumentContextEvent] = ()
@@ -53,6 +56,8 @@ def build_turn_context_messages(
         contents.append(inputs.mentioned_statements.render())
     if inputs.selections:
         contents.append(render_active_selections_context(inputs.selections))
+    if inputs.chat_annotations:
+        contents.append(render_chat_annotations_context(inputs.chat_annotations))
     return tuple(TurnContextMessage(content=content) for content in contents)
 
 

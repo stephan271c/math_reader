@@ -264,8 +264,8 @@ def _located_external_entry(
 ) -> AssistantExternalSourceArtifactEntry:
     return AssistantExternalSourceArtifactEntry(
         source="nlab",
-        article_id="nlab:pages%2Ffixture-sheaf.md",
-        upstream_source_key="pages/fixture-sheaf.md",
+        article_id="nlab:pages%2Ffixture-topic.md",
+        upstream_source_key="pages/fixture-topic.md",
         title="Fixture Topic",
         canonical_url=canonical_url,
         section_label_or_tag=None,
@@ -292,7 +292,7 @@ def test_public_external_source_adds_only_exact_citation_locator_fields() -> Non
         "entries": [
             {
                 "source": "nlab",
-                "source_key": "pages/fixture-sheaf.md",
+                "source_key": "pages/fixture-topic.md",
                 "title": "Fixture Topic",
                 "canonical_url": "https://ncatlab.org/nlab/show/Fixture+Topic",
                 "content": "A topic is local data with gluing.",
@@ -429,6 +429,8 @@ def test_public_human_selections_project_only_card_and_navigation_fields() -> No
                     }
                 ],
                 "text": "Selected theorem",
+                "selected_text": "Selected theorem",
+                "comment": None,
             }
         ]
     }

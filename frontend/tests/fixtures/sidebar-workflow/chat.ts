@@ -6,6 +6,7 @@ import type {
   PublicChatSelection,
 } from "../../../src/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "../../../src/lib/api/backend";
+import { zChatAnnotation } from "../../../src/lib/api-client/zod.gen";
 import {
   corsHeaders,
   errorResponse,
@@ -154,15 +155,19 @@ function publicSelections(
   state: SidebarWorkflowState,
   selections: ActiveSelectionRequest[],
 ): PublicChatSelection[] {
-  return selections.map(({ document_id, pages, text }) => ({
-    document_id,
-    document_title:
-      Object.values(state.documentsByProject)
-        .flatMap((documents) => documents ?? [])
-        .find((document) => document.id === document_id)?.title ?? null,
-    pages,
-    text,
-  }));
+  return selections.map(
+    ({ document_id, pages, text, selected_text, comment }) => ({
+      document_id,
+      document_title:
+        Object.values(state.documentsByProject)
+          .flatMap((documents) => documents ?? [])
+          .find((document) => document.id === document_id)?.title ?? null,
+      pages,
+      text,
+      selected_text: selected_text ?? text,
+      comment: comment ?? null,
+    }),
+  );
 }
 
 function uiMessageStream(messageId: string, text: string): string {
@@ -182,6 +187,23 @@ export function chatHandlers(
 ): MockApiHandler[] {
   return [
     async (context) => {
+      const contextMatch = context.path.match(
+        /^\/api\/v1\/chat\/threads\/([^/]+)\/context$/,
+      );
+      if (context.method === "GET" && contextMatch) {
+        await fulfillJson(context.route, {
+          canonical_revision: canonicalHistoryFixtureRevision(
+            state,
+            contextMatch[1]!,
+          ),
+          provider_slug: context.url.searchParams.get("providerSlug"),
+          reason: "accounting_unavailable",
+          remote_model_id: context.url.searchParams.get("remoteModelId"),
+          status: "unavailable",
+          thread_id: contextMatch[1],
+        });
+        return true;
+      }
       const stopMatch = matchApiRoute(
         context,
         apiRoutes.stopActiveChatResponseStream,
@@ -273,6 +295,22 @@ export function chatHandlers(
       let delayResponse = false;
 
       if (body.command !== "regenerate") {
+        if (
+          body.command === "submit" &&
+          body.chat_annotations?.some(
+            (annotation) => !zChatAnnotation.safeParse(annotation).success,
+          )
+        ) {
+          await fulfillJson(
+            context.route,
+            errorResponse(
+              "invalid_chat_annotation",
+              "Chat annotations must use the public request shape.",
+            ),
+            422,
+          );
+          return true;
+        }
         const selections =
           body.command === "submit" ? (body.selections ?? []) : [];
         const projectDocumentIds = new Set(
@@ -301,6 +339,34 @@ export function chatHandlers(
         const targetIndex = targetId
           ? messages.findIndex((message) => message.id === targetId)
           : -1;
+        const originalHuman =
+          targetIndex >= 0 ? messages[targetIndex] : undefined;
+        const savedSelections =
+          body.command === "edit" && originalHuman?.role === "human"
+            ? originalHuman.selections
+            : publicSelections(state, selections);
+        const chatAnnotations =
+          body.command === "submit"
+            ? (body.chat_annotations ?? []).map(
+                ({
+                  id,
+                  source_message_id,
+                  source_role,
+                  selected_text,
+                  comment,
+                  locator,
+                }) => ({
+                  id,
+                  source_message_id,
+                  source_role,
+                  selected_text,
+                  comment: comment ?? null,
+                  locator,
+                }),
+              )
+            : originalHuman?.role === "human"
+              ? originalHuman.chat_annotations
+              : undefined;
         const submittedHumanId = `55555555-5555-4555-8555-${String(
           state.log.startBodies.length + state.log.editBodies.length + 1,
         ).padStart(12, "0")}`;
@@ -315,8 +381,9 @@ export function chatHandlers(
             },
           ],
           role: "human",
-          ...(selections.length
-            ? { selections: publicSelections(state, selections) }
+          ...(savedSelections?.length ? { selections: savedSelections } : {}),
+          ...(chatAnnotations?.length
+            ? { chat_annotations: chatAnnotations }
             : {}),
         };
         canonicalBase =

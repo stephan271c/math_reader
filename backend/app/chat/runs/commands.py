@@ -9,6 +9,7 @@ from uuid import UUID
 
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
 from app.chat.schemas import ActiveSelectionRequest
+from app.chat.context.chat_annotation_types import ChatAnnotation
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,9 +20,11 @@ class ChatSubmitCommand:
     workspace_active_document_id: UUID | None
     workspace_page_by_document_id: Mapping[UUID, int]
     agent_runtime_override: AgentRuntimeOverride
+    chat_annotations: tuple[ChatAnnotation, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "selections", tuple(self.selections))
+        object.__setattr__(self, "chat_annotations", tuple(self.chat_annotations))
         object.__setattr__(
             self,
             "workspace_open_document_ids",

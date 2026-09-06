@@ -15,6 +15,8 @@ import {
   updateProject,
 } from "@/lib/api-client/sdk.gen";
 import { backendClient } from "@/lib/api/client";
+import { chatDraftStore } from "@/lib/chat/drafts";
+import { clearStoredProjectSelections } from "@/providers/selection";
 import { removeDeletedProjectFromCache } from "@/lib/chat/threads/destructive-cache";
 import { queryKeys } from "@/lib/query-keys";
 import { projectsQueryOptions } from "@/lib/workspace/query-options";
@@ -215,6 +217,8 @@ export function useProjectMutations({
         client: backendClient(variables.apiUrl),
         path: { project_id: variables.projectId },
       });
+      chatDraftStore.deleteProject(variables.projectId);
+      clearStoredProjectSelections(variables.projectId);
       variables.afterDeleteConfirmed?.();
     },
     onSuccess: async (_result, variables) => {

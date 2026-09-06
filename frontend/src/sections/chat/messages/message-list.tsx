@@ -19,6 +19,8 @@ import { toast } from "sonner";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { nativeEditContextAttachments } from "@/lib/chat/edit-attachments";
+import { useHasPendingChatAnnotations } from "@/sections/chat/annotations/chat-annotations";
 import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover";
 import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
@@ -41,6 +43,7 @@ import {
 import {
   canonicalAssistantRetryTarget,
   submitRuntimeUserEdit,
+  submitRuntimeAttachmentOnlyEdit,
 } from "./assistant-action-admission";
 
 type MessageListContextValue = Readonly<{
@@ -103,6 +106,7 @@ function RuntimeMessageList({
   const localThreadId = useAuiState((state) => state.threadListItem.id);
   return (
     <ThreadPrimitive.Viewport
+      data-chat-transcript-viewport
       autoScroll
       className="absolute inset-0 min-w-0 overflow-x-hidden overflow-y-auto px-4 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-border [&::-webkit-scrollbar]:w-1.5"
     >
@@ -177,14 +181,16 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   const message = usePdfChatMessage();
   const isLast = useAuiState((state) => state.message.isLast);
   const regenerationConfig = useCurrentRegenerationRunConfig();
+  const sourceHasDrafts = useHasChatAnnotationDrafts();
   if (!message || message.role !== "user") return null;
   return (
     <HumanMessage
       messageId={message.id}
       message={message}
       isLoading={isRunning}
+      canEdit={!sourceHasDrafts}
       onRetry={
-        isLast && !isRunning
+        isLast && !isRunning && !sourceHasDrafts
           ? () => {
               runThreadActionIfIdle(aui.thread(), () => {
                 const runConfig = regenerationConfig(message.id);
@@ -208,6 +214,7 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
   const message = usePdfChatMessage();
   const isLast = useAuiState((state) => state.message.isLast);
   const regenerationConfig = useCurrentRegenerationRunConfig();
+  const sourceHasDrafts = useHasChatAnnotationDrafts();
   const hydrateStatementCitationTarget = useStatementCitationTargetHydration(
     context.assistantRendering.apiUrl,
   );
@@ -227,7 +234,8 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
         </div>
       ) : null}
       <AssistantMessage
-        canReload={isLast && !isRunning}
+        annotationEligible={isLast && !isRunning}
+        canReload={isLast && !isRunning && !sourceHasDrafts}
         onReload={() => {
           runThreadActionIfIdle(aui.thread(), () => {
             const runConfig = regenerationConfig(message.id);
@@ -314,23 +322,35 @@ function useCurrentRegenerationRunConfig() {
   };
 }
 
+function useHasChatAnnotationDrafts() {
+  return useHasPendingChatAnnotations();
+}
+
 function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
   const context = useMessageListContext();
   const aui = useAui();
   const composerText = useAuiState((state) => state.composer.text);
+  const sourceHasDrafts = useHasChatAnnotationDrafts();
+  const original = usePdfChatMessage();
   const messageIsTooLong = isChatHumanMessageOverLimit(composerText);
   const prepareEditRunContext = (
     event: Pick<SubmitEvent<HTMLFormElement>, "preventDefault">,
   ) => {
     event.preventDefault();
-    if (isRunning || messageIsTooLong) {
+    if (isRunning || messageIsTooLong || sourceHasDrafts) {
       return;
     }
     const composer = aui.composer();
     const composerState = composer.getState();
     const messageState = aui.message().getState();
     const submittedText = composerState.text.trim();
-    if (!composerState.canSend || !submittedText) return;
+    const originalMetadata =
+      original?.role === "user" ? original.metadata : undefined;
+    const hasAttachments = Boolean(
+      originalMetadata?.selections?.length ||
+      originalMetadata?.chat_annotations?.length,
+    );
+    if ((!composerState.canSend || !submittedText) && !hasAttachments) return;
     const sourceText = messageState.content
       .filter((part) => part.type === "text")
       .map((part) => part.text)
@@ -349,10 +369,29 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
     if (!runContext) return;
     // The native edit composer preserves a root message's explicit null parent.
     // Sending through thread.append would normalize that null to the current tail.
-    submitRuntimeUserEdit(composer, {
-      text: submittedText,
-      runConfig: { custom: { mathReader: runContext } },
-    });
+    const editRunConfig = {
+      custom: {
+        mathReader: {
+          ...runContext,
+          selections: originalMetadata?.selections ?? [],
+          chatAnnotations: originalMetadata?.chat_annotations ?? [],
+        },
+      },
+    };
+    if (!submittedText && original) {
+      void submitRuntimeAttachmentOnlyEdit(composer, {
+        runConfig: editRunConfig,
+        attachments: nativeEditContextAttachments(
+          original.id,
+          originalMetadata,
+        ),
+      });
+    } else {
+      submitRuntimeUserEdit(composer, {
+        text: submittedText,
+        runConfig: editRunConfig,
+      });
+    }
   };
   return (
     <ComposerPrimitive.Root
@@ -389,7 +428,7 @@ function RuntimeUserEditComposer({ isRunning }: { isRunning: boolean }) {
           type="submit"
           variant="secondary"
           className="size-8"
-          disabled={isRunning || messageIsTooLong}
+          disabled={isRunning || messageIsTooLong || sourceHasDrafts}
           tooltip="Submit edit"
         >
           <Check className="size-4" />

@@ -164,18 +164,30 @@ async function openOrActivateDocument(
   await openOrActivateProjectDocument(page, documentId, title);
 }
 
-function pendingCard(page: Page, text: string): Locator {
-  return page.getByRole("group", {
-    exact: true,
-    name: `Selection: ${text}`,
-  });
+function selectionReview(page: Page): Locator {
+  return page.getByRole("dialog", { name: /^\d+ selections? review$/ });
 }
 
-async function pendingCardTexts(page: Page): Promise<string[]> {
-  const cards = page.getByRole("group", { name: /^Selection: / });
-  return cards.evaluateAll((elements) =>
-    elements.map((element) => element.textContent ?? ""),
-  );
+function selectionRow(page: Page, text: string): Locator {
+  return selectionReview(page)
+    .getByRole("listitem")
+    .filter({
+      has: page.getByText(text, { exact: true }),
+    });
+}
+
+async function showSelectionReview(page: Page): Promise<void> {
+  await page.getByRole("button", { name: /^\d+ selections?$/ }).click();
+  await expect(selectionReview(page)).toBeVisible();
+}
+
+async function pendingSelectionTexts(page: Page): Promise<string[]> {
+  await showSelectionReview(page);
+  return selectionReview(page)
+    .getByRole("listitem")
+    .evaluateAll((elements) =>
+      elements.map((element) => element.textContent ?? ""),
+    );
 }
 
 async function selectText(
@@ -243,14 +255,11 @@ async function addSelection(
   await expect(addButton).toBeHidden();
   await expect(nativeHighlight).toBeHidden();
   await expect.poll(() => readPdfSelectionProbe(page)).toBeNull();
-  await expect(pendingCard(page, probe.text)).toContainText("Selection");
+  await expect(page.getByPlaceholder("Add optional comment")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await showSelectionReview(page);
+  await expect(selectionRow(page, probe.text)).toContainText("Selected text");
   return probe.text;
-}
-
-function sentSelectionButton(page: Page, documentTitle: string): Locator {
-  return page.getByRole("button", {
-    name: new RegExp(`^Selection sent ${documentTitle}, page 1`),
-  });
 }
 
 function submittedSelections(log: SidebarWorkflowRequestLog) {
@@ -282,25 +291,28 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   const alphaText = await addSelection(page, ALPHA_FIRST);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
-  await expect(pendingCard(page, alphaText)).toContainText("Indexed Paper");
+  await expect(selectionRow(page, alphaText)).toContainText("Indexed Paper");
 
   await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
-  await expect(pendingCard(page, alphaText)).toBeVisible();
+  await showSelectionReview(page);
+  await expect(selectionRow(page, alphaText)).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
   const betaText = await addSelection(page, BETA, "middle");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
-  expect(await pendingCardTexts(page)).toEqual([
+  expect(await pendingSelectionTexts(page)).toEqual([
     expect.stringContaining(alphaText),
     expect.stringContaining(betaText),
   ]);
 
   await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
-  await pendingCard(page, alphaText)
-    .getByRole("button", { name: "Clear selection" })
+  await showSelectionReview(page);
+  await selectionRow(page, alphaText)
+    .getByRole("button", { name: "Delete selection 1" })
     .click();
-  await expect(pendingCard(page, alphaText)).toBeHidden();
-  await expect(pendingCard(page, betaText)).toBeVisible();
+  await expect(selectionRow(page, alphaText)).toBeHidden();
+  await expect(selectionRow(page, betaText)).toBeVisible();
   await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
 
   await openOrActivateDocument(page, DOC_SECOND_ID, "Second Indexed Paper");
@@ -308,7 +320,7 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
   const readdedAlphaText = await addSelection(page, ALPHA_FIRST);
   expect(readdedAlphaText).toBe(alphaText);
-  expect(await pendingCardTexts(page)).toEqual([
+  expect(await pendingSelectionTexts(page)).toEqual([
     expect.stringContaining(betaText),
     expect.stringContaining(alphaText),
   ]);
@@ -319,22 +331,26 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   ]);
 
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await page.keyboard.press("Escape");
   await composer.fill("Compare the selected passages");
   await composer.press("Enter");
   await expect.poll(() => log.startBodies.length).toBe(1);
   await expect(
     page.getByText("Streamed answer for Compare the selected passages"),
   ).toBeVisible();
-  await expect(pendingCard(page, alphaText)).toBeHidden();
-  await expect(pendingCard(page, betaText)).toBeHidden();
+  await expect(
+    page
+      .locator("[data-chat-composer]")
+      .getByRole("button", { name: /^\d+ selections?$/ }),
+  ).toHaveCount(0);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   const firstThreadHighlightLocations =
     await readTransientHighlightLocations(page);
 
   const startBody = log.startBodies[0] as ChatStreamSubmitRequest;
   expect(Object.keys(startBody).sort()).toEqual([
-    "agentReasoningEffort",
     "command",
+    "modelRoute",
     "selections",
     "text",
     "workspaceState",
@@ -354,22 +370,26 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
     openDocumentIds: [DOC_INDEXED_ID, DOC_SECOND_ID],
   });
 
-  const sentAlpha = sentSelectionButton(page, "Indexed Paper");
-  const sentBeta = sentSelectionButton(page, "Second Indexed Paper");
-  await expect(sentAlpha).toHaveAttribute("aria-expanded", "false");
-  await expect(sentBeta).toHaveAttribute("aria-expanded", "false");
-  await sentAlpha.click();
-  await expect(sentAlpha).toHaveAttribute("aria-expanded", "true");
-  await expect(sentBeta).toHaveAttribute("aria-expanded", "false");
-  await sentBeta.click();
-  await expect(sentAlpha).toHaveAttribute("aria-expanded", "true");
-  await expect(sentBeta).toHaveAttribute("aria-expanded", "true");
-  await sentAlpha.click();
-  await expect(sentAlpha).toHaveAttribute("aria-expanded", "false");
-  await expect(sentBeta).toHaveAttribute("aria-expanded", "true");
+  const sentBadge = page.getByRole("button", {
+    name: "2 selections",
+    exact: true,
+  });
+  await expect(sentBadge).toHaveCount(1);
+  await sentBadge.click();
+  await expect(sentBadge).toHaveAttribute("aria-expanded", "true");
+  await expect(selectionRow(page, alphaText)).toContainText(
+    "Indexed Paper, page 1",
+  );
+  await expect(selectionRow(page, betaText)).toContainText(
+    "Second Indexed Paper, page 1",
+  );
   await expect(
-    page.getByRole("button", { name: "Clear selection" }),
+    selectionReview(page).getByRole("button", {
+      name: /^(Edit|Delete) selection/,
+    }),
   ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(sentBadge).toHaveAttribute("aria-expanded", "false");
 
   const humanMessageId = submittedSelections(log)[0]?.messageId;
   expect(humanMessageId).toEqual(expect.any(String));
@@ -436,9 +456,12 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
 
   await page.reload();
-  await expect(sentAlpha).toBeVisible();
-  await expect(sentBeta).toBeVisible();
-  await expect(page.getByText("Selection", { exact: true })).toHaveCount(0);
+  await expect(sentBadge).toBeVisible();
+  await expect(
+    page
+      .locator("[data-chat-composer]")
+      .getByRole("button", { name: /^\d+ selections?$/ }),
+  ).toHaveCount(0);
   await expect(page.getByTestId("workspace-probe")).toHaveAttribute(
     "data-open-document-ids",
     `${DOC_INDEXED_ID},${DOC_SECOND_ID}`,
@@ -467,7 +490,9 @@ test("real A/B PDF selections remain ordered through clear, submit, anchors, and
   await expect(
     page.getByRole("button", { name: alphaText, exact: true }),
   ).toHaveCount(0);
-  await page.getByRole("tab", { name: "Second Indexed Paper" }).click();
+  await page
+    .getByRole("button", { name: "Second Indexed Paper", exact: true })
+    .click();
   await expect.poll(() => isPdfPageReady(page), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
   await expect(
@@ -495,7 +520,7 @@ test("two locations in one PDF append highlights and clear independently", async
     throw new Error("The first selection must install an A1 highlight.");
   }
   const secondText = await addSelection(page, ALPHA_SECOND);
-  expect(await pendingCardTexts(page)).toEqual([
+  expect(await pendingSelectionTexts(page)).toEqual([
     expect.stringContaining(firstText),
     expect.stringContaining(secondText),
   ]);
@@ -514,11 +539,11 @@ test("two locations in one PDF append highlights and clear independently", async
     );
   }
 
-  await pendingCard(page, firstText)
-    .getByRole("button", { name: "Clear selection" })
+  await selectionRow(page, firstText)
+    .getByRole("button", { name: "Delete selection 1" })
     .click();
-  await expect(pendingCard(page, firstText)).toBeHidden();
-  await expect(pendingCard(page, secondText)).toBeVisible();
+  await expect(selectionRow(page, firstText)).toBeHidden();
+  await expect(selectionRow(page, secondText)).toBeVisible();
   await expect
     .poll(() => readTransientHighlightLocations(page))
     .toEqual([secondHighlightLocation]);
@@ -527,12 +552,13 @@ test("two locations in one PDF append highlights and clear independently", async
   await expect
     .poll(() => readTransientHighlightLocations(page))
     .toEqual(appendedHighlightLocations);
-  expect(await pendingCardTexts(page)).toEqual([
+  expect(await pendingSelectionTexts(page)).toEqual([
     expect.stringContaining(secondText),
     expect.stringContaining(firstText),
   ]);
 
   const composer = page.getByPlaceholder("Ask about the open PDFs...");
+  await page.keyboard.press("Escape");
   await composer.fill("Compare two places in the same document");
   await composer.press("Enter");
   await expect.poll(() => log.startBodies.length).toBe(1);
@@ -569,9 +595,20 @@ test("two locations in one PDF append highlights and clear independently", async
       threadId: THREAD_FIRST_ID,
     },
   ]);
-  await expect(sentSelectionButton(page, "Indexed Paper")).toHaveCount(2);
   await expect(
-    page.getByRole("button", { name: "Clear selection" }),
+    page.getByRole("button", { name: "2 selections", exact: true }),
+  ).toHaveCount(1);
+  await showSelectionReview(page);
+  await expect(selectionRow(page, firstText)).toContainText(
+    "Indexed Paper, page 1",
+  );
+  await expect(selectionRow(page, secondText)).toContainText(
+    "Indexed Paper, page 1",
+  );
+  await expect(
+    selectionReview(page).getByRole("button", {
+      name: /^(Edit|Delete) selection/,
+    }),
   ).toHaveCount(0);
   await expect
     .poll(async () => {

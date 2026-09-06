@@ -21,8 +21,10 @@ import { CitationButton } from "@/sections/chat/citations/citation-button";
 import { useAssistantCitations } from "@/sections/chat/citations/use-assistant-citations";
 import { TooltipIconButton } from "../tooltip-icon-button";
 import { chatStreamErrorValue } from "@/lib/chat/chat-stream-error";
+import { ChatAnnotationSource } from "@/sections/chat/annotations/chat-annotations";
 
 interface AssistantMessageProps {
+  annotationEligible?: boolean;
   canReload?: boolean;
   messageId: string;
   message: AssistantChatMessage;
@@ -34,7 +36,7 @@ interface AssistantMessageProps {
 
 type AssistantMessageContentProps = Pick<
   AssistantMessageProps,
-  "message" | "hydrateCitationTarget"
+  "message" | "hydrateCitationTarget" | "annotationEligible"
 > & {
   isLoading?: boolean;
 };
@@ -43,8 +45,7 @@ type AssistantPart = AssistantChatMessage["parts"][number];
 type IndexedAssistantPart = { part: AssistantPart; index: number };
 type AssistantToolPart = Extract<AssistantPart, { toolCallId: string }>;
 type AssistantActivityPart =
-  | Extract<AssistantPart, { type: "reasoning" }>
-  | AssistantToolPart;
+  Extract<AssistantPart, { type: "reasoning" }> | AssistantToolPart;
 type IndexedAssistantActivityPart = {
   part: AssistantActivityPart;
   index: number;
@@ -143,6 +144,7 @@ function hasRenderableAssistantContent(message: AssistantChatMessage): boolean {
 export function AssistantMessageContent({
   message,
   isLoading = false,
+  annotationEligible = false,
   hydrateCitationTarget,
 }: AssistantMessageContentProps) {
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
@@ -212,7 +214,9 @@ export function AssistantMessageContent({
             <AssistantActivity
               key={`${message.id}-activity-${assistantPartId(first.part, first.index)}`}
               active={
-                isLastActivity && isLoading && persistedActivityDurationMs === null
+                isLastActivity &&
+                isLoading &&
+                persistedActivityDurationMs === null
               }
               durationMs={isLastActivity ? persistedActivityDurationMs : null}
             >
@@ -247,13 +251,19 @@ export function AssistantMessageContent({
             key={`${message.id}-text-${assistantPartId(part, index)}`}
             className="min-w-0 max-w-full py-1"
           >
-            <MarkdownText
-              citationTargets={citationTargets}
-              selectedCitationId={selectedCitationId}
-              onCitationClick={handleCitationClick}
+            <ChatAnnotationSource
+              messageId={message.id}
+              bodyIndex={index}
+              eligible={annotationEligible && part.state !== "streaming"}
             >
-              {annotation?.markdown ?? part.text}
-            </MarkdownText>
+              <MarkdownText
+                citationTargets={citationTargets}
+                selectedCitationId={selectedCitationId}
+                onCitationClick={handleCitationClick}
+              >
+                {annotation?.markdown ?? part.text}
+              </MarkdownText>
+            </ChatAnnotationSource>
           </div>
         ) : null;
       })}
@@ -359,6 +369,7 @@ function ReasoningDisclosure({
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  annotationEligible = false,
   canReload = false,
   messageId,
   message,
@@ -391,6 +402,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     <MessagePrimitive.Root className="assistant-message mr-auto flex w-full min-w-0 max-w-full items-start gap-2 group">
       <div className="assistant-message-body flex min-w-0 max-w-full flex-col gap-2">
         <AssistantMessageContent
+          annotationEligible={annotationEligible}
           message={message}
           isLoading={isLoading}
           hydrateCitationTarget={hydrateCitationTarget}

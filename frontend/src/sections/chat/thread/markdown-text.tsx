@@ -23,6 +23,7 @@ const LazyMarkdownTextImpl = lazy(async () => {
 function MarkdownTextFallback({ children, className }: MarkdownTextProps) {
   return (
     <div
+      data-annotation-loading
       className={cn(
         "min-w-0 max-w-full whitespace-pre-wrap break-words",
         className,

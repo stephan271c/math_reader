@@ -7,6 +7,7 @@ from typing import TypeAlias
 from uuid import UUID
 
 from app.chat.context.selection_types import ChatSelection
+from app.chat.context.chat_annotation_types import ChatAnnotation
 from app.chat.repository import ChatRepository
 
 
@@ -16,6 +17,7 @@ class ChatMessageUpdatePlan:
 
     content: str
     selections: tuple[ChatSelection, ...]
+    chat_annotations: tuple[ChatAnnotation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +78,7 @@ async def apply_replacement_plan(
             message,
             content=replacement_plan.human_message_update.content,
             selections=replacement_plan.human_message_update.selections,
+            chat_annotations=replacement_plan.human_message_update.chat_annotations,
             turn_id=replacement_plan.turn_id,
         )
     elif isinstance(replacement_plan, AnsweredRegenerationReplacementPlan):

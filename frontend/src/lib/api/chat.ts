@@ -1,3 +1,4 @@
+import { chatDraftStore } from "@/lib/chat/drafts";
 import {
   createProjectChatThread,
   deleteProjectChatThread,
@@ -118,6 +119,9 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
       metadata: {
         ...(message.selections?.length
           ? { selections: message.selections }
+          : {}),
+        ...(message.chat_annotations?.length
+          ? { chat_annotations: message.chat_annotations }
           : {}),
       },
       parts: validatedAssistantHistoryToPdfChatParts(message),
@@ -317,6 +321,7 @@ export async function deleteProjectChatThreadForApi(
       client: backendClient(apiUrl),
       path: { project_id: projectId, thread_id: threadId },
     });
+    chatDraftStore.deleteThread(projectId, threadId);
   } catch (error) {
     throw toApiError(error, "Failed to delete thread");
   }

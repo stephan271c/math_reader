@@ -38,6 +38,7 @@ from app.chat.context.selection_types import (
     ChatSelection,
 )
 from app.chat.context.snapshot import ChatContextSnapshot
+from app.chat.context.chat_annotation_types import ChatAnnotation
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import MessagePartsDocumentV1
 from app.documents.schemas import CitationRegionRead
@@ -91,6 +92,8 @@ class PublicChatSelection(_PublicMetadataModel):
     document_title: StrictStr | None
     pages: list[PublicChatSelectionPage] = Field(min_length=1)
     text: StrictStr = Field(min_length=1)
+    selected_text: StrictStr | None = Field(default=None, min_length=1)
+    comment: StrictStr | None = None
 
     @field_validator("text")
     @classmethod
@@ -356,6 +359,9 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         default=MISSING,
         min_length=1,
     )
+    chat_annotations: list[ChatAnnotation] | MISSING = Field(
+        default=MISSING, min_length=1
+    )
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
     context_snapshot: ChatContextSnapshot | MISSING = MISSING
@@ -388,11 +394,14 @@ def project_public_chat_message_metadata(
             raise CurrentChatMessageMetadataInvalidError(str(exc)) from exc
         if canonical is None:
             return None
-        return PublicChatMessageMetadata.model_construct(
-            selections=[
+        values: dict[str, object] = {}
+        if canonical.selections:
+            values["selections"] = [
                 _project_selection(selection) for selection in canonical.selections
             ]
-        )
+        if canonical.chat_annotations:
+            values["chat_annotations"] = list(canonical.chat_annotations)
+        return PublicChatMessageMetadata.model_construct(**cast(dict[str, Any], values))
     if metadata is None:
         return None
     if not isinstance(metadata, dict):
@@ -450,6 +459,8 @@ def _project_selection(selection: ChatSelection) -> PublicChatSelection:
             for page in selection.pages
         ],
         "text": selection.text,
+        "selected_text": selection.selected_text or selection.text,
+        "comment": selection.comment,
     }
     return PublicChatSelection.model_construct(**cast(dict[str, Any], values))
 

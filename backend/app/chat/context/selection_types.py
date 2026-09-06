@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.selection.geometry import StrictSelectionRect
+from app.chat.context.chat_annotation_types import MAX_ATTACHMENT_COMMENT_CHARS
 
 if TYPE_CHECKING:
     from app.chat.schemas import ActiveSelectionRequest
@@ -48,6 +49,8 @@ class ChatSelection(BaseModel):
     document_title: str | None = None
     pages: tuple[ChatSelectionPage, ...] = Field(min_length=1)
     text: str
+    selected_text: str | None = None
+    comment: str | None = Field(default=None, max_length=MAX_ATTACHMENT_COMMENT_CHARS)
 
     @classmethod
     def from_admitted_request(
@@ -61,6 +64,8 @@ class ChatSelection(BaseModel):
             document_title=document_title,
             pages=tuple(request.pages),
             text=request.text,
+            selected_text=request.selected_text or request.text,
+            comment=request.comment,
         )
 
 
@@ -135,9 +140,13 @@ def compact_chat_selection_from_storage(
     *,
     path: JsonPath = (),
 ) -> ChatSelection:
+    # Existing rows predate comments and retain the old exact four-field shape.
+    # New rows extend it explicitly; partial/unknown extensions are corruption.
+    extended = isinstance(value, Mapping) and "comment" in value
     stored = _exact_object(
         value,
-        keys={"document_id", "document_title", "selected_text", "pages"},
+        keys={"document_id", "document_title", "selected_text", "pages"}
+        | ({"resolved_text", "comment"} if extended else set()),
         path=path,
     )
     raw_document_id = stored["document_id"]
@@ -165,6 +174,12 @@ def compact_chat_selection_from_storage(
             "Stored selection text must be text.",
             path=(*path, "selected_text"),
         )
+    resolved_text = stored["resolved_text"] if extended else selected_text
+    comment = stored["comment"] if extended else None
+    if not isinstance(resolved_text, str) or (
+        comment is not None and not isinstance(comment, str)
+    ):
+        _decode_error("Stored selection resolved text/comment must be text.", path=path)
     raw_pages = stored["pages"]
     if not isinstance(raw_pages, list) or not raw_pages:
         _decode_error(
@@ -178,7 +193,9 @@ def compact_chat_selection_from_storage(
             _page_from_storage(page, path=(*path, "pages", index))
             for index, page in enumerate(raw_pages)
         ),
-        text=selected_text,
+        text=resolved_text,
+        selected_text=selected_text if extended else None,
+        comment=comment,
     )
 
 
@@ -201,10 +218,10 @@ def compact_chat_selections_from_storage(
 def compact_chat_selection_to_storage(
     selection: ChatSelection,
 ) -> CompactChatSelectionMetadata:
-    return {
+    stored: CompactChatSelectionMetadata = {
         "document_id": str(selection.document_id),
         "document_title": selection.document_title,
-        "selected_text": selection.text,
+        "selected_text": selection.selected_text or selection.text,
         "pages": [
             {
                 "page_index": page.page_index,
@@ -216,6 +233,13 @@ def compact_chat_selection_to_storage(
             for page in selection.pages
         ],
     }
+    if selection.comment is not None or (
+        selection.selected_text is not None
+        and selection.selected_text != selection.text
+    ):
+        stored["resolved_text"] = selection.text
+        stored["comment"] = selection.comment
+    return stored
 
 
 def compact_chat_selections_to_storage(

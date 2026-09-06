@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import type { ChatThread, ChatThreadSummary } from "@/lib/chat/types";
+import { chatDraftStore } from "@/lib/chat/drafts";
 import { queryKeys } from "@/lib/query-keys";
 import type { ThreadWorkspacePayload } from "@/lib/workspace/thread-state";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
@@ -20,6 +21,11 @@ import {
   type RemoteThreadOperations,
 } from "./remote-thread-adapter";
 import { ThreadOwnershipDirectory } from "./thread-ownership";
+
+beforeEach(() => {
+  chatDraftStore.deleteProject(projectA);
+  chatDraftStore.deleteProject(projectB);
+});
 
 const workspacePayload = {
   activeDocumentId: "document-a",

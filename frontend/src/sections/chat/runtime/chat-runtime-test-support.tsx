@@ -31,6 +31,7 @@ import type {
 } from "@/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "@/lib/api/backend";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { chatDraftStore } from "@/lib/chat/drafts";
 import type { ChatThread, PdfChatMessage } from "@/lib/chat/types";
 import { queryKeys } from "@/lib/query-keys";
 import { useProjectThreadsInfinite } from "@/hooks/use-server-state";
@@ -1627,6 +1628,13 @@ export function renderRuntimeHarness(
         await Promise.resolve();
       });
     } finally {
+      for (const projectId of new Set([
+        projectA,
+        projectB,
+        options.initialProjectId,
+      ])) {
+        if (projectId) chatDraftStore.deleteProject(projectId);
+      }
       useWorkspaceStateStore.setState({
         activeProjectId: previousWorkspaceState.activeProjectId,
         projects: previousWorkspaceState.projects,

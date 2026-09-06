@@ -10,7 +10,15 @@ from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from typing import Any
 
-from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+
+from app.chat.context.rendering import attachment_context_from_turn_text
 
 from app.llm_registry.provenance import (
     MODEL_EXECUTION_REF_METADATA_KEY,
@@ -68,6 +76,29 @@ def lower_model_history(
     tool_result_origins = _validate_tool_call_sequences(messages)
     lowered: list[AnyMessage] = []
     for index, message in enumerate(messages):
+        if (
+            isinstance(message, HumanMessage)
+            and isinstance(message.content, str)
+            and not message.content.strip()
+        ):
+            previous = messages[index - 1] if index else None
+            attachment_context = (
+                attachment_context_from_turn_text(previous.content)
+                if isinstance(previous, SystemMessage)
+                and isinstance(previous.content, str)
+                else ""
+            )
+            if not attachment_context:
+                raise ModelHistoryLoweringError(
+                    "Empty human message has no admitted attachment context."
+                )
+            # Canonical text remains empty. Providers that require a nonempty
+            # human body receive the actual submitted context, never invented
+            # user prose. Accounting observes this same lowered request.
+            lowered.append(
+                message.model_copy(deep=True, update={"content": attachment_context})
+            )
+            continue
         if isinstance(message, ToolMessage):
             origin = tool_result_origins[index]
             if origin is not None and model_routes_are_compatible(origin, target):

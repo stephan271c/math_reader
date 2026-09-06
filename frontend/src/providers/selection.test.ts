@@ -3,7 +3,7 @@ import "@/test/dom-test-setup";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createElement } from "react";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 
 import { createPendingSelection } from "@/lib/chat/scope";
 import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
@@ -13,6 +13,8 @@ import {
   SelectionProvider,
   selectionTextCodePoints,
   useSelection,
+  pendingSelectionStorageKey,
+  settleStoredProjectSelections,
   type PendingSelectionEntry,
 } from "./selection";
 
@@ -37,7 +39,11 @@ function rawSelection(viewerDocumentId: string, text: string, pageIndex = 0) {
   });
 }
 
-function renderHarness(ids: string[] = []): () => Controls {
+let harnessId = 0;
+function renderHarness(
+  ids: string[] = [],
+  projectId = `project-${++harnessId}`,
+): () => Controls {
   let controls: Controls | undefined;
   let nextId = 0;
 
@@ -51,7 +57,7 @@ function renderHarness(ids: string[] = []): () => Controls {
       SelectionProvider,
       {
         idFactory: () => ids[nextId++] ?? `entry-${nextId}`,
-        scope: { projectId: "project-1" },
+        scope: { projectId },
       },
       createElement(Probe),
     ),
@@ -333,4 +339,135 @@ test("identity-mismatched resolution is rejected without changing the reservatio
   assert.equal(reserved.status, "resolving");
   assert.equal(reserved.selection.text, "reserved text");
   assert.deepEqual(reserved.highlightRegions, [region]);
+});
+
+test("PDF comment buffers survive late resolution, reload, and empty dismissal", () => {
+  const getControls = renderHarness(["commented"], "persisted-comments");
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "Exact original quote"),
+    });
+    getControls().beginPendingSelectionComment("commented");
+    getControls().setPendingSelectionCommentBuffer(
+      "commented",
+      "Unchecked comment",
+    );
+    const entry = getControls().getPendingSelection("commented")!;
+    getControls().resolvePendingSelection("commented", {
+      selection: { ...entry.selection, text: "Expanded OCR context" },
+      highlightRegions: [region],
+    });
+  });
+  assert.equal(
+    getControls().pendingSelections[0]?.commentBuffer,
+    "Unchecked comment",
+  );
+  assert.equal(getControls().pendingSelections[0]?.comment, undefined);
+  assert.equal(
+    getControls().pendingSelections[0]?.rawSelection.text,
+    "Exact original quote",
+  );
+  cleanup();
+  const restored = renderHarness([], "persisted-comments");
+  assert.equal(
+    restored().pendingSelections[0]?.commentBuffer,
+    "Unchecked comment",
+  );
+  assert.equal(
+    restored().pendingSelections[0]?.selection.text,
+    "Expanded OCR context",
+  );
+  assert.equal(restored().pendingSelections[0]?.needsDocumentRebind, true);
+  act(() => restored().savePendingSelectionComment("commented"));
+  assert.equal(restored().pendingSelections[0]?.comment, "Unchecked comment");
+  assert.equal(restored().pendingSelections[0]?.commentBuffer, undefined);
+  act(() => {
+    restored().beginPendingSelectionComment("commented");
+    restored().setPendingSelectionCommentBuffer("commented", "");
+    restored().dismissPendingSelectionComment("commented");
+  });
+  assert.equal(restored().pendingSelections.length, 1);
+  assert.equal(restored().pendingSelections[0]?.comment, null);
+  cleanup();
+  const cleared = renderHarness([], "persisted-comments");
+  assert.equal(cleared().pendingSelections[0]?.comment, null);
+  assert.equal(cleared().pendingSelections[0]?.commentBuffer, undefined);
+});
+
+test("PDF capture freezes comments and failed admission releases only its entries", () => {
+  const getControls = renderHarness(["captured", "later"], "capture-comments");
+  act(() => {
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "Captured quote"),
+    });
+    getControls().setPendingSelectionCommentBuffer("captured", "Saved");
+    getControls().savePendingSelectionComment("captured");
+    getControls().capturePendingSelections(["captured"], "submission-1");
+    getControls().setPendingSelectionCommentBuffer(
+      "captured",
+      "Must not mutate",
+    );
+    getControls().removePendingSelection("captured");
+    getControls().reservePendingSelection({
+      backendDocumentId: "backend-a",
+      highlightRegions: [region],
+      rawSelection: rawSelection("viewer-a", "Later quote"),
+    });
+    getControls().capturePendingSelections(["later"], "submission-2");
+  });
+  assert.equal(getControls().pendingSelections[0]?.comment, "Saved");
+  assert.equal(getControls().pendingSelections[0]?.commentBuffer, undefined);
+  act(() => getControls().releasePendingSelections("submission-1"));
+  assert.equal(getControls().pendingSelections[0]?.submissionId, undefined);
+  assert.equal(
+    getControls().pendingSelections[1]?.submissionId,
+    "submission-2",
+  );
+  act(() => getControls().removeCapturedPendingSelections(["captured"]));
+  assert.deepEqual(
+    getControls().pendingSelections.map((entry) => entry.id),
+    ["later"],
+  );
+  assert.equal(
+    JSON.parse(
+      localStorage.getItem(pendingSelectionStorageKey("capture-comments"))!,
+    )[0].id,
+    "later",
+  );
+});
+
+test("admission settles persisted PDF ownership while its project is unmounted", () => {
+  const getControls = renderHarness(["sent", "later"], "background-admission");
+  act(() => {
+    for (const text of ["Sent quote", "Later quote"])
+      getControls().reservePendingSelection({
+        backendDocumentId: "backend-a",
+        highlightRegions: [region],
+        rawSelection: rawSelection("viewer-a", text),
+      });
+    getControls().capturePendingSelections(["sent"], "accepted-submission");
+    getControls().setPendingSelectionCommentBuffer(
+      "later",
+      "Unconfirmed later comment",
+    );
+  });
+  cleanup();
+  settleStoredProjectSelections(
+    "background-admission",
+    "accepted-submission",
+    true,
+  );
+  const restored = renderHarness([], "background-admission");
+  assert.deepEqual(
+    restored().pendingSelections.map((entry) => entry.id),
+    ["later"],
+  );
+  assert.equal(
+    restored().pendingSelections[0]?.commentBuffer,
+    "Unconfirmed later comment",
+  );
 });

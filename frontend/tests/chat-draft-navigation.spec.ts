@@ -42,18 +42,20 @@ test("queued New Chat releases after acknowledgement while A streams offscreen",
   await expect.poll(() => log.startBodies.length).toBe(0);
   await expect(composer).toHaveValue("Draft A");
 
-  await page.getByTitle("Settings").click();
   await page
-    .locator("#agentModel")
-    .fill("model-selected-during-initialization");
-  await page.keyboard.press("Escape");
+    .getByRole("button", { name: "Fixture default model", exact: true })
+    .click();
+  await page.getByRole("option", { name: "Fixture alternate model" }).click();
 
   releaseFirstCreate();
   await expect.poll(() => log.threadCreateBodies.length).toBe(1);
   await expect.poll(() => log.startBodies.length).toBe(1);
   const canonicalA = log.threadCreateBodies[0]!.threadId;
   expect(log.startBodies[0]).toMatchObject({
-    agentModel: "model-selected-during-initialization",
+    modelRoute: {
+      providerSlug: "fixture-provider",
+      remoteModelId: "model-selected-during-initialization",
+    },
   });
   await expect(page).toHaveURL(new RegExp(`projectId=${PROJECT_BETA_ID}`));
   await expect(page).not.toHaveURL(/threadId=/);

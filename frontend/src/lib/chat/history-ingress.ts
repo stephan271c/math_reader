@@ -4,6 +4,7 @@ import {
   zChatAssistantHistoryMessageRead,
   zChatHistoryPageRead,
   zChatHumanHistoryMessageRead,
+  zChatAnnotation,
   zPublicExternalSourceToolResultPart,
   zPublicProjectDocumentsResultPart,
   zPublicRagSourcesPart,
@@ -87,7 +88,17 @@ export const validatedAssistantHistoryMessageSchema =
     .brand<"ValidatedAssistantHistoryMessage">();
 
 const validatedHistoryMessageSchema = z.union([
-  zChatHumanHistoryMessageRead,
+  zChatHumanHistoryMessageRead.safeExtend({
+    chat_annotations: z
+      .array(
+        zChatAnnotation.safeExtend({
+          selected_text: codePointBoundedString(50_000).min(1),
+          comment: codePointBoundedString(20_000).nullish(),
+        }),
+      )
+      .max(32)
+      .optional(),
+  }),
   validatedAssistantHistoryMessageSchema,
 ]);
 

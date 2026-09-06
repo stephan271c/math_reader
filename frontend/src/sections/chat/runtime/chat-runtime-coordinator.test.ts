@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { chatDraftStore } from "@/lib/chat/drafts";
 import { createPendingSelection } from "@/lib/chat/scope";
 import type { PendingSelectionEntry } from "@/providers/selection";
 import { pendingSelectionHighlightOwnerKey } from "@/sections/pdf-viewer/highlights/transient-highlights";
@@ -34,6 +35,16 @@ const workspaceState = {
   openDocumentIds: ["document-1"],
   pageByDocumentId: { "document-1": 3 },
 };
+
+beforeEach(() => {
+  for (const project of [
+    projectId,
+    "pdf-only-project",
+    "chat-only-project",
+    "rollback-revision",
+  ])
+    chatDraftStore.deleteProject(project);
+});
 
 function pendingSelection(
   id: string,
@@ -306,6 +317,77 @@ test("existing-thread submission clears before append and uses its admitted stat
     fixture.thread.appended[0]?.runConfig.custom.mathReader.selections[1]?.text,
     "Selection other-document-page",
   );
+});
+
+test("a new PDF-only chat derives a title and sends the raw quotation with its saved comment", async () => {
+  const fixture = coordinatorFixture({
+    projectId: "pdf-only-project",
+    thread: threadFixture("", { canSend: false }),
+  });
+  const entry = pendingSelection("raw-quote");
+  entry.comment = "Explain <this> exact selection";
+  entry.selection = createPendingSelection({
+    identity: entry.selection.identity,
+    pages: entry.selection.pages,
+    text: "Resolved context expanded by OCR",
+    document_title: "Attached document",
+  });
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [entry],
+  });
+  assert.equal(result.type, "submitted");
+  const message = fixture.thread.appended[0]!;
+  assert.equal(message.content[0].text, "");
+  assert.equal(
+    message.runConfig.custom.mathReader.selections[0]?.text,
+    "Resolved context expanded by OCR",
+  );
+  assert.equal(
+    message.runConfig.custom.mathReader.selections[0]?.selected_text,
+    "Selection raw-quote",
+  );
+  assert.equal(
+    message.runConfig.custom.mathReader.selections[0]?.comment,
+    "Explain <this> exact selection",
+  );
+  const ownership = fixture.ownerships.get(localThreadId);
+  assert.equal(ownership?.lifecycle.state, "initializing");
+  if (ownership?.lifecycle.state === "initializing")
+    assert.equal(ownership.lifecycle.title, "Attached document");
+});
+
+test("chat-only submit captures its initiating thread and blocks unchecked comments", async () => {
+  const project = "chat-only-project";
+  const scope = chatDraftStore.scope(project, remoteThreadId);
+  const annotation = chatDraftStore.addAnnotation(scope, {
+    source_message_id: "33333333-3333-4333-8333-333333333333",
+    selected_text: "Previous response quotation",
+    locator: { body_index: 2, start: 20, end: 47 },
+  })!;
+  chatDraftStore.updateCommentBuffer(scope, annotation.id, "Unchecked");
+  const fixture = coordinatorFixture({
+    projectId: project,
+    remoteThreadId,
+    thread: threadFixture("", { canSend: false }),
+  });
+  const input = { localThreadId, readPendingSelections: () => [] };
+  assert.deepEqual(await fixture.coordinator.submitToLocalThread(input), {
+    type: "ignored",
+  });
+  chatDraftStore.saveComment(scope, annotation.id);
+  assert.equal(
+    (await fixture.coordinator.submitToLocalThread(input)).type,
+    "submitted",
+  );
+  const snapshot =
+    fixture.thread.appended[0]?.runConfig.custom.mathReader.chatAnnotations;
+  assert.equal(snapshot?.[0]?.id, annotation.id);
+  assert.equal(snapshot?.[0]?.comment, "Unchecked");
+  assert.equal(snapshot?.[0] && "commentBuffer" in snapshot[0], false);
+  assert.equal(chatDraftStore.removeAnnotation(scope, annotation.id), false);
+  chatDraftStore.settle(scope, "coordinator-submission-id", "rejected");
+  assert.equal(chatDraftStore.removeAnnotation(scope, annotation.id), true);
 });
 
 test("submission preserves admission failures without appending", async (t) => {
@@ -614,6 +696,31 @@ test("append failure does not overwrite text entered after the clear", async () 
   });
   assert.equal(fixture.thread.readText(), "Newer draft");
   assert.equal(fixture.thread.appended.length, 0);
+});
+
+test("append rejection cannot resurrect the captured prompt after later typing was deliberately cleared", async () => {
+  const project = "rollback-revision";
+  const scope = chatDraftStore.scope(project, remoteThreadId);
+  const thread = threadFixture("Original prompt", {
+    appendError: new Error("Rejected before dispatch"),
+    onSetText: (text) => chatDraftStore.setPrompt(scope, text),
+    onAppend: () => {
+      thread.port.composer.setText("Later typing");
+      thread.port.composer.setText("");
+    },
+  });
+  const fixture = coordinatorFixture({
+    projectId: project,
+    remoteThreadId,
+    thread,
+  });
+  const result = await fixture.coordinator.submitToLocalThread({
+    localThreadId,
+    readPendingSelections: () => [],
+  });
+  assert.equal(result.type, "failed");
+  assert.equal(thread.readText(), "");
+  assert.equal(chatDraftStore.getSnapshot(scope).prompt, "");
 });
 
 test("draft navigation switches once and claims the selected draft", async () => {

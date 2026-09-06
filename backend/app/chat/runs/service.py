@@ -60,6 +60,8 @@ from app.chat.repository import (
 )
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
+from app.chat.runs.chat_annotation_admission import admit_chat_annotations
+from app.chat.exceptions import ChatMessageEmptyError
 from app.chat.runs.turn_context import (
     resolve_new_turn_context as _resolve_new_turn_context,
     resolve_live_turn_context as _resolve_live_turn_context,
@@ -326,6 +328,13 @@ class ChatRunService:
                 requests=payload.selections,
                 document_loader=document_loader,
             )
+            chat_annotations = admit_chat_annotations(
+                requests=payload.chat_annotations,
+                thread_id=thread_id,
+                latest_message=latest_visible,
+            )
+            if not payload.message.strip() and not selections and not chat_annotations:
+                raise ChatMessageEmptyError()
             is_initial_turn = latest_visible is None
             try:
                 prior_checkpoint_context = (
@@ -348,6 +357,7 @@ class ChatRunService:
                 project_id=thread.project_id,
                 payload=payload,
                 selections=selections,
+                chat_annotations=chat_annotations,
                 document_loader=document_loader,
                 workspace_state=workspace_state,
                 prior_checkpoint_context=prior_checkpoint_context,
@@ -357,7 +367,9 @@ class ChatRunService:
             thread_id=thread_id,
             content=payload.message,
             message_id=human_message_id,
-            metadata_json=_message_metadata_from_selections(selections),
+            metadata_json=_message_metadata_from_selections(
+                selections, chat_annotations
+            ),
             turn_id=turn_id,
         )
         await DocumentChatAnchorService(
@@ -515,6 +527,11 @@ class ChatRunService:
             except HumanChatMessageMetadataDecodeError as exc:
                 raise ChatTurnReplayUnavailableError() from exc
             selections = () if human_metadata is None else human_metadata.selections
+            chat_annotations = (
+                () if human_metadata is None else human_metadata.chat_annotations
+            )
+            if not payload.message.strip() and not selections and not chat_annotations:
+                raise ChatMessageEmptyError()
             following_messages = await self.repository.list_visible_messages_after(
                 thread_id=thread_id,
                 message=human_message,
@@ -598,6 +615,7 @@ class ChatRunService:
                 human_message_update=ChatMessageUpdatePlan(
                     content=payload.message,
                     selections=selections,
+                    chat_annotations=chat_annotations,
                 ),
             ),
         )
@@ -645,7 +663,12 @@ class ChatRunService:
             raise RuntimeError("Resolved chat route is missing from admitted payload.")
         return InitialTitleGenerationRequest(
             thread_id=thread.id,
-            message=payload.message,
+            message=payload.message
+            if payload.message.strip()
+            else "\n\n".join(
+                selection.selected_text or selection.text
+                for selection in payload.selections
+            ),
             fallback_route=chat_route,
         )
 

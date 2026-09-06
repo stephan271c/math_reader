@@ -29,6 +29,8 @@ import {
   type CanonicalThreadId,
 } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
+import { chatDraftStore } from "@/lib/chat/drafts";
+import { settleStoredProjectSelections } from "@/providers/selection";
 import { SELECTED_PROJECT_THREAD_HISTORY_PROFILE } from "@/lib/chat/threads/history-cache";
 import { projectThreadDirectoryForQuery } from "@/lib/chat/threads/list-cache";
 import { useWorkspaceCaptureRef } from "@/sections/chat/run/chat-surface-context";
@@ -213,6 +215,16 @@ export function ChatRuntimeProvider({
   );
   const reportSubmissionSettlement = useCallback(
     (settlement: SubmissionSettlement) => {
+      settleStoredProjectSelections(
+        settlement.projectId,
+        settlement.submissionId,
+        settlement.outcome === "admitted",
+      );
+      const restoredCapturedPrompt = chatDraftStore.settle(
+        chatDraftStore.scope(settlement.projectId, settlement.threadId),
+        settlement.submissionId,
+        settlement.outcome,
+      );
       const rollback = submissionDraftRollbacksRef.current.get(
         settlement.submissionId,
       );
@@ -223,6 +235,7 @@ export function ChatRuntimeProvider({
         submissionDraftRollbacksRef.current.delete(settlement.submissionId);
         if (
           settlement.outcome !== "admitted" &&
+          restoredCapturedPrompt &&
           rollback.composer.getState().text === ""
         ) {
           commitComposerText(rollback.composer, rollback.text);

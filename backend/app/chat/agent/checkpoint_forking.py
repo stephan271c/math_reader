@@ -7,7 +7,7 @@ from copy import deepcopy
 from typing import Any, cast
 from uuid import UUID
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
     BaseCheckpointSaver,
@@ -28,6 +28,7 @@ from app.chat.agent.runtime_config import (
     PDF_CHAT_CHECKPOINT_NS,
 )
 from app.chat.checkpoints import CanonicalCheckpointError, CanonicalCheckpointRef
+from app.chat.context.rendering import remap_annotation_context_sources
 
 
 class PdfChatCheckpointForker:
@@ -198,6 +199,10 @@ def _remap_base_message_ids(
     message_id_map: Mapping[UUID, UUID],
 ) -> None:
     if isinstance(value, BaseMessage):
+        if isinstance(value, SystemMessage) and isinstance(value.content, str):
+            value.content = remap_annotation_context_sources(
+                value.content, message_id_map
+            )
         raw_message_id = value.id
         if raw_message_id is None:
             return

@@ -8,6 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 from app.chat.context.snapshot import ChatContextSnapshot
+from app.chat.context.chat_annotation_types import (
+    ChatAnnotation,
+    chat_annotations_from_storage,
+    chat_annotations_to_storage,
+)
 
 from app.chat.context.selection_types import (
     ChatSelection,
@@ -40,7 +45,8 @@ class HumanChatMessageMetadata(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    selections: tuple[ChatSelection, ...]
+    selections: tuple[ChatSelection, ...] = ()
+    chat_annotations: tuple[ChatAnnotation, ...] = ()
 
 
 class HumanChatMessageMetadataDecodeError(ValueError):
@@ -54,31 +60,53 @@ def human_metadata_from_storage(
 
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != {"selections"}:
+    if (
+        not isinstance(value, dict)
+        or not value
+        or not set(value) <= {"selections", "chat_annotations"}
+    ):
         raise HumanChatMessageMetadataDecodeError(
-            "Current human metadata must be null or have the exact selections field."
+            "Current human metadata must be null or contain only attachment collections."
         )
     try:
-        selections = compact_chat_selections_from_storage(
-            value["selections"],
-            require_non_empty=True,
+        selections = (
+            compact_chat_selections_from_storage(
+                value["selections"],
+                require_non_empty=True,
+            )
+            if "selections" in value
+            else []
         )
-    except ChatSelectionDecodeError as exc:
+        annotations = (
+            chat_annotations_from_storage(value["chat_annotations"])
+            if "chat_annotations" in value
+            else ()
+        )
+    except (ChatSelectionDecodeError, ValueError) as exc:
         raise HumanChatMessageMetadataDecodeError(
-            "Current human selections are mechanically undecodable."
+            "Current human attachments are mechanically undecodable."
         ) from exc
-    return HumanChatMessageMetadata.model_construct(selections=tuple(selections))
+    return HumanChatMessageMetadata.model_construct(
+        selections=tuple(selections), chat_annotations=annotations
+    )
 
 
 def human_metadata_to_storage(
     metadata: HumanChatMessageMetadata,
 ) -> dict[str, object]:
-    return {
-        "selections": cast(
+    value: dict[str, object] = {}
+    if metadata.selections:
+        value["selections"] = cast(
             list[CompactChatSelectionMetadata],
             compact_chat_selections_to_storage(metadata.selections),
-        ),
-    }
+        )
+    if metadata.chat_annotations:
+        value["chat_annotations"] = chat_annotations_to_storage(
+            metadata.chat_annotations
+        )
+    if not value:
+        raise ValueError("Empty human metadata must be stored as null.")
+    return value
 
 
 __all__ = [

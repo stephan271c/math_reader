@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     RootModel,
     field_validator,
+    model_validator,
 )
 from pydantic.experimental.missing_sentinel import MISSING
 
@@ -24,6 +25,11 @@ from app.chat.context.selection_types import (
     ChatSelectionPage,
     ChatSelectionRect,
     validate_selection_collection_limits,
+)
+from app.chat.context.chat_annotation_types import (
+    ChatAnnotation,
+    MAX_CHAT_ANNOTATION_COUNT,
+    MAX_ATTACHMENT_COMMENT_CHARS,
 )
 from app.chat.enums import ChatMessageRole
 from app.chat.context.snapshot import (
@@ -50,7 +56,7 @@ PositivePageNumber = Annotated[int, Field(strict=True, ge=1)]
 MAX_HUMAN_MESSAGE_CHARS = 20_000
 HumanMessageText = Annotated[
     str,
-    Field(min_length=1, max_length=MAX_HUMAN_MESSAGE_CHARS),
+    Field(max_length=MAX_HUMAN_MESSAGE_CHARS),
 ]
 
 
@@ -137,6 +143,7 @@ class ChatHumanHistoryMessageRead(BaseModel):
     role: Literal["human"]
     parts: Annotated[list[PublicTextPart], Field(min_length=1, max_length=1)]
     selections: list[PublicChatSelection] | MISSING = MISSING
+    chat_annotations: list[ChatAnnotation] | MISSING = MISSING
 
 
 class ChatAssistantHistoryMessageRead(BaseModel):
@@ -201,11 +208,15 @@ class ActiveSelectionRequest(BaseModel):
     document_id: UUID
     pages: list[ActiveSelectionPageRequest] = Field(min_length=1)
     text: str = Field(min_length=1, max_length=MAX_SELECTION_TEXT_CHARS)
+    selected_text: str | None = Field(
+        default=None, min_length=1, max_length=MAX_SELECTION_TEXT_CHARS
+    )
+    comment: str | None = Field(default=None, max_length=MAX_ATTACHMENT_COMMENT_CHARS)
 
-    @field_validator("text")
+    @field_validator("text", "selected_text")
     @classmethod
-    def reject_blank_required_text(cls, value: str) -> str:
-        if not value.strip():
+    def reject_blank_required_text(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
             raise ValueError("selection text fields must not be blank")
         return value
 
@@ -275,16 +286,22 @@ class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
     """Minimal command for one new human turn."""
 
     selections: list[ActiveSelectionRequest] = Field(default_factory=list)
+    chat_annotations: list[ChatAnnotation] = Field(
+        default_factory=list, max_length=MAX_CHAT_ANNOTATION_COUNT
+    )
     command: Literal["submit"]
     text: HumanMessageText
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
-    @field_validator("text")
-    @classmethod
-    def reject_blank_text(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("submitted message text must not be blank")
-        return value
+    @model_validator(mode="after")
+    def require_nonempty_submission(self) -> ChatStreamSubmitRequest:
+        if not self.text.strip() and not self.selections and not self.chat_annotations:
+            raise ValueError("submitted message must contain text or attachments")
+        if len({item.id for item in self.chat_annotations}) != len(
+            self.chat_annotations
+        ):
+            raise ValueError("chat annotation IDs must be unique")
+        return self
 
 
 class ChatStreamEditRequest(_AgentRuntimeOverrideRequest):
@@ -297,12 +314,8 @@ class ChatStreamEditRequest(_AgentRuntimeOverrideRequest):
     text: HumanMessageText
     workspace_state: ChatThreadWorkspaceStateUpdate = Field(alias="workspaceState")
 
-    @field_validator("text")
-    @classmethod
-    def reject_blank_text(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("submitted message text must not be blank")
-        return value
+    # Empty edits are admitted only if the target's canonical attachment
+    # snapshots make the resulting turn nonempty. The service owns those facts.
 
 
 class ChatStreamRegenerateRequest(_AgentRuntimeOverrideRequest):

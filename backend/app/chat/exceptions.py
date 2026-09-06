@@ -119,6 +119,16 @@ class ChatSelectionContextInvalidError(UnprocessableEntityError):
     message = "Chat selection context is invalid."
 
 
+class ChatAnnotationContextInvalidError(UnprocessableEntityError):
+    code = "chat_annotation_context_invalid"
+    message = "Chat annotations must reference the previous assistant response in this thread."
+
+
+class ChatMessageEmptyError(UnprocessableEntityError):
+    code = "chat_message_empty"
+    message = "A message must contain text or at least one attachment."
+
+
 class ChatStreamCursorInvalidError(UnprocessableEntityError):
     """Raised when a retained byte cursor is not an admitted event boundary."""
 

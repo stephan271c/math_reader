@@ -15,6 +15,7 @@ from tests.app.chat_request_helpers import (
     checkpoint_history_dependency,
 )
 from tests.app.factories import AppTestFactory
+from tests.app.chat_message_test_support import chat_message_text_parts
 
 
 async def test_local_chat_mutation_authority_is_global_across_threads(
@@ -91,7 +92,7 @@ async def test_prepare_stream_commits_service_prepared_run(
             prepared.human_message_id,
         )
     assert message is not None
-    assert message.content == "Committed prepared run"
+    assert chat_message_text_parts(message) == ("Committed prepared run",)
 
 
 async def test_prepare_stream_exception_rolls_back_and_releases_mutex(

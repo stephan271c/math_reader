@@ -41,6 +41,8 @@ import {
 } from "@/lib/chat/reasoning-control";
 
 interface ChatComposerProps {
+  attachments?: ReactNode;
+  hasAttachments?: boolean;
   contextControl?: ReactNode;
   isSubmissionBlocked?: boolean;
   workspaceCaptureReadiness: WorkspaceCaptureReadiness;
@@ -49,6 +51,8 @@ interface ChatComposerProps {
 }
 
 export function ChatComposer({
+  attachments,
+  hasAttachments = false,
   contextControl,
   isSubmissionBlocked = false,
   workspaceCaptureReadiness,
@@ -105,17 +109,35 @@ export function ChatComposer({
   // changing form controls before hydration, notably in Firefox.
   return (
     <ComposerPrimitive.Root
+      data-chat-composer
       autoComplete="off"
       onSubmit={handleSubmitCapture}
       className="w-full min-w-0 max-w-full rounded-3xl border border-border bg-muted shadow-sm"
     >
       <div className="grid min-w-0 grid-rows-[1fr_auto] gap-2">
+        {attachments ? (
+          <div className="flex min-w-0 flex-wrap gap-1.5 px-4 pt-3">
+            {attachments}
+          </div>
+        ) : null}
         <ComposerPrimitive.Input
           ref={textareaRef}
           aria-invalid={messageIsTooLong}
           maxLength={CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH}
           placeholder="Ask about the open PDFs..."
           submitMode={submissionIsBlocked ? "none" : "enter"}
+          onKeyDown={(event) => {
+            if (
+              hasAttachments &&
+              !composerText.trim() &&
+              event.key === "Enter" &&
+              !event.shiftKey &&
+              !event.nativeEvent.isComposing
+            ) {
+              event.preventDefault();
+              if (!submissionIsBlocked && !isRunning) onBeforeSubmit(event);
+            }
+          }}
           className="field-sizing-content w-full min-w-0 max-w-full resize-none border-none bg-transparent px-4 pt-4 pb-0 shadow-none outline-none"
         />
 
@@ -158,7 +180,13 @@ export function ChatComposer({
                   Preparing reader...
                 </span>
               ) : null}
-              <Button type="submit" disabled={submissionIsBlocked}>
+              <Button
+                type="submit"
+                disabled={Boolean(
+                  submissionIsBlocked ||
+                  (!composerText.trim() && !hasAttachments),
+                )}
+              >
                 {isSubmissionBlocked ? (
                   <LoaderCircle className="h-4 w-4 animate-spin" />
                 ) : null}

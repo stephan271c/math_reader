@@ -49,6 +49,10 @@ export type ActiveSelectionRectRequest = {
  */
 export type ActiveSelectionRequest = {
     /**
+     * Comment
+     */
+    comment?: string | null;
+    /**
      * Document Id
      */
     document_id: string;
@@ -56,6 +60,10 @@ export type ActiveSelectionRequest = {
      * Pages
      */
     pages: Array<ActiveSelectionPageRequest>;
+    /**
+     * Selected Text
+     */
+    selected_text?: string | null;
     /**
      * Text
      */
@@ -152,6 +160,51 @@ export type ChatAnchorOverlayTargetRead = {
      */
     page_index: number;
     rect: StrictSelectionRect;
+};
+
+/**
+ * ChatAnnotation
+ */
+export type ChatAnnotation = {
+    /**
+     * Comment
+     */
+    comment?: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    locator: ChatAnnotationLocator;
+    /**
+     * Selected Text
+     */
+    selected_text: string;
+    /**
+     * Source Message Id
+     */
+    source_message_id: string;
+    /**
+     * Source Role
+     */
+    source_role: 'assistant';
+};
+
+/**
+ * ChatAnnotationLocator
+ */
+export type ChatAnnotationLocator = {
+    /**
+     * Body Index
+     */
+    body_index: number;
+    /**
+     * End
+     */
+    end: number;
+    /**
+     * Start
+     */
+    start: number;
 };
 
 /**
@@ -369,6 +422,10 @@ export type ChatHistoryPageRead = {
  */
 export type ChatHumanHistoryMessageRead = {
     /**
+     * Chat Annotations
+     */
+    chat_annotations?: Array<ChatAnnotation>;
+    /**
      * Id
      */
     id: string;
@@ -461,6 +518,10 @@ export type ChatStreamRequest = ({
  * Minimal command for one new human turn.
  */
 export type ChatStreamSubmitRequest = {
+    /**
+     * Chat Annotations
+     */
+    chat_annotations?: Array<ChatAnnotation>;
     /**
      * Command
      */
@@ -1425,6 +1486,10 @@ export type ProviderSummaryRead = {
  */
 export type PublicChatSelection = {
     /**
+     * Comment
+     */
+    comment?: string | null;
+    /**
      * Document Id
      */
     document_id: string;
@@ -1436,6 +1501,10 @@ export type PublicChatSelection = {
      * Pages
      */
     pages: Array<PublicChatSelectionPage>;
+    /**
+     * Selected Text
+     */
+    selected_text?: string | null;
     /**
      * Text
      */

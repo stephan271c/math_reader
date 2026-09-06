@@ -190,6 +190,8 @@ def test_active_selection_compact_anchors_are_reused_as_immutable_domain_values(
         "document_title",
         "pages",
         "text",
+        "selected_text",
+        "comment",
     }
 
 
@@ -198,6 +200,8 @@ def test_active_selection_schema_exposes_only_product_input_fields() -> None:
         "document_id",
         "pages",
         "text",
+        "selected_text",
+        "comment",
     }
 
 
@@ -210,6 +214,8 @@ def test_public_submit_admits_compact_shared_context() -> None:
         "document_id",
         "pages",
         "text",
+        "selected_text",
+        "comment",
     }
 
 
@@ -247,7 +253,7 @@ def test_public_stream_variants_reject_unknown_fields(
     ["", " \n\t "],
 )
 @pytest.mark.parametrize("command", ["submit", "edit"])
-def test_public_text_commands_reject_empty_and_whitespace_only_messages(
+def test_public_attachment_and_edit_commands_allow_empty_text(
     text: str,
     command: str,
 ) -> None:
@@ -256,8 +262,14 @@ def test_public_text_commands_reject_empty_and_whitespace_only_messages(
     )
     payload["text"] = text
 
+    assert _admit_stream_request(payload).text == text
+
+
+@pytest.mark.parametrize("text", ["", " \n\t "])
+def test_submit_rejects_completely_empty_input(text: str) -> None:
+    payload = _submit_stream_payload() | {"text": text, "selections": []}
     with pytest.raises(ValidationError):
-        _CHAT_STREAM_REQUEST_ADAPTER.validate_python(payload)
+        _admit_stream_request(payload)
 
 
 @pytest.mark.parametrize("command", ["submit", "edit"])

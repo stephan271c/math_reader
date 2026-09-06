@@ -880,6 +880,7 @@ def _project_submit_stream_command(
     return ChatSubmitCommand(
         message=payload.text,
         selections=tuple(payload.selections),
+        chat_annotations=tuple(payload.chat_annotations),
         workspace_open_document_ids=tuple(payload.workspace_state.open_document_ids),
         workspace_active_document_id=payload.workspace_state.active_document_id,
         workspace_page_by_document_id=payload.workspace_state.page_by_document_id,
@@ -950,6 +951,8 @@ def _serialize_public_message(
         }
         if metadata is not None and "selections" in metadata.model_fields_set:
             values["selections"] = metadata.selections
+        if metadata is not None and "chat_annotations" in metadata.model_fields_set:
+            values["chat_annotations"] = metadata.chat_annotations
         return ChatHumanHistoryMessageRead.model_construct(**values)
 
     values = {"id": message.id, "role": "ai", "parts": parts}

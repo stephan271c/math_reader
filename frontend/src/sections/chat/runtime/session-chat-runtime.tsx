@@ -5,6 +5,7 @@
 import { createContext, use, type ReactNode } from "react";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import { logApiError } from "@/lib/frontend-logger";
+import { chatDraftStore } from "@/lib/chat/drafts";
 
 export type SessionChatRuntimeTarget = Readonly<{
   projectId: string;
@@ -45,6 +46,7 @@ export class SessionCleanupRegistry implements SessionCleanupActions {
   }
 
   detachThreadReader = (target: SessionChatRuntimeTarget): void => {
+    chatDraftStore.deleteThread(target.projectId, target.threadId);
     const key = runtimeKey(target);
     const registered = this.#runtimes.get(key);
     if (!registered) return;
@@ -58,6 +60,7 @@ export class SessionCleanupRegistry implements SessionCleanupActions {
   };
 
   detachProjectReaders = (target: SessionChatProjectTarget): void => {
+    chatDraftStore.deleteProject(target.projectId);
     const matches = [...this.#runtimes.values()].filter(
       (entry) => entry.target.projectId === target.projectId,
     );

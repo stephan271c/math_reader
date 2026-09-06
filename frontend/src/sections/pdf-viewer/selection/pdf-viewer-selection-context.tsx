@@ -33,6 +33,11 @@ export interface PdfViewerSelectionContextValue {
   addDraftToContext: (
     revision: number,
   ) => PendingSelectionAdmissionResult | null;
+  openPendingSelectionComment: (
+    id: string,
+    navigate?: boolean,
+    returnFocus?: HTMLElement | null,
+  ) => Promise<boolean>;
   handoffPendingEntries: (
     scope: Readonly<{
       localThreadId: string;

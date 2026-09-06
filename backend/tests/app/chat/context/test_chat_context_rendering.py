@@ -351,7 +351,7 @@ def test_selection_pages_preserve_boundary_and_truncate_overflow() -> None:
         MAX_SELECTION_PAGES_BODY_CHARS
     )
     assert _rendered_auxiliary_body(overflow_content, "Pages:").endswith(marker)
-    assert "\n    Text:\n      x\n" in overflow_content
+    assert "<selected_text>x</selected_text>" in overflow_content
 
 
 def test_large_pages_collection_stops_after_body_exhaustion() -> None:
@@ -395,7 +395,7 @@ def test_each_of_32_selections_receives_a_fresh_page_body_budget() -> None:
 
     assert content.startswith(f'<active_selections count="{MAX_SELECTION_COUNT}">')
     for index in range(MAX_SELECTION_COUNT):
-        selection_start = content.index(f'<selection index="{index}">')
+        selection_start = content.index(f'<selection index="{index + 1}">')
         selection_end = content.index("  </selection>", selection_start)
         rendered_selection = content[selection_start:selection_end]
         pages_body = _rendered_auxiliary_body(rendered_selection, "Pages:")
@@ -419,7 +419,7 @@ def test_selection_rendering_preserves_full_text_and_ordinary_page_ordering() ->
     content = render_active_selections_context([selection])
 
     assert _rendered_auxiliary_body(content, "Pages:") == "1, 2, 3"
-    assert f"\n    Text:\n      {selected_text}\n" in content
+    assert f"<selected_text>{selected_text}</selected_text>" in content
 
 
 def test_active_selections_context_renders_multiple_documents_in_append_order() -> None:
@@ -450,9 +450,9 @@ def test_active_selections_context_renders_multiple_documents_in_append_order() 
 
     assert content.startswith('<active_selections count="2">')
     assert content.count("<selection index=") == 2
-    assert content.index('<selection index="0">') < content.index("first excerpt")
-    assert content.index("first excerpt") < content.index('<selection index="1">')
-    assert content.index('<selection index="1">') < content.index("second excerpt")
+    assert content.index('<selection index="1">') < content.index("first excerpt")
+    assert content.index("first excerpt") < content.index('<selection index="2">')
+    assert content.index('<selection index="2">') < content.index("second excerpt")
 
 
 def test_generated_context_omits_reading_position_when_not_changed() -> None:

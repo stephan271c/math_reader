@@ -241,6 +241,8 @@ export function seedOlderSecondThreadSelection(
           },
         ],
         text: input.text,
+        selected_text: input.text,
+        comment: null,
       },
     ],
   };
@@ -256,38 +258,41 @@ export function seedOlderSecondThreadSelection(
     ],
     role: "ai",
   };
-  const newerMessages = Array.from({ length: 25 }, (_, index): [
-    ChatHumanHistoryMessageRead,
-    ChatAssistantHistoryMessageRead,
-  ] => {
-    const suffix = String(index + 1).padStart(12, "0");
-    return [
-      {
-        id: `88888888-8888-4888-8888-${suffix}`,
-        parts: [
-          {
-            id: `88888888-8888-4888-8888-${suffix}:text:0`,
-            state: "done" as const,
-            text: `Newer question ${index + 1}`,
-            type: "text" as const,
-          },
-        ],
-        role: "human" as const,
-      },
-      {
-        id: `99999999-9999-4999-8999-${suffix}`,
-        parts: [
-          {
-            id: `99999999-9999-4999-8999-${suffix}:text:0`,
-            type: "text" as const,
-            text: `Newer answer ${index + 1}`,
-            state: "done" as const,
-          },
-        ],
-        role: "ai" as const,
-      },
-    ];
-  }).flat();
+  const newerMessages = Array.from(
+    { length: 25 },
+    (
+      _,
+      index,
+    ): [ChatHumanHistoryMessageRead, ChatAssistantHistoryMessageRead] => {
+      const suffix = String(index + 1).padStart(12, "0");
+      return [
+        {
+          id: `88888888-8888-4888-8888-${suffix}`,
+          parts: [
+            {
+              id: `88888888-8888-4888-8888-${suffix}:text:0`,
+              state: "done" as const,
+              text: `Newer question ${index + 1}`,
+              type: "text" as const,
+            },
+          ],
+          role: "human" as const,
+        },
+        {
+          id: `99999999-9999-4999-8999-${suffix}`,
+          parts: [
+            {
+              id: `99999999-9999-4999-8999-${suffix}:text:0`,
+              type: "text" as const,
+              text: `Newer answer ${index + 1}`,
+              state: "done" as const,
+            },
+          ],
+          role: "ai" as const,
+        },
+      ];
+    },
+  ).flat();
   state.messagesByThread[THREAD_SECOND_ID] = [
     sourceMessage,
     sourceAnswer,

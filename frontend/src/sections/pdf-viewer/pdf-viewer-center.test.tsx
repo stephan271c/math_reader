@@ -17,6 +17,7 @@ import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.s
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
+import { SelectionProvider } from "@/providers/selection";
 import { PdfViewerCenter } from "@/sections/pdf-viewer/pdf-viewer-center";
 import { EmbedPdfViewerMountContext } from "@/sections/pdf-viewer/adapter/embedpdf-viewer-mount-context";
 import {
@@ -75,6 +76,7 @@ const EMPTY_SELECTION: PdfViewerSelectionContextValue = {
   acknowledgeActiveThreadSelectionHandoff: () => undefined,
   activeThreadSelectionHandoff: null,
   addDraftToContext: () => null,
+  openPendingSelectionComment: async () => false,
   handoffPendingEntries: () => undefined,
   removePendingEntries: () => undefined,
   viewerSelectionDraft: null,
@@ -164,7 +166,9 @@ function CenterHarness({
                         <PdfWorkspaceHydrationFailureContext.Provider
                           value={failure}
                         >
-                          <PdfViewerCenter />
+                          <SelectionProvider scope={{ projectId: "project-a" }}>
+                            <PdfViewerCenter />
+                          </SelectionProvider>
                         </PdfWorkspaceHydrationFailureContext.Provider>
                       </EmbedPdfViewerMountContext.Provider>
                     </PdfViewerSelectionContext.Provider>

@@ -8,6 +8,7 @@ import type { UIMessage } from "ai";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,7 @@ import {
   type ThreadSelectionHighlightMutationScope,
 } from "@/lib/chat/threads/selection-highlight-cache";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import { chatDraftStore } from "@/lib/chat/drafts";
 import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
 import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
 import { queryKeys } from "@/lib/query-keys";
@@ -361,6 +363,19 @@ export function usePerThreadChatRuntime(
           requestMetadata: options.requestMetadata,
           trigger: options.trigger,
         });
+        if (
+          action.kind !== "submit" &&
+          chatDraftStore.getSnapshot(
+            chatDraftStore.scope(ownedProjectId, scope.threadId),
+          ).annotations.length
+        ) {
+          // The adapter may already have made an optimistic edit. Restore
+          // the authoritative source as soon as the rejected parser settles.
+          setForcedCanonicalImportGeneration((generation) => generation + 1);
+          throw new Error(
+            "Send or remove the pending chat annotations before editing or regenerating their source response.",
+          );
+        }
         ownedAnchorMutationScopeRef.current =
           action.kind === "submit"
             ? {
@@ -492,6 +507,28 @@ export function usePerThreadChatRuntime(
       localThreadId,
       chatRuntimeOptions,
     );
+  useLayoutEffect(() => {
+    const scope = chatDraftStore.bindRuntime(
+      ownedProjectId,
+      localThreadId,
+      remoteCanonicalId,
+    );
+    const composer = runtime.thread.composer;
+    // Restore before paint and before subscribing so an empty mount never
+    // overwrites a saved prompt. The alias follows local-to-canonical promotion.
+    composer.setText(chatDraftStore.getSnapshot(scope).prompt);
+    const unsubscribeComposer = composer.subscribe(() => {
+      chatDraftStore.setPrompt(scope, composer.getState().text);
+    });
+    const unsubscribeDraft = chatDraftStore.subscribe(() => {
+      const prompt = chatDraftStore.getSnapshot(scope).prompt;
+      if (composer.getState().text !== prompt) composer.setText(prompt);
+    });
+    return () => {
+      unsubscribeComposer();
+      unsubscribeDraft();
+    };
+  }, [localThreadId, ownedProjectId, remoteCanonicalId, runtime]);
   const streamConnection = useSyncExternalStore(
     resumableSession.subscribeConnection,
     resumableSession.getConnection,
@@ -658,11 +695,9 @@ export function usePerThreadChatRuntime(
     () =>
       observationState.subscribeAcceptedObservations(() => {
         if (!ownedProjectId) return;
-        void queryClient.invalidateQueries(
-          {
-            queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
-          },
-        );
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
+        });
       }),
     [observationState, ownedProjectId, queryClient],
   );
@@ -926,6 +961,28 @@ export function usePerThreadChatRuntime(
       return;
     }
     const importCanonicalHistory = () => {
+      const draftScope = chatDraftStore.bindRuntime(
+        ownedProjectId,
+        localThreadId,
+        observedCanonicalId,
+      );
+      for (const settlement of chatDraftStore.reconcileHistory(
+        draftScope,
+        history.messages,
+        {
+          rejectUnmatched:
+            observation?.activity === "idle" &&
+            observationCanHandoff &&
+            !ownedSubmissionRef.current,
+        },
+      )) {
+        if (observedCanonicalId)
+          reportSubmissionSettlement({
+            ...settlement,
+            projectId: ownedProjectId,
+            threadId: observedCanonicalId,
+          });
+      }
       const repository = canonicalMessageRepository(history.messages);
       clearChatError();
       runtime.thread.importExternalState(repository);
@@ -957,6 +1014,10 @@ export function usePerThreadChatRuntime(
     ownsPromotedCanonicalRuntime,
     resumableSession,
     runtime,
+    localThreadId,
+    ownedProjectId,
+    observedCanonicalId,
+    reportSubmissionSettlement,
   ]);
 
   return runtime;
@@ -978,6 +1039,9 @@ export function createPdfChatMessage<UI_MESSAGE extends UIMessage = UIMessage>(
         ? { local_submission_id: context.localSubmissionId }
         : {}),
       ...(context?.selections.length ? { selections: context.selections } : {}),
+      ...(context?.chatAnnotations?.length
+        ? { chat_annotations: context.chatAnnotations }
+        : {}),
       ...(sourceId
         ? {
             edit_target_message_id: sourceId,

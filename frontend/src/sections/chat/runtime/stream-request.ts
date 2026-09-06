@@ -7,6 +7,7 @@ import type {
   ProviderModelRefSchema,
 } from "@/lib/api-client/types.gen";
 import type { PdfChatMessage } from "@/lib/chat/types";
+import type { ChatAnnotation } from "@/lib/chat/drafts";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import {
   isReasoningEffort,
@@ -33,6 +34,7 @@ export type MathReaderRunContext = Readonly<{
   modelRoute?: ProviderModelRefSchema | null;
   reasoningEffort?: ReasoningEffort;
   selections: ActiveSelectionRequest[];
+  chatAnnotations?: readonly ChatAnnotation[];
   workspaceState: ChatThreadWorkspaceStateUpdate;
 }>;
 
@@ -50,6 +52,7 @@ export type MathReaderStreamAction =
       reasoningEffort?: ReasoningEffort;
       text: string;
       selections: ActiveSelectionRequest[];
+      chatAnnotations?: readonly ChatAnnotation[];
       workspaceState: ChatThreadWorkspaceStateUpdate;
     }>
   | Readonly<{
@@ -137,6 +140,9 @@ export function prepareMathReaderStreamRequest({
             : {}),
           text: action.text,
           selections: action.selections,
+          ...(action.chatAnnotations?.length
+            ? { chat_annotations: [...action.chatAnnotations] }
+            : {}),
           workspaceState: action.workspaceState,
         },
       };
@@ -173,12 +179,15 @@ export function prepareMathReaderStreamRequest({
   }
 }
 
-function admittedHumanText(message: PdfChatMessage): string {
+function admittedHumanText(
+  message: PdfChatMessage,
+  hasAttachments: boolean,
+): string {
   const text = message.parts
     .filter((part) => part.type === "text")
     .map((part) => part.text)
     .join("");
-  if (!text.trim()) {
+  if (!text.trim() && !hasAttachments) {
     throw new Error("Chat message text is blank.");
   }
   if (isChatHumanMessageOverLimit(text)) {
@@ -212,8 +221,16 @@ export function buildMathReaderStreamAction({
   if (!submitted || submitted.role !== "user" || !runContext) {
     throw new Error("Chat submission context is missing.");
   }
-  const text = admittedHumanText(submitted);
   const targetMessageId = submitted.metadata?.edit_target_message_id;
+  const text = admittedHumanText(
+    submitted,
+    targetMessageId !== undefined
+      ? !!(
+          submitted.metadata?.selections?.length ||
+          submitted.metadata?.chat_annotations?.length
+        )
+      : !!(runContext.selections.length || runContext.chatAnnotations?.length),
+  );
   if (targetMessageId !== undefined) {
     if (!targetMessageId.trim()) {
       throw new Error("Chat edit target is missing.");
@@ -235,6 +252,7 @@ export function buildMathReaderStreamAction({
       runContext.localSubmissionId ?? submitted.metadata?.local_submission_id,
     text,
     selections: runContext.selections,
+    chatAnnotations: runContext.chatAnnotations,
     workspaceState: runContext.workspaceState,
   };
 }

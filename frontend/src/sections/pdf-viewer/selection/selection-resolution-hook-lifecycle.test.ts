@@ -108,7 +108,7 @@ test("clearing one resolving entry aborts and removes only that entry", async ()
   assert.equal(harness.entries[0]?.selection.text, "B resolved");
 });
 
-test("project reconciliation retires active resolution work", async () => {
+test("project reconciliation aborts resolution while retaining a ready raw draft", async () => {
   const resolution = deferred<ResolvedSelection>();
   let signal: AbortSignal | undefined;
   const harness = createHarness({
@@ -125,9 +125,10 @@ test("project reconciliation retires active resolution work", async () => {
 
   resolution.resolve(resolvedSelection("backend-a", "stale resolved"));
   await harness.waitForAttemptSettlement("entry-1");
-  assert.deepEqual(harness.entries, []);
+  assert.equal(harness.entries[0]?.status, "ready");
+  assert.equal(harness.entries[0]?.selection.text, "viewer-a raw");
   assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
-  assert.equal(harness.installedHighlights.length, 0);
+  assert.equal(harness.installedHighlights.length, 1);
 });
 
 test("active-document reconciliation clears only the live draft", async () => {
@@ -152,7 +153,7 @@ test("active-document reconciliation clears only the live draft", async () => {
   assert.deepEqual(harness.clearedHighlights, []);
 });
 
-test("runtime dispose retires owned resolving entries but preserves ready entries", async () => {
+test("runtime dispose preserves ready entries and settles resolving entries as raw drafts", async () => {
   const pendingA = deferred<ResolvedSelection>();
   let pendingASignal: AbortSignal | undefined;
   const harness = createHarness({
@@ -191,12 +192,16 @@ test("runtime dispose retires owned resolving entries but preserves ready entrie
       backendDocumentId,
       status,
     })),
-    [{ backendDocumentId: "backend-b", status: "ready" }],
+    [
+      { backendDocumentId: "backend-b", status: "ready" },
+      { backendDocumentId: "backend-a", status: "ready" },
+    ],
   );
   assert.deepEqual(harness.clearedHighlights, ["viewer-a"]);
 
   pendingA.resolve(resolvedSelection("backend-a", "stale A"));
   await harness.waitForAttemptSettlement("entry-2");
-  assert.equal(harness.entries.length, 1);
-  assert.equal(harness.installedHighlights.length, 1);
+  assert.equal(harness.entries.length, 2);
+  assert.equal(harness.entries[1]?.selection.text, "viewer-a raw");
+  assert.equal(harness.installedHighlights.length, 3);
 });

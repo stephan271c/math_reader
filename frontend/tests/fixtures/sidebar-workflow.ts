@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import { installIdleChatObservationMock, installMockApi } from "./api-core";
 import { chatAnchorHandlers } from "./sidebar-workflow/chat-anchors";
 import { chatHandlers } from "./sidebar-workflow/chat";
+import { seedChatAnnotationHistory } from "./sidebar-workflow/chat-annotations";
 import { documentHandlers } from "./sidebar-workflow/documents";
 import { projectHandlers } from "./sidebar-workflow/projects";
 import { settingsHandlers } from "./sidebar-workflow/settings";
@@ -34,6 +35,7 @@ export {
 export async function setupSidebarWorkflowMocks(
   page: Page,
   options: {
+    chatAnnotationHistory?: boolean;
     completedDisclosure?: boolean;
     delayedSubmit?: Readonly<{
       text: string;
@@ -51,6 +53,9 @@ export async function setupSidebarWorkflowMocks(
   } = {},
 ): Promise<SidebarWorkflowRequestLog> {
   const state = createSidebarWorkflowState();
+  if (options.chatAnnotationHistory) {
+    seedChatAnnotationHistory(state);
+  }
   if (options.completedDisclosure) {
     seedCompletedDisclosureHistory(state);
   }

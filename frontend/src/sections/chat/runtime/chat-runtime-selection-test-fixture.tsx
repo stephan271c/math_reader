@@ -303,6 +303,7 @@ export function ChatRuntimeSelectionFixture({
         activeThreadSelectionHandoff,
         addDraftToContext: () => null,
         handoffPendingEntries,
+        openPendingSelectionComment: async () => false,
         removePendingEntries,
         viewerSelectionDraft: null,
       }}

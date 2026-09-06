@@ -34,6 +34,8 @@ export interface PendingSelectionInput {
   pages: SelectionPage[];
   // Resolved OCR markdown text displayed and sent with compact page geometry.
   text: string;
+  selected_text?: string;
+  comment?: string | null;
 }
 
 export interface PendingSelection extends PendingSelectionInput {
@@ -186,6 +188,10 @@ export function createPendingSelection<const T extends PendingSelectionInput>(
       identity,
       pages,
       text: input.text,
+      ...(input.selected_text !== undefined
+        ? { selected_text: input.selected_text }
+        : {}),
+      ...(input.comment !== undefined ? { comment: input.comment } : {}),
       ...(input.document_title !== undefined
         ? { document_title: input.document_title }
         : {}),
@@ -313,6 +319,12 @@ export function backendSelectionsForChat(
         rects: page.rects.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 })),
       })),
       text: selection.text,
+      ...(selection.selected_text !== undefined
+        ? { selected_text: selection.selected_text }
+        : {}),
+      ...(selection.comment !== undefined
+        ? { comment: selection.comment }
+        : {}),
     };
   });
 }

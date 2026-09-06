@@ -11,6 +11,7 @@ import type {
   ChatContextSnapshot,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import type { ChatAnnotation } from "@/lib/chat/drafts";
 import type {
   externalSourceToolDisplayDataSchema,
   ragSourcesDataSchema,
@@ -33,6 +34,7 @@ export interface PdfChatMetadata {
   edit_target_message_id?: string;
   local_submission_id?: string;
   selections?: ChatMessageSelection[];
+  chat_annotations?: ChatAnnotation[];
   citation_context?: PublicCitationContext;
   context_snapshot?: ChatContextSnapshot;
 }
