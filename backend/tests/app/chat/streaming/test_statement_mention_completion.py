@@ -101,7 +101,14 @@ async def _prepared_run(
                             "author_label": "4.5",
                             "system_number": "5",
                             "statement": "Theorem 4.5.",
-                        }
+                        },
+                        {
+                            "index": 7,
+                            "type": "Corollary",
+                            "author_label": "2.6",
+                            "system_number": "8",
+                            "statement": "Corollary 2.6.",
+                        },
                     ]
                 }
             ),
@@ -128,9 +135,13 @@ async def _prepared_run(
     )
 
 
-def _stream(prepared: PreparedChatRun, execution: RetainedChatRunExecution):
+def _stream(
+    prepared: PreparedChatRun,
+    execution: RetainedChatRunExecution,
+    text: str = "😀 See Theorem 4.5",
+):
     return stream_chat_run(
-        agent=_OneTextAgent("😀 See Theorem 4.5"),
+        agent=_OneTextAgent(text),
         diagnostic_recorder=_TimingRecorder(),
         request_id="req-statement-mention-completion",
         prepared=prepared,
@@ -139,7 +150,15 @@ def _stream(prepared: PreparedChatRun, execution: RetainedChatRunExecution):
     )
 
 
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        "",
+        " The dihedral group of order 8 [source:ext_007]. Corollary 8; Theorm 4.5; Theorem 4.5(a).",
+    ],
+)
 async def test_live_final_parts_equal_history_reload_parts(
+    suffix: str,
     client,
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
@@ -150,7 +169,12 @@ async def test_live_final_parts_equal_history_reload_parts(
         with_current_pdf=True,
     )
 
-    chunks = [chunk async for chunk in _stream(prepared, RetainedChatRunExecution())]
+    chunks = [
+        chunk
+        async for chunk in _stream(
+            prepared, RetainedChatRunExecution(), "😀 See Theorem 4.5" + suffix
+        )
+    ]
     text = "".join(chunk.delta for chunk in chunks if isinstance(chunk, TextDeltaChunk))
     annotation_chunks = [
         chunk
@@ -167,6 +191,7 @@ async def test_live_final_parts_equal_history_reload_parts(
         index for index, chunk in enumerate(chunks) if isinstance(chunk, FinishChunk)
     )
     assert text_end_index < annotation_index < finish_index
+    assert len(annotation.data.occurrences) == 1
     occurrence = annotation.data.occurrences[0]
     assert (occurrence.start_utf16, occurrence.end_utf16) == (7, 18)
     assert occurrence.snippet == "Theorem 4.5."
@@ -177,25 +202,33 @@ async def test_live_final_parts_equal_history_reload_parts(
         )
         == "Theorem 4.5"
     )
-    live_parts = [
-        {"type": "text", "text": text, "state": "done"},
-        annotation.model_dump(mode="json", by_alias=True),
-    ]
-
     async with session_factory() as session:
         history = await ChatRepository(session).read_canonical_history(
             prepared.thread_id
         )
     assert history is not None
     stored_assistant = history.messages[-1]
-    assert stored_assistant.metadata_json is not None
-    assert stored_assistant.metadata_json["ui_parts"] == live_parts
+    stored_parts = stored_assistant.parts_json["parts"]
+    assert len(stored_parts) == 2
+    assert stored_parts[0]["text"] == text
+    expected_occurrence = {
+        **occurrence.model_dump(mode="json", exclude={"text_part_index"}),
+        "text_part_id": stored_parts[0]["id"],
+    }
+    assert stored_parts[1]["data"]["occurrences"] == [expected_occurrence]
 
     response = await client.get(f"/api/v1/chat/threads/{prepared.thread_id}/messages")
 
     assert response.status_code == 200
     assistant = response.json()["messages"][-1]
-    assert assistant["parts"] == live_parts
+    assert assistant["parts"] == [
+        {"id": stored_parts[0]["id"], "type": "text", "text": text, "state": "done"},
+        {
+            "id": stored_parts[1]["id"],
+            "type": "data-statement-mention-annotations",
+            "data": {"occurrences": [expected_occurrence]},
+        },
+    ]
 
 
 async def test_disconnect_after_annotation_commit_keeps_one_durable_owner(

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-import logging
 import re
 from typing import Generic, TypeVar
 from uuid import UUID
@@ -22,7 +21,6 @@ from app.statement_index.resolution import (
     ParsedStatementName,
     StatementNameRegistryEntry,
     StatementNameResolution,
-    resolve_statement_name,
     statement_name_identifiers,
     statement_name_registry_entry,
 )
@@ -63,15 +61,6 @@ _ROMAN_NUMERAL_RE = re.compile(
     r"M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})",
     re.IGNORECASE,
 )
-_FALLBACK_METHODS = frozenset(
-    {
-        "type_typo",
-        "unique_label_fallback",
-        "parent_label_fallback",
-        "duplicate_fallback",
-    }
-)
-logger = logging.getLogger(__name__)
 _ARTICLE_PREFIXES = frozenset({"a", "an", "the"})
 _NON_LOCATOR_WORDS = frozenset(
     {"a", "an", "and", "for", "from", "in", "of", "or", "the"}
@@ -195,7 +184,6 @@ def _matched_records_in_text(
     registry = statement_name_registry_from_document_records(records)
     for occurrence in resolve_statement_name_occurrences(text, registry):
         resolution = occurrence.resolution
-        _log_resolution_fallback(resolution.to_metadata())
         record = resolution.target
         statement_index = record.statement.statement_index
         if statement_index in seen_statement_indices:
@@ -228,33 +216,50 @@ def resolve_statement_name_occurrences(
     text: str,
     registry: tuple[StatementNameRegistryEntry[TargetT], ...],
 ) -> tuple[ResolvedStatementNameOccurrence[TargetT], ...]:
-    """Resolve every parsed source occurrence without UI/model deduplication."""
+    """Link only unique displayed names with exact types or known aliases.
+
+    Automatic prose links intentionally do not use the forgiving name-search
+    resolver: internal numbers, typo repair, parent labels and duplicate ranking
+    are insufficient evidence that prose refers to a statement.
+    """
 
     if not text or not registry:
         return ()
 
-    parsed_mentions = list(parse_statement_name_mentions(text))
-    typed_surfaces = {
-        (mention.start, mention.end, text[mention.start : mention.end].casefold())
-        for mention in parsed_mentions
-    }
-    parsed_mentions.extend(
-        mention
-        for mention in _exact_untyped_display_name_mentions(text, registry)
-        if (
-            mention.start,
-            mention.end,
-            text[mention.start : mention.end].casefold(),
-        )
-        not in typed_surfaces
-    )
-    parsed_mentions.sort(key=lambda item: (item.start, -item.end))
+    displayed_names: dict[
+        tuple[str, str], list[StatementNameRegistryEntry[TargetT]]
+    ] = {}
+    for entry in registry:
+        if entry.canonical_type is None or not entry.display_name:
+            continue
+        components = entry.display_name.split(maxsplit=1)
+        if len(components) != 2:
+            continue
+        label = " ".join(components[1].casefold().split())
+        displayed_names.setdefault((entry.canonical_type, label), []).append(entry)
 
     occurrences: list[ResolvedStatementNameOccurrence[TargetT]] = []
-    for parsed_occurrence in parsed_mentions:
-        resolution = resolve_statement_name(parsed_occurrence.query, registry)
-        if resolution is None:
+    for parsed_occurrence in parse_statement_name_mentions(text):
+        query = parsed_occurrence.query
+        type_match = match_statement_type(query.raw_type) if query.raw_type else None
+        if type_match is None or type_match.method == "type_typo":
             continue
+        label = " ".join(query.raw_label.casefold().split())
+        candidates = displayed_names.get((type_match.canonical_type, label), [])
+        if len(candidates) != 1:
+            continue
+        entry = candidates[0]
+        resolution = StatementNameResolution(
+            target=entry.target,
+            statement_index=entry.statement_index,
+            method=type_match.method,
+            matched_label_kind="name",
+            label_normalization_tier="exact",
+            canonical_type=entry.canonical_type,
+            type_match=type_match,
+            candidate_statement_indices=(entry.statement_index,),
+            ranked_candidate_indices=(entry.statement_index,),
+        )
         occurrences.append(
             ResolvedStatementNameOccurrence(
                 start=parsed_occurrence.start,
@@ -264,43 +269,6 @@ def resolve_statement_name_occurrences(
             )
         )
     return tuple(occurrences)
-
-
-def _exact_untyped_display_name_mentions(
-    text: str,
-    registry: tuple[StatementNameRegistryEntry[TargetT], ...],
-) -> list[ParsedStatementNameOccurrence]:
-    """Find exact display names that the typed prose grammar cannot discover."""
-
-    mentions: list[ParsedStatementNameOccurrence] = []
-    seen_names: set[str] = set()
-    for entry in registry:
-        if entry.canonical_type is not None or not entry.display_name:
-            continue
-        display_name_atoms = entry.display_name.split()
-        normalized_name = " ".join(atom.casefold() for atom in display_name_atoms)
-        if not normalized_name or normalized_name in seen_names:
-            continue
-        seen_names.add(normalized_name)
-        pattern = r"\s+".join(re.escape(atom) for atom in display_name_atoms)
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE):
-            start, end = match.span()
-            if start > 0 and re.match(r"[A-Za-z0-9_]", text[start - 1]):
-                continue
-            if end < len(text) and re.match(r"[A-Za-z0-9_]", text[end]):
-                continue
-            mentions.append(
-                ParsedStatementNameOccurrence(
-                    query=ParsedStatementName(
-                        raw_type=None,
-                        raw_label=match.group(0),
-                        raw_name=match.group(0),
-                    ),
-                    start=start,
-                    end=end,
-                )
-            )
-    return mentions
 
 
 def parse_statement_name_mentions(
@@ -591,18 +559,6 @@ def _parse_mentioned_statement_name(
         raw_label=raw_label,
         parent_label=fallback_base_label,
         raw_name=f"{raw_type} {raw_label}",
-    )
-
-
-def _log_resolution_fallback(metadata: dict[str, object]) -> None:
-    if metadata["method"] not in _FALLBACK_METHODS:
-        return
-    logger.info(
-        "statement_name_resolution_fallback",
-        extra={
-            "statement_name_consumer": "prose_mention",
-            "statement_name_resolution": metadata,
-        },
     )
 
 

@@ -868,7 +868,7 @@ async def test_mentioned_statement_resolver_preserves_order_dedupes_and_applies_
         mentions = await _mention_statement_indices(
             session,
             document_id=document_id,
-            text="Does teorem 2.1 use LEMMA 4.5? Lemma 4.5 appears twice.",
+            text="Does Theorem 2.1 use LEMMA 4.5? Lemma 4.5 appears twice.",
         )
         bare_number = await _mention_statement_indices(
             session,
@@ -922,9 +922,9 @@ async def test_mentioned_statement_resolver_accepts_boundaries_possessives_and_s
         ("Lemma 4.5.", [0]),
         ("Lemma 4.5's assertion", [0]),
         ("Lemma 4.5\u2019s proof", [0]),
-        ("xLemma 4.5", [0]),
-        ("Lemma 4.5(i)", [0]),
-        ("Use Theorem 2.1(a).", [2]),
+        ("xLemma 4.5", []),
+        ("Lemma 4.5(i)", []),
+        ("Use Theorem 2.1(a).", []),
         ("Use Proposition 3-A:2.", [1]),
     ]
 

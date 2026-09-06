@@ -315,78 +315,38 @@ def _occurrence_registry(
 
 
 @pytest.mark.parametrize(
-    ("text", "canonical_type", "identifier_kind", "identifier_label", "expected"),
+    ("text", "expected"),
     [
-        (
-            "Use Theorem 4.5.",
-            "theorem",
-            "author_label",
-            "4.5",
-            ("exact", "author_label", "exact"),
-        ),
-        (
-            "Use Thm 4.5.",
-            "theorem",
-            "author_label",
-            "4.5",
-            ("exact_alias", "author_label", "exact"),
-        ),
-        (
-            "Use Theorems 4.5.",
-            "theorem",
-            "author_label",
-            "4.5",
-            ("exact_plural", "author_label", "exact"),
-        ),
-        (
-            "Use Theorm 4.5.",
-            "theorem",
-            "author_label",
-            "4.5",
-            ("type_typo", "author_label", "exact"),
-        ),
-        (
-            "Use Theorem T4.5.",
-            "theorem",
-            "system_number",
-            "t4.5",
-            ("exact", "system_number", "exact"),
-        ),
-        (
-            "Use Theorem main:result.",
-            "theorem",
-            "declared_alias",
-            "main:result",
-            ("exact", "declared_alias", "exact"),
-        ),
-        (
-            "Use Theorem 4.5(a).",
-            "theorem",
-            "author_label",
-            "4.5",
-            ("parent_label_fallback", "author_label", "parent_subitem"),
-        ),
-        ("Use Theorem 4.6.", "theorem", "author_label", "4.5", None),
-        ("Use Lemma 4.5.", "theorem", "author_label", "4.5", None),
+        ("Use Theorem 4.5.", True),
+        ("Use theorem   4.5.", True),
+        ("Use Thm. 4.5.", True),
+        ("Use Theorems 4.5.", True),
+        ("Use Theorm 4.5.", False),
+        ("Use Lemma 4.5.", False),
+        ("Use Theorem 4.6.", False),
+        ("Use Theorem 5.", False),
+        ("Use Theorem main:result.", False),
+        ("Use Theorem 4.5(a).", False),
+        ("Use Theorem 4-5.", False),
+        ("Use Statement 4.5.", False),
+        ("Use 4.5.", False),
     ],
 )
-def test_occurrence_resolver_composes_parser_with_semantic_policy(
+def test_occurrence_resolver_requires_displayed_type_and_label(
     text: str,
-    canonical_type: str,
-    identifier_kind: StatementNameIdentifierKind,
-    identifier_label: str,
-    expected: tuple[str, str, str] | None,
+    expected: bool,
 ) -> None:
     registry = (
-        StatementNameRegistryEntry(
-            target="target",
-            statement_index=1,
-            canonical_type=canonical_type,
+        statement_name_registry_entry(
+            target="theorem-45",
+            statement_index=4,
+            statement_type="theorem",
             display_name="Theorem 4.5",
             identifiers=(
+                StatementNameIdentifier(kind="author_label", normalized_label="4.5"),
+                StatementNameIdentifier(kind="system_number", normalized_label="5"),
                 StatementNameIdentifier(
-                    kind=identifier_kind,
-                    normalized_label=identifier_label,
+                    kind="declared_alias", normalized_label="main:result"
                 ),
             ),
         ),
@@ -394,16 +354,46 @@ def test_occurrence_resolver_composes_parser_with_semantic_policy(
 
     occurrences = resolve_statement_name_occurrences(text, registry)
 
-    if expected is None:
-        assert occurrences == ()
-        return
-    assert len(occurrences) == 1
-    resolution = occurrences[0].resolution
-    assert (
-        resolution.method,
-        resolution.matched_label_kind,
-        resolution.label_normalization_tier,
-    ) == expected
+    assert [item.resolution.target for item in occurrences] == (
+        ["theorem-45"] if expected else []
+    )
+
+
+def test_occurrence_resolver_does_not_link_group_order_to_internal_statement_number() -> (
+    None
+):
+    registry = (
+        statement_name_registry_entry(
+            target="corollary-26",
+            statement_index=7,
+            statement_type="corollary",
+            display_name="Corollary 2.6",
+            identifiers=(
+                StatementNameIdentifier(kind="author_label", normalized_label="2.6"),
+                StatementNameIdentifier(kind="system_number", normalized_label="8"),
+            ),
+        ),
+    )
+    text = (
+        "The dihedral group of order 8 [source:ext_007]. "
+        "Corollary 8 is an internal number; see Corollary 2.6."
+    )
+
+    occurrences = resolve_statement_name_occurrences(text, registry)
+
+    assert [text[item.start : item.end] for item in occurrences] == ["Corollary 2.6"]
+    assert occurrences[0].resolution.target == "corollary-26"
+
+
+@pytest.mark.parametrize("display_name", ["Theorem 5", "Theorem 4.5(a)"])
+def test_occurrence_resolver_accepts_exact_displayed_system_number_or_subpart(
+    display_name: str,
+) -> None:
+    registry = _occurrence_registry(("theorem", 4, "theorem", display_name, None))
+
+    occurrences = resolve_statement_name_occurrences(f"See {display_name}.", registry)
+
+    assert [item.resolution.target for item in occurrences] == ["theorem"]
 
 
 def test_occurrence_resolver_retains_repeated_mentions_of_same_target() -> None:
@@ -461,56 +451,28 @@ def test_occurrence_resolver_preserves_grouped_atoms_and_shared_overlap_group(
     assert None not in overlap_groups
 
 
-def test_occurrence_resolver_scans_exact_untyped_display_names() -> None:
+def test_occurrence_resolver_ignores_generic_untyped_display_names() -> None:
     text = "The MAIN   RESULT settles the question; main resulting does not."
     registry = _occurrence_registry(
         ("main-result", 3, None, "Main result", None),
     )
 
-    occurrences = resolve_statement_name_occurrences(text, registry)
-
-    assert len(occurrences) == 1
-    occurrence = occurrences[0]
-    assert text[occurrence.start : occurrence.end] == "MAIN   RESULT"
-    assert occurrence.resolution.target == "main-result"
-    assert occurrence.resolution.method == "exact_untyped_name"
-    assert occurrence.resolution.matched_label_kind == "name"
+    assert resolve_statement_name_occurrences(text, registry) == ()
 
 
-def test_occurrence_resolver_is_invariant_to_registry_permutation() -> None:
-    text = "Use Theorem 4.5."
+def test_occurrence_resolver_abstains_from_duplicate_names_in_any_registry_order() -> (
+    None
+):
     registry = _occurrence_registry(
         ("later", 9, "theorem", "Theorem 4.5", "4.5"),
         ("earlier", 2, "theorem", "Theorem 4.5", "4.5"),
     )
 
-    summaries = []
     for candidate_registry in (registry, tuple(reversed(registry))):
-        occurrence = resolve_statement_name_occurrences(text, candidate_registry)[0]
-        summaries.append(
-            (
-                occurrence.resolution.target,
-                occurrence.resolution.to_metadata(),
-            )
+        assert (
+            resolve_statement_name_occurrences("Use Theorem 4.5.", candidate_registry)
+            == ()
         )
-
-    assert summaries[0] == summaries[1]
-    assert summaries[0][0] == "earlier"
-    assert summaries[0][1] == {
-        "target_statement_index": 2,
-        "method": "duplicate_fallback",
-        "matched_label_kind": "author_label",
-        "label_normalization_tier": "exact",
-        "canonical_type": "theorem",
-        "matched_alias": None,
-        "type_edit_distance": None,
-        "type_match_method": "exact",
-        "candidate_count": 2,
-        "tied_candidate_count": 2,
-        "ambiguous": True,
-        "tie_breaker": "statement_index",
-        "alternatives": [2, 9],
-    }
 
 
 def test_occurrence_python_span_converts_astral_prefix_to_utf16_offsets() -> None:

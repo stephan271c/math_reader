@@ -69,7 +69,17 @@ Read callers construct `StatementIndexQueries` with their `AsyncSession`. Named
 lookup callers use `StatementNameSearch`; it accepts document-local names such as
 `Theorem 2.3` and is structured resolution, not semantic search for arbitrary prose.
 Use `resolve_mentioned_statement_context()` when extracting bounded named-statement
-mentions from chat text.
+mentions from chat text. Automatic prose linking accepts only a unique displayed
+statement type and label, allowing case/whitespace differences, known type
+abbreviations and plurals. It does not repair typos, use hidden system numbers or
+declared lookup aliases, fall back to parent labels, scan generic untyped names,
+or break duplicate-name ties. An exact displayed subpart can still link; a system
+number can link only when it is the displayed label (no author label).
+
+Explicit `[source:…]` citations resolve through their evidence references separately.
+Deliberate statement search retains its forgiving lookup rules. Stored assistant
+annotations are immutable history: this policy applies when new annotations are
+created; it does not rewrite earlier answers.
 
 Each model-facing statement match includes `source="project"` and the document's
 exact stored filename as `reference`, so `read_source` can expand its context.
@@ -89,9 +99,9 @@ omitted. This locator is independent of the existing `source_ref` citation marke
 - OCR-origin statement text must equal its complete canonical OCR slice during
   construction. Origin and construction evidence are not published in statement rows.
 - Author labels and system numbers retain bounded canonical display values, while
-  structured normalized label rows support lookup. Name resolution is label-first,
-  records fallback/ambiguity metadata, and uses the lowest statement index as the
-  explicit duplicate tie-breaker.
+  structured normalized label rows support lookup. Deliberate name-search resolution
+  is label-first, records fallback/ambiguity metadata, and uses the lowest statement
+  index as the explicit duplicate tie-breaker.
 - Query read models detach compact scalar rows and normalized labels/edges; they do
   not decode legacy statement location or geometry payloads.
 - Repository mutation methods flush but do not commit. Full replacements and related RAG
