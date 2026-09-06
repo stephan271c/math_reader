@@ -35,6 +35,18 @@ test("metadata recovery stays in the background without changing statement retry
 test("documentProcessingRetryIntentsForDocument resolves retryable statuses", () => {
   assert.deepEqual(
     documentProcessingRetryIntentsForDocument({
+      id: "doc-uploaded",
+      processing_status: {
+        phase: "uploaded",
+        completed: 0,
+        total: null,
+        failure: null,
+      },
+    }),
+    [{ type: "process-pdf", documentId: "doc-uploaded" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
       id: "doc-ocr-ready",
       processing_status: {
         phase: "ocr",
@@ -116,6 +128,18 @@ test("documentProcessingRetryIntentsForDocument resolves retryable statuses", ()
       },
     }),
     [{ type: "resume-indexing", documentId: "doc-indexing-interrupted" }],
+  );
+  assert.deepEqual(
+    documentProcessingRetryIntentsForDocument({
+      id: "doc-indexing-failed",
+      processing_status: {
+        phase: "embedding",
+        completed: 100,
+        total: 2_000,
+        failure: "failed",
+      },
+    }),
+    [{ type: "resume-indexing", documentId: "doc-indexing-failed" }],
   );
 });
 

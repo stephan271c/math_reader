@@ -26,6 +26,7 @@ import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import { patchProjectDocumentStatuses } from "@/lib/workspace/project-document-cache";
 
 export type DocumentProcessingRetryIntent =
+  | { type: "process-pdf"; documentId: string }
   | { type: "resume-statements"; documentId: string }
   | { type: "retry-ocr"; documentId: string }
   | { type: "resume-indexing"; documentId: string };
@@ -50,7 +51,10 @@ export function documentProcessingRetryIntentsForDocument(
   >,
 ): DocumentProcessingRetryIntent[] {
   const status = document.processing_status;
-  if (status.phase === "embedding" && status.failure === "interrupted") {
+  if (status.phase === "uploaded") {
+    return [{ type: "process-pdf", documentId: document.id }];
+  }
+  if (status.phase === "embedding" && status.failure !== null) {
     return [{ type: "resume-indexing", documentId: document.id }];
   }
   if (
@@ -214,6 +218,9 @@ async function dispatchRetryIntent(
   intent: DocumentProcessingRetryIntent,
 ) {
   switch (intent.type) {
+    case "process-pdf":
+      await retryDocumentOcr(apiUrl, intent.documentId, extractionSettings);
+      return;
     case "resume-statements":
       await resumeDocumentStatements(
         apiUrl,
@@ -242,6 +249,11 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
   title: string;
 } {
   switch (intent.type) {
+    case "process-pdf":
+      return {
+        title: "PDF processing started",
+        description: "The document has been queued for OCR processing.",
+      };
     case "resume-statements":
       return {
         title: "Statement extraction queued",
@@ -267,6 +279,8 @@ function retrySuccessToast(intent: DocumentProcessingRetryIntent): {
 
 function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
+    case "process-pdf":
+      return "PDF processing could not be started.";
     case "resume-statements":
       return "Statement extraction resume failed.";
     case "retry-ocr":
@@ -282,6 +296,8 @@ function retryFallbackError(intent: DocumentProcessingRetryIntent): string {
 
 function retryErrorTitle(intent: DocumentProcessingRetryIntent): string {
   switch (intent.type) {
+    case "process-pdf":
+      return "Process PDF failed";
     case "resume-statements":
       return "Resume extraction failed";
     case "retry-ocr":

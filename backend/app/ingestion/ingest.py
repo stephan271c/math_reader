@@ -114,7 +114,7 @@ class DocumentIngestService:
         self,
         document_id: UUID,
     ) -> DocumentWorkAdmission:
-        """Prepare one failed retry or legacy repair without republishing work."""
+        """Prepare one initial OCR run, failed retry, or legacy repair."""
 
         document = await self.document_state.mark_ocr_pending_if_retryable(document_id)
         if document is not None:

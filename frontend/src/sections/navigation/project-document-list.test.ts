@@ -501,6 +501,48 @@ test("buildProjectDocumentListItems composes document status and retry policy", 
   ]);
 });
 
+test("buildProjectDocumentListItems offers processing for uploaded documents", () => {
+  const document: ProjectDocumentSummaryRead = {
+    ...documentFixture("doc-uploaded"),
+    processing_status: {
+      phase: "uploaded",
+      completed: 0,
+      total: null,
+      failure: null,
+    },
+  };
+  const retryRequests: DocumentProcessingRetryIntent[] = [];
+
+  const [item] = buildProjectDocumentListItems({
+    activateDocument: () => {},
+    closeDocument: () => {},
+    onRetryProcessing: (intent) => retryRequests.push(intent),
+    openDocument: () => {},
+    projectDocuments: [document],
+    retryingDocumentIds: new Set(),
+    viewerIdentity: navigationViewerIdentity({
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    }),
+    viewerState: {
+      activeDocumentId: null,
+      documents: {},
+      openDocumentIds: [],
+    },
+  });
+
+  assert.equal(item.statusLabel, "Uploaded");
+  assert.deepEqual(
+    item.retryActions.map((action) => action.label),
+    ["Process PDF"],
+  );
+  item.retryActions[0]?.onClick();
+  assert.deepEqual(retryRequests, [
+    { type: "process-pdf", documentId: "doc-uploaded" },
+  ]);
+});
+
 test("buildLocalDocumentListItems exposes local upload retry policy", () => {
   const activatedDocumentIds: string[] = [];
   const retriedDocumentIds: string[] = [];

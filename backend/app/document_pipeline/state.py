@@ -431,7 +431,7 @@ class DocumentPipelineStateService:
         return document
 
     async def mark_ocr_pending_if_retryable(self, document_id: UUID) -> Document | None:
-        """Atomically admit one failed retry or pre-line-index OCR repair."""
+        """Atomically admit an uploaded PDF, failed retry, or OCR repair."""
 
         source_pdf_exists = exists().where(
             DocumentArtifact.document_id == document_id,
@@ -454,6 +454,7 @@ class DocumentPipelineStateService:
                 Document.id == document_id,
                 source_pdf_exists,
                 or_(
+                    Document.status == DocumentStatus.uploaded,
                     Document.status == DocumentStatus.failed,
                     and_(
                         Document.status.in_(_PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES),

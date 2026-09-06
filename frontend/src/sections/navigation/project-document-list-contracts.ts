@@ -138,6 +138,14 @@ function retryActionForIntent(
   },
 ): DocumentRetryAction {
   switch (intent.type) {
+    case "process-pdf":
+      return {
+        disabled: options.retrying,
+        id: `${intent.documentId}:process-pdf`,
+        label: "Process PDF",
+        loading: options.retrying,
+        onClick: () => options.onRetryProcessing(intent),
+      };
     case "resume-statements":
       return {
         disabled: options.retrying,

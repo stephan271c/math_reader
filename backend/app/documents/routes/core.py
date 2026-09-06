@@ -72,7 +72,7 @@ async def retry_document_ocr(
         get_extraction_handoff_dispatcher
     ),
 ) -> Response:
-    """Atomically admit one failed OCR retry or legacy repair and dispatch it.
+    """Atomically admit initial OCR, a failed retry, or legacy repair and dispatch it.
 
     The pending state is committed before dispatch because OCR workers read
     artifacts through a separate session; dispatch failures are recorded on the

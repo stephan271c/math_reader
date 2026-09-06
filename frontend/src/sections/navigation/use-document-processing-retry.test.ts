@@ -104,6 +104,15 @@ test("useDocumentProcessingRetry dispatches success paths from retry intents", a
     expectedUrl: string;
   }> = [
     {
+      intent: { type: "process-pdf", documentId: "doc-1" },
+      expectedPhase: "ocr",
+      expectedBody: undefined,
+      expectedToast: "PDF processing started",
+      expectedUrl: `http://api.test${buildApiPath(apiRoutes.retryDocumentOcr, {
+        document_id: "doc-1",
+      })}`,
+    },
+    {
       intent: { type: "resume-statements", documentId: "doc-1" },
       expectedPhase: "statement_extraction",
       expectedBody: undefined,

@@ -214,6 +214,24 @@ async def test_mark_ocr_pending_for_retry_updates_failed_document(
     assert stored.status == DocumentStatus.ocr_pending
 
 
+async def test_mark_ocr_pending_for_retry_starts_uploaded_document(
+    session_factory,
+    app_factory,
+    pdf_bytes: bytes,
+) -> None:
+    document_id = await app_factory.create_document(status=DocumentStatus.uploaded)
+    await app_factory.add_artifact(document_id, source_pdf=pdf_bytes)
+
+    async with session_factory() as session:
+        preparation = await _ingest(
+            session, session_factory
+        ).mark_ocr_pending_for_retry(document_id)
+        await session.commit()
+
+    assert preparation.should_enqueue is True
+    assert preparation.document.status == DocumentStatus.ocr_pending
+
+
 @pytest.mark.parametrize(
     "status",
     [
@@ -297,7 +315,6 @@ async def test_mark_ocr_pending_for_retry_rejects_nonretryable_status(
 @pytest.mark.parametrize(
     "status",
     [
-        DocumentStatus.uploaded,
         DocumentStatus.statements_pending,
         DocumentStatus.chunks_pending,
         DocumentStatus.indexing_pending,

@@ -82,6 +82,35 @@ async def test_retry_document_ocr_requeues_failed_document(
     assert captured_document_tasks.ocr_payloads() == [(str(document_id), model_ref)]
 
 
+async def test_retry_document_ocr_queues_uploaded_document(
+    client,
+    app_factory: AppTestFactory,
+    session_factory,
+    pdf_bytes: bytes,
+    captured_document_tasks,
+) -> None:
+    _, document_id = await app_factory.create_project_with_document(
+        status=DocumentStatus.uploaded
+    )
+    await app_factory.add_artifact(document_id, source_pdf=pdf_bytes)
+
+    response = await client.post(
+        f"/api/v1/documents/{document_id}/ocr/retry",
+        json=_request_extraction_config("initial-processing-key"),
+    )
+
+    assert response.status_code == 202
+    assert response.content == b""
+    assert len(captured_document_tasks.ocr_calls) == 1
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+    assert document is not None
+    assert document.status == DocumentStatus.ocr_pending
+    assert captured_document_tasks.ocr_calls[0].expected_generation_id == str(
+        document.pipeline_generation_id
+    )
+
+
 async def test_retry_document_ocr_commits_pending_state_before_dispatch(
     client,
     app_factory: AppTestFactory,
