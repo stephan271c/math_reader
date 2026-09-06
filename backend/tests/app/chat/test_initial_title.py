@@ -13,7 +13,6 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from app.chat.initial_title import (
     INITIAL_TITLE_INPUT_MAX_CHARS,
-    INITIAL_TITLE_MAX_OUTPUT_TOKENS,
     INITIAL_TITLE_TIMEOUT_SECONDS,
     InitialChatTitleService,
     InitialTitleGenerationRequest,
@@ -269,17 +268,14 @@ async def test_configured_failure_falls_through_to_chat_route_in_order(
     await service.generate(
         InitialTitleGenerationRequest(
             thread_id=thread_id,
-            message="Explain the Zeta widget lemma",
+            message="Explain the Yoneda lemma",
             fallback_route=_route("chat"),
         )
     )
 
     assert factory.requested_models == ["configured", "chat"]
     assert factory.streaming_values == [False, False]
-    assert factory.bind_values == [
-        {"max_tokens": INITIAL_TITLE_MAX_OUTPUT_TOKENS},
-        {"max_tokens": INITIAL_TITLE_MAX_OUTPUT_TOKENS},
-    ]
+    assert factory.bind_values == []
     assert persisted == [(thread_id, "Derived categories")]
     assert all(len(messages) == 1 for messages in factory.messages)
     assert all(isinstance(messages[0], HumanMessage) for messages in factory.messages)

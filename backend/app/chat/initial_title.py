@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)
 
 INITIAL_TITLE_INPUT_MAX_CHARS = 5_000
 INITIAL_TITLE_MAX_CHARS = 255
-INITIAL_TITLE_MAX_OUTPUT_TOKENS = 64
 INITIAL_TITLE_TIMEOUT_SECONDS = 60.0
 
 _HIDDEN_THINKING_BLOCK = re.compile(
@@ -205,7 +204,7 @@ class InitialChatTitleService:
             route=route,
             settings=self._model_settings,
             streaming=False,
-        ).bind(max_tokens=INITIAL_TITLE_MAX_OUTPUT_TOKENS)
+        )
         response = await model.ainvoke(
             [HumanMessage(content=initial_title_prompt(message))]
         )
