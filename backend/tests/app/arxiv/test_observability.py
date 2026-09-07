@@ -68,4 +68,4 @@ async def test_arxiv_adapter_keeps_remote_exception_message_out_of_diagnostic(
 
     rendered = caplog.records[-1].getMessage()
     assert "remote response included a secret" not in rendered
-    assert '"error_code":"RuntimeError"' in rendered
+    assert '"error_type":"RuntimeError"' in rendered

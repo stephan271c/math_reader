@@ -161,7 +161,10 @@ def test_openapi_selection_contracts_expose_only_compact_resolved_fields(
     resolved_selection = components["ResolvedSelectionResponse"]
 
     assert chat_selection["additionalProperties"] is False
-    assert set(chat_selection["properties"]) == expected_fields
+    assert set(chat_selection["properties"]) == expected_fields | {
+        "selected_text",
+        "comment",
+    }
     assert set(resolved_selection["properties"]) == expected_fields
     assert set(resolved_selection["required"]) == expected_fields
 

@@ -67,10 +67,8 @@ _COLLECTION_TARGETS = {
         "test_repository_projection_races_postgres.py::"
         "test_projection_publication_mutex_closes_dependency_discovery_races"
     ),
-    "migration": (
-        "tests/app/db/test_postgres_migrations.py::"
-        "test_postgres_empty_database_to_current_head_matches_application_schema"
-    ),
+    # Probe the owning module so renaming a baseline test cannot stale this node.
+    "migration": "tests/app/db/test_postgres_migrations.py",
 }
 
 _CORRECTED_CLASSIFICATIONS = (
@@ -217,9 +215,11 @@ def test_required_lane_expressions_collect_one_exclusive_execution_tier() -> Non
 
         assert completed.returncode == 0, diagnostics
         assert selected_nodes, diagnostics
-        assert {node.partition("[")[0] for node in selected_nodes} == {expected_node}, (
-            diagnostics
-        )
+        selected_targets = {
+            node.partition("[")[0] if "::" in expected_node else node.partition("::")[0]
+            for node in selected_nodes
+        }
+        assert selected_targets == {expected_node}, diagnostics
 
 
 def test_corrected_resource_contracts_collect_in_their_owning_tier() -> None:

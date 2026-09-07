@@ -711,6 +711,17 @@ def _plan_units(
             run.append(unit)
     if run:
         planned.extend(_plan_run(document, run, config))
+    if planned:
+        last = planned[-1]
+        suffix = document.markdown[last.end_offset :]
+        # Planning trims boundary whitespace for retrieval. The final passage
+        # also owns the terminal bytes of the canonical source document.
+        if suffix and not suffix.strip():
+            planned[-1] = replace(
+                last,
+                end_offset=len(document.markdown),
+                text=last.text + suffix,
+            )
     return tuple(planned)
 
 

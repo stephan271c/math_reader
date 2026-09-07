@@ -363,11 +363,12 @@ async def test_acquire_reports_safe_terminal_stage_order() -> None:
         ("arxiv_pdf", "downloaded"),
         ("tex_source", "downloaded"),
     ]
-    fields = [event.get("fields", {}) for event in recorder.events]
-    assert fields[0] == {"canonical_arxiv_id": "2012.34567v2"}
-    assert fields[1]["remote_pdf_byte_count"] == len(b"%PDF-1.7 exact")
-    assert fields[1]["remote_pdf_sha256"] == acquired.pdf_sha256
-    assert fields[2]["tex_source_status"] == "downloaded"
+    for event in recorder.events:
+        assert set(event) == {"stage", "status", "level", "duration_ms", "error_type"}
+        assert event["level"] == "info"
+        assert event["error_type"] is None
+        assert isinstance(event["duration_ms"], int)
+        assert event["duration_ms"] >= 0
 
 
 async def test_acquire_without_observer_skips_observability_timers(

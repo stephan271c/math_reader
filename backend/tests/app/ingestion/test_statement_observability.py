@@ -54,7 +54,7 @@ async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
             )
         )
 
-    assert "Failed to emit diagnostic for" in caplog.text
+    assert "Failed to emit diagnostic metrics for" in caplog.text
 
 
 async def test_statement_pipeline_adapter_translates_records_directly(

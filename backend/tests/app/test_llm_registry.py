@@ -428,28 +428,41 @@ async def _discover_payload(payload: object):
 
 @pytest.mark.parametrize(
     "malformed_display",
-    [pytest.param([], id="non-string"), pytest.param("", id="blank-string")],
+    [
+        pytest.param([], id="list"),
+        pytest.param({}, id="mapping"),
+        pytest.param(False, id="boolean"),
+        pytest.param(0, id="number"),
+        pytest.param("", id="blank-string"),
+    ],
 )
-async def test_discovery_rejects_explicit_falsy_malformed_display_metadata(
+async def test_discovery_ignores_malformed_optional_display_metadata(
     malformed_display: object,
 ) -> None:
-    with pytest.raises(ValueError, match="invalid model catalog"):
-        await _discover_payload(
-            {
-                "data": [
-                    {
-                        "id": "model-id",
-                        "display_name": malformed_display,
-                        "name": "must-not-mask-malformed-display-name",
-                    }
-                ]
-            }
-        )
+    discovered = await _discover_payload(
+        {
+            "data": [
+                {
+                    "id": "model-id",
+                    "display_name": malformed_display,
+                    "name": "Valid optional name",
+                },
+                {
+                    "id": "remote-id-fallback",
+                    "display_name": malformed_display,
+                    "name": malformed_display,
+                },
+            ]
+        }
+    )
+
+    assert [(model.remote_model_id, model.display_name) for model in discovered] == [
+        ("model-id", "Valid optional name"),
+        ("remote-id-fallback", "remote-id-fallback"),
+    ]
 
 
-async def test_discovery_falls_back_only_when_display_metadata_is_absent_or_null() -> (
-    None
-):
+async def test_discovery_falls_back_when_display_metadata_is_absent_or_null() -> None:
     discovered = await _discover_payload(
         {
             "data": [

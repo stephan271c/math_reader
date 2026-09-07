@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
@@ -14,6 +16,22 @@ from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
     resolve_document_links,
 )
+
+
+@pytest.mark.parametrize("terminal_bytes", ["\n", "\r\n", "\n \t\n"])
+def test_last_passage_preserves_terminal_source_bytes(terminal_bytes: str) -> None:
+    source = "First paragraph.\n\nFinal paragraph." + terminal_bytes
+    document = parse_nlab_document("terminal.md", source)
+
+    chunks = build_external_source_chunks(
+        document,
+        config=ExternalSourceChunkingConfig(soft_min_chars=0, soft_max_chars=20),
+    )
+
+    assert len(chunks) == 2
+    assert chunks[-1].end_offset == len(source)
+    assert chunks[-1].canonical_text == "Final paragraph." + terminal_bytes
+    assert chunks[-1].model_text == chunks[-1].canonical_text
 
 
 def _assert_source_coverage(
@@ -68,7 +86,7 @@ def test_chunker_combines_short_sections_across_heading_levels() -> None:
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert chunks[0].kind == "passage"
     assert chunks[0].heading_path == ()
     _assert_source_coverage(source, chunks)
@@ -136,7 +154,7 @@ def test_chunker_combines_short_definition_with_adjacent_prose() -> None:
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert chunks[0].kind == "passage"
     _assert_represented_sections(document, chunks)
 
@@ -156,7 +174,7 @@ def test_whole_file_environment_has_one_canonical_chunk() -> None:
         }
 
         assert len(chunks) == 1
-        assert chunks[0].canonical_text == source.strip()
+        assert chunks[0].canonical_text == source.lstrip()
         assert semantic_keys <= set(chunks[0].represented_section_keys)
 
 
@@ -297,7 +315,7 @@ After.
     assert {"tag:ZC02", "tag:ZC03", "tag:ZC04"} <= set(
         statement.represented_section_keys
     )
-    assert source[source.index("\\begin{lemma}") :].strip() == statement.canonical_text
+    assert source[source.index("\\begin{lemma}") :] == statement.canonical_text
 
 
 def test_chunker_keeps_nested_statement_structure_with_linked_proof_atomic() -> None:
@@ -478,7 +496,7 @@ By inspection.
     chunks = build_external_source_chunks(parse_nlab_document("mixed.md", source))
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert chunks[0].represented_section_keys == (
         "heading:proposition",
         "heading:proposition:proof",
@@ -500,7 +518,7 @@ def test_generic_statement_wrapper_has_one_canonical_statement_key() -> None:
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert chunks[0].represented_section_keys == (statement.key,)
 
 
@@ -517,7 +535,7 @@ Concluding context.
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert "Concluding context." in chunks[0].model_text
 
 
@@ -635,10 +653,7 @@ def test_chunker_keeps_nested_nlab_statement_without_a_proof_atomic() -> None:
     equation = next(
         section for section in document.sections if section.kind == "equation"
     )
-    assert (
-        statement.canonical_text
-        == source[source.index(r"\begin{proposition}") :].rstrip()
-    )
+    assert statement.canonical_text == source[source.index(r"\begin{proposition}") :]
     assert equation.key in statement.represented_section_keys
     assert sum(r"\begin{equation}" in chunk.canonical_text for chunk in chunks) == 1
 
@@ -792,7 +807,7 @@ def test_chunker_omits_svg_markup_without_changing_authoritative_source() -> Non
     assert document.raw_source == source
     assert document.markdown == source
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert "<svg" not in chunks[0].model_text
     assert "<path" not in chunks[0].model_text
     assert "Before." in chunks[0].canonical_text
@@ -851,14 +866,14 @@ def test_display_only_omission_reserves_first_same_base_chunk_ordinal() -> None:
     assert [chunk.chunk_key for chunk in chunks] == ["lead:part:2", "lead:part:3"]
     assert [chunk.model_text for chunk in chunks] == [
         "Visible alpha paragraph.",
-        "Visible beta paragraph.",
+        "Visible beta paragraph.\n",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
         (
             source.index("Visible alpha"),
             source.index("Visible alpha") + len("Visible alpha paragraph."),
         ),
-        (source.index("Visible beta"), len(source.rstrip())),
+        (source.index("Visible beta"), len(source)),
     ]
 
 
@@ -878,11 +893,11 @@ def test_display_only_omission_reserves_middle_same_base_chunk_ordinal() -> None
     assert [chunk.chunk_key for chunk in chunks] == ["lead", "lead:part:3"]
     assert [chunk.model_text for chunk in chunks] == [
         "Visible alpha paragraph.",
-        "Visible beta paragraph.",
+        "Visible beta paragraph.\n",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in chunks] == [
         (0, len("Visible alpha paragraph.")),
-        (source.index("Visible beta"), len(source.rstrip())),
+        (source.index("Visible beta"), len(source)),
     ]
 
 
@@ -893,7 +908,7 @@ def test_chunker_preserves_short_meaningful_nlab_content() -> None:
     chunks = build_external_source_chunks(document)
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
 
 
 def test_chunker_returns_no_search_chunks_for_svg_only_document() -> None:
@@ -921,10 +936,10 @@ def test_chunker_builds_display_from_same_resolved_span_without_changing_model()
 
     [chunk] = build_external_source_chunks(resolved)
 
-    assert chunk.canonical_text == source.strip()
+    assert chunk.canonical_text == source.lstrip()
     assert (
         chunk.model_text
-        == "# Result\nSee the result (reference: Target) and \\(x+y\\)."
+        == "# Result\nSee the result (reference: Target) and \\(x+y\\).\n"
     )
     assert (
         "[the result](https://ncatlab.org/nlab/show/Target)" in chunk.display_markdown
@@ -942,7 +957,7 @@ def test_chunker_reports_unsplittable_oversized_paragraph_without_hard_split() -
     )
 
     assert len(chunks) == 1
-    assert chunks[0].canonical_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
     assert chunks[0].is_oversized
     assert chunks[0].diagnostics == ("oversized_prose_no_admitted_boundary",)
 
@@ -1185,8 +1200,8 @@ def test_combined_stacks_passage_keeps_source_commands_and_projects_display() ->
 
     assert len(chunks) == 1
     assert chunks[0].kind == "passage"
-    assert chunks[0].canonical_text == source.strip()
-    assert chunks[0].model_text == source.strip()
+    assert chunks[0].canonical_text == source.lstrip()
+    assert chunks[0].model_text == source.lstrip()
     assert "A useful assertion." in chunks[0].display_markdown
     for command in (
         "input",

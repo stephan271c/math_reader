@@ -1,60 +1,24 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from app.projects.extraction_config_forms import extraction_config_from_upload_form
 
 
-@pytest.mark.parametrize(
-    ("fields", "expected"),
-    [
-        (
-            {
-                "api_key": " ",
-                "model": "",
-                "provider": "\t",
-                "base_url": " ",
-                "chunk_limit": None,
-                "reasoning_effort": "",
-            },
-            None,
-        ),
-        (
-            {
-                "api_key": "test-key",
-                "model": "test-model",
-                "provider": " ",
-                "base_url": "https://llm.test/v1",
-                "chunk_limit": 10000,
-                "reasoning_effort": None,
-            },
-            {
-                "api_key": "test-key",
-                "model": "test-model",
-                "provider": None,
-                "base_url": "https://llm.test/v1",
-                "chunk_limit": 10000,
-                "reasoning_effort": None,
-            },
-        ),
-    ],
-)
-def test_upload_form_extraction_config_normalizes_blank_values(
-    fields: dict[str, object],
-    expected: dict[str, object] | None,
-) -> None:
-    config = extraction_config_from_upload_form(
-        api_key=fields["api_key"],  # type: ignore[arg-type]
-        model=fields["model"],  # type: ignore[arg-type]
-        provider=fields["provider"],  # type: ignore[arg-type]
-        base_url=fields["base_url"],  # type: ignore[arg-type]
-        chunk_limit=fields["chunk_limit"],  # type: ignore[arg-type]
-        reasoning_effort=fields["reasoning_effort"],  # type: ignore[arg-type]
-    )
+def test_upload_without_chunk_limit_uses_backend_defaults() -> None:
+    assert extraction_config_from_upload_form(chunk_limit=None) is None
 
-    if expected is None:
-        assert config is None
-        return
+
+@pytest.mark.parametrize("chunk_limit", [1, 10000])
+def test_upload_form_preserves_browser_owned_chunk_limit(chunk_limit: int) -> None:
+    config = extraction_config_from_upload_form(chunk_limit=chunk_limit)
 
     assert config is not None
-    assert config.model_dump() == expected
+    assert config.model_dump() == {"chunk_limit": chunk_limit}
+
+
+@pytest.mark.parametrize("chunk_limit", [0, -1])
+def test_upload_form_rejects_nonpositive_chunk_limit(chunk_limit: int) -> None:
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        extraction_config_from_upload_form(chunk_limit=chunk_limit)

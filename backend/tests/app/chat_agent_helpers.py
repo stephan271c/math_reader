@@ -22,6 +22,7 @@ from app.chat.agent.pdf_chat import (
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.context.selection_types import ChatSelection
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.context.snapshot import ChatContextRunAccumulator
 from app.chat.context.types import (
     PdfChatContext,
     PdfChatContextBaseline,
@@ -248,6 +249,7 @@ def _pdf_chat_model_call_context(
         ),
         "correlationChatTurnId": _correlation_uuid_or_default(correlation_chat_turn_id),
         "externalSourceCitationRefs": ExternalSourceCitationRefAllocator(),
+        "contextAccumulator": ChatContextRunAccumulator(),
     }
     return context
 

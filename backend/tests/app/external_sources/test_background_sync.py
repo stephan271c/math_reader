@@ -519,14 +519,14 @@ def test_display_only_omission_preserves_surviving_keys_and_vectors() -> None:
     ]
     assert [chunk.model_text for chunk in projected] == [
         "Visible alpha paragraph.",
-        "Visible beta paragraph.",
+        "Visible beta paragraph.\n",
     ]
     assert [(chunk.start_offset, chunk.end_offset) for chunk in projected] == [
         (
             source.index("Visible alpha"),
             source.index("Visible alpha") + len("Visible alpha paragraph."),
         ),
-        (source.index("Visible beta"), len(source.rstrip())),
+        (source.index("Visible beta"), len(source)),
     ]
     assert reusable == ((2.0, 2.0, 2.0), (3.0, 3.0, 3.0))
 

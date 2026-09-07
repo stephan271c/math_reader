@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING
 import pytest
 import pytest_asyncio
 
-from tests.app.observability.recording import install_telemetry_capture
-
 _BUILTIN_LLM_PROVIDERS = (
     ("zai", "Z.ai", "zai", "https://api.z.ai/api/paas/v4", "remote"),
     ("openai", "OpenAI", "openai", "https://api.openai.com/v1", "remote"),
@@ -386,4 +384,6 @@ def pdf_bytes() -> bytes:
 
 @pytest.fixture(autouse=True)
 def _capture_application_telemetry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.app.observability.recording import install_telemetry_capture
+
     install_telemetry_capture(monkeypatch)

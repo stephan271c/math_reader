@@ -161,7 +161,8 @@ def test_openapi_chat_command_requests_are_strict_and_operation_specific(
 
     stream_members = {
         "ChatStreamSubmitRequest": (
-            runtime_fields | {"command", "text", "selections", "workspaceState"},
+            runtime_fields
+            | {"command", "text", "selections", "chat_annotations", "workspaceState"},
             {"command", "text", "workspaceState"},
         ),
         "ChatStreamEditRequest": (
@@ -220,7 +221,13 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assistant = components["ChatAssistantHistoryMessageRead"]
     assert human["additionalProperties"] is False
     assert assistant["additionalProperties"] is False
-    assert set(human["properties"]) == {"id", "role", "parts", "selections"}
+    assert set(human["properties"]) == {
+        "id",
+        "role",
+        "parts",
+        "selections",
+        "chat_annotations",
+    }
     assert set(human["required"]) == {"id", "role", "parts"}
     assert set(assistant["properties"]) == {
         "id",
@@ -241,6 +248,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "document_title",
         "pages",
         "text",
+        "selected_text",
+        "comment",
     }
 
     ui_parts = assistant["properties"]["parts"]["items"]
