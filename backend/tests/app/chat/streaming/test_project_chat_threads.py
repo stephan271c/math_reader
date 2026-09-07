@@ -312,14 +312,32 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
     assert newest["messages"][0] == {
         "id": str(assistant_id),
         "role": "ai",
-        "parts": [{"type": "text", "text": "assistant", "state": "done"}],
+        "parts": [
+            {
+                "id": f"part-{assistant_id}-0",
+                "type": "text",
+                "text": "assistant",
+                "state": "done",
+            }
+        ],
     }
     older = older_response.json()
     assert older_response.status_code == 200
     assert older["has_more"] is False
     assert older["next_cursor"] is None
     assert older["messages"] == [
-        {"id": str(human_id), "role": "human", "text": "first human"}
+        {
+            "id": str(human_id),
+            "role": "human",
+            "parts": [
+                {
+                    "id": f"part-{human_id}-0",
+                    "type": "text",
+                    "text": "first human",
+                    "state": "done",
+                }
+            ],
+        }
     ]
     assert len(statements) == 2
     assert all("LEFT OUTER JOIN chat_messages" in statement for statement in statements)
@@ -391,7 +409,18 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
 
     assert newest_response.status_code == older_response.status_code == 200
     assert newest["messages"] == [
-        {"id": str(unanswered_human_id), "role": "human", "text": "unanswered"}
+        {
+            "id": str(unanswered_human_id),
+            "role": "human",
+            "parts": [
+                {
+                    "id": f"part-{unanswered_human_id}-0",
+                    "type": "text",
+                    "text": "unanswered",
+                    "state": "done",
+                }
+            ],
+        }
     ]
     assert "last_admitted_model_route" not in newest
     assert "last_admitted_model_route" not in older
@@ -452,7 +481,14 @@ async def test_current_assistant_text_is_serialized_exactly_once(
     assert row == {
         "id": str(assistant_id),
         "role": "ai",
-        "parts": [{"type": "text", "text": "only once", "state": "done"}],
+        "parts": [
+            {
+                "id": f"part-{assistant_id}-0",
+                "type": "text",
+                "text": "only once",
+                "state": "done",
+            }
+        ],
     }
     assert response.text.count("only once") == 1
 
@@ -1172,7 +1208,7 @@ async def test_competing_thread_and_project_deletes_share_global_admission_gate(
     project_attempted_gate = asyncio.Event()
     original_delete_thread = ChatRepository.delete_thread
     original_local_chat_mutation = authority.local_chat_mutation
-    original_quiesce_project = retained_manager.quiesce_project
+    original_quiesce_project = retained_manager.quiesce_project_deletion
     mutation_attempts = 0
 
     async def delayed_delete_thread(self, persisted_thread) -> None:
@@ -1201,28 +1237,38 @@ async def test_competing_thread_and_project_deletes_share_global_admission_gate(
     )
     monkeypatch.setattr(
         retained_manager,
-        "quiesce_project",
+        "quiesce_project_deletion",
         observed_quiesce_project,
     )
 
     individual = asyncio.create_task(
         client.delete(f"/api/v1/projects/{project['id']}/chat/threads/{thread['id']}")
     )
-    await asyncio.wait_for(individual_at_delete.wait(), timeout=2)
-    project_delete = asyncio.create_task(
-        client.delete(f"/api/v1/projects/{project['id']}")
-    )
-    await asyncio.wait_for(project_attempted_gate.wait(), timeout=2)
-    assert not project_delete.done()
-    assert mutation_attempts == 1
+    project_delete = None
+    try:
+        await asyncio.wait_for(individual_at_delete.wait(), timeout=2)
+        project_delete = asyncio.create_task(
+            client.delete(f"/api/v1/projects/{project['id']}")
+        )
+        await asyncio.wait_for(project_attempted_gate.wait(), timeout=2)
+        assert not project_delete.done()
+        assert mutation_attempts == 1
 
-    allow_individual_delete.set()
-    individual_response, project_response = await asyncio.gather(
-        individual,
-        project_delete,
-    )
-    assert individual_response.status_code == 204
-    assert project_response.status_code == 204
+        allow_individual_delete.set()
+        individual_response, project_response = await asyncio.gather(
+            individual,
+            project_delete,
+        )
+        assert individual_response.status_code == 204
+        assert project_response.status_code == 204
+    finally:
+        # An assertion failure must not leave a transaction holding table locks
+        # while the PostgreSQL fixture tries to truncate the worker schema.
+        allow_individual_delete.set()
+        await asyncio.gather(
+            _cancel_unsettled_task(individual),
+            _cancel_unsettled_task(project_delete),
+        )
 
 
 async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
@@ -1238,8 +1284,12 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
     authority = app.state.chat_mutation_authority
     delete_started = asyncio.Event()
     release_delete = asyncio.Event()
+    original_delete_thread = ChatRepository.delete_thread
 
-    async def blocked_delete(_repository, _thread) -> None:
+    async def blocked_delete(repository, persisted_thread) -> None:
+        # Cancel after a real SQL DELETE has flushed, so survival of the row
+        # proves rollback rather than merely cancelling before any mutation.
+        await original_delete_thread(repository, persisted_thread)
         delete_started.set()
         await release_delete.wait()
 
@@ -1258,7 +1308,10 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
             await asyncio.wait_for(delete_started.wait(), timeout=2)
             route_task = deletion
             route_task.cancel()
-            release_delete.set()
+            settled, _pending = await asyncio.wait((route_task,), timeout=1)
+            assert route_task in settled, (
+                "cancelled delete did not release its transaction"
+            )
             try:
                 with pytest.raises(asyncio.CancelledError):
                     await route_task
@@ -1266,6 +1319,7 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
                 if route_task.done():
                     deletion = None
             assert route_task.cancelled()
+            assert not deletion_session.in_transaction()
         finally:
             release_delete.set()
             await _cancel_unsettled_task(deletion)
@@ -1278,16 +1332,17 @@ async def test_cancelled_short_delete_releases_local_authority_and_rolls_back(
     async def followup_stream(_prepared: PreparedChatRun):
         yield StartChunk(messageId=str(uuid4()))
 
-    followup = await _start_test_retained_run(
-        app,
-        project_id=UUID(project["id"]),
-        thread_id=UUID(thread["id"]),
-        stream_factory=followup_stream,
-    )
-    assert await anext(followup.reader)
-    assert await anext(followup.reader)
-    with pytest.raises(StopAsyncIteration):
-        await anext(followup.reader)
+    async with asyncio.timeout(1):
+        followup = await _start_test_retained_run(
+            app,
+            project_id=UUID(project["id"]),
+            thread_id=UUID(thread["id"]),
+            stream_factory=followup_stream,
+        )
+        assert await anext(followup.reader)
+        assert await anext(followup.reader)
+        with pytest.raises(StopAsyncIteration):
+            await anext(followup.reader)
 
 
 async def test_delete_commit_failure_rolls_back_durable_state(

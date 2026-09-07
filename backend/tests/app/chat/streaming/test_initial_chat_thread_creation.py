@@ -455,7 +455,14 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
         {
             "id": str(message_id),
             "role": "human",
-            "text": "Explain this selection",
+            "parts": [
+                {
+                    "id": f"part-{message_id}-0",
+                    "type": "text",
+                    "text": "Explain this selection",
+                    "state": "done",
+                }
+            ],
             "selections": [
                 {
                     "document_id": str(document_id),
@@ -467,13 +474,22 @@ async def test_empty_created_thread_uses_ordinary_new_run_for_initial_turn(
                         }
                     ],
                     "text": "Selected text",
+                    "selected_text": "Selected text",
+                    "comment": None,
                 }
             ],
         },
         {
             "id": str(assistant_message_id),
             "role": "ai",
-            "parts": [{"type": "text", "text": "Saved response", "state": "done"}],
+            "parts": [
+                {
+                    "id": f"part-{assistant_message_id}-0",
+                    "type": "text",
+                    "text": "Saved response",
+                    "state": "done",
+                }
+            ],
         },
     ]
 
@@ -552,7 +568,14 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
     assert messages_response.status_code == 200, messages_response.text
     messages = messages_response.json()["messages"]
     assert messages[0]["role"] == "human"
-    assert messages[0]["text"] == "Compare these two selections"
+    assert messages[0]["parts"] == [
+        {
+            "id": f"part-{messages[0]['id']}-0",
+            "type": "text",
+            "text": "Compare these two selections",
+            "state": "done",
+        }
+    ]
     assert (
         "".join(part["text"] for part in messages[1]["parts"] if part["type"] == "text")
         == "Answer 1: Compare these two selections"
@@ -563,12 +586,16 @@ async def test_public_initial_run_persists_ordered_multi_document_selection_cont
             "document_title": "Document A",
             "pages": selection_a["pages"],
             "text": selection_a["text"],
+            "selected_text": selection_a["text"],
+            "comment": None,
         },
         {
             "document_id": selection_b["document_id"],
             "document_title": "Document B",
             "pages": selection_b["pages"],
             "text": selection_b["text"],
+            "selected_text": selection_b["text"],
+            "comment": None,
         },
     ]
 

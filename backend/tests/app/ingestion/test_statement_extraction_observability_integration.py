@@ -405,7 +405,7 @@ async def test_invalid_output_is_not_retried_and_persists_safe_attempt_metadata(
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+        lambda: fake_acompletion,
     )
 
     _stub_statement_storage(monkeypatch)
@@ -493,7 +493,7 @@ async def test_standard_invalid_output_persists_one_safe_failure(
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+        lambda: fake_acompletion,
     )
 
     with pytest.raises(ExtractionOutputContractError):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from uuid import UUID
 
@@ -346,8 +347,23 @@ async def test_document_ocr_service_records_runtime_ensure_failure(
         if '"event":"document_pipeline.ocr.runtime_ensure.failed"'
         in record.getMessage()
     )
-    assert readiness_failure_log.exc_info is None
+    assert readiness_failure_log.exc_info is not None
+    assert isinstance(readiness_failure_log.exc_info[1], RuntimeError)
+    assert readiness_failure_log.exc_info[2] is not None
+    assert "runtime failed" not in readiness_failure_log.getMessage()
     assert "fake-ocr" not in readiness_failure_log.getMessage()
+    payload = json.loads(readiness_failure_log.getMessage().removeprefix("diagnostic="))
+    assert set(payload) == {
+        "correlation",
+        "duration_ms",
+        "error_type",
+        "event",
+        "failure_code",
+        "failure_stage",
+        "outcome",
+    }
+    assert payload["failure_stage"] == "runtime_ensure"
+    assert payload["failure_code"] == "unexpected_exception"
 
 
 async def test_document_ocr_service_records_storage_failure(

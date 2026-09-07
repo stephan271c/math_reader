@@ -86,7 +86,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
                     "choices": [
                         {
                             "finish_reason": "stop",
-                            "message": {"content": '{"response": []}'},
+                            "message": {"content": "[]"},
                         }
                     ],
                     "usage": {
@@ -105,7 +105,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
     )
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+        lambda: fake_acompletion,
     )
     caplog.set_level(logging.WARNING, logger="app.ingestion.statements")
 
@@ -182,7 +182,7 @@ async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(
                     "choices": [
                         {
                             "finish_reason": "stop",
-                            "message": {"content": '{"response": []}'},
+                            "message": {"content": "[]"},
                         }
                     ],
                     "usage": {
@@ -196,7 +196,7 @@ async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(
 
     monkeypatch.setattr(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
-        lambda: (fake_acompletion, RuntimeError, RuntimeError, RuntimeError),
+        lambda: fake_acompletion,
     )
     original_structural = statement_pipeline.run_structural_reconciliation_stage
 

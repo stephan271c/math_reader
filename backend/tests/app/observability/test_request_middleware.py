@@ -85,7 +85,7 @@ async def test_failed_request_diagnostic_excludes_exception_message(
         if record.name == "app.observability.diagnostics"
     )
     assert diagnostic.exc_info is None
-    assert '"error_code":"RuntimeError"' in diagnostic.getMessage()
+    assert '"error_type":"RuntimeError"' in diagnostic.getMessage()
     assert "provider secret leaked" not in diagnostic.getMessage()
 
 

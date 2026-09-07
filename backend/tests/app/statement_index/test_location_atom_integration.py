@@ -22,6 +22,7 @@ from doc_processing.extraction.statement_location import (
     locate_statement_rows_joint,
 )
 from doc_processing.statement_span_validation import classify_statement_span_offsets
+from doc_processing.statement_location_contracts import MAX_PRODUCTION_TEXT_LOCATIONS
 from doc_processing.text_spans import TextSpan
 from tests.app.statement_index.raw_row_seeding import seed_statement_index_rows
 from tests.app.statement_index.statement_index_test_support import (
@@ -153,10 +154,14 @@ async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
         unlocated_validation,
         atoms=atoms,
     )
-    assert len(overflow_payload["text_locations"]) == 1
+    assert len(overflow_payload["text_locations"]) == MAX_PRODUCTION_TEXT_LOCATIONS
     assert [
         location["source_order"] for location in overflow_payload["text_locations"]
-    ] == [0]
+    ] == list(range(MAX_PRODUCTION_TEXT_LOCATIONS))
+    assert [location["span"] for location in overflow_payload["text_locations"]] == [
+        {"start_offset": atom.span.start, "end_offset": atom.span.end}
+        for atom in atoms[:MAX_PRODUCTION_TEXT_LOCATIONS]
+    ]
     neighbor_start = markdown.index(neighbor)
     admitted = app_resolved(
         {

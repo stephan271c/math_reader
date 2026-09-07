@@ -92,10 +92,12 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
             "compiler_session_enabled",
             "compiler_timeout_seconds",
             "cancellation_event",
+            "execution_backend",
         }
         assert kwargs["compiler_session_enabled"] is True
         assert kwargs["compiler_timeout_seconds"] == 12.5
         assert isinstance(kwargs["cancellation_event"], Event)
+        assert kwargs["execution_backend"] is None
         return replace(
             _tex_result().compilation,
             traced_root="source-artifact.tex",

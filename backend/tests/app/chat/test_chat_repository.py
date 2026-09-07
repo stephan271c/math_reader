@@ -147,6 +147,7 @@ async def test_human_edit_and_delete_keep_parts_as_the_only_transcript(
                 checkpoint_id="checkpoint-before-edit",
             ),
         )
+        await session.commit()
         await repository.update_human_message_for_edit(
             human,
             content="after edit",

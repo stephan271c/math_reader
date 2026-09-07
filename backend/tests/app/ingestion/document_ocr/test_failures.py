@@ -66,7 +66,8 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
         for record in caplog.records
         if '"event":"document_pipeline.ocr.parse.failed"' in record.getMessage()
     )
-    assert '"error_code":"RuntimeError"' in parse_failure_log.getMessage()
+    assert '"error_type":"RuntimeError"' in parse_failure_log.getMessage()
+    assert "ocr failed" not in parse_failure_log.getMessage()
 
 
 async def test_blockless_provider_result_fails_before_storage_and_marks_document_failed(

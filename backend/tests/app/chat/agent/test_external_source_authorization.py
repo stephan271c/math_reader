@@ -263,18 +263,18 @@ async def test_same_agent_reloads_preferences_without_losing_checkpoint(
         session_factory=session_factory,
     )
     config = {"configurable": {"thread_id": "preference-toggle-thread"}}
-    context = _pdf_chat_model_call_context(project_id=str(uuid4()))
+    project_id = str(uuid4())
 
     first = await agent.ainvoke(
         {"messages": [HumanMessage(content="first turn")]},
         config=config,
-        context=context,
+        context=_pdf_chat_model_call_context(project_id=project_id),
     )
     await _set_enabled(session_factory)
     second = await agent.ainvoke(
         {"messages": [HumanMessage(content="second turn")]},
         config=config,
-        context=context,
+        context=_pdf_chat_model_call_context(project_id=project_id),
     )
 
     assert "external_source_search" in model.bound_tool_names[-2]

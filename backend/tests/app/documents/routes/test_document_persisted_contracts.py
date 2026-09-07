@@ -45,8 +45,7 @@ async def test_chat_anchor_overlay_reports_malformed_persisted_page_detail(
 
     message = str(exc_info.value)
     assert f"document_id={document['id']}" in message
-    assert "pages_json[0].rects" in message
-    assert "at least 1 item" in message
+    assert "pages_json must contain exactly one page and one rectangle" in message
 
 
 @pytest.mark.parametrize("source_pdf", [b"", b"not a pdf"])

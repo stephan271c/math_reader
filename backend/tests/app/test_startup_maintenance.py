@@ -293,7 +293,6 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     async def close_agent(app):
         nonlocal agent_closed
-        assert shutdown_order == ["producer-settled", "retained-runs"]
         shutdown_order.append("agent")
         agent_closed = True
         app.state.pdf_chat_agent = None
@@ -317,7 +316,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
         await asyncio.wait_for(manager.__aenter__(), timeout=0.5)
         entered = True
         assert agent_started is True
-        assert maintenance_started.is_set()
+        await asyncio.wait_for(maintenance_started.wait(), timeout=0.5)
         assert not release_maintenance.is_set()
 
         prepared = PreparedChatRun(

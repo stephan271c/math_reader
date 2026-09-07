@@ -147,7 +147,7 @@ def test_provider_context_metadata_respects_the_persisted_integer_domain(
 
 
 @pytest.mark.asyncio
-async def test_catalog_route_resolution_does_not_insert_context_preferences(
+async def test_catalog_route_resolution_preserves_existing_context_preferences(
     session_factory,
 ) -> None:
     ref = ProviderModelRef("openai-compatible", "catalog/model")
@@ -164,29 +164,38 @@ async def test_catalog_route_resolution_does_not_insert_context_preferences(
             ref.provider_slug,
             ManualModelCreate(remote_model_id=ref.remote_model_id),
         )
-        preference_inserts: list[str] = []
+        await service.update_model_context(
+            ref.provider_slug,
+            ref.remote_model_id,
+            ModelContextUpdate(
+                context_limit_tokens=100_000,
+                compaction_threshold_tokens_override=80_000,
+            ),
+        )
+        route = await LlmTaskRouter(session).resolve_route(
+            LlmTaskKind.STATEMENT_EXTRACTION,
+            settings=Settings(_env_file=None),
+            route_ref=ref,
+        )
 
-        def capture_sql(_conn, _cursor, statement, _parameters, _context, _many):
-            normalized = statement.lower()
-            if (
-                normalized.lstrip().startswith("insert")
-                and "llm_model_context_preferences" in normalized
-            ):
-                preference_inserts.append(statement)
-
-        assert session.bind is not None
-        event.listen(session.bind.sync_engine, "before_cursor_execute", capture_sql)
-        try:
-            route = await LlmTaskRouter(session).resolve_route(
-                LlmTaskKind.STATEMENT_EXTRACTION,
-                settings=Settings(_env_file=None),
-                route_ref=ref,
+    async with session_factory() as session:
+        preferences = list(
+            await session.scalars(
+                select(LlmModelContextPreference).where(
+                    LlmModelContextPreference.provider_slug == ref.provider_slug,
+                    LlmModelContextPreference.remote_model_id == ref.remote_model_id,
+                )
             )
-        finally:
-            event.remove(session.bind.sync_engine, "before_cursor_execute", capture_sql)
+        )
 
     assert route.model_ref == ref
-    assert preference_inserts == []
+    assert route.model_context == resolve_model_context(
+        context_limit_tokens=100_000,
+        compaction_threshold_tokens_override=80_000,
+    )
+    assert len(preferences) == 1
+    assert preferences[0].context_limit_tokens == 100_000
+    assert preferences[0].compaction_threshold_tokens_override == 80_000
 
 
 @pytest.mark.asyncio
@@ -614,8 +623,8 @@ async def test_discovery_still_rejects_malformed_consumed_model_facts_atomically
                         {
                             "id": "replacement",
                             "display_name": "Replacement",
-                            "capabilities": "not-an-object",
-                        }
+                        },
+                        {"id": [], "display_name": "Malformed identity"},
                     ]
                 },
             ),

@@ -382,11 +382,17 @@ async def test_statement_publication_retains_mixed_protocol_after_cleanup(
             ocr_markdown=OCR_MARKDOWN,
             ocr_blocks_json=[],
             ocr_revision=1,
+            pdf_line_index_version=1,
+            pdf_line_index_json={
+                "pages": [{"page_index": 0, "width": 100.0, "height": 100.0}],
+                "lines": [],
+            },
         )
         session.add_all(
             [
                 document,
                 artifact,
+                _current_alignment_page(document, ocr_revision=1),
                 DocumentStatementExtractionCheckpoint(
                     document_id=document_id,
                     pipeline_generation_id=document.pipeline_generation_id,

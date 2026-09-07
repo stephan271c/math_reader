@@ -24,7 +24,19 @@ async def test_connection_routes_use_provider_slug_and_never_return_secrets(
     providers = (await client.get("/api/v1/llm/providers")).json()
     assert all(
         set(provider)
-        == {"slug", "display_name", "default_base_url", "supports_manual_models"}
+        == {
+            "slug",
+            "display_name",
+            "default_base_url",
+            "supports_manual_models",
+            "credential_fields",
+            "connected",
+            "connection_enabled",
+            "enabled_model_count",
+            "catalog_model_count",
+            "catalog_error",
+            "catalog_refresh_required",
+        }
         for provider in providers
     )
     assert any(provider["slug"] == "openai" for provider in providers)

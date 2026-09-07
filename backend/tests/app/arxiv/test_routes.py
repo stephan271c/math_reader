@@ -819,7 +819,7 @@ async def test_invalid_arxiv_pdf_persists_nothing(
         for diagnostic in pdf_diagnostics
         if diagnostic["outcome"] == "failed"
     )
-    assert failed["error_code"] == "InvalidPdfUploadError"
+    assert failed["error_type"] == "InvalidPdfUploadError"
     assert "error_message" not in failed
 
 

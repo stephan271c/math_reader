@@ -497,6 +497,8 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             output=AssistantProjectDocumentsResult(
                 documents=(
                     AssistantProjectDocumentSummary(
+                        source="project",
+                        reference="doc-1",
                         id="doc-1",
                         title="Notes",
                     ),

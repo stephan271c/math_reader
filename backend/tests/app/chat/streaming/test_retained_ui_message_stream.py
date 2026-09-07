@@ -209,6 +209,8 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             "document_title": "Historical notes",
             "pages": selection["pages"],
             "text": selection["selected_text"],
+            "selected_text": selection["selected_text"],
+            "comment": None,
         }
     ]
     assert public_messages[1]["parts"] == [

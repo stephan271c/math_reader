@@ -122,9 +122,21 @@ async def test_producer_completes_and_persists_without_an_attached_consumer(
 
     await asyncio.wait_for(wait_for_settlement(), timeout=1)
     messages = await _messages(client, thread["id"])
-    assert messages[0]["text"] == "Finish detached"
+    assert messages[0]["parts"] == [
+        {
+            "id": f"part-{messages[0]['id']}-0",
+            "type": "text",
+            "text": "Finish detached",
+            "state": "done",
+        }
+    ]
     assert messages[1]["parts"] == [
-        {"type": "text", "text": "partial", "state": "done"}
+        {
+            "id": f"part-{messages[1]['id']}-0",
+            "type": "text",
+            "text": "partial",
+            "state": "done",
+        }
     ]
     missed = await client.get(
         f"/api/v1/chat/threads/{thread['id']}/streams/{stream_id}",
@@ -311,9 +323,17 @@ async def test_stop_during_canonical_persistence_commits_one_complete_assistant(
     assert timing.error_type is None
     assert not hasattr(timing, "error_message")
     messages = await _messages(client, thread["id"])
-    assert messages[0]["text"] == "Commit despite Stop"
+    assert messages[0]["parts"] == [
+        {
+            "id": f"part-{messages[0]['id']}-0",
+            "type": "text",
+            "text": "Commit despite Stop",
+            "state": "done",
+        }
+    ]
     assert messages[1]["parts"] == [
         {
+            "id": f"part-{messages[1]['id']}-0",
             "type": "text",
             "text": "Answer 1: Commit despite Stop",
             "state": "done",

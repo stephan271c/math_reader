@@ -230,12 +230,26 @@ async def test_retained_chat_run_persists_correlated_usage_and_timing(
         },
     )
     assert context_response.status_code == 200
-    assert context_response.json() == context_snapshot
+    # The context endpoint estimates the next request from canonical history and
+    # current tools; terminal metadata retains the completed model call's usage.
+    current_context = context_response.json()
+    assert current_context["accounting_provenance"] == "estimated"
+    assert current_context["cached_input_tokens"] is None
+    assert current_context["canonical_revision"] == history_page["canonical_revision"]
+    assert current_context["provider_slug"] == "openai"
+    assert current_context["remote_model_id"] == "test-chat-model"
+    assert current_context["context_limit_tokens"] == 100_000
+    assert current_context["used_tokens"] == sum(current_context["breakdown"].values())
 
     async with session_factory() as session:
         assistant_row = await session.get(ChatMessage, UUID(assistant["id"]))
         assert assistant_row is not None
         assert assistant_row.turn_id is not None
+        assert assistant_row.metadata_json is not None
+        stored_context = assistant_row.metadata_json["context_snapshot"]
+        assert stored_context["accounting_provenance"] == "authoritative"
+        assert stored_context["used_tokens"] == 12
+        assert stored_context["cached_input_tokens"] == 3
         turn_id = str(assistant_row.turn_id)
         usage_events = [CapturedUsage(record) for record in llm_usage_records]
         timing_events = [

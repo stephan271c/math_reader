@@ -404,11 +404,19 @@ async def test_app_factory_create_thread_and_seed_messages_contract(
         ChatMessageRole.human,
         ChatMessageRole.ai,
     ]
-    assert [message.content for message in persisted_messages] == [
-        "first human",
-        "first assistant",
-        "second human",
-        "second assistant",
+    assert [message.parts_json for message in persisted_messages] == [
+        {
+            "schema_version": 1,
+            "parts": [
+                {
+                    "id": f"part-{message_id}-0",
+                    "type": "text",
+                    "text": text,
+                    "state": "completed",
+                }
+            ],
+        }
+        for message_id, (_, text) in zip(message_ids, messages, strict=True)
     ]
     assert persisted_messages[0].turn_id is not None
     assert persisted_messages[1].turn_id == persisted_messages[0].turn_id
