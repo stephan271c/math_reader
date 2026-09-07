@@ -38,7 +38,7 @@ import {
   type PdfWorkspaceHydrationFailureView,
 } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-context";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
 import { installWorkspaceQueryFixture } from "@/test/workspace-query-fixture";
 
 type NuqsAdapterProps = Omit<

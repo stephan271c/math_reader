@@ -37,7 +37,9 @@ export function ChatHeader(props: ChatHeaderProps) {
         variant="ghost"
         size="icon"
         title={
-          props.newChatDisabled ? "Select a project to start a chat" : "New chat"
+          props.newChatDisabled
+            ? "Select a project to start a chat"
+            : "New chat"
         }
         aria-label="New chat"
         disabled={props.newChatDisabled}

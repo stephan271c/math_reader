@@ -70,7 +70,7 @@ async function setLatestThoughtOpen(
   open: boolean,
 ): Promise<void> {
   const activityLabels = panel.getAllByText(
-    /^(?:Worked(?: for .+)?|Working…)$/,
+    /^(?:Work details|Worked for .+|Working…)$/,
   );
   const activityLabel = activityLabels.at(-1);
   assert.ok(activityLabel);
@@ -79,7 +79,9 @@ async function setLatestThoughtOpen(
   ) as HTMLDetailsElement | null;
   assert.ok(activity);
   if (!activity.open) await user.click(activityLabel);
-  const thoughtLabels = panel.getAllByText(/^(?:Thought|Thinking)$/);
+  const thoughtLabels = panel.getAllByText(
+    /^(?:Thought details|Thought for .+|Thinking)$/,
+  );
   const thoughtLabel = thoughtLabels.at(-1);
   assert.ok(thoughtLabel);
   const thought = thoughtLabel.closest("details") as HTMLDetailsElement | null;
@@ -173,12 +175,38 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
         parts,
       })),
       [
-        { id: human.id, parts: [{ type: "text", text: "Question" }] },
+        {
+          id: human.id,
+          parts: [
+            {
+              type: "text",
+              text: "Question",
+              state: "done",
+              providerMetadata: {
+                mathReader: { partId: `${human.id}:text:0` },
+              },
+            },
+          ],
+        },
         {
           id: replacement.id,
           parts: [
-            { type: "reasoning", text: newTrace, state: "done" },
-            { type: "text", text: newAnswer, state: "done" },
+            {
+              type: "reasoning",
+              text: newTrace,
+              state: "done",
+              providerMetadata: {
+                mathReader: { partId: `${replacement.id}:reasoning:0` },
+              },
+            },
+            {
+              type: "text",
+              text: newAnswer,
+              state: "done",
+              providerMetadata: {
+                mathReader: { partId: `${replacement.id}:text:0` },
+              },
+            },
           ],
         },
       ],
@@ -317,8 +345,22 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
 
   assert.deepEqual(harness.getCachedMessages(threadA), sourceCache);
   assert.deepEqual(harness.getCachedMessages(threadC)?.[1]?.parts, [
-    { type: "reasoning", text: forkTrace, state: "done" },
-    { type: "text", text: forkAnswer, state: "done" },
+    {
+      type: "reasoning",
+      text: forkTrace,
+      state: "done",
+      providerMetadata: {
+        mathReader: { partId: `${forkMessages[1]!.id}:reasoning:0` },
+      },
+    },
+    {
+      type: "text",
+      text: forkAnswer,
+      state: "done",
+      providerMetadata: {
+        mathReader: { partId: `${forkMessages[1]!.id}:text:0` },
+      },
+    },
   ]);
   const forkCache = structuredClone(harness.getCachedMessages(threadC));
   const forkRepository = structuredClone(selectedAssistantRepository(runtime));

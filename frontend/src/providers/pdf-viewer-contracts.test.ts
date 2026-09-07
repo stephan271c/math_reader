@@ -14,15 +14,13 @@ import {
 } from "react";
 
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
-import {
-  PdfViewerAdapterProvider,
-  type PdfViewerAdapterRuntimeValue,
-} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
 import { createPdfViewerRuntimeStore } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
-import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import { PdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import type { PdfViewerUploadContextValue } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import { PdfViewerUploadRuntimeProviders } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";

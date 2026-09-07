@@ -4,7 +4,7 @@ import { useMemo, type ReactNode } from "react";
 
 import { usePdfAdapterGeometry } from "./adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocument } from "./pdf-viewer-document-context";
-import { usePdfViewerIdentityRuntime } from "./pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "./pdf-viewer-identity-context";
 import {
   PdfViewerGeometryContext,
   type PdfViewerGeometryContextValue,

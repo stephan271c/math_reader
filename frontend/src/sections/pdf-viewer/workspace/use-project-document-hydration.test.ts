@@ -104,10 +104,13 @@ function HydrationHarness({
     }),
     [threadId],
   );
-  const viewerIdentity = createViewerIdentityTestResolver({
-    getLocalUploadBackendDocumentIds: () => ({}),
-    getViewerState: () => viewerStateRef.current,
-  });
+  // The resolver stores this getter for coordinator callbacks; construction never reads it.
+  // eslint-disable-next-line react-hooks/refs
+  const [viewerIdentity] = useState(() =>
+    createViewerIdentityTestResolver({
+      getViewerState: () => viewerStateRef.current,
+    }),
+  );
   const desiredState = derivePdfWorkspaceHydrationDesiredState({
     hasDocumentIdsQuery,
     persistedWorkspace,

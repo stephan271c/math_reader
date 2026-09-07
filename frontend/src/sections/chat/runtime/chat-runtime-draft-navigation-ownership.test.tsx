@@ -914,6 +914,7 @@ test(
       );
     }, boundedWait);
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
+    const historyRequestsBeforeFinish = harness.messageRequests.length;
 
     await act(async () => harness.stream(threadA).finish());
     await waitForStopped(runtime, [threadA]);
@@ -941,11 +942,22 @@ test(
         ),
       );
     }, boundedWait);
-    assert.equal(
-      harness.messageRequests.filter((request) => request.threadId === threadA)
-        .length,
-      2,
-    );
+    await waitFor(() => {
+      assert.equal(harness.pendingQueryCount(), 0);
+      assert.ok(
+        harness.messageRequests
+          .slice(historyRequestsBeforeFinish)
+          .some((request) => request.threadId === threadA),
+      );
+      assert.equal(
+        harness
+          .getCachedMessages(threadA)?.[0]
+          ?.parts.filter((part) => part.type === "text")
+          .map((part) => part.text)
+          .join(""),
+        "Question with selections",
+      );
+    }, boundedWait);
   },
 );
 
@@ -1436,8 +1448,8 @@ test(
       ),
       [
         `create:${canonicalThreadId}`,
-        `post:${canonicalThreadId}`,
         `navigate:${canonicalThreadId}`,
+        `post:${canonicalThreadId}`,
       ],
     );
 

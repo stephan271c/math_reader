@@ -11,7 +11,10 @@ export function WorkspacePanelRow({
 }) {
   return (
     <div
-      className={cn("box-content h-12 shrink-0 border-b border-border", className)}
+      className={cn(
+        "box-content h-12 shrink-0 border-b border-border",
+        className,
+      )}
     >
       {children}
     </div>

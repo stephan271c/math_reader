@@ -1,5 +1,7 @@
 "use client";
 
+import { runThreadActionIfIdle } from "./thread-actions";
+
 import {
   ComposerPrimitive,
   getExternalStoreMessages,
@@ -21,7 +23,7 @@ import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import { nativeEditContextAttachments } from "@/lib/chat/edit-attachments";
 import { useHasPendingChatAnnotations } from "@/sections/chat/annotations/chat-annotations";
-import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover";
+import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover-provider";
 import { useStatementCitationTargetHydration } from "@/sections/chat/citations/statement-citation-target-hydration";
 import {
   AssistantMessage,
@@ -289,18 +291,6 @@ function RuntimeAssistantMessageErrorFallback({
       }
     />
   );
-}
-
-type ThreadActionStateSource = Readonly<{
-  getState: () => Readonly<{ isRunning: boolean }>;
-}>;
-
-export function runThreadActionIfIdle(
-  thread: ThreadActionStateSource,
-  action: () => void,
-): void {
-  if (thread.getState().isRunning) return;
-  action();
 }
 
 function useCurrentRegenerationRunConfig() {

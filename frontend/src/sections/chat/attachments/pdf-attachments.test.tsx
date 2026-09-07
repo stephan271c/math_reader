@@ -12,10 +12,8 @@ import {
   useSelection,
   type PendingSelectionEntry,
 } from "@/providers/selection";
-import {
-  PdfViewerAdapterProvider,
-  type PdfViewerAdapterRuntimeValue,
-} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
 import { PdfViewerDocumentContext } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";

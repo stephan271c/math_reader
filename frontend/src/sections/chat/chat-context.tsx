@@ -11,7 +11,6 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { getChatThreadContextForApi } from "@/lib/api/chat";
 import {
   getLlmModelContext,
   updateLlmModelContext,
@@ -24,82 +23,14 @@ import type {
 import { queryKeys } from "@/lib/query-keys";
 import type { ChatThreadPresentation } from "@/sections/chat/runtime/chat-thread-presentation";
 
+import {
+  abbreviatedTokenCount,
+  contextUsagePercent,
+  type ChatContextQueryState,
+} from "./chat-context-query";
+
 const RING_RADIUS = 16;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-
-export type ChatContextQueryState = Readonly<{
-  data: ChatContextReadRoot | undefined;
-  error: boolean;
-  fetching: boolean;
-  loading: boolean;
-}>;
-
-export function useChatContextQuery(
-  apiUrl: string,
-  presentation: ChatThreadPresentation,
-): ChatContextQueryState {
-  const route = presentation.modelSelection.selected?.concreteRoute ?? null;
-  const threadId = presentation.canonicalThreadId;
-  const revision = presentation.canonicalRevision;
-  const queryIsEnabled =
-    presentation.hasAcceptedHumanMessage &&
-    threadId !== null &&
-    revision !== null &&
-    route !== null;
-  const query = useQuery({
-    queryKey: queryIsEnabled
-      ? queryKeys.threadContext(
-          threadId,
-          revision,
-          route.providerSlug,
-          route.remoteModelId,
-        )
-      : (["backend", "threads", "context", "disabled"] as const),
-    queryFn: ({ signal }) => {
-      if (!threadId || revision === null || !route) {
-        throw new Error("Chat context identity is incomplete.");
-      }
-      return getChatThreadContextForApi(
-        apiUrl,
-        threadId,
-        revision,
-        route.providerSlug,
-        route.remoteModelId,
-        { signal },
-      );
-    },
-    enabled: queryIsEnabled,
-    placeholderData: undefined,
-    retry: false,
-  });
-  return {
-    data: query.data,
-    error: query.isError,
-    fetching: query.isFetching,
-    loading:
-      presentation.hasAcceptedHumanMessage &&
-      (!queryIsEnabled || query.isPending),
-  };
-}
-
-export function abbreviatedTokenCount(value: number): string {
-  const absolute = Math.abs(value);
-  const compact = (divisor: number, suffix: string) => {
-    const scaled = value / divisor;
-    const digits = Math.abs(scaled) >= 10 || Number.isInteger(scaled) ? 0 : 1;
-    return `${scaled.toFixed(digits).replace(/\.0$/, "")}${suffix}`;
-  };
-  if (absolute >= 1_000_000) return compact(1_000_000, "m");
-  if (absolute >= 1_000) return compact(1_000, "k");
-  return value.toLocaleString();
-}
-
-export function contextUsagePercent(
-  usedTokens: number,
-  contextLimitTokens: number,
-): number {
-  return Math.round((usedTokens / contextLimitTokens) * 100);
-}
 
 type ContextIndicatorProps = Readonly<{
   modelLabel: string;

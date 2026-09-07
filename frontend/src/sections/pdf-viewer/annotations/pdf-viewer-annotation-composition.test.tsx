@@ -9,10 +9,8 @@ import { createElement, createRef, useMemo, type ReactNode } from "react";
 
 import { queryKeys } from "@/lib/query-keys";
 import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
-import {
-  PdfViewerAdapterProvider,
-  type PdfViewerAdapterRuntimeValue,
-} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
 import {
   PdfAdapterEventBridgeContext,
   usePdfAdapterEventBridgeRuntime,

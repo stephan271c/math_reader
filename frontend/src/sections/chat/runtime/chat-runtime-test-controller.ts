@@ -88,7 +88,9 @@ export function createChatRuntimeTestController(
         await runtime.threads.getItemById(threadId).initialize();
       },
       importSelectedMessages(messages) {
-        runtime.thread.importExternalState(canonicalMessageRepository(messages));
+        runtime.thread.importExternalState(
+          canonicalMessageRepository(messages),
+        );
       },
       reloadSelectedMessageIfIdle(messageId) {
         if (runtime.thread.getState().isRunning) return false;

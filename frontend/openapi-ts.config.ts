@@ -25,7 +25,7 @@ export default defineConfig({
           // `never`; preserve that closure in the generated runtime schema.
           if (additionalProperties && additionalProperties.type === "never") {
             return ctx
-              .$(ctx.symbols.z)
+              .$(ctx.plugin.imports.z)
               .attr("strictObject")
               .call(ctx.nodes.shape(ctx));
           }

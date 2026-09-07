@@ -31,7 +31,9 @@ export function ProjectFolderExpansionProvider({
 export function useProjectFolderExpansion() {
   const state = use(ProjectFolderExpansionContext);
   if (!state) {
-    throw new Error("Project folder expansion requires its navigation provider");
+    throw new Error(
+      "Project folder expansion requires its navigation provider",
+    );
   }
   return state;
 }

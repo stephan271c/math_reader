@@ -19,8 +19,8 @@ import { ChatComposer } from "@/sections/chat/chat-composer";
 import {
   ChatContextDetails,
   ChatContextIndicator,
-  useChatContextQuery,
 } from "@/sections/chat/chat-context";
+import { useChatContextQuery } from "@/sections/chat/chat-context-query";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { MessageList } from "@/sections/chat/messages/message-list";
 import {

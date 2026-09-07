@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
+import { chatDraftStore } from "@/lib/chat/drafts";
 import { SessionCleanupRegistry } from "./session-chat-runtime";
 
 const projectId = "project-a";
@@ -9,20 +10,25 @@ const threadA = canonicalThreadId("11111111-1111-4111-8111-111111111111");
 const threadB = canonicalThreadId("22222222-2222-4222-8222-222222222222");
 const threadC = canonicalThreadId("33333333-3333-4333-8333-333333333333");
 
-test("exact-thread cleanup looks up one key and preserves other registrations", () => {
+test("thread cleanup removes only its reader and draft within the owning project", (t) => {
   const cleanup = new SessionCleanupRegistry();
   const detached: string[] = [];
-  let targetReads = 0;
-  const target = {
-    get projectId() {
-      targetReads += 1;
-      return projectId;
-    },
-    get threadId() {
-      targetReads += 1;
-      return threadB;
-    },
-  };
+  const otherProjectId = "other-project";
+  const scopes = [threadA, threadB, threadC].map((draftId) => ({
+    projectId,
+    draftId,
+  }));
+  const otherScope = { projectId: otherProjectId, draftId: threadB };
+  t.after(() => {
+    cleanup.detachProjectReaders({ projectId });
+    cleanup.detachProjectReaders({ projectId: otherProjectId });
+  });
+  for (const scope of [...scopes, otherScope]) {
+    chatDraftStore.setPrompt(
+      scope,
+      `Draft for ${scope.projectId}/${scope.draftId}`,
+    );
+  }
   cleanup.register({ projectId, threadId: threadA }, () => {
     detached.push(threadA);
   });
@@ -32,13 +38,35 @@ test("exact-thread cleanup looks up one key and preserves other registrations", 
   cleanup.register({ projectId, threadId: threadC }, () => {
     detached.push(threadC);
   });
+  cleanup.register({ projectId: otherProjectId, threadId: threadB }, () => {
+    detached.push("other-project-reader");
+  });
 
-  cleanup.detachThreadReader(target);
+  cleanup.detachThreadReader({ projectId, threadId: threadB });
 
-  assert.equal(targetReads, 2);
   assert.deepEqual(detached, [threadB]);
+  assert.deepEqual(
+    scopes.map((scope) => chatDraftStore.getSnapshot(scope).prompt),
+    [
+      `Draft for ${projectId}/${threadA}`,
+      "",
+      `Draft for ${projectId}/${threadC}`,
+    ],
+  );
+  assert.equal(
+    chatDraftStore.getSnapshot(otherScope).prompt,
+    `Draft for ${otherProjectId}/${threadB}`,
+  );
   cleanup.detachProjectReaders({ projectId });
   assert.deepEqual(detached, [threadB, threadA, threadC]);
+  assert.deepEqual(
+    scopes.map((scope) => chatDraftStore.getSnapshot(scope).prompt),
+    ["", "", ""],
+  );
+  assert.equal(
+    chatDraftStore.getSnapshot(otherScope).prompt,
+    `Draft for ${otherProjectId}/${threadB}`,
+  );
 });
 
 test("replacement registration remains current under the same key", () => {

@@ -64,6 +64,7 @@ test("controlled runtime streams match the shared Python success wire contract",
   );
 
   assert.deepEqual(streamEvents(body), fixtureEvents);
+  assert.equal(fixtureBody.endsWith("data: [DONE]\n\n"), true);
   assert.equal(body.endsWith("data: [DONE]\n\n"), true);
   assert.equal(
     controlled.response.headers.get(contract.headers.ui_message_stream),

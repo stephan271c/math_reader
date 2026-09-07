@@ -29,6 +29,7 @@ import {
   apiUrl,
   appendRun,
   boundedWait,
+  canonicalHistoryMessageId,
   historyMessage,
   projectA,
   renderRuntimeHarness,
@@ -556,7 +557,6 @@ test(
           toolCallId: "tool-1",
           state: "output-available" as const,
           input: { summary: "Search statements" },
-          output: null,
           title: "Search statements",
         },
       ],
@@ -578,10 +578,35 @@ test(
           { id: ASSISTANT_MESSAGE_ID, role: "assistant" },
         ],
       );
-      assert.deepEqual(
-        harness.getCachedMessages(threadA)?.[1]?.parts,
-        canonicalAssistant.parts,
-      );
+      assert.deepEqual(harness.getCachedMessages(threadA)?.[1]?.parts, [
+        {
+          type: "text",
+          text: "Answer",
+          state: "done",
+          providerMetadata: {
+            mathReader: { partId: `${ASSISTANT_MESSAGE_ID}:text:0` },
+          },
+        },
+        {
+          type: "reasoning",
+          text: "Checking",
+          state: "done",
+          providerMetadata: {
+            mathReader: { partId: `${ASSISTANT_MESSAGE_ID}:reasoning:0` },
+          },
+        },
+        {
+          type: "tool-statement_search",
+          toolCallId: "tool-1",
+          callProviderMetadata: {
+            mathReader: { partId: `${ASSISTANT_MESSAGE_ID}:tool:0` },
+          },
+          title: "Search statements",
+          state: "output-available",
+          input: { summary: "Search statements" },
+          output: null,
+        },
+      ]);
       const runtimeContent = runtime.observation.getThread(threadA).messages[1]
         ?.content as readonly {
         type: string;
@@ -617,7 +642,12 @@ test(
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(threadA, "human-stable", "human", "Question"),
+        historyMessage(
+          threadA,
+          canonicalHistoryMessageId("human-stable"),
+          "human",
+          "Question",
+        ),
       ],
       initialProjectId: projectA,
       initialRunningThreadIds: [threadA],
@@ -644,7 +674,12 @@ test(
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(threadA, "human-stable", "human", "Stable question"),
+        historyMessage(
+          threadA,
+          canonicalHistoryMessageId("human-stable"),
+          "human",
+          "Stable question",
+        ),
       ],
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -744,7 +779,7 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
-      assistantMessageIds: ["assistant-live"],
+      assistantMessageIds: [canonicalHistoryMessageId("assistant-live")],
       initialProjectId: projectA,
       initialThreadId: threadA,
       renderChatPanel: true,
@@ -791,7 +826,7 @@ test(
       assert.match(selectedMessageText(runtime), /Live answer survives/);
       assert.equal(
         harness.getCachedMessages(threadA)?.at(-1)?.id,
-        "assistant-live",
+        canonicalHistoryMessageId("assistant-live"),
       );
       assert.equal(window.sessionStorage.getItem(resumableKey(threadA)), null);
     }, boundedWait);
@@ -897,8 +932,18 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "canonical-human", "human", "Original question"),
-      historyMessage(threadA, "canonical-answer", "ai", "Original answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("canonical-human"),
+        "human",
+        "Original question",
+      ),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("canonical-answer"),
+        "ai",
+        "Original answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
@@ -910,7 +955,7 @@ test(
 
     await act(async () => {
       runtime.actions.editSelectedMessage(
-        "canonical-human",
+        canonicalHistoryMessageId("canonical-human"),
         "Failed edited question",
         {
           selections: [],
@@ -1088,8 +1133,18 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const canonicalMessages = [
-      historyMessage(threadA, "canonical-human", "human", "Question"),
-      historyMessage(threadA, "canonical-answer", "ai", "Existing answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("canonical-human"),
+        "human",
+        "Question",
+      ),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("canonical-answer"),
+        "ai",
+        "Existing answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       initialMessages: canonicalMessages,
@@ -1228,11 +1283,21 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
-      historyMessage(threadA, "assistant-1", "ai", "Answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-1"),
+        "human",
+        "Question",
+      ),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-1"),
+        "ai",
+        "Answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
-      assistantMessageIds: ["assistant-2"],
+      assistantMessageIds: [canonicalHistoryMessageId("assistant-2")],
       initialMessages,
       initialProjectId: projectA,
       initialThreadId: threadA,
@@ -1247,7 +1312,7 @@ test(
     await waitForStream(harness, threadA);
     const request = harness.streamBodies.at(-1);
     assert.ok(request && request.command === "submit");
-    const submittedMessageId = "server-human-1";
+    const submittedMessageId = canonicalHistoryMessageId("server-human-1");
     const invalidationsBeforeFinish = harness.invalidatedQueryKeys.length;
 
     await act(async () => {
@@ -1262,7 +1327,12 @@ test(
       ]);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
-        ["human-1", "assistant-1", submittedMessageId, "assistant-2"],
+        [
+          canonicalHistoryMessageId("human-1"),
+          canonicalHistoryMessageId("assistant-1"),
+          submittedMessageId,
+          canonicalHistoryMessageId("assistant-2"),
+        ],
       );
       assertExpectedInvalidations(
         harness.invalidatedQueryKeys.slice(invalidationsBeforeFinish),
@@ -1277,8 +1347,18 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
-      historyMessage(threadA, "assistant-1", "ai", "Answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-1"),
+        "human",
+        "Question",
+      ),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-1"),
+        "ai",
+        "Answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       delayMessages: true,
@@ -1329,11 +1409,21 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-1"),
+        "human",
+        "Question",
+      ),
     ];
     const finalMessages = [
       ...initialMessages,
-      historyMessage(threadA, "assistant-final", "ai", "Final answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-final"),
+        "ai",
+        "Final answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       initialMessages,
@@ -1357,7 +1447,10 @@ test(
       assert.match(selectedMessageText(runtime), /Final answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
-        ["human-1", "assistant-final"],
+        [
+          canonicalHistoryMessageId("human-1"),
+          canonicalHistoryMessageId("assistant-final"),
+        ],
       );
     }, boundedWait);
   },
@@ -1368,11 +1461,21 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-1"),
+        "human",
+        "Question",
+      ),
     ];
     const finalMessages = [
       ...initialMessages,
-      historyMessage(threadA, "assistant-final", "ai", "Recovered answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-final"),
+        "ai",
+        "Recovered answer",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       initialMessages,
@@ -1427,7 +1530,10 @@ test(
       assert.match(selectedMessageText(runtime), /Recovered answer/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
-        ["human-1", "assistant-final"],
+        [
+          canonicalHistoryMessageId("human-1"),
+          canonicalHistoryMessageId("assistant-final"),
+        ],
       );
     }, boundedWait);
   },
@@ -1438,15 +1544,30 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-1", "human", "Question"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-1"),
+        "human",
+        "Question",
+      ),
     ];
     const revisionTwo = [
       ...initialMessages,
-      historyMessage(threadA, "assistant-2", "ai", "Revision two"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-2"),
+        "ai",
+        "Revision two",
+      ),
     ];
     const revisionThree = [
       ...revisionTwo,
-      historyMessage(threadA, "human-3", "human", "Follow-up"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-3"),
+        "human",
+        "Follow-up",
+      ),
     ];
     const harness = renderRuntimeHarness(t, {
       initialMessages,
@@ -1484,7 +1605,11 @@ test(
       assert.match(selectedMessageText(runtime), /Follow-up/);
       assert.deepEqual(
         harness.getCachedMessages(threadA)?.map(({ id }) => id),
-        ["human-1", "assistant-2", "human-3"],
+        [
+          canonicalHistoryMessageId("human-1"),
+          canonicalHistoryMessageId("assistant-2"),
+          canonicalHistoryMessageId("human-3"),
+        ],
       );
     }, boundedWait);
   },
@@ -1495,18 +1620,38 @@ test(
   { timeout: 5_000 },
   async (t) => {
     const initialMessages = [
-      historyMessage(threadA, "human-a", "human", "Thread A question"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("human-a"),
+        "human",
+        "Thread A question",
+      ),
     ];
     const threadAFinal = [
       ...initialMessages,
-      historyMessage(threadA, "assistant-a", "ai", "Thread A answer"),
+      historyMessage(
+        threadA,
+        canonicalHistoryMessageId("assistant-a"),
+        "ai",
+        "Thread A answer",
+      ),
     ];
     const threadBHistory = [
-      historyMessage(threadB, "human-b", "human", "Thread B ready"),
+      historyMessage(
+        threadB,
+        canonicalHistoryMessageId("human-b"),
+        "human",
+        "Thread B ready",
+      ),
     ];
     const threadBFinal = [
       ...threadBHistory,
-      historyMessage(threadB, "assistant-b", "ai", "Thread B answer"),
+      historyMessage(
+        threadB,
+        canonicalHistoryMessageId("assistant-b"),
+        "ai",
+        "Thread B answer",
+      ),
     ];
     const requestsByThread = new Map<string, number>();
     const harness = renderRuntimeHarness(t, {

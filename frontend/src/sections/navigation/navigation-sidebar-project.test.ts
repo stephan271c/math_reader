@@ -74,7 +74,7 @@ test("empty project folder sidebar can create and select a project", async (t) =
   });
 });
 
-test("selected project header delete opens the fallback project", async (t) => {
+test("selected project row delete after returning to projects selects the fallback project", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -128,26 +128,35 @@ test("selected project header delete opens the fallback project", async (t) => {
   );
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
-  await view.findByLabelText("Back to projects");
+  await user.click(await view.findByLabelText("Back to projects"));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
   await user.click(view.getByLabelText("Project actions for Project 1"));
   await user.click(view.getByRole("menuitem", { name: "Delete" }));
   await user.click(view.getByRole("button", { name: "Delete" }));
 
   await waitFor(() => {
     assert.deepEqual(deleteCalls, ["project-1"]);
-    assert.ok(view.getByRole("heading", { name: "Project 2" }));
+    assert.equal(
+      view
+        .getByRole("button", { name: "Project 2", exact: true })
+        .getAttribute("aria-current"),
+      "true",
+    );
   });
-  assert.deepEqual(cancelledProjects, [
-    { apiUrl: data.apiUrl, projectId: "project-1" },
-  ]);
+  assert.deepEqual(cancelledProjects, [{ projectId: "project-1" }]);
   assert.deepEqual(cancelledThreads, []);
   assert.deepEqual(destructiveEvents, ["delete", "detach"]);
-  assert.ok(view.getByLabelText("Back to projects"));
+  assert.ok(view.getByRole("heading", { name: "Projects" }));
   assert.equal(latestSearchParams.get("projectId"), "project-2");
   assert.equal(latestSearchParams.get("threadId"), null);
 });
 
-test("selected project header rename targets the selected project", async (t) => {
+test("selected project row rename after returning to projects preserves selection", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -188,7 +197,13 @@ test("selected project header rename targets the selected project", async (t) =>
   );
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
-  await view.findByLabelText("Back to projects");
+  await user.click(await view.findByLabelText("Back to projects"));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
   await user.click(view.getByLabelText("Project actions for Project 1"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
   const renameInput = view.getByLabelText("Rename project Project 1");
@@ -201,8 +216,13 @@ test("selected project header rename targets the selected project", async (t) =>
       { projectId: "project-1", name: "Project 1 Renamed" },
     ]);
   });
-  assert.ok(view.getByLabelText("Back to projects"));
-  assert.ok(view.getByRole("heading", { name: "Project 1 Renamed" }));
+  assert.ok(view.getByRole("heading", { name: "Projects" }));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1 Renamed", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
   assert.equal(latestSearchParams.get("projectId"), "project-1");
   assert.equal(latestSearchParams.get("threadId"), null);
 });
@@ -270,7 +290,7 @@ test("pending project rename shows a spinner and rejects duplicate submission", 
   });
 });
 
-test("selected project header rename no-op closes without mutating", async (t) => {
+test("selected project row rename no-op after returning to projects closes without mutating", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -308,10 +328,17 @@ test("selected project header rename no-op closes without mutating", async (t) =
   );
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
-  await view.findByLabelText("Back to projects");
+  await user.click(await view.findByLabelText("Back to projects"));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
   await user.click(view.getByLabelText("Project actions for Project 1"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
   const renameInput = view.getByLabelText("Rename project Project 1");
+  await user.click(renameInput);
   await user.keyboard("[Enter]");
 
   await waitFor(() => {
@@ -321,11 +348,16 @@ test("selected project header rename no-op closes without mutating", async (t) =
     );
   });
   assert.deepEqual(renameCalls, []);
-  assert.ok(view.getByRole("heading", { name: "Project 1" }));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
   assert.equal(renameInput.isConnected, false);
 });
 
-test("selected project header delete cancels active rename before opening dialog", async (t) => {
+test("selected project row delete after returning to projects cancels another project rename", async (t) => {
   useWorkspaceStateStore.setState({ activeProjectId: null, projects: {} });
   const projects = [
     { id: "project-1", name: "Project 1" },
@@ -359,11 +391,19 @@ test("selected project header delete cancels active rename before opening dialog
   );
 
   await user.click(await view.findByLabelText("New thread in Project 1"));
-  await view.findByLabelText("Back to projects");
-  await user.click(view.getByLabelText("Project actions for Project 1"));
+  await user.click(await view.findByLabelText("Back to projects"));
+  assert.equal(
+    view
+      .getByRole("button", { name: "Project 1", exact: true })
+      .getAttribute("aria-current"),
+    "true",
+  );
+  await user.click(view.getByLabelText("Project actions for Project 2"));
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
-  const renameInput = view.getByLabelText("Rename project Project 1");
-  fireEvent.change(renameInput, { target: { value: "Header Draft" } });
+  const renameInput = view.getByLabelText("Rename project Project 2");
+  fireEvent.change(renameInput, {
+    target: { value: "Unsubmitted project draft" },
+  });
 
   await user.click(view.getByLabelText("Project actions for Project 1"));
   await act(async () => {
@@ -372,7 +412,7 @@ test("selected project header delete cancels active rename before opening dialog
 
   const dialog = await view.findByRole("dialog", { name: "Delete project?" });
   assert.deepEqual(renameCalls, []);
-  assert.equal(view.queryAllByLabelText("Rename project Project 1").length, 0);
+  assert.equal(view.queryAllByLabelText("Rename project Project 2").length, 0);
   assert.match(dialog.textContent ?? "", /Project 1/);
 });
 

@@ -9,11 +9,6 @@ import {
 } from "react";
 
 import { createPendingSelection } from "@/lib/chat/scope";
-import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
-import {
-  createLocalUploadViewerDocumentSnapshot,
-  type ViewerState,
-} from "@/lib/pdf/viewer-state";
 import {
   useSelection,
   type PendingSelectionEntry,
@@ -22,11 +17,7 @@ import {
   PdfViewerHighlightRuntimeProviders,
   usePdfViewerHighlightRuntime,
 } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
-import { TransientHighlightController } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
-import { createVisibleAnnotationAdapter } from "@/sections/pdf-viewer/highlights/transient-highlight-test-utils";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
-import type { ViewerHighlightAnnotationRef } from "@/sections/pdf-viewer/pdf-viewer-facade-types";
-import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import {
   PdfViewerSelectionContext,
   type ActiveThreadSelectionHandoff,
@@ -39,55 +30,14 @@ import { useActiveThreadSelectionHandoffRuntime } from "@/sections/pdf-viewer/se
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useMathReaderChatRuntime } from "./chat-runtime-provider";
 
-const FIXTURE_BACKEND_DOCUMENT_ID = "fixture-backend-document";
-const FIXTURE_VIEWER_DOCUMENT_ID = "fixture-viewer-document";
-const FIXTURE_REGIONS = [
-  { page_index: 0, bbox_2d: [0, 0, 10, 10] },
-] satisfies DrawableHighlightRegion[];
-
-const fixtureViewerState: ViewerState = {
-  activeDocumentId: FIXTURE_VIEWER_DOCUMENT_ID,
-  documents: {
-    [FIXTURE_VIEWER_DOCUMENT_ID]: createLocalUploadViewerDocumentSnapshot({
-      error: null,
-      name: "fixture.pdf",
-      status: "loaded",
-      viewerId: FIXTURE_VIEWER_DOCUMENT_ID,
-    }),
-  },
-  openDocumentIds: [FIXTURE_VIEWER_DOCUMENT_ID],
-};
-
-const fixtureViewerIdentity = createViewerIdentityTestResolver({
-  getLocalUploadBackendDocumentIds: () => ({
-    [FIXTURE_VIEWER_DOCUMENT_ID]: FIXTURE_BACKEND_DOCUMENT_ID,
-  }),
-  getViewerState: () => fixtureViewerState,
-});
-
-export type ChatRuntimeHighlightOwnerHarness = Readonly<{
-  controller: TransientHighlightController;
-  ownerRefs: (
-    owner: PendingSelectionEntry["highlightOwner"],
-  ) => ViewerHighlightAnnotationRef[];
-  visibleRefs: () => ViewerHighlightAnnotationRef[];
-}>;
-
-export function createChatRuntimeHighlightOwnerHarness(): ChatRuntimeHighlightOwnerHarness {
-  const visibleAnnotations = createVisibleAnnotationAdapter();
-  const controller = new TransientHighlightController({
-    annotationPort: visibleAnnotations.adapter,
-    initialOpenDocumentIds: fixtureViewerState.openDocumentIds,
-    viewerIdentity: fixtureViewerIdentity,
-  });
-  return {
-    controller,
-    ownerRefs: (owner) =>
-      controller.getTransientHighlightRefs(FIXTURE_VIEWER_DOCUMENT_ID, owner),
-    visibleRefs: () =>
-      visibleAnnotations.visibleRefsFor(FIXTURE_VIEWER_DOCUMENT_ID),
-  };
-}
+import {
+  FIXTURE_BACKEND_DOCUMENT_ID,
+  FIXTURE_VIEWER_DOCUMENT_ID,
+  FIXTURE_REGIONS,
+  fixtureViewerState,
+  fixtureViewerIdentity,
+  type ChatRuntimeHighlightOwnerHarness,
+} from "./chat-runtime-highlight-test-harness";
 
 export function ChatRuntimeHighlightOwnerProvider({
   children,
@@ -143,11 +93,13 @@ export function ChatRuntimeSelectionFixture({
   const {
     completePendingSelectionWithRawFallback,
     pendingSelections,
+    releasePendingSelections,
     removeCapturedPendingSelections,
     reservePendingSelection,
     resolvePendingSelection,
   } = useSelection();
   const highlightRuntime = usePdfViewerHighlightRuntime();
+  const { clearDocumentHighlights } = highlightRuntime;
   const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const selectionContext = useMemo<SelectionResolutionContext>(
     () => ({
@@ -200,9 +152,9 @@ export function ChatRuntimeSelectionFixture({
   useEffect(() => () => selectionController.dispose(), [selectionController]);
   useLayoutEffect(
     () => () => {
-      highlightRuntime.clearDocumentHighlights({ type: "all" });
+      clearDocumentHighlights({ type: "all" });
     },
-    [highlightRuntime.clearDocumentHighlights],
+    [clearDocumentHighlights],
   );
 
   const removePendingEntries = useCallback(
@@ -224,8 +176,19 @@ export function ChatRuntimeSelectionFixture({
         events.push(
           `selection-settlement:${settlement.outcome}:${settlement.submissionId}`,
         );
+        if (
+          settlement.projectId === projectId &&
+          settlement.outcome !== "admitted"
+        ) {
+          releasePendingSelections(settlement.submissionId);
+        }
       }),
-    [events, registerSubmissionSettlementHandler],
+    [
+      events,
+      projectId,
+      registerSubmissionSettlementHandler,
+      releasePendingSelections,
+    ],
   );
   useLayoutEffect(() => {
     onActiveThreadSelectionHandoff(activeThreadSelectionHandoff);

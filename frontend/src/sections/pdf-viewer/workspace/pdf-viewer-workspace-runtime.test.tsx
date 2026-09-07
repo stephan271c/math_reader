@@ -25,10 +25,8 @@ import { createProjectViewerDocumentSnapshot } from "@/lib/pdf/viewer-state";
 import { queryKeys } from "@/lib/query-keys";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { VisibleWorkspaceScope } from "@/lib/workspace/visible-scope";
-import {
-  PdfViewerAdapterProvider,
-  type PdfViewerAdapterRuntimeValue,
-} from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
+import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
@@ -39,7 +37,7 @@ import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
 } from "@/sections/workspace/workspace-navigation";
-import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
 import { PdfViewerWorkspaceRuntime } from "./pdf-viewer-workspace-runtime";
 
 type NuqsAdapterProps = Omit<

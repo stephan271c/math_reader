@@ -209,9 +209,9 @@ formatting instead of formatting those files by hand.
 
 ## Lint Baseline
 
-`pnpm lint` must exit successfully. Warnings are visible technical debt, not an
-implicit allowlist; treat new warning categories or count increases as
-regressions. Fix lint errors before treating the local quality gate as green.
+`pnpm lint` enforces zero warnings as well as zero errors. Fix diagnostics
+before treating the local quality gate as green. Narrow rule exceptions must
+explain the relevant framework contract at the affected code.
 
 ## Usage
 

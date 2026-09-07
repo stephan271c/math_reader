@@ -11,7 +11,7 @@ import {
   reportAnnotationAutosaveFailure,
   saveAnnotations,
   validateAnnotationNotModifiedResponse,
-} from "./pdf-viewer-annotation-runtime";
+} from "./annotation-autosave-transport";
 import { AnnotationRevisionConflictError } from "./annotation-autosave-coordinator";
 
 const emptySnapshot = {

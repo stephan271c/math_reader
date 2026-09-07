@@ -1,6 +1,7 @@
 "use client";
 
 import { useAuiState, type AppendMessage } from "@assistant-ui/react";
+import { flushTapSync } from "@assistant-ui/tap";
 import type { UseChatRuntimeOptions } from "@assistant-ui/react-ai-sdk";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CreateUIMessage } from "@ai-sdk/react";
@@ -522,7 +523,11 @@ export function usePerThreadChatRuntime(
     });
     const unsubscribeDraft = chatDraftStore.subscribe(() => {
       const prompt = chatDraftStore.getSnapshot(scope).prompt;
-      if (composer.getState().text !== prompt) composer.setText(prompt);
+      if (composer.getState().text !== prompt) {
+        // Capture clears the draft before the submission's React flush. Flush
+        // this tap update now; the later setText may already be a no-op.
+        flushTapSync(() => composer.setText(prompt));
+      }
     });
     return () => {
       unsubscribeComposer();

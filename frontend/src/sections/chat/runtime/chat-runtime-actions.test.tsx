@@ -16,6 +16,7 @@ import { queryKeys } from "@/lib/query-keys";
 import { submitRuntimeUserEdit } from "@/sections/chat/messages/assistant-action-admission";
 import {
   boundedWait,
+  canonicalHistoryMessageId,
   historyMessage as historyFixtureMessage,
   projectA,
   renderRuntimeHarness,
@@ -27,21 +28,22 @@ import {
 } from "./chat-runtime-test-support";
 import { CHAT_HUMAN_MESSAGE_INPUT_MAX_LENGTH } from "./stream-request";
 
-const historyMessageIds = new Map<string, string>();
-
-function canonicalHistoryMessageId(label: string): string {
-  if (
-    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      label,
-    )
-  ) {
-    return label;
-  }
-  const existing = historyMessageIds.get(label);
-  if (existing) return existing;
-  const id = `00000000-0000-4000-8000-${String(historyMessageIds.size + 1).padStart(12, "0")}`;
-  historyMessageIds.set(label, id);
-  return id;
+async function openPendingSelectionReview(
+  harness: ReturnType<typeof renderRuntimeHarness>,
+) {
+  const input = within(harness.container).getByPlaceholderText(
+    "Ask about the open PDFs...",
+  );
+  const composer = input.closest("form");
+  assert.ok(composer);
+  fireEvent.click(
+    within(composer).getByRole("button", { name: /^\d+ selections?$/ }),
+  );
+  return within(
+    await within(document.body).findByRole("dialog", {
+      name: /^\d+ selections? review$/,
+    }),
+  );
 }
 
 function historyMessage(
@@ -390,9 +392,12 @@ test(
     );
     const retainedForm = composer.closest("form");
     assert.ok(retainedForm);
-    await panel.findByRole("group", {
-      name: "Selection: Retained no-op selection",
-    });
+    assert.ok(
+      (await openPendingSelectionReview(harness)).getByText(
+        "Retained no-op selection",
+        { exact: true },
+      ),
+    );
 
     fireEvent.click(
       await panel.findByRole("button", { name: "Regenerate response" }),
@@ -404,16 +409,18 @@ test(
     await waitForRunning(runtime, [threadA]);
 
     const localThreadId = harness.snapshot().localThreadId;
-    runtime.actions.setComposerText(localThreadId, "   ");
-    runtime.actions.sendComposer(localThreadId);
-    await act(async () => Promise.resolve());
+    await act(async () => {
+      runtime.actions.setComposerText(localThreadId, "   ");
+      runtime.actions.sendComposer(localThreadId);
+    });
     assert.equal(
       runtime.observation.getThread(localThreadId).composer.text,
       "   ",
     );
-    runtime.actions.setComposerText(localThreadId, "Blocked follow-up");
-    fireEvent.submit(retainedForm);
-    await act(async () => Promise.resolve());
+    await act(async () => {
+      runtime.actions.setComposerText(localThreadId, "Blocked follow-up");
+      fireEvent.submit(retainedForm);
+    });
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 1);
     assert.deepEqual(
@@ -425,9 +432,10 @@ test(
       "Blocked follow-up",
     );
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Retained no-op selection",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Retained no-op selection",
+        { exact: true },
+      ),
     );
 
     await act(async () => {
@@ -511,10 +519,12 @@ test(
       failedRequest.selections?.[0]?.text,
       "Consumed failed selection",
     );
+    assert.equal(harness.pendingSelections()[0]?.submissionId, undefined);
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Consumed failed selection",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Consumed failed selection",
+        { exact: true },
+      ),
     );
 
     const currentInput = await panel.findByPlaceholderText(
@@ -555,9 +565,12 @@ test(
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
-    await panel.findByRole("group", {
-      name: "Selection: Transferred selection",
-    });
+    assert.ok(
+      (await openPendingSelectionReview(harness)).getByText(
+        "Transferred selection",
+        { exact: true },
+      ),
+    );
     const transferredSelection = harness.pendingSelections()[0];
     assert.ok(transferredSelection);
     const transferredRefs = harness.highlightOwnerRefs(
@@ -592,11 +605,12 @@ test(
       handoff.entries.map(({ id }) => id).join(","),
       harness.events[removeIndex]?.replace("selection-remove:", ""),
     );
+    assert.deepEqual(harness.pendingSelections(), []);
     assert.equal(
-      panel.queryByRole("group", {
-        name: "Selection: Transferred selection",
-      }),
-      null,
+      within(input.closest("form")!).queryAllByRole("button", {
+        name: /^\d+ selections?$/,
+      }).length,
+      0,
     );
     assert.deepEqual(
       harness.highlightOwnerRefs(transferredSelection.highlightOwner),
@@ -669,11 +683,12 @@ test(
           .length,
         1,
       );
+      assert.deepEqual(harness.pendingSelections(), []);
       assert.equal(
-        panel.queryByRole("group", {
-          name: "Selection: Observed admission selection",
-        }),
-        null,
+        within(input.closest("form")!).queryAllByRole("button", {
+          name: /^\d+ selections?$/,
+        }).length,
+        0,
       );
       assert.deepEqual(
         harness.highlightOwnerRefs(observedSelection.highlightOwner),
@@ -751,7 +766,10 @@ test(
     assert.equal(capturedRefs.length, 1);
     assert.deepEqual(harness.visibleHighlightRefs(), capturedRefs);
     assert.ok(
-      panel.getByRole("group", { name: "Selection: Captured selection" }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Captured selection",
+        { exact: true },
+      ),
     );
 
     let newerId = "";
@@ -765,7 +783,11 @@ test(
     assert.ok(newerSelection);
     const newerRefs = harness.highlightOwnerRefs(newerSelection.highlightOwner);
     assert.equal(newerRefs.length, 1);
-    assert.ok(panel.getByRole("group", { name: "Selection: Newer selection" }));
+    assert.ok(
+      (await openPendingSelectionReview(harness)).getByText("Newer selection", {
+        exact: true,
+      }),
+    );
 
     await act(async () => {
       harness.releaseStreamResponse();
@@ -776,14 +798,9 @@ test(
         harness.events.some((event) => event === `selection-remove:${newerId}`),
         false,
       );
-      assert.equal(
-        panel.queryByRole("group", {
-          name: "Selection: Captured selection",
-        }),
-        null,
-      );
-      assert.ok(
-        panel.getByRole("group", { name: "Selection: Newer selection" }),
+      assert.deepEqual(
+        harness.pendingSelections().map(({ id }) => id),
+        [newerId],
       );
       assert.deepEqual(harness.highlightOwnerRefs(capturedOwner), []);
       assert.deepEqual(
@@ -792,6 +809,12 @@ test(
       );
       assert.deepEqual(harness.visibleHighlightRefs(), newerRefs);
     }, boundedWait);
+    const review = await openPendingSelectionReview(harness);
+    assert.ok(review.getByText("Newer selection", { exact: true }));
+    assert.equal(
+      review.queryByText("Captured selection", { exact: true }),
+      null,
+    );
 
     await act(async () => {
       harness.stream(threadA).finish();
@@ -881,9 +904,10 @@ test(
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Unrelated pending selection",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Unrelated pending selection",
+        { exact: true },
+      ),
     );
   },
 );
@@ -895,12 +919,7 @@ test(
     const userMessageId = canonicalHistoryMessageId("edit-user-message");
     const harness = renderRuntimeHarness(t, {
       initialMessages: [
-        historyMessage(
-          threadA,
-          userMessageId,
-          "human",
-          "Question to edit",
-        ),
+        historyMessage(threadA, userMessageId, "human", "Question to edit"),
         historyMessage(
           threadA,
           "edit-assistant-message",
@@ -1031,9 +1050,7 @@ test(
   "Reload rejects a retained click when the live thread has started running",
   { timeout: 5_000 },
   async (t) => {
-    const userMessageId = canonicalHistoryMessageId(
-      "reload-live-user-message",
-    );
+    const userMessageId = canonicalHistoryMessageId("reload-live-user-message");
     const assistantMessageId = canonicalHistoryMessageId(
       "reload-live-assistant-message",
     );

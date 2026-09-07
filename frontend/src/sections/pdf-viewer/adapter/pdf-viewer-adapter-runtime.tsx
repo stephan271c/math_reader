@@ -4,7 +4,7 @@ import { useMemo, type ReactNode } from "react";
 
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { EmbedPdfViewerMountContext } from "./embedpdf-viewer-mount-context";
-import { PdfViewerAdapterProvider } from "./pdf-viewer-adapter-context";
+import { PdfViewerAdapterProvider } from "./pdf-viewer-adapter-provider";
 import {
   PdfAdapterEventBridgeContext,
   usePdfAdapterEventBridgeRuntime,

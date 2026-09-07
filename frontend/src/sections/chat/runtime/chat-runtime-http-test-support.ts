@@ -44,6 +44,23 @@ const historicalSelection = {
   text: "Context from the original question",
 } satisfies PublicChatSelection;
 
+const historyMessageIds = new Map<string, string>();
+
+export function canonicalHistoryMessageId(label: string): string {
+  if (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      label,
+    )
+  ) {
+    return label;
+  }
+  const existing = historyMessageIds.get(label);
+  if (existing) return existing;
+  const id = `90000000-0000-4000-8000-${String(historyMessageIds.size + 1).padStart(12, "0")}`;
+  historyMessageIds.set(label, id);
+  return id;
+}
+
 export function historyMessage(
   threadId: string,
   id: string,

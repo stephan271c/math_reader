@@ -64,10 +64,8 @@ import {
 import type { ActiveThreadSelectionHandoff } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { useThreadDelete } from "@/sections/navigation/hooks/use-thread-delete";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import {
-  WorkspaceScopeProvider,
-  useWorkspaceScope,
-} from "@/sections/workspace/workspace-scope";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
 import { WorkspaceSelectionScope } from "@/views/WorkspacePage/workspace-selection-scope";
 import { PdfViewerAdapterRuntime } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-runtime";
 import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
@@ -86,10 +84,12 @@ import {
 import {
   ChatRuntimeHighlightOwnerProvider,
   ChatRuntimeSelectionFixture,
-  createChatRuntimeHighlightOwnerHarness,
-  type ChatRuntimeHighlightOwnerHarness,
   type SelectionFixtureControls,
 } from "./chat-runtime-selection-test-fixture";
+import {
+  createChatRuntimeHighlightOwnerHarness,
+  type ChatRuntimeHighlightOwnerHarness,
+} from "./chat-runtime-highlight-test-harness";
 import {
   createControlledStream,
   type ControlledStream,
@@ -97,6 +97,7 @@ import {
 import {
   apiUrl,
   boundedWait,
+  canonicalHistoryMessageId,
   defaultThreads,
   historyMessage,
   type ChatHistoryFixtureMessage,
@@ -111,6 +112,7 @@ import {
 export {
   apiUrl,
   boundedWait,
+  canonicalHistoryMessageId,
   historyMessage,
   projectA,
   projectB,
@@ -1326,7 +1328,9 @@ export function renderRuntimeHarness(
         options.assistantMessageIds?.[streamBodies.length - 1] ?? threadId;
       const cursorMessageId = (() => {
         if (streamBody.command === "submit") {
-          return `server-human-${streamBodies.length}`;
+          return canonicalHistoryMessageId(
+            `server-human-${streamBodies.length}`,
+          );
         }
         if (streamBody.command === "edit") {
           return streamBody.targetMessageId;

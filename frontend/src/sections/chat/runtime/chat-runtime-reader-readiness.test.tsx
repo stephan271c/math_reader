@@ -15,6 +15,24 @@ import {
   waitForStopped,
 } from "./chat-runtime-test-support";
 
+async function openPendingSelectionReview(
+  harness: ReturnType<typeof renderRuntimeHarness>,
+) {
+  const input = within(harness.container).getByPlaceholderText(
+    "Ask about the open PDFs...",
+  );
+  const composer = input.closest("form");
+  assert.ok(composer);
+  fireEvent.click(
+    within(composer).getByRole("button", { name: /^\d+ selections?$/ }),
+  );
+  return within(
+    await within(document.body).findByRole("dialog", {
+      name: /^\d+ selections? review$/,
+    }),
+  );
+}
+
 test(
   "successful delayed initialization captures current workspace and selections at final admission",
   { timeout: 5_000 },
@@ -55,30 +73,45 @@ test(
         false,
       );
     });
-    assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Selection added and resolved before admission",
-      }),
-    );
+    const review = await openPendingSelectionReview(harness);
+    const resolvingRow = review
+      .getByText("Selection added and resolved before admission", {
+        exact: true,
+      })
+      .closest("li");
+    assert.ok(resolvingRow);
+    assert.ok(within(resolvingRow).getByText(/Resolving…/));
+    const removedSelection = harness
+      .pendingSelections()
+      .find(
+        (entry) =>
+          entry.rawSelection.text === "Selection removed before admission",
+      );
+    assert.ok(removedSelection);
     await act(async () => {
       harness.completePendingSelection(addedSelectionId);
     });
-    await panel.findByRole("group", {
-      name: "Selection: Selection added and resolved before admission",
-    });
-    const pendingSelection = panel.getByRole("group", {
-      name: "Selection: Selection removed before admission",
-    });
+    assert.equal(within(resolvingRow).queryByText(/Resolving…/), null);
+    const removedRow = review
+      .getByText("Selection removed before admission", { exact: true })
+      .closest("li");
+    assert.ok(removedRow);
     fireEvent.click(
-      within(pendingSelection).getByRole("button", {
-        name: "Clear selection",
+      within(removedRow).getByRole("button", {
+        name: /^Delete selection \d+$/,
       }),
     );
     assert.equal(
-      panel.queryByRole("group", {
-        name: "Selection: Selection removed before admission",
-      }),
+      review.queryByText("Selection removed before admission", { exact: true }),
       null,
+    );
+    assert.deepEqual(
+      harness.pendingSelections().map(({ id }) => id),
+      [addedSelectionId],
+    );
+    assert.deepEqual(
+      harness.highlightOwnerRefs(removedSelection.highlightOwner),
+      [],
     );
 
     await act(async () => {
@@ -102,9 +135,10 @@ test(
       "Selection added and resolved before admission",
     );
     await waitFor(() => {
+      assert.deepEqual(harness.pendingSelections(), []);
       assert.equal(
-        panel.queryByRole("group", {
-          name: "Selection: Selection added and resolved before admission",
+        within(input.closest("form")!).queryByRole("button", {
+          name: /^\d+ selections?$/,
         }),
         null,
       );
@@ -120,12 +154,11 @@ test(
 );
 
 test(
-  "whitespace-only submit is rejected without initialization or context capture",
+  "whitespace-only submit without attachments is rejected without initialization or context capture",
   { timeout: 5_000 },
   async (t) => {
     const harness = renderRuntimeHarness(t, {
       initialProjectId: projectA,
-      pendingSelectionText: "Whitespace selection",
       renderChatPanel: true,
     });
     await waitFor(() => {
@@ -138,7 +171,9 @@ test(
     );
     const controller = harness.snapshot().controller;
     const localThreadId = harness.snapshot().localThreadId;
-    controller.actions.setComposerText(localThreadId, "  \n\t  ");
+    await act(async () => {
+      controller.actions.setComposerText(localThreadId, "  \n\t  ");
+    });
     fireEvent.submit(input.closest("form")!);
     await act(async () => Promise.resolve());
 
@@ -149,11 +184,7 @@ test(
     assert.equal(harness.createRequests.length, 0);
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
-    assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Whitespace selection",
-      }),
-    );
+    assert.deepEqual(harness.pendingSelections(), []);
   },
 );
 
@@ -199,9 +230,14 @@ test(
     assert.equal(harness.workspaceCaptureCount(), 0);
     assert.equal(harness.streamBodies.length, 0);
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Pending reader selection",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Pending reader selection",
+        { exact: true },
+      ),
+    );
+    assert.deepEqual(
+      harness.pendingSelections().map((entry) => entry.rawSelection.text),
+      ["Pending reader selection"],
     );
     assert.equal(
       within(document.body).queryByText("Unable to start this chat."),
@@ -253,9 +289,14 @@ test(
     assert.deepEqual(harness.streamBodies, []);
     assert.deepEqual(harness.postThreadIds, []);
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Wrong-scope selection",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Wrong-scope selection",
+        { exact: true },
+      ),
+    );
+    assert.deepEqual(
+      harness.pendingSelections().map((entry) => entry.rawSelection.text),
+      ["Wrong-scope selection"],
     );
   },
 );
@@ -283,9 +324,12 @@ test(
     const input = await panel.findByPlaceholderText(
       "Ask about the open PDFs...",
     );
-    await panel.findByRole("group", {
-      name: "Selection: Selection retained across initialization",
-    });
+    assert.ok(
+      (await openPendingSelectionReview(harness)).getByText(
+        "Selection retained across initialization",
+        { exact: true },
+      ),
+    );
     await userEvent.setup().type(input, "First initialization attempt");
 
     fireEvent.click(panel.getByRole("button", { name: "Send" }));
@@ -314,9 +358,14 @@ test(
       "First initialization attempt",
     );
     assert.ok(
-      panel.getByRole("group", {
-        name: "Selection: Selection retained across initialization",
-      }),
+      (await openPendingSelectionReview(harness)).getByText(
+        "Selection retained across initialization",
+        { exact: true },
+      ),
+    );
+    assert.deepEqual(
+      harness.pendingSelections().map((entry) => entry.rawSelection.text),
+      ["Selection retained across initialization"],
     );
 
     await userEvent.setup().clear(input);
@@ -355,9 +404,10 @@ test(
     );
     assert.match(request.text, /Retry with current context$/);
     await waitFor(() => {
+      assert.deepEqual(harness.pendingSelections(), []);
       assert.equal(
-        panel.queryByRole("group", {
-          name: "Selection: Selection retained across initialization",
+        within(input.closest("form")!).queryByRole("button", {
+          name: /^\d+ selections?$/,
         }),
         null,
       );

@@ -3,7 +3,11 @@ import "@/test/dom-test-setup";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -77,9 +81,8 @@ test("renders canonical defaults with accessible selected and muted cards", asyn
   assert.ok(view.getByText(/live arXiv research tools/));
   assert.ok(view.getByText(/does not disable Add document from arXiv/));
   assert.equal(
-    view.getAllByText(
-      /background synchronization when Math Reader starts/,
-    ).length,
+    view.getAllByText(/background synchronization when Math Reader starts/)
+      .length,
     3,
   );
   assert.equal(view.queryByText(/weekly background synchronization/), null);

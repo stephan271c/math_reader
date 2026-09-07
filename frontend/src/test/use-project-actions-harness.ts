@@ -18,10 +18,8 @@ import {
   type WorkspaceQueryFixture,
 } from "@/test/workspace-query-fixture";
 import { NextSearchParamsTestProvider } from "@/test/next-search-params-provider";
-import {
-  WorkspaceScopeProvider,
-  useWorkspaceScope,
-} from "@/sections/workspace/workspace-scope";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
 import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
@@ -235,6 +233,8 @@ export function renderProjectActionsHarness(
       OptionalChildrenNuqsTestingAdapter,
       {
         hasMemory: true,
+        // Nuqs 2.9 resets during render, including memory updates with live subscribers.
+        resetUrlUpdateQueueOnMount: false,
         onUrlUpdate: handleUrlUpdate,
         searchParams,
       },

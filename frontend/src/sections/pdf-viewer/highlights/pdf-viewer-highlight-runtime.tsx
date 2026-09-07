@@ -15,7 +15,7 @@ import { useLatestRef } from "@/hooks/use-latest-ref";
 import { useProjectDocuments } from "@/hooks/use-server-state";
 import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import {
   PdfViewerHighlightContext,
   type PdfViewerHighlightContextValue,

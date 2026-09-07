@@ -28,7 +28,8 @@ import {
   useMathReaderChatThreadPresentation,
 } from "@/sections/chat/runtime/chat-runtime-provider";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
-import { MessageList, runThreadActionIfIdle } from "./message-list";
+import { MessageList } from "./message-list";
+import { runThreadActionIfIdle } from "./thread-actions";
 
 ensureCssModuleHooks();
 afterEach(cleanup);

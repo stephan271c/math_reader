@@ -30,7 +30,7 @@
     "test:e2e:real-pdf:bounded": "bash scripts/run-e2e-real-pdf-bounded.sh",
     "test:e2e:all:raw": "playwright test",
     "test:e2e:ui:raw": "playwright test --ui",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "lint:fix": "eslint . --fix",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

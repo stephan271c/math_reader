@@ -38,7 +38,8 @@ export function ProjectFolderSidebar({
   const { selectProject, selectProjectThread, startNewThreadInProject } =
     useWorkspaceNavigation();
   const projectActions = useProjectActions();
-  const [expandedProjectIds, setExpandedProjectIds] = useProjectFolderExpansion();
+  const [expandedProjectIds, setExpandedProjectIds] =
+    useProjectFolderExpansion();
   const [visibleThreadCountByProject, setVisibleThreadCountByProject] =
     useState<Record<string, number>>({});
   const { beginProjectAction, deleteDialog, renameAction, requestDelete } =
@@ -60,6 +61,20 @@ export function ProjectFolderSidebar({
     resetKey: activeProjectId,
   });
 
+  const [previousProjects, setPreviousProjects] = useState(projects);
+  if (previousProjects !== projects) {
+    setPreviousProjects(projects);
+    const projectIds = new Set(projects.map((project) => project.id));
+    setVisibleThreadCountByProject((currentCounts) => {
+      const retained = Object.entries(currentCounts).filter(([id]) =>
+        projectIds.has(id),
+      );
+      return retained.length === Object.keys(currentCounts).length
+        ? currentCounts
+        : Object.fromEntries(retained);
+    });
+  }
+
   useEffect(() => {
     const projectIds = new Set(projects.map((project) => project.id));
     setExpandedProjectIds((currentProjectIds) => {
@@ -69,18 +84,6 @@ export function ProjectFolderSidebar({
       return nextProjectIds.size === currentProjectIds.size
         ? currentProjectIds
         : nextProjectIds;
-    });
-    setVisibleThreadCountByProject((currentCounts) => {
-      const nextCounts: Record<string, number> = {};
-      for (const [projectId, visibleCount] of Object.entries(currentCounts)) {
-        if (projectIds.has(projectId)) {
-          nextCounts[projectId] = visibleCount;
-        }
-      }
-      return Object.keys(nextCounts).length ===
-        Object.keys(currentCounts).length
-        ? currentCounts
-        : nextCounts;
     });
   }, [projects, setExpandedProjectIds]);
 

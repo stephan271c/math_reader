@@ -21,7 +21,6 @@ import {
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
 import { usePdfWorkspaceCaptureRegistration } from "./use-pdf-workspace-capture-registration";
 
-const API_URL = "http://api.test";
 const PROJECT_ID = "project-1";
 const DEFAULT_SCOPE: VisibleWorkspaceScope = {
   projectId: PROJECT_ID,
@@ -280,7 +279,7 @@ for (const threadId of [null, "thread-1"] as const) {
     ]);
 
     assert.deepEqual(getCaptureRef().current?.(), {
-      scope: { apiUrl: API_URL, projectId: PROJECT_ID, threadId },
+      scope: { projectId: PROJECT_ID, threadId },
       payload: {
         activeDocumentId: "document-2",
         openDocumentIds: ["document-1", "document-2"],
@@ -307,7 +306,7 @@ test("capture reads the live viewer snapshot when invoked without re-registering
 
   assert.equal(getCaptureRef().current, captureWorkspace);
   assert.deepEqual(captureWorkspace(), {
-    scope: { apiUrl: API_URL, projectId: PROJECT_ID, threadId: null },
+    scope: { projectId: PROJECT_ID, threadId: null },
     payload: {
       activeDocumentId: "document-2",
       openDocumentIds: ["document-2"],
@@ -324,7 +323,7 @@ test("an empty hydrated viewer produces an explicit empty workspace", () => {
   ]);
 
   assert.deepEqual(getCaptureRef().current?.(), {
-    scope: { apiUrl: API_URL, projectId: PROJECT_ID, threadId: null },
+    scope: { projectId: PROJECT_ID, threadId: null },
     payload: {
       activeDocumentId: null,
       openDocumentIds: [],
@@ -351,7 +350,7 @@ test("capture omits local-only and cross-project viewer documents", () => {
   ]);
 
   assert.deepEqual(getCaptureRef().current?.(), {
-    scope: { apiUrl: API_URL, projectId: PROJECT_ID, threadId: null },
+    scope: { projectId: PROJECT_ID, threadId: null },
     payload: {
       activeDocumentId: "document-1",
       openDocumentIds: ["document-1"],
@@ -362,14 +361,6 @@ test("capture omits local-only and cross-project viewer documents", () => {
 });
 
 for (const replacement of [
-  {
-    label: "API",
-    scope: {
-      ...DEFAULT_SCOPE,
-      apiUrl: "http://replacement-api.test",
-      threadId: "thread-1",
-    },
-  },
   {
     label: "project",
     scope: { ...DEFAULT_SCOPE, projectId: "project-2", threadId: "thread-1" },

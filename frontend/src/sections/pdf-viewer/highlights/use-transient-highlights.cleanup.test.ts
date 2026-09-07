@@ -1,7 +1,7 @@
 import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
-import { test, type TestContext } from "node:test";
+import { test } from "node:test";
 import { createElement, useEffect } from "react";
 import { render, waitFor } from "@testing-library/react";
 
@@ -51,18 +51,6 @@ function seedTransientHighlights(
   const refs = controls.getTransientHighlightRefs(documentId);
   assert.equal(refs.length, pageIndices.length);
   return refs;
-}
-
-function captureConsoleError(t: TestContext): unknown[][] {
-  const originalConsoleError = console.error;
-  const calls: unknown[][] = [];
-  console.error = (...args: unknown[]) => {
-    calls.push(args);
-  };
-  t.after(() => {
-    console.error = originalConsoleError;
-  });
-  return calls;
 }
 
 test("closed viewer document clears transient highlight annotations", async () => {

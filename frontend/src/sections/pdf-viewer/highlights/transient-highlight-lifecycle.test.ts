@@ -8,9 +8,7 @@ import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-uti
 import { TransientHighlightController } from "./transient-highlight-controller";
 import {
   createController,
-  deferred,
   replaceOwner,
-  seed,
 } from "./transient-highlight-controller-test-support";
 import { createVisibleAnnotationAdapter } from "./transient-highlight-test-utils";
 import {

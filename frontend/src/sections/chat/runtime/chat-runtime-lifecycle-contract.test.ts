@@ -9,6 +9,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import {
   appendRun,
   boundedWait,
+  canonicalHistoryMessageId,
   historyMessage,
   projectA,
   renderRuntimeHarness,
@@ -72,7 +73,7 @@ test(
         if (streamRequestCount !== 1) return;
         canonicalHuman = historyMessage(
           threadId,
-          "human-stable",
+          canonicalHistoryMessageId("human-stable"),
           contract.completion.history_roles[0],
           "Fixture question",
         );
@@ -85,6 +86,7 @@ test(
       renderChatPanel: true,
       resumeResponse: { body: continuationBody, status: 200 },
       scriptedStreamLifecycle: true,
+      streamIds: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
     });
     const draft = harness.snapshot();
     assert.match(draft.localThreadId, /^__LOCALID_/);
@@ -145,7 +147,10 @@ test(
       boundedWait,
     );
     assert.deepEqual(harness.resumeRequests, [
-      { streamId: "stream-assistant-replayed", threadId: canonicalId },
+      {
+        streamId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        threadId: canonicalId,
+      },
     ]);
     assert.deepEqual(harness.resumeCursors, [initialFixtureBytes]);
     assert.ok(initialFixtureBytes > initialFixturePrefix.length);
@@ -161,7 +166,7 @@ test(
 
     const canonicalAssistant = historyMessage(
       canonicalId,
-      "assistant-replayed",
+      canonicalHistoryMessageId("assistant-replayed"),
       contract.completion.history_roles[1],
       "Replay π",
     );
@@ -185,8 +190,11 @@ test(
       assert.deepEqual(
         messages.map(({ id, role }) => ({ id, role })),
         [
-          { id: "human-stable", role: "user" },
-          { id: "assistant-replayed", role: "assistant" },
+          { id: canonicalHistoryMessageId("human-stable"), role: "user" },
+          {
+            id: canonicalHistoryMessageId("assistant-replayed"),
+            role: "assistant",
+          },
         ],
       );
       assert.equal(selectedMessageText(runtime), "Fixture question|Replay π");

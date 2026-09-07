@@ -154,6 +154,8 @@ export function useResizableWorkspaceLayout() {
     const storedLayout = readWorkspaceLayoutStorage(
       typeof window === "undefined" ? null : window.localStorage,
     );
+    // Read persisted browser state after hydration so the first client render matches SSR.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLeftPanelWidth(storedLayout.leftPanelWidth);
     setRightPanelWidth(storedLayout.rightPanelWidth);
     setLeftPanelCollapsed(storedLayout.leftPanelCollapsed);
@@ -180,6 +182,8 @@ export function useResizableWorkspaceLayout() {
 
   useEffect(() => {
     if (!layoutStorageLoaded) return;
+    // Measure the committed workspace before clamping its persisted panel widths.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     clampPanelWidthsToWorkspace();
 
     window.addEventListener("resize", clampPanelWidthsToWorkspace);

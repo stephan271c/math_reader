@@ -144,7 +144,6 @@ test("cached selected-thread server errors do not hydrate an empty PDF thread wo
       WorkspaceScopeHarness,
       {
         initialSearchParams: new URLSearchParams({
-          apiUrl: API_URL,
           assistantId: "assistant",
           projectId: "project-1",
           threadId: "thread-cross",

@@ -33,7 +33,7 @@ import {
 } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-events";
 import { usePdfAdapterSelectionHandlerRegistration } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-handler-registration";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/pdf-viewer-highlight-runtime";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";

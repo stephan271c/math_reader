@@ -9,7 +9,7 @@ import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import { chatAnchorActivePageRange } from "@/sections/pdf-viewer/chat-anchor-active-page-range";
 import { usePdfAdapterHighlight } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import { usePdfViewerSelection } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { usePdfViewerHighlightRuntime } from "./pdf-viewer-highlight-runtime";

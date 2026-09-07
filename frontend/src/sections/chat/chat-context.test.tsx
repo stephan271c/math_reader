@@ -14,13 +14,12 @@ import type {
 } from "@/lib/api-client/types.gen";
 import { canonicalThreadId } from "@/lib/chat/canonical-thread-id";
 import type { ChatThreadPresentation } from "@/sections/chat/runtime/chat-thread-presentation";
+import { ChatContextDetails, ChatContextIndicator } from "./chat-context";
 import {
   abbreviatedTokenCount,
-  ChatContextDetails,
-  ChatContextIndicator,
   useChatContextQuery,
   type ChatContextQueryState,
-} from "./chat-context";
+} from "./chat-context-query";
 
 const apiUrl = "http://backend.test";
 
@@ -54,7 +53,7 @@ function snapshot(
 }
 
 function contextQuery(
-  data: ChatContextReadRoot | undefined = snapshot(),
+  data: ChatContextReadRoot | undefined,
   overrides: Partial<ChatContextQueryState> = {},
 ): ChatContextQueryState {
   return {
@@ -118,22 +117,27 @@ function queryClient() {
   });
 }
 
-test("ring is absent until context usage is available", () => {
+test("ring is absent until context usage is available", async () => {
   const props = {
     modelLabel: "OpenAI / GPT Context",
     onOpen: () => undefined,
     query: contextQuery(undefined, { loading: true }),
   };
   const view = render(<ChatContextIndicator {...props} visible={false} />);
-  assert.equal(view.queryByRole("button"), null);
+  assert.equal(view.queryAllByRole("button").length, 0);
 
   view.rerender(<ChatContextIndicator {...props} visible />);
-  assert.equal(view.queryByRole("button"), null);
+  assert.equal(view.queryAllByRole("button").length, 0);
 
   view.rerender(
-    <ChatContextIndicator {...props} query={contextQuery()} visible />,
+    <ChatContextIndicator
+      {...props}
+      query={contextQuery(snapshot())}
+      visible
+    />,
   );
   assert.ok(view.getByRole("button", { name: /69,000 of 258,000/i }));
+  await act(async () => view.unmount());
 });
 
 test("ring clamps only its arc and exposes exact facts in a three-line hover card", async () => {
@@ -172,8 +176,10 @@ test("ring clamps only its arc and exposes exact facts in a three-line hover car
   assert.equal(within(tooltip).queryByText(/threshold/i), null);
   assert.equal(abbreviatedTokenCount(1_250_000), "1.3m");
   await user.unhover(button);
-  act(() => button.blur());
-  act(() => view.unmount());
+  await act(async () => {
+    button.blur();
+    view.unmount();
+  });
 });
 
 test("ring is absent when context usage is unavailable or failed", () => {
@@ -193,7 +199,7 @@ test("ring is absent when context usage is unavailable or failed", () => {
       visible
     />,
   );
-  assert.equal(view.queryByRole("button"), null);
+  assert.equal(view.queryAllByRole("button").length, 0);
 
   view.rerender(
     <ChatContextIndicator
@@ -203,7 +209,7 @@ test("ring is absent when context usage is unavailable or failed", () => {
       visible
     />,
   );
-  assert.equal(view.queryByRole("button"), null);
+  assert.equal(view.queryAllByRole("button").length, 0);
 });
 
 test("click and keyboard activation open details while Back restores indicator focus", async () => {
@@ -221,7 +227,7 @@ test("click and keyboard activation open details while Back restores indicator f
             ref={ref}
             modelLabel="OpenAI / GPT Context"
             onOpen={() => setOpen(true)}
-            query={contextQuery()}
+            query={contextQuery(snapshot())}
             visible
           />
           <output aria-label="Stream chunks">{streamChunks}</output>
@@ -235,7 +241,7 @@ test("click and keyboard activation open details while Back restores indicator f
               requestAnimationFrame(() => ref.current?.focus());
             }}
             presentation={presentation()}
-            query={contextQuery()}
+            query={contextQuery(snapshot())}
           />
         ) : null}
       </>
@@ -248,7 +254,7 @@ test("click and keyboard activation open details while Back restores indicator f
     </QueryClientProvider>,
   );
   const indicator = view.getByRole("button", { name: /Open context details/ });
-  indicator.focus();
+  await act(async () => indicator.focus());
   await user.keyboard("[Enter]");
   assert.ok(view.getByRole("heading", { name: "Context details" }));
   assert.match(view.getByText("69,000 / 258,000").textContent ?? "", /69,000/);
@@ -273,7 +279,7 @@ test("successful compaction replaces ring usage without a details status block",
     <ChatContextIndicator
       modelLabel="OpenAI / GPT Context"
       onOpen={() => undefined}
-      query={contextQuery()}
+      query={contextQuery(snapshot())}
       visible
     />,
   );
@@ -459,7 +465,7 @@ test("details render the backend partition and save, warn, roll back, and reset 
   );
 });
 
-test("context query retires stale model data when concrete identity switches", async () => {
+test("context query retires stale model data when concrete identity switches", async (t) => {
   const responses = new Map([
     ["gpt-context", snapshot()],
     [
@@ -499,6 +505,13 @@ test("context query retires stale model data when concrete identity switches", a
       <Harness value={presentation()} />
     </QueryClientProvider>,
   );
+  t.after(async () => {
+    await act(async () => {
+      releaseSecond?.();
+      view.unmount();
+      client.clear();
+    });
+  });
   await view.findByText("258000");
   const switched = presentation({
     modelSelection: {
@@ -528,7 +541,7 @@ test("context query retires stale model data when concrete identity switches", a
   assert.equal(view.getByText("loading").textContent, "loading");
   assert.equal(view.queryByText("258000"), null);
   await waitFor(() => assert.ok(releaseSecond));
-  releaseSecond!();
+  await act(async () => releaseSecond!());
   await view.findByText("1000000");
 });
 

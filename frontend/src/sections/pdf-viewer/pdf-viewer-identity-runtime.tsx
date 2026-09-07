@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, use, useMemo, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
 import {
   usePdfAdapterCurrent,
@@ -11,12 +11,8 @@ import {
   type PdfViewerDocumentContextValue,
 } from "./pdf-viewer-document-context";
 import { useViewerDocumentIdentityController } from "./pdf-viewer-document-identity";
-import type { ViewerDocumentIdentityResolver } from "./pdf-viewer-document-identity";
+import { PdfViewerIdentityContext } from "./pdf-viewer-identity-context";
 import { usePdfViewerUploadRuntime } from "./upload/pdf-viewer-upload-runtime";
-
-const PdfViewerIdentityContext = createContext<
-  ViewerDocumentIdentityResolver | undefined
->(undefined);
 
 export function PdfViewerIdentityRuntime({
   children,
@@ -71,14 +67,4 @@ export function PdfViewerIdentityRuntime({
       </PdfViewerDocumentContext.Provider>
     </PdfViewerIdentityContext.Provider>
   );
-}
-
-export function usePdfViewerIdentityRuntime() {
-  const context = use(PdfViewerIdentityContext);
-  if (!context) {
-    throw new Error(
-      "usePdfViewerIdentityRuntime must be used within a PdfViewerIdentityRuntime",
-    );
-  }
-  return context;
 }

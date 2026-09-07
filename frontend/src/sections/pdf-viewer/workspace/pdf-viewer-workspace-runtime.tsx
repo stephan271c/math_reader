@@ -7,7 +7,7 @@ import {
   type VisibleWorkspaceScope,
 } from "@/lib/workspace/visible-scope";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
-import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
+import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
 import { PdfWorkspaceHydrationFailureContext } from "./pdf-workspace-hydration-failure-context";

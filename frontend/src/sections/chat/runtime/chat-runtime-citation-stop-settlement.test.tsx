@@ -8,6 +8,7 @@ import { act, fireEvent, waitFor, within } from "@testing-library/react";
 import {
   appendRun,
   boundedWait,
+  canonicalHistoryMessageId,
   historyMessage,
   projectA,
   renderRuntimeHarness,
@@ -78,7 +79,7 @@ test(
     const canonicalAssistant = {
       ...historyMessage(
         threadA,
-        "canonical-assistant",
+        canonicalHistoryMessageId("canonical-assistant"),
         "ai",
         "Canonical Theorem 4.5 answer.",
       ),
@@ -116,7 +117,7 @@ test(
         messages: [
           historyMessage(
             threadA,
-            "server-human-1",
+            canonicalHistoryMessageId("server-human-1"),
             "human",
             "Cancel this current-document answer",
           ),
@@ -126,9 +127,11 @@ test(
     });
 
     assert.ok(
-      await within(harness.container).findByTitle("Theorem 4.5", undefined, {
-        timeout: boundedWait.timeout,
-      }),
+      await within(harness.container).findByRole(
+        "button",
+        { name: "Theorem 4.5" },
+        boundedWait,
+      ),
     );
     assert.equal(
       within(harness.container).queryByRole("status", {

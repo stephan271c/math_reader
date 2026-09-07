@@ -100,6 +100,9 @@ export function useViewerDocumentIdentityController({
       isBackendDocumentOpen,
       viewerDocumentMatchesBackendDocumentId,
     }),
+    // Identity consumers reconcile when an upload acquires its backend ID.
+    // The methods intentionally read the latest map even through older resolver objects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       backendDocumentIdForViewerId,
       isBackendDocumentOpen,

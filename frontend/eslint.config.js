@@ -46,6 +46,25 @@ export default defineConfig([
     },
   },
   {
+    files: ["src/lib/api-client/**"],
+    rules: {
+      // Generated generics carry their own targeted unused-variable directives.
+      "@typescript-eslint/no-unused-vars": ["warn", { args: "none" }],
+    },
+  },
+  {
+    // Next handles metadata and route configuration exports during Fast Refresh.
+    files: ["src/app/**/{page,layout}.{ts,tsx}"],
+    rules: {
+      "react-refresh/only-export-components": [
+        "warn",
+        reactRefresh.configs.next.rules[
+          "react-refresh/only-export-components"
+        ][1],
+      ],
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     ignores: [
       "src/**/*.test.{ts,tsx}",

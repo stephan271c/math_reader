@@ -37,10 +37,8 @@ import { PdfViewerAdapterRuntime } from "@/sections/pdf-viewer/adapter/pdf-viewe
 import { PdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-runtime";
 import { PdfViewerUploadRuntime } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import { WorkspaceNavigationProvider } from "@/sections/workspace/workspace-navigation";
-import {
-  useWorkspaceScope,
-  WorkspaceScopeProvider,
-} from "@/sections/workspace/workspace-scope";
+import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
 import {
   installWorkspaceQueryFixture,
   type WorkspaceQueryFixture,

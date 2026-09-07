@@ -13,7 +13,7 @@ import {
 import userEvent from "@testing-library/user-event";
 
 import { ExternalSourceCitationMarker } from "@/sections/chat/citations/external-source-citation-preview";
-import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover";
+import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover-provider";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
 import type {
   ChunkCitationTarget,

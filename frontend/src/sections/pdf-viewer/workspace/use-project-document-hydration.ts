@@ -187,9 +187,9 @@ export function useRequiredProjectDocumentSummaries({
     enabled: enabled && Boolean(scope.projectId) && missingIds.length > 0,
     staleTime: Infinity,
   });
-  const fetchedSummaries = summariesQuery.data ?? [];
+  const fetchedSummaries = summariesQuery.data;
   const effectiveDocuments = useMemo(() => {
-    if (fetchedSummaries.length === 0) return projectDocuments;
+    if (!fetchedSummaries?.length) return projectDocuments;
     const loadedIds = new Set(projectDocuments.map((document) => document.id));
     return [
       ...projectDocuments,
@@ -198,7 +198,7 @@ export function useRequiredProjectDocumentSummaries({
   }, [fetchedSummaries, projectDocuments]);
 
   useEffect(() => {
-    if (fetchedSummaries.length === 0) return;
+    if (!fetchedSummaries?.length) return;
     let addedIds: string[] = [];
     queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
       queryKeys.projectDocuments(scope.projectId),

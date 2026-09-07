@@ -99,8 +99,7 @@ test(
     await waitFor(() => {
       assert.equal(
         projectThreadRequests.filter(
-          (request) =>
-            request.projectId === projectA && request.limit === "6",
+          (request) => request.projectId === projectA && request.limit === "6",
         ).length,
         sidebarRequestsBeforeRace + 1,
       );
@@ -119,8 +118,7 @@ test(
     await waitFor(() => {
       assert.equal(
         projectThreadRequests.filter(
-          (request) =>
-            request.projectId === projectA && request.limit === "6",
+          (request) => request.projectId === projectA && request.limit === "6",
         ).length,
         sidebarRequestsBeforeRace + 2,
       );
@@ -149,15 +147,13 @@ test(
       invalidationsBeforeTitle,
     );
     assert.ok(
-      titleInvalidations.every(
-        (queryKey) =>
-          isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
+      titleInvalidations.every((queryKey) =>
+        isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
       ),
     );
     assert.equal(
-      projectThreadRequests.filter(
-        (request) => request.projectId === projectB,
-      ).length,
+      projectThreadRequests.filter((request) => request.projectId === projectB)
+        .length,
       projectBRequestsBeforeTitle,
     );
     assert.equal(

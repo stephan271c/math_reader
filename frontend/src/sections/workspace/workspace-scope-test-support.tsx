@@ -38,7 +38,8 @@ import {
   WorkspaceNavigationProvider,
   useWorkspaceNavigation,
 } from "./workspace-navigation";
-import { WorkspaceScopeProvider, useWorkspaceScope } from "./workspace-scope";
+import { useWorkspaceScope } from "./workspace-scope";
+import { WorkspaceScopeProvider } from "./workspace-scope-provider";
 
 type NuqsAdapterProps = Omit<
   ComponentProps<typeof NuqsTestingAdapter>,

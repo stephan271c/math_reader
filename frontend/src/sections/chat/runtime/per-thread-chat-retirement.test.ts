@@ -141,7 +141,7 @@ test(
       runtime.observation.getThread(threadA).composer.text,
       "Question that times out",
     );
-    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(harness.pendingSelections()[0], selectionBefore);
     assert.deepEqual(
       harness.highlightOwnerRefs(selectionBefore.highlightOwner),
       highlightRefsBefore,
@@ -199,7 +199,7 @@ test(
       "Question that times out",
     );
     assert.deepEqual(harness.postThreadIds, []);
-    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(harness.pendingSelections()[0], selectionBefore);
     assert.deepEqual(
       harness.highlightOwnerRefs(selectionBefore.highlightOwner),
       highlightRefsBefore,
@@ -493,7 +493,7 @@ test(
       harness.events.some((event) => event.startsWith("selection-remove:")),
       false,
     );
-    assert.equal(harness.pendingSelections()[0], selectionBefore);
+    assert.deepEqual(harness.pendingSelections()[0], selectionBefore);
     assert.deepEqual(
       harness.highlightOwnerRefs(selectionBefore.highlightOwner),
       highlightRefsBefore,

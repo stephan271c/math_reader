@@ -166,7 +166,9 @@ export function renderLiveAdapterHarness(options: {
   annotation?: AnnotationCapability;
   apiUrl?: string;
   docManager: DocumentManagerCapability;
-  hydrationDocumentByProjectId?: Readonly<Record<string, ProjectDocumentSummaryRead>>;
+  hydrationDocumentByProjectId?: Readonly<
+    Record<string, ProjectDocumentSummaryRead>
+  >;
   onHydrationOpen?: (open: Promise<void>) => void;
   projectId?: string;
   selection?: EmbedPdfSelectionCapability;

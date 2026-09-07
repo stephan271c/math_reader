@@ -17,11 +17,8 @@ import type { CitationTarget } from "@/sections/chat/citations/targets";
 import type { AssistantChatMessage, PdfChatMessage } from "@/lib/chat/types";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { ensureCssModuleHooks } from "@/test/module-hooks";
-import {
-  AssistantMessageContent,
-  AssistantMessageLoading,
-  formatAssistantDuration,
-} from "./ai";
+import { AssistantMessageContent, AssistantMessageLoading } from "./ai";
+import { formatAssistantDuration } from "./assistant-duration";
 
 ensureCssModuleHooks();
 

@@ -16,7 +16,6 @@ import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import type { PdfWorkspaceHydrationFailureView } from "./pdf-workspace-hydration-failure-context";
 import { PdfWorkspaceHydrationFailureSurface } from "./pdf-workspace-hydration-failure-surface";
 import {
-  API_URL,
   createQueryClient,
   PROJECT_ID,
   PROJECT_SCOPE,
@@ -421,7 +420,6 @@ test("selected document route sync stays gated until retry reaches hydrated", as
     assert.deepEqual(selectedDocumentUpdates.at(-1), {
       documentIds: ["backend-doc"],
       visibleScope: {
-        apiUrl: API_URL,
         projectId: PROJECT_ID,
         threadId: null,
       },
