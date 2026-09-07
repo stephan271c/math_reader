@@ -330,9 +330,7 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     assert source_worker_environment["CELERY_WORKER_ROLE"] == "external_source"
     assert document_worker["environment"]["OCR_API_HOST"] == "ocr"
     assert document_worker["environment"]["OCR_API_PORT"] == "8080"
-    assert document_worker["environment"]["MATH_READER_HOST_TOOL_EXECUTION_MODE"] == (
-        "agent"
-    )
+    assert document_worker["environment"]["HOST_TOOL_EXECUTION_MODE"] == ("agent")
     assert default_services["frontend"]["build"]["context"] == frontend_context
     assert default_services["frontend"]["build"]["dockerfile"] == "Dockerfile"
 
@@ -343,14 +341,32 @@ def test_compose_uses_isolated_runtime_builds_loopback_ports_and_matching_cors_p
     }
     assert set(celery_services) == {"document-worker", "external-source-worker"}
     assert all(
-        service["environment"]["MATH_READER_HOST_TOOL_EXECUTION_MODE"] == "agent"
+        service["environment"]["HOST_TOOL_EXECUTION_MODE"] == "agent"
         for service in celery_services.values()
     )
     assert all(
-        "MATH_READER_HOST_TOOL_BASE_URL" not in service["environment"]
+        "HOST_TOOL_BASE_URL" not in service["environment"]
         for name, service in celery_services.items()
         if name != "document-worker"
     )
+
+
+def test_frontend_frozen_install_includes_workspace_configuration() -> None:
+    dockerfile = (REPOSITORY_ROOT / "frontend" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
+    dependency_stage = dockerfile.split(" AS deps\n", 1)[1].split("\nFROM ", 1)[0]
+    before_install, _ = dependency_stage.split("pnpm install --frozen-lockfile", 1)
+    copied_files = {
+        source
+        for line in before_install.splitlines()
+        if line.startswith("COPY ")
+        for source in line.split()[1:-1]
+    }
+
+    assert {"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"} <= copied_files
+    assert "." not in copied_files, "Source changes must not invalidate installation"
+    assert "--no-frozen-lockfile" not in dependency_stage
 
 
 def test_frontend_deployment_requires_explicit_urls() -> None:
@@ -532,22 +548,46 @@ def test_document_worker_mounts_only_private_host_tool_spool_and_cache() -> None
         MATH_READER_HOST_TOOL_TOKEN="test-capability",
     )["services"]["document-worker"]
 
-    assert worker["environment"]["MATH_READER_HOST_TOOL_BASE_URL"] == (
+    assert worker["environment"]["HOST_TOOL_BASE_URL"] == (
         "http://host.docker.internal:8765"
     )
-    assert worker["environment"]["MATH_READER_HOST_TOOL_TOKEN"] == "test-capability"
-    assert worker["environment"]["MATH_READER_HOST_TOOL_SPOOL_ROOT"] == (
+    assert worker["environment"]["HOST_TOOL_TOKEN"] == "test-capability"
+    assert worker["environment"]["HOST_TOOL_SPOOL_ROOT"] == (
         "/var/lib/math-reader-host-tools"
     )
     assert worker["extra_hosts"] == ["host.docker.internal=host-gateway"]
     mounts = {volume["target"]: volume["source"] for volume in worker["volumes"]}
     assert mounts == {
-        "/tmp/math-reader/.cache/huggingface": (
-            "/tmp/math-reader-huggingface-contract"
-        ),
+        "/var/cache/math-reader/huggingface": ("/tmp/math-reader-huggingface-contract"),
         "/var/lib/math-reader": "/tmp/math-reader-config-contract",
         "/var/lib/math-reader-host-tools": "/tmp/math-reader-host-tools-contract",
     }
+    assert worker["environment"]["HF_HOME"] == "/var/cache/math-reader/huggingface"
+    # Mount-parent creation runs as root, even within the writable /tmp tmpfs.
+    # HOME must remain absent until the runtime UID creates its own cache dirs.
+    home = Path(worker["environment"]["HOME"])
+    assert all(not Path(target).is_relative_to(home) for target in mounts)
+
+
+@pytest.mark.toolchain
+def test_document_worker_environment_configures_the_host_tool_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.core.config import Settings
+
+    environment = _render_compose(
+        MATH_READER_HOST_TOOL_BASE_URL="http://host.docker.internal:8765",
+        MATH_READER_HOST_TOOL_TOKEN="test-capability",
+    )["services"]["document-worker"]["environment"]
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+    settings = Settings(_env_file=None)
+    assert settings.host_tool_execution_mode == "agent"
+    assert settings.host_tool_base_url == "http://host.docker.internal:8765"
+    assert settings.host_tool_token is not None
+    assert settings.host_tool_token.get_secret_value() == "test-capability"
+    assert settings.host_tool_spool_root == Path("/var/lib/math-reader-host-tools")
 
 
 def test_prod_launcher_removes_only_the_obsolete_project_worker() -> None:
@@ -643,6 +683,7 @@ def test_effective_docker_contexts_exclude_local_state_and_keep_runtime_inputs(
     assert not (frontend_export / "test-results").exists()
     assert (frontend_export / "package.json").is_file()
     assert (frontend_export / "pnpm-lock.yaml").is_file()
+    assert (frontend_export / "pnpm-workspace.yaml").is_file()
     assert (frontend_export / "src").is_dir()
     assert (frontend_export / "public").is_dir()
     assert (frontend_export / ".openapi").is_dir()

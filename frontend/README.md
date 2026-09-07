@@ -40,7 +40,8 @@ Run the local quality gate:
 pnpm test
 pnpm lint
 pnpm format:check
-pnpm build
+NEXT_PUBLIC_API_URL=http://localhost:8000 \
+MATH_READER_INTERNAL_API_URL=http://localhost:8000 pnpm build
 ```
 
 Run Node unit tests:

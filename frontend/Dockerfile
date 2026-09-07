@@ -11,9 +11,9 @@ WORKDIR /app
 # so the exact repository version is used.
 RUN corepack enable
 
-# Copy only lockfile + manifest so the install layer caches on dependency
-# changes, not source changes.
-COPY package.json pnpm-lock.yaml ./
+# Copy the dependency configuration, including workspace overrides and build
+# permissions, so source changes do not invalidate the frozen install layer.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
 RUN --mount=type=cache,target=/root/.local/share/pnpm/store \
     pnpm install --frozen-lockfile

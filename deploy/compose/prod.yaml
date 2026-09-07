@@ -120,7 +120,7 @@ services:
       MATH_READER_CONFIG_PATH: /var/lib/math-reader/${MATH_READER_CONFIG_BASENAME:?Run this Compose file through scripts/prod.sh}
       # Production processes never probe or execute optional host tools directly.
       # Only document-worker receives bridge transport credentials below.
-      MATH_READER_HOST_TOOL_EXECUTION_MODE: agent
+      HOST_TOOL_EXECUTION_MODE: agent
       # Use writable temporary caches for the host-mapped runtime user.
       # USER and LOGNAME support libraries that cannot resolve the numeric UID.
       HOME: /tmp/math-reader
@@ -176,9 +176,12 @@ services:
       APP_EXTRACTION_DELAY_SECONDS: "15"
       APP_EXTRACTION_DELAY_AFTER_REQUEST: "5"
       CELERY_WORKER_ROLE: document
-      MATH_READER_HOST_TOOL_BASE_URL: ${MATH_READER_HOST_TOOL_BASE_URL:-}
-      MATH_READER_HOST_TOOL_TOKEN: ${MATH_READER_HOST_TOOL_TOKEN:-}
-      MATH_READER_HOST_TOOL_SPOOL_ROOT: /var/lib/math-reader-host-tools
+      # Keep bind mounts outside HOME: Docker creates their parent directories
+      # as root, preventing the host-mapped user from creating JIT caches there.
+      HF_HOME: /var/cache/math-reader/huggingface
+      HOST_TOOL_BASE_URL: ${MATH_READER_HOST_TOOL_BASE_URL:-}
+      HOST_TOOL_TOKEN: ${MATH_READER_HOST_TOOL_TOKEN:-}
+      HOST_TOOL_SPOOL_ROOT: /var/lib/math-reader-host-tools
     user: "${MATH_READER_HOST_UID:?Run this Compose file through scripts/prod.sh}:${MATH_READER_HOST_GID:?Run this Compose file through scripts/prod.sh}"
     volumes:
       - type: bind
@@ -189,7 +192,7 @@ services:
         target: /var/lib/math-reader-host-tools
       - type: bind
         source: ${MATH_READER_HF_CACHE_DIR:?Run this Compose file through scripts/prod.sh}
-        target: /tmp/math-reader/.cache/huggingface
+        target: /var/cache/math-reader/huggingface
         bind:
           create_host_path: false
     extra_hosts:
