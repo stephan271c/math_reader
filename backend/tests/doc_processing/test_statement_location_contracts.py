@@ -11,6 +11,7 @@ from doc_processing.extraction.statement_location_contracts import (
     StatementLocationMethod,
 )
 from doc_processing.statement_location_contracts import (
+    LocationSourceKind,
     ProductionGeometrySlice,
     ProductionStatementLocation,
     ProductionTextLocation,
@@ -169,22 +170,43 @@ def test_unsafe_canonical_evidence_falls_back_to_a_safe_contiguous_atom() -> Non
     assert selected.role == "best_effort"
 
 
-def test_separated_supported_islands_publish_only_the_strongest_without_a_hull() -> (
-    None
-):
+@pytest.mark.parametrize("source_kind", ["statement", "proof"])
+def test_separated_supported_islands_publish_with_their_own_geometry_without_a_hull(
+    source_kind: LocationSourceKind,
+) -> None:
+    first_region = {"page_index": 0, "global_line_index": 1}
+    second_region = {"page_index": 0, "global_line_index": 4}
     projection = project_statement_location_for_production(
         (
-            _atom(40, 50, source_order=1),
-            _atom(10, 20, source_order=0),
+            _atom(
+                40,
+                50,
+                source_order=1,
+                source_kind=source_kind,
+                line_regions=(second_region,),
+            ),
+            _atom(
+                10,
+                20,
+                source_order=0,
+                source_kind=source_kind,
+                line_regions=(first_region,),
+            ),
+            _atom(25, 35, source_kind=source_kind, tie_count=2),
         ),
-        source_kind="statement",
+        source_kind=source_kind,
         canonical_offsets=None,
     )
 
     assert [location.span for location in projection.text_locations] == [
         TextSpan(10, 20),
+        TextSpan(40, 50),
     ]
-    assert [location.source_order for location in projection.text_locations] == [0]
+    assert [location.source_order for location in projection.text_locations] == [0, 1]
+    assert projection.geometry_slices == (
+        ProductionGeometrySlice(0, TextSpan(10, 20), line_regions=(first_region,)),
+        ProductionGeometrySlice(1, TextSpan(40, 50), line_regions=(second_region,)),
+    )
 
 
 def test_canonical_dominates_fragments_but_retains_contained_geometry() -> None:

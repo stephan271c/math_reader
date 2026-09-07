@@ -7,8 +7,6 @@ from threading import Event
 from typing import Any
 
 import app.ingestion.tex_source as app_tex_source
-import pytest
-import doc_processing.tex_source.extraction as tex_extraction_module
 from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
     LegacyPayload,
     legacy_payload_from_result,
@@ -18,7 +16,12 @@ from doc_processing.tex_source import (
     compile_aux,
     extract_tex_directory,
 )
-from doc_processing.tex_source.synctex import SynctexPageHints
+from doc_processing.tex_source.compiler_execution import (
+    TexEngine,
+    TexExecutionQuery,
+    TexSynctexArtifact,
+    TexSynctexCompilationOutcome,
+)
 
 
 FIXTURE_ROOT = (
@@ -61,7 +64,10 @@ class _BibliographyFallbackRunner:
             max_output_bytes,
             cancellation_event,
         )
-        call = (args[0], args[-1])
+        return self._run(args[0], args[-1], cwd)
+
+    def _run(self, engine: str, target: str, cwd: Path) -> AuxProcessOutcome:
+        call = (engine, target)
         self.calls.append(call)
         if call[0] == "pdflatex" and len(self.calls) == 1:
             return AuxProcessOutcome(
@@ -77,6 +83,53 @@ class _BibliographyFallbackRunner:
             )
             return AuxProcessOutcome(return_code=0, timed_out=False)
         raise AssertionError(f"unexpected AUX compiler attempt: {call!r}")
+
+
+class _BibliographyFallbackBackend:
+    def __init__(self) -> None:
+        self.runner = _BibliographyFallbackRunner()
+        self.synctex_engines: list[TexEngine] = []
+
+    def run_aux(
+        self,
+        *,
+        source_workspace: Path,
+        target_member: str,
+        engine: TexEngine,
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+    ) -> AuxProcessOutcome:
+        assert timeout_seconds > 0
+        assert cancellation_event is None
+        return self.runner._run(engine, target_member, source_workspace)
+
+    def compile_synctex(
+        self,
+        *,
+        source_workspace: Path,
+        target_member: str,
+        engine: TexEngine,
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+    ) -> TexSynctexCompilationOutcome:
+        self.synctex_engines.append(engine)
+        # AUX citation recovery must survive an unavailable PDF/SyncTeX pass.
+        return TexSynctexCompilationOutcome(
+            process=AuxProcessOutcome(return_code=1, timed_out=False),
+        )
+
+    def query_synctex(
+        self,
+        *,
+        artifact: TexSynctexArtifact,
+        queries: Sequence[TexExecutionQuery],
+        timeout_seconds: float,
+        cancellation_event: Event | None,
+    ) -> Mapping[str, str]:
+        raise AssertionError("failed SyncTeX compilation cannot be queried")
+
+    def release_synctex(self, artifact: TexSynctexArtifact) -> None:
+        raise AssertionError("failed SyncTeX compilation retained no artifact")
 
 
 def _bibliography_target(
@@ -96,76 +149,71 @@ def _bibliography_target(
     return target
 
 
-def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries() -> None:
     direct_runner = _BibliographyFallbackRunner()
     direct = extract_tex_directory(
         FIXTURE_ROOT / "source",
         aux_compiler=partial(compile_aux, runner=direct_runner),
     )
 
-    archive_runner = _BibliographyFallbackRunner()
-
-    class _AuxOnlySession:
-        def __init__(
-            self,
-            source_root: Path,
-            *,
-            timeout_seconds: float,
-            cancellation_event: Event | None,
-        ) -> None:
-            self.compilation_artifacts = compile_aux(
-                source_root,
-                timeout_seconds=timeout_seconds,
-                cancellation_event=cancellation_event,
-                runner=archive_runner,
-            )
-
-        def __enter__(self) -> _AuxOnlySession:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def _raise_if_cancelled(self) -> None:
-            return None
-
-        def query_page_hints(self, **kwargs: object) -> SynctexPageHints:
-            return SynctexPageHints.empty()
-
-    monkeypatch.setattr(
-        tex_extraction_module,
-        "open_tex_compiler_session",
-        _AuxOnlySession,
+    direct_backend = _BibliographyFallbackBackend()
+    typed_direct = extract_tex_directory(
+        FIXTURE_ROOT / "source",
+        compiler_session_enabled=True,
+        execution_backend=direct_backend,
     )
+    archive_backend = _BibliographyFallbackBackend()
     archived = app_tex_source._extract_source_archive(
         (FIXTURE_ROOT / "synthetic-lualatex-fallback-source.tar.gz").read_bytes(),
         aux_compilation_enabled=True,
         aux_timeout_seconds=45.0,
+        execution_backend=archive_backend,
     )
 
     expected_calls = [
         ("pdflatex", "synthetic-lualatex-fallback.tex"),
         ("lualatex", "synthetic-lualatex-fallback.tex"),
     ]
-    assert direct_runner.calls == archive_runner.calls == expected_calls
-    for result in (direct, archived):
+    assert (
+        direct_runner.calls
+        == direct_backend.runner.calls
+        == archive_backend.runner.calls
+        == expected_calls
+    )
+    assert direct_backend.synctex_engines == archive_backend.synctex_engines
+    assert direct_backend.synctex_engines
+    for result in (direct, typed_direct, archived):
         assert result.compilation.label_to_display_number == {}
         assert result.compilation.bibliography_key_to_marker == {
             "ATLAS": "ATLAS",
             "BEACON": "BEACON",
         }
-    assert direct.statements == archived.statements
-    assert direct.reference_mentions == archived.reference_mentions
-    assert direct.reference_targets == archived.reference_targets
-    assert direct.compilation == archived.compilation
-    assert direct.selected_root == archived.selected_root
-    assert direct.reachable_files == archived.reachable_files
+    assert direct.statements == typed_direct.statements == archived.statements
+    assert (
+        direct.reference_mentions
+        == typed_direct.reference_mentions
+        == archived.reference_mentions
+    )
+    assert (
+        direct.reference_targets
+        == typed_direct.reference_targets
+        == archived.reference_targets
+    )
+    assert direct.compilation == typed_direct.compilation == archived.compilation
+    assert direct.selected_root == typed_direct.selected_root == archived.selected_root
+    assert (
+        direct.reachable_files
+        == typed_direct.reachable_files
+        == archived.reachable_files
+    )
 
     direct_legacy = legacy_payload_from_result(direct, paper_id=PAPER_ID)
     archived_legacy = legacy_payload_from_result(archived, paper_id=PAPER_ID)
-    assert direct_legacy == archived_legacy
+    assert (
+        direct_legacy
+        == legacy_payload_from_result(typed_direct, paper_id=PAPER_ID)
+        == archived_legacy
+    )
     assert direct_legacy["aux_compile"] == {
         "available": True,
         "engine": None,

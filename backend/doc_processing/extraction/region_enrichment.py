@@ -713,9 +713,7 @@ def _pre_reconciliation_locations(
 
 def _selected_reconciliation_location(
     result: StatementRowLocationResult,
-    *,
-    document_markdown: str,
-) -> LocatedSpan | None:
+) -> CanonicalStatementLocation | LocatedSpan | None:
     """Adapt one selected production span to reconciliation's span carrier."""
 
     selected = select_statement_location_atom_for_production(
@@ -729,7 +727,8 @@ def _selected_reconciliation_location(
     )
     if selected is None:
         return None
-    del document_markdown
+    if selected.canonical:
+        return result.canonical_location
     if (
         result.location.document_span == (selected.span.start, selected.span.end)
         and result.location.location_method == selected.method
@@ -1553,10 +1552,7 @@ def run_structural_reconciliation_stage(
         tex_result=tex_result,
         page_markdown_spans=page_markdown_spans,
         llm_locations={
-            index: _selected_reconciliation_location(
-                result,
-                document_markdown=markdown_text,
-            )
+            index: _selected_reconciliation_location(result)
             for index, result in llm_location_results.items()
         },
         llm_location_results=llm_location_results,

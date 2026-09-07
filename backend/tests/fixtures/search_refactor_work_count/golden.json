@@ -741,10 +741,10 @@
     },
     "statement_span_counts": {
       "compact_whitespace": 0,
-      "exact": 6,
+      "exact": 5,
       "fuzzy": 0,
       "invalid_offsets": 1,
-      "mismatch": 0,
+      "mismatch": 1,
       "partial": 0
     }
   },

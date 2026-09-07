@@ -87,7 +87,7 @@ def install_statement_litellm_transport(
                         "message": {
                             "role": "assistant",
                             "content": json.dumps(
-                                {"response": response_statements},
+                                response_statements,
                                 ensure_ascii=False,
                             ),
                         },

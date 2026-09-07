@@ -209,10 +209,7 @@ def test_pre_reconciliation_retains_bounded_noncanonical_location() -> None:
     assert result.canonical_location is None
     assert result.location.document_span is not None
     assert result.abstention_reason == "noncanonical_location"
-    selected = _selected_reconciliation_location(
-        result,
-        document_markdown=document_markdown,
-    )
+    selected = _selected_reconciliation_location(result)
     assert selected is not None
     assert selected.location_method == result.location.location_method
     assert selected.location_method in {"bounded_one_sided", "weak_interval"}
@@ -284,10 +281,7 @@ def test_standalone_best_effort_location_remains_honest_through_publication(
         markdown_text=document_markdown,
     )
     carried = structural.statement_location_results[0]
-    selected = _selected_reconciliation_location(
-        carried,
-        document_markdown=document_markdown,
-    )
+    selected = _selected_reconciliation_location(carried)
     reconciled_location = dict(structural.reconciliation.statement_locations)[0]
 
     assert selected is not None
@@ -357,13 +351,12 @@ def test_standalone_best_effort_location_remains_honest_through_publication(
     publication = run_statement_publication_stage(projection, document_id="doc")
 
     [published] = publication.resolved_statements["statements"]
-    [published_location] = published["statement_location"]["text_locations"]
-    assert published_location["role"] == "best_effort"
-    assert published_location["span"] == {
-        "start_offset": reconciled_location.document_span[0],
-        "end_offset": reconciled_location.document_span[1],
-    }
-    assert len(published["statement_location"]["text_locations"]) == 1
+    published_locations = published["statement_location"]["text_locations"]
+    assert all(location["role"] == "best_effort" for location in published_locations)
+    assert [location["span"] for location in published_locations] == [
+        {"start_offset": atom.span.start, "end_offset": atom.span.end}
+        for atom in carried.statement_atoms
+    ]
 
 
 def test_pre_reconciliation_does_not_promote_ambiguous_exact_alternative() -> None:

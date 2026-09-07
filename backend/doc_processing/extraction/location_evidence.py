@@ -638,7 +638,7 @@ def project_statement_location_for_production(
     source_kind: LocationAtomSourceKind,
     canonical_offsets: tuple[int, int] | None,
 ) -> ProductionStatementLocation:
-    """Select one reasonable contiguous production location from rich evidence."""
+    """Publish a canonical span or every independently safe supported atom."""
 
     selected = select_statement_location_atom_for_production(
         atoms,
@@ -648,42 +648,52 @@ def project_statement_location_for_production(
     if selected is None:
         return ProductionStatementLocation()
 
-    role: Literal["canonical", "best_effort"] = (
-        "canonical" if selected.canonical else "best_effort"
-    )
-    geometry_atoms = (
-        tuple(
+    normalized_atoms = normalize_statement_location_atoms(atoms)
+    text_atoms = (
+        (selected,)
+        if selected.canonical
+        else tuple(
             atom
-            for atom in normalize_statement_location_atoms(atoms)
+            for atom in normalized_atoms
+            if not atom.canonical and _atom_is_independently_safe(atom)
+        )
+    )
+    geometry_owners = (
+        tuple(
+            (0, atom)
+            for atom in normalized_atoms
             if _atom_is_independently_safe(atom)
             and selected.span.start <= atom.span.start
             and atom.span.end <= selected.span.end
             and (atom.pdf_regions or atom.line_regions)
         )
         if selected.canonical
-        else (selected,)
-        if selected.pdf_regions or selected.line_regions
-        else ()
+        else tuple(
+            (index, atom)
+            for index, atom in enumerate(text_atoms)
+            if atom.pdf_regions or atom.line_regions
+        )
     )
     return ProductionStatementLocation(
-        text_locations=(
+        text_locations=tuple(
             ProductionTextLocation(
                 source_kind=source_kind,
-                source_order=selected.source_order,
-                span=selected.span,
-                role=role,
+                source_order=atom.source_order,
+                span=atom.span,
+                role="canonical" if atom.canonical else "best_effort",
                 navigation=True,
                 atomic_chunk_protection=True,
-            ),
+            )
+            for atom in text_atoms
         ),
         geometry_slices=tuple(
             ProductionGeometrySlice(
-                text_location_index=0,
+                text_location_index=index,
                 span=atom.span,
                 pdf_regions=atom.pdf_regions,
                 line_regions=atom.line_regions,
             )
-            for atom in geometry_atoms
+            for index, atom in geometry_owners
         ),
     )
 

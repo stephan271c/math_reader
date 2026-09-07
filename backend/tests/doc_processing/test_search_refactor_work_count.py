@@ -25,6 +25,7 @@ from doc_processing.extraction.proof_assignment import proof_candidate_hazard_sp
 from doc_processing.extraction.statement_pipeline import (
     run_post_extraction_pipeline_async,
 )
+from doc_processing.extraction.statement_location import CanonicalStatementLocation
 from doc_processing.layout.artifacts.bbox_index import prepare_statement_bbox_windows
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.layout.document_layout import build_document_layout_context
@@ -546,6 +547,7 @@ async def _run_fixture(
 
 async def test_representative_production_pipeline_matches_reviewed_golden_twice(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     with monkeypatch.context() as first_patch:
@@ -554,6 +556,17 @@ async def test_representative_production_pipeline_matches_reviewed_golden_twice(
         second = await _run_fixture(second_patch)
 
     first_snapshot = _semantic_snapshot(first)
+    # The standalone exact LLM row keeps its existing canonical authority through
+    # reconciliation; geometry does not admit a new semantic location.
+    locations = dict(first["structural"].reconciliation.statement_locations)
+    assert isinstance(locations[6], CanonicalStatementLocation)
+    local_approximation = first["structural"].statement_location_results[4]
+    assert local_approximation.canonical_location is None
+    assert local_approximation.validation.kind == "mismatch"
+    assert not any(
+        "Statement location authority changed" in record.message
+        for record in caplog.records
+    )
     assert first_snapshot == golden
     assert _semantic_snapshot(second) == golden
 
