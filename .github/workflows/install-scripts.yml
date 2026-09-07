@@ -6,12 +6,14 @@ on:
       - "scripts/**"
       - "backend/tests/test_prod_launcher.py"
       - ".github/workflows/install-scripts.yml"
+      - "!**/*.md"
   push:
     branches: [main]
     paths:
       - "scripts/**"
       - "backend/tests/test_prod_launcher.py"
       - ".github/workflows/install-scripts.yml"
+      - "!**/*.md"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

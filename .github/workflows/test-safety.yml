@@ -8,6 +8,10 @@ on:
       - "docker/postgres/**"
       - ".github/workflows/test-safety.yml"
       - "!**/*.md"
+      # Markdown prompts and fixtures are executable/test inputs, not docs.
+      - "backend/**/prompts/**"
+      - "backend/tests/fixtures/**"
+      - "!**/README.md"
   push:
     branches: [main]
     paths:
@@ -16,6 +20,9 @@ on:
       - "docker/postgres/**"
       - ".github/workflows/test-safety.yml"
       - "!**/*.md"
+      - "backend/**/prompts/**"
+      - "backend/tests/fixtures/**"
+      - "!**/README.md"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -62,7 +69,11 @@ jobs:
 
           while IFS= read -r file; do
             [[ -n "$file" ]] || continue
-            [[ "$file" == *.md ]] && continue
+            case "$file" in
+              */README.md) continue ;;
+              backend/**/prompts/**|backend/tests/fixtures/**) ;;
+              *.md) continue ;;
+            esac
 
             case "$file" in
               .github/workflows/test-safety.yml)
