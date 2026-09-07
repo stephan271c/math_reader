@@ -31,4 +31,5 @@ export MATH_READER_OCR_BOOT_PREFERENCE='{"provider":"glmocr"}'
 export MATH_READER_VECTOR_EMBEDDING_BOOT_PREFERENCE='{"device":"cpu"}'
 
 source .venv/bin/activate
+export LLM_SECRET_ENCRYPTION_KEY="$(uv run python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')"
 exec uv run python -m tests.e2e.full_stack_server --port "$server_port"

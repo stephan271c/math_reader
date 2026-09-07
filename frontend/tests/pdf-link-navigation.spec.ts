@@ -53,43 +53,50 @@ type EmbedPdfViewerElement = HTMLElement & {
 };
 
 async function firstVisiblePdfPageBounds(page: Page) {
-  return page.locator("embedpdf-container *").evaluateAll(
-    (elements, pageSize) => {
-      const expectedRatio = pageSize.width / pageSize.height;
-      const pageElements = elements.filter((candidate) => {
-        const rect = candidate.getBoundingClientRect();
-        return (
-          rect.width > 300 &&
-          rect.height > 400 &&
-          rect.bottom > 0 &&
-          rect.top < window.innerHeight &&
-          Math.abs(rect.width / rect.height - expectedRatio) < 0.02
-        );
-      });
-      const visibleArea = (element: Element) => {
-        const rect = element.getBoundingClientRect();
-        const visibleWidth = Math.max(
-          0,
-          Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0),
-        );
-        const visibleHeight = Math.max(
-          0,
-          Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0),
-        );
-        return visibleWidth * visibleHeight;
-      };
-      const pageElement = pageElements.sort(
-        (left, right) => visibleArea(right) - visibleArea(left),
-      )[0];
-      if (!pageElement) {
-        throw new Error("Visible PDF page bounds were not found.");
-      }
+  // Measure a rendered PDF page, not a viewer wrapper that happens to have a
+  // similar aspect ratio at this viewport size.
+  return page
+    .locator('embedpdf-container #document-content img[src^="blob:"]')
+    .evaluateAll(
+      (elements, pageSize) => {
+        const expectedRatio = pageSize.width / pageSize.height;
+        const pageElements = elements.filter((candidate) => {
+          const rect = candidate.getBoundingClientRect();
+          return (
+            candidate instanceof HTMLImageElement &&
+            candidate.complete &&
+            candidate.naturalWidth > 0 &&
+            rect.width > 300 &&
+            rect.height > 400 &&
+            rect.bottom > 0 &&
+            rect.top < window.innerHeight &&
+            Math.abs(rect.width / rect.height - expectedRatio) < 0.02
+          );
+        });
+        const visibleArea = (element: Element) => {
+          const rect = element.getBoundingClientRect();
+          const visibleWidth = Math.max(
+            0,
+            Math.min(rect.right, window.innerWidth) - Math.max(rect.left, 0),
+          );
+          const visibleHeight = Math.max(
+            0,
+            Math.min(rect.bottom, window.innerHeight) - Math.max(rect.top, 0),
+          );
+          return visibleWidth * visibleHeight;
+        };
+        const pageElement = pageElements.sort(
+          (left, right) => visibleArea(right) - visibleArea(left),
+        )[0];
+        if (!pageElement) {
+          throw new Error("Visible PDF page bounds were not found.");
+        }
 
-      const rect = pageElement.getBoundingClientRect();
-      return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
-    },
-    { height: PDF_HEIGHT, width: PDF_WIDTH },
-  );
+        const rect = pageElement.getBoundingClientRect();
+        return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+      },
+      { height: PDF_HEIGHT, width: PDF_WIDTH },
+    );
 }
 
 async function clickPdfPoint(

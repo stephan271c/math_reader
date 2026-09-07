@@ -28,20 +28,27 @@ const observationRevisionSources = new WeakMap<
   Array<Readonly<Partial<Record<string, number>>>>
 >();
 const observationMockInstalled = new WeakSet<Page>();
+const observationRunningThreads = new WeakMap<Page, ReadonlySet<string>>();
 
 export async function installIdleChatObservationMock(
   page: Page,
   canonicalRevisions: Readonly<Partial<Record<string, number>>> = {},
+  runningThreadIds?: ReadonlySet<string>,
 ) {
+  if (runningThreadIds) observationRunningThreads.set(page, runningThreadIds);
   const sources = observationRevisionSources.get(page) ?? [];
   sources.push(canonicalRevisions);
   observationRevisionSources.set(page, sources);
   if (observationMockInstalled.has(page)) return;
   observationMockInstalled.add(page);
   const bindingName = "__mathReaderTestCanonicalRevision";
-  await page.exposeFunction(bindingName, (threadId: string) =>
-    Math.max(0, ...sources.map((revisions) => revisions[threadId] ?? 0)),
-  );
+  await page.exposeFunction(bindingName, (threadId: string) => ({
+    revision: Math.max(
+      0,
+      ...sources.map((revisions) => revisions[threadId] ?? 0),
+    ),
+    running: observationRunningThreads.get(page)?.has(threadId) ?? false,
+  }));
   await page.addInitScript((readRevisionBindingName) => {
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
@@ -59,7 +66,7 @@ export async function installIdleChatObservationMock(
       const readCanonicalRevision = (
         window as unknown as Record<
           string,
-          (threadId: string) => Promise<number>
+          (threadId: string) => Promise<{ revision: number; running: boolean }>
         >
       )[readRevisionBindingName]!;
       const canonicalRevision = await readCanonicalRevision(threadId);
@@ -67,7 +74,8 @@ export async function installIdleChatObservationMock(
       let closeStream = () => {};
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
-          let lastRevision = canonicalRevision;
+          let lastRevision = canonicalRevision.revision;
+          let lastRunning = canonicalRevision.running;
           let closed = false;
           let readingRevision = false;
           const followups = new Set<number>();
@@ -84,18 +92,24 @@ export async function installIdleChatObservationMock(
               ),
             );
           };
-          enqueueObservation("idle", lastRevision);
+          enqueueObservation(lastRunning ? "running" : "idle", lastRevision);
           const interval = window.setInterval(() => {
             if (closed || readingRevision) return;
             readingRevision = true;
             void readCanonicalRevision(threadId)
-              .then((revision) => {
-                if (closed || revision === lastRevision) return;
+              .then(({ revision, running }) => {
+                if (
+                  closed ||
+                  (revision === lastRevision && running === lastRunning)
+                )
+                  return;
                 lastRevision = revision;
+                lastRunning = running;
                 enqueueObservation("running", revision);
+                if (running) return;
                 const followup = window.setTimeout(() => {
                   followups.delete(followup);
-                  if (!closed && lastRevision === revision) {
+                  if (!closed && lastRevision === revision && !lastRunning) {
                     enqueueObservation("idle", revision);
                   }
                 }, 150);

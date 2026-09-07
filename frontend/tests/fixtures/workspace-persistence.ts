@@ -35,6 +35,7 @@ import {
 } from "./api-factories";
 import { apiRoutes, matchApiRoute } from "./api-routes";
 import { documentAnnotationHandlers } from "./document-annotations";
+import { settingsHandlers } from "./sidebar-workflow/settings";
 import {
   ChatThreadCreateMockValidationError,
   chatThreadCreationOperationKey,
@@ -60,10 +61,11 @@ export const THREAD_ALPHA_SAVED_ID = "33333333-3333-4333-8333-333333333331";
 export const THREAD_ALPHA_STALE_ID = "33333333-3333-4333-8333-333333333334";
 export const THREAD_ALPHA_FORK_ID = "33333333-3333-4333-8333-333333333335";
 
-export const EARLY_HUMAN_MESSAGE_ID = "workspace-human-early";
-export const EARLY_ASSISTANT_MESSAGE_ID = "workspace-assistant-early";
-export const LATE_HUMAN_MESSAGE_ID = "workspace-human-late";
-export const LATE_ASSISTANT_MESSAGE_ID = "workspace-assistant-late";
+export const EARLY_HUMAN_MESSAGE_ID = "44444444-4444-4444-8444-444444444441";
+export const EARLY_ASSISTANT_MESSAGE_ID =
+  "44444444-4444-4444-8444-444444444442";
+export const LATE_HUMAN_MESSAGE_ID = "44444444-4444-4444-8444-444444444443";
+export const LATE_ASSISTANT_MESSAGE_ID = "44444444-4444-4444-8444-444444444444";
 export const EARLY_HUMAN_MESSAGE = "Earlier reader question";
 export const EARLY_ASSISTANT_MESSAGE = "Earlier reader answer";
 export const LATE_HUMAN_MESSAGE = "Later reader question";
@@ -468,6 +470,21 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   const createPayloadByKey = new Map<string, string>();
   return [
     async (context) => {
+      const match = /^\/api\/v1\/chat\/threads\/([^/]+)\/context$/.exec(
+        context.path,
+      );
+      if (context.method !== "GET" || !match) return false;
+      await fulfillJson(context.route, {
+        canonical_revision: canonicalRevision(state, match[1]!),
+        provider_slug: context.url.searchParams.get("providerSlug"),
+        reason: "accounting_unavailable",
+        remote_model_id: context.url.searchParams.get("remoteModelId"),
+        status: "unavailable",
+        thread_id: match[1],
+      });
+      return true;
+    },
+    async (context) => {
       const { route, url } = context;
       const threadsMatch = matchApiRoute(
         context,
@@ -659,9 +676,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         const targetIndex = targetId
           ? messages.findIndex((message) => message.id === targetId)
           : -1;
-        const submittedHumanId = `workspace-human-message-${
-          state.log.startBodies.length + state.log.editBodies.length + 1
-        }`;
+        const submittedHumanId = crypto.randomUUID();
         const human: ChatHumanHistoryMessageRead = {
           id: targetId ?? submittedHumanId,
           parts: [
@@ -695,7 +710,7 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
         );
         canonicalBase = messages.slice(0, humanIndex + 1);
       }
-      const assistantId = `workspace-assistant-message-${state.log.startBodies.length + state.log.editBodies.length + state.log.regenerateBodies.length}`;
+      const assistantId = crypto.randomUUID();
       const streamId = crypto.randomUUID();
       state.messagesByThread[streamMatch.threadId] = [
         ...canonicalBase,
@@ -762,9 +777,9 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
       projectThreads.unshift(forkedThread);
       state.messagesByThread[THREAD_ALPHA_FORK_ID] = sourceMessages
         .slice(0, assistantIndex + 1)
-        .map((message, index) => ({
+        .map((message) => ({
           ...message,
-          id: `${THREAD_ALPHA_FORK_ID}-message-${index + 1}`,
+          id: crypto.randomUUID(),
         }));
       state.canonicalRevisionsByThread[THREAD_ALPHA_FORK_ID] = 1;
       state.log.forkBodies.push({
@@ -837,17 +852,7 @@ export async function setupWorkspacePersistenceMocks(
   await installMockApi(
     page,
     [
-      async (context) => {
-        if (matchApiRoute(context, apiRoutes.listLlmRouteOptions)) {
-          await fulfillJson(context.route, { models: [] });
-          return true;
-        }
-        if (matchApiRoute(context, apiRoutes.listLlmTaskSelections)) {
-          await fulfillJson(context.route, []);
-          return true;
-        }
-        return false;
-      },
+      ...settingsHandlers(),
       ...projectHandlers(),
       ...documentHandlers(state),
       ...threadHandlers(state),
@@ -1040,14 +1045,23 @@ export async function reportDocumentPage(
 
   const originalActiveDocumentId = (await readProbeState(page))
     .activeDocumentId;
-  const targetTab = page.getByRole("tab", {
-    exact: true,
-    name: targetTitle,
-  });
+  const targetTab = page
+    .getByRole("navigation", { name: "Open documents" })
+    .getByRole("button", {
+      exact: true,
+      name: targetTitle,
+    });
   await targetTab.click();
   await expect
     .poll(() => readProbeState(page))
     .toMatchObject({ activeDocumentId: documentId });
+  // The active ID and initial page are published before EmbedPDF has laid out
+  // the new document. Navigate only once its actual page is displayed.
+  const renderedPage = page
+    .locator('embedpdf-container #document-content img[src^="blob:"]')
+    .first();
+  await expect(renderedPage).toBeVisible();
+  await expect(renderedPage).toHaveJSProperty("complete", true);
 
   let currentPage = (await readProbeState(page)).currentPages[documentId];
   while (currentPage !== pageNumber) {
@@ -1075,7 +1089,10 @@ export async function reportDocumentPage(
         `Unknown active workspace fixture document: ${originalActiveDocumentId}`,
       );
     }
-    await page.getByRole("tab", { exact: true, name: originalTitle }).click();
+    await page
+      .getByRole("navigation", { name: "Open documents" })
+      .getByRole("button", { exact: true, name: originalTitle })
+      .click();
     await expect
       .poll(() => readProbeState(page))
       .toMatchObject({ activeDocumentId: originalActiveDocumentId });

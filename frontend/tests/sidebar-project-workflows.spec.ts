@@ -115,7 +115,7 @@ test("project folders expand, paginate, collapse, and reveal row actions on hove
   await expect(page.getByText("First thread")).toBeHidden();
 });
 
-test("selected project history loads fifty rows and appends ten on scroll", async ({
+test("selected project history loads fifty rows and appends the remaining history on scroll", async ({
   page,
 }) => {
   const log = await setupSidebarWorkflowMocks(page);
@@ -224,14 +224,17 @@ test("selected project history loads fifty rows and appends ten on scroll", asyn
   });
 
   await expect(page.getByText("Alpha extra thread 60")).toBeVisible();
-  await expect(page.getByText("Alpha extra thread 61")).toBeHidden();
+  await expect(page.getByText("Alpha extra thread 61")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Load more chats", exact: true }),
+  ).toHaveCount(0);
   await expect
     .poll(() =>
       log.threadListRequests.filter(
         (request) => request.projectId === PROJECT_ALPHA_ID,
       ),
     )
-    .toContainEqual({ limit: 11, offset: 50, projectId: PROJECT_ALPHA_ID });
+    .toContainEqual({ limit: 21, offset: 50, projectId: PROJECT_ALPHA_ID });
 });
 
 test("selected project detail keeps the right panel as chat across navigation actions", async ({
@@ -256,45 +259,41 @@ test("selected project detail keeps the right panel as chat across navigation ac
   await expect(
     page.getByRole("heading", { name: "Alpha Project" }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  await expect(
+    page.getByRole("button", { name: "Chats", exact: true }),
+  ).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByText("First thread")).toBeVisible();
   await expectRightPanelIsChat(page);
 
-  await page.getByRole("button", { name: "Documents" }).click();
-  await expect(page.getByRole("button", { name: "Documents" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await page.getByRole("button", { name: "Documents", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Documents", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: "Upload PDF" })).toBeVisible();
   await expect(page.getByText("Indexed Paper", { exact: true })).toBeVisible();
   await expectRightPanelIsChat(page);
 
   await page.getByLabel("Back to projects").click();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-  await page
-    .getByRole("button", { name: "Alpha Project", exact: true })
-    .click();
+  await expect(
+    page.getByRole("button", { name: "Alpha Project", exact: true }),
+  ).toHaveAttribute("aria-expanded", "true");
   await page.getByText("First thread").click();
   await expect(page).toHaveURL(new RegExp(`threadId=${THREAD_FIRST_ID}`));
   await expect(
     page.getByRole("heading", { name: "Alpha Project" }),
   ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Chats" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await expect(
+    page.getByRole("button", { name: "Chats", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect(
     page.getByRole("button", { name: /^First thread/ }),
   ).toHaveAttribute("aria-current", "page");
   await expectRightPanelIsChat(page);
 
-  await page.getByRole("button", { name: "Documents" }).click();
-  await expect(page.getByRole("button", { name: "Documents" })).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
+  await page.getByRole("button", { name: "Documents", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Documents", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expectRightPanelIsChat(page);
 });

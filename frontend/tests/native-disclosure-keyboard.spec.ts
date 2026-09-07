@@ -17,6 +17,15 @@ test("completed disclosure supports native keyboard activation @compat", async (
     .click();
   await page.getByText("First thread", { exact: true }).click();
 
+  const activitySummary = page
+    .locator("summary")
+    .filter({ hasText: "Work details" });
+  const activity = activitySummary.locator("..");
+  await expect(activity).toHaveJSProperty("open", false);
+  await activitySummary.focus();
+  await page.keyboard.press("Enter");
+  await expect(activity).toHaveJSProperty("open", true);
+
   const details = page.getByRole("status", {
     name: "Seeded documents: Completed",
   });
@@ -31,4 +40,14 @@ test("completed disclosure supports native keyboard activation @compat", async (
   await page.keyboard.press("Enter");
   await expect(details).toHaveJSProperty("open", false);
   await expect(summary).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(details).toHaveJSProperty("open", true);
+  await page.keyboard.press("Space");
+  await expect(details).toHaveJSProperty("open", false);
+  await expect(summary).toBeFocused();
+
+  await activitySummary.focus();
+  await page.keyboard.press("Enter");
+  await expect(activity).toHaveJSProperty("open", false);
+  await expect(activitySummary).toBeFocused();
 });

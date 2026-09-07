@@ -103,9 +103,17 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
       role: "human",
     },
     {
+      activity_duration_ms: 5_000,
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
       id: MESSAGE_ASSISTANT_ID,
       parts: [
+        {
+          id: `${MESSAGE_ASSISTANT_ID}:reasoning:0`,
+          type: "reasoning",
+          text: "I checked the statement in the indexed paper.",
+          duration_ms: 5_000,
+          state: "done",
+        },
         {
           id: `${MESSAGE_ASSISTANT_ID}:text:0`,
           type: "text",
@@ -442,6 +450,15 @@ export function chatHandlers(
           state.log.regenerateBodies.length +
           100,
       ).padStart(12, "0")}`;
+      if (delayResponse) {
+        state.runningThreadIds.add(streamMatch.threadId);
+        await options.delayedSubmit!.until;
+        state.runningThreadIds.delete(streamMatch.threadId);
+        if (state.stoppedThreadIds.delete(streamMatch.threadId)) {
+          await fulfillNoContent(context.route);
+          return true;
+        }
+      }
       state.messagesByThread[streamMatch.threadId] = [
         ...canonicalBase,
         {
@@ -458,9 +475,6 @@ export function chatHandlers(
         },
       ];
       recordCanonicalHistoryFixtureReplacement(state, streamMatch.threadId);
-      if (delayResponse) {
-        await options.delayedSubmit!.until;
-      }
       await context.route.fulfill({
         body: uiMessageStream(assistantMessageId, answer),
         headers: {

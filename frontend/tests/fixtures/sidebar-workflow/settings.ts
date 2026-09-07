@@ -98,5 +98,30 @@ export function settingsHandlers(): MockApiHandler[] {
       });
       return true;
     },
+    async (context) => {
+      if (context.method !== "GET") return false;
+      if (context.path === "/api/v1/settings/extraction") {
+        await fulfillJson(context.route, { chunk_limit: 30_000 });
+      } else if (context.path === "/api/v1/settings/vector-embeddings") {
+        await fulfillJson(context.route, {
+          active: { device: "cpu" },
+          configured: { device: "cpu" },
+        });
+      } else if (context.path === "/api/v1/settings/external-sources") {
+        await fulfillJson(
+          context.route,
+          ["nlab", "stacks", "arxiv", "wikipedia"].map((source) => ({
+            source,
+            enabled: source !== "wikipedia",
+            preference_version: 1,
+            created_at: "2026-09-07T12:00:00Z",
+            updated_at: "2026-09-07T12:00:00Z",
+          })),
+        );
+      } else {
+        return false;
+      }
+      return true;
+    },
   ];
 }

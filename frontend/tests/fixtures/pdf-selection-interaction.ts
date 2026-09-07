@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { PluginRegistry } from "@embedpdf/core";
 import {
   PdfAnnotationSubtype,
@@ -45,6 +45,35 @@ type ActivePageProbe = {
 };
 
 async function readActivePageProbe(page: Page): Promise<ActivePageProbe> {
+  // The document/plugin state can be ready before Firefox paints the page.
+  // Keep ordinary rendering latency out of the strict geometry assertions.
+  await expect
+    .poll(
+      () =>
+        page
+          .locator(
+            'embedpdf-container #document-content img[src^="blob:"]:visible',
+          )
+          .evaluateAll((images) =>
+            images.some((image) => {
+              const bounds = image.getBoundingClientRect();
+              return (
+                image instanceof HTMLImageElement &&
+                image.complete &&
+                image.naturalWidth > 0 &&
+                bounds.width > 100 &&
+                bounds.height > 100 &&
+                bounds.right > 0 &&
+                bounds.bottom > 0 &&
+                bounds.left < window.innerWidth &&
+                bounds.top < window.innerHeight
+              );
+            }),
+          ),
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+
   return page.locator("embedpdf-container").evaluate(async (container) => {
     const viewer = container as EmbedPdfViewerElement;
     const registry = await viewer.registry;

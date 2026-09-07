@@ -145,9 +145,28 @@ test.describe("reader hydration timeout recovery", () => {
     await page.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => log.threadCreateBodies.length).toBe(1);
     await expect.poll(() => log.startBodies.length).toBe(1);
-    expect(log.threadCreateBodies[0]?.body.workspaceState).toEqual(
+    // Page 1 may be implicit at creation and reported by the viewer before
+    // final admission; both payloads must describe the same ready reader.
+    for (const workspace of [
+      log.threadCreateBodies[0]?.body.workspaceState,
       log.startBodies[0]?.workspaceState,
-    );
+    ]) {
+      expect({
+        ...workspace,
+        pageByDocumentId: {
+          [DOC_ALPHA_FIRST_ID]: 1,
+          ...workspace?.pageByDocumentId,
+        },
+      }).toEqual({
+        activeDocumentId: DOC_ALPHA_FIRST_ID,
+        openDocumentIds: [DOC_ALPHA_FIRST_ID],
+        pageByDocumentId: { [DOC_ALPHA_FIRST_ID]: 1 },
+      });
+    }
+    const created = log.threadCreateBodies[0]!;
+    expect(
+      (await readCanonicalThread(page, created.threadId)).workspaceState,
+    ).toEqual(log.startBodies[0]?.workspaceState);
   });
 });
 
@@ -266,6 +285,10 @@ test.describe("rejected chat admission", () => {
     await page.route(
       `${API_ORIGIN}/api/v1/chat/threads/*/stream`,
       async (route) => {
+        if (route.request().method() === "OPTIONS") {
+          await route.fallback();
+          return;
+        }
         await route.fulfill({
           body: JSON.stringify(
             errorResponse(
@@ -294,9 +317,16 @@ test.describe("rejected chat admission", () => {
     ]);
 
     const composer = page.getByPlaceholder("Ask about the open PDFs...");
+    const rejectedResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url() ===
+          `${API_ORIGIN}/api/v1/chat/threads/${THREAD_ALPHA_SAVED_ID}/stream`,
+    );
     await composer.fill("Reject this workspace command");
     await page.keyboard.press("Enter");
-    await expect(composer).toHaveValue("");
+    expect((await rejectedResponse).status()).toBe(422);
+    await expect(composer).toHaveValue("Reject this workspace command");
 
     await expect
       .poll(() => readProbeState(page), { timeout: 20000 })
@@ -391,7 +421,7 @@ test("project plus keeps currently opened PDFs for a new-thread entry", async ({
   await expectRestoredProjectAWorkspace(page);
 });
 
-test("new-thread create and start use one captured reader snapshot", async ({
+test("new-thread create and start capture the unchanged reader workspace", async ({
   page,
 }) => {
   const log = await setupWorkspacePersistenceMocks(page);

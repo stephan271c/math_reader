@@ -77,7 +77,11 @@ export async function setupSidebarWorkflowMocks(
   )) {
     state.canonicalRevisionsByThread[thread.id] ??= 2;
   }
-  await installIdleChatObservationMock(page, state.canonicalRevisionsByThread);
+  await installIdleChatObservationMock(
+    page,
+    state.canonicalRevisionsByThread,
+    state.runningThreadIds,
+  );
 
   await installMockApi(
     page,

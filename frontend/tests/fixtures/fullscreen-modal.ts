@@ -1,3 +1,4 @@
+import { settingsHandlers } from "./sidebar-workflow/settings";
 import type { Page } from "@playwright/test";
 
 import type {
@@ -163,22 +164,6 @@ function threadHandlers(state: FullscreenModalState): MockApiHandler[] {
         has_more: false,
         messages: [],
         next_cursor: null,
-      });
-      return true;
-    },
-  ];
-}
-
-function settingsHandlers(): MockApiHandler[] {
-  return [
-    async (context) => {
-      if (!matchApiRoute(context, apiRoutes.getOcrSettings)) {
-        return false;
-      }
-
-      await fulfillJson(context.route, {
-        active: { provider: "glmocr" },
-        configured: { provider: "glmocr" },
       });
       return true;
     },

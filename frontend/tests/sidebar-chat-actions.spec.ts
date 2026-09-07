@@ -32,9 +32,20 @@ test("chat composition workflows preserve commands, edit, regeneration, activity
   await expect(page.getByText("What does Lemma 1 say?")).toBeVisible();
   await expect(page.getByText("Existing answer cites")).toBeVisible();
 
-  await expect(page.getByText("Worked for 5 seconds")).toBeVisible();
-  await expect(page.getByLabel("Hide Steps")).toHaveCount(0);
-  await expect(page.getByLabel("Show Reasoning")).toHaveCount(0);
+  const activity = page.locator("details").filter({
+    has: page.locator("summary", { hasText: "Worked for 5 s" }),
+  });
+  await expect(activity.locator("summary").first()).toBeVisible();
+  await expect(activity).not.toHaveAttribute("open");
+  await activity.locator("summary").first().click();
+  const reasoning = activity.locator("details");
+  await expect(reasoning.locator("summary")).toHaveText("Thought for 5 s");
+  await expect(reasoning).not.toHaveAttribute("open");
+  await reasoning.locator("summary").click();
+  await expect(
+    reasoning.getByText("I checked the statement in the indexed paper."),
+  ).toBeVisible();
+  await activity.locator("summary").first().click();
 
   await page
     .getByRole("button", { name: "Alpha Project", exact: true })
@@ -44,8 +55,9 @@ test("chat composition workflows preserve commands, edit, regeneration, activity
   await openOrActivateProjectDocument(page, DOC_INDEXED_ID, "Indexed Paper");
 
   const statementCitationButton = page
-    .getByRole("button", { name: "D1: Lemma 1" })
+    .getByRole("button", { name: "Lemma 1", exact: true })
     .last();
+  await expect(statementCitationButton).toHaveText("D1: Lemma 1");
   await statementCitationButton.click();
   await expect(statementCitationButton).toHaveClass(/bg-amber-500/);
 
@@ -74,7 +86,10 @@ test("chat composition workflows preserve commands, edit, regeneration, activity
   await expect(page.getByText("Regenerated answer")).toBeVisible();
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
   expect(log.regenerateBodies[0]).toEqual({
-    agentReasoningEffort: "",
+    modelRoute: {
+      providerSlug: "fixture-provider",
+      remoteModelId: "fixture-model",
+    },
     command: "regenerate",
     targetMessageId: expect.any(String),
   });
@@ -108,10 +123,14 @@ test("chat composition workflows preserve commands, edit, regeneration, activity
       page.getByRole("button", { name: "Retry response" }),
     ).toHaveCount(0);
     await page.getByRole("button", { name: "Stop" }).click();
+    await expect.poll(() => log.stopRequests).toEqual([THREAD_FIRST_ID]);
   } finally {
     releaseSlowResponse();
   }
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  await expect(page.getByText("Streamed answer for Slow question")).toHaveCount(
+    0,
+  );
 });
 
 test("a failed first response hydrates its canonical human tail and Retry regenerates it", async ({
@@ -147,32 +166,26 @@ test("a failed first response hydrates its canonical human tail and Retry regene
       page.getByRole("button", { name: /^Retry(?: response)?$/ }),
     ).toBeVisible();
 
-    const backToProjects = page.getByLabel("Back to projects");
-    if (await backToProjects.isVisible()) await backToProjects.click();
-    await page.getByTitle("Settings").click();
-    await page.locator("#agentModel").fill("model-selected-before-retry");
-    await page.keyboard.press("Escape");
     await page
-      .getByRole("button", { name: "Alpha Project", exact: true })
+      .getByRole("button", { name: "Fixture default model", exact: true })
       .click();
-    await page
-      .locator("aside")
-      .first()
-      .getByText(failedQuestion, { exact: true })
-      .click();
-    await expect(page).toHaveURL(new RegExp(`threadId=${createdThreadId}`));
-    await page
-      .locator("aside")
-      .last()
-      .getByText(failedQuestion, { exact: true })
-      .hover();
+    await page.getByRole("option", { name: "Fixture alternate model" }).click();
+    await expect(
+      page.getByRole("button", {
+        name: "Fixture alternate model",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await humanTail.hover();
     await page.getByRole("button", { name: /^Retry(?: response)?$/ }).click();
 
     await expect.poll(() => fixture.log.requestBodies.length).toBe(2);
     expect(fixture.log.requestBodies[1]).toEqual({
       body: {
-        agentModel: "model-selected-before-retry",
-        agentReasoningEffort: "",
+        modelRoute: {
+          providerSlug: "fixture-provider",
+          remoteModelId: "model-selected-during-initialization",
+        },
         command: "regenerate",
         targetMessageId: failedRun.humanId,
       },
@@ -215,7 +228,10 @@ test("only the canonical latest assistant exposes Reload in a multi-turn transcr
 
   await expect.poll(() => log.regenerateBodies.length).toBe(1);
   expect(log.regenerateBodies[0]).toEqual({
-    agentReasoningEffort: "",
+    modelRoute: {
+      providerSlug: "fixture-provider",
+      remoteModelId: "fixture-model",
+    },
     command: "regenerate",
     targetMessageId: expect.any(String),
   });

@@ -82,5 +82,5 @@ export async function openTransientHighlightFixture(page: Page): Promise<void> {
 }
 
 export function lemmaCitation(page: Page) {
-  return page.getByRole("button", { name: "D1: Lemma 1" }).last();
+  return page.getByRole("button", { name: "Lemma 1", exact: true }).last();
 }
