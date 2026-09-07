@@ -140,24 +140,27 @@ jobs:
         run: bash scripts/run-tests-bounded.sh ${{ matrix.tier }}
 
   backend-postgres:
-    name: Backend ${{ matrix.tier }} tier
+    name: Backend PostgreSQL tiers
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        tier: [postgres, postgres_concurrency, migration]
     env:
       POSTGRES_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/math_reader_test
+      TEST_EXTERNAL_MEMORY_BOUND: github-hosted
+      TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
+      TEST_REQUIRE_MEMORY_BOUND: "1"
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
       - name: Build the production PostgreSQL image
-        run: >-
-          docker build
-          --tag math-reader-postgres:18-pgvector-pg-textsearch-1.3.1
-          docker/postgres
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: docker/postgres
+          load: true
+          tags: math-reader-postgres:18-pgvector-pg-textsearch-1.3.1
+          cache-from: type=gha,scope=math-reader-postgres-${{ runner.arch }},timeout=2m
+          cache-to: type=gha,scope=math-reader-postgres-${{ runner.arch }},mode=max,timeout=2m,ignore-error=true
       - name: Start preloaded PostgreSQL
         run: |
           docker run --detach --name math-reader-postgres-test \
@@ -194,15 +197,22 @@ jobs:
             psql -U postgres -d math_reader_test -v ON_ERROR_STOP=1 \
             -c "SELECT name, default_version, installed_version FROM pg_available_extensions WHERE name IN ('vector', 'pg_textsearch') ORDER BY name"
       - name: Run PostgreSQL extension preflight
+        id: postgres_preflight
         working-directory: backend
         run: uv run --no-sync python tests/postgres_support.py
-      - name: Run bounded PostgreSQL-backed tier
+      # Share setup, but retain each lane's bound and run later lanes on failure.
+      - name: Run bounded PostgreSQL tier
+        if: ${{ !cancelled() && steps.postgres_preflight.outcome == 'success' }}
         working-directory: backend
-        env:
-          TEST_EXTERNAL_MEMORY_BOUND: github-hosted
-          TEST_REQUIRE_AGGREGATE_TIMEOUT: "1"
-          TEST_REQUIRE_MEMORY_BOUND: "1"
-        run: bash scripts/run-tests-bounded.sh ${{ matrix.tier }}
+        run: bash scripts/run-tests-bounded.sh postgres
+      - name: Run bounded PostgreSQL concurrency tier
+        if: ${{ !cancelled() && steps.postgres_preflight.outcome == 'success' }}
+        working-directory: backend
+        run: bash scripts/run-tests-bounded.sh postgres_concurrency
+      - name: Run bounded migration tier
+        if: ${{ !cancelled() && steps.postgres_preflight.outcome == 'success' }}
+        working-directory: backend
+        run: bash scripts/run-tests-bounded.sh migration
       - name: Show PostgreSQL logs on failure
         if: failure()
         run: docker logs math-reader-postgres-test || true
@@ -298,11 +308,15 @@ jobs:
       POSTGRES_TEST_DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/math_reader_test
     steps:
       - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4
       - name: Build the production PostgreSQL image
-        run: >-
-          docker build
-          --tag math-reader-postgres:18-pgvector-pg-textsearch-1.3.1
-          docker/postgres
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7
+        with:
+          context: docker/postgres
+          load: true
+          tags: math-reader-postgres:18-pgvector-pg-textsearch-1.3.1
+          cache-from: type=gha,scope=math-reader-postgres-${{ runner.arch }},timeout=2m
+          cache-to: type=gha,scope=math-reader-postgres-${{ runner.arch }},mode=max,timeout=2m,ignore-error=true
       - name: Start preloaded PostgreSQL
         run: |
           docker run --detach --name math-reader-browser-postgres-test \

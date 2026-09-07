@@ -33,8 +33,8 @@ _REQUIRED_TIER_EXPRESSIONS = {
 }
 _EXPECTED_CI_MATRICES = {
     "backend-domain": ("domain", "component", "toolchain"),
-    "backend-postgres": ("postgres", "postgres_concurrency", "migration"),
 }
+_EXPECTED_CI_POSTGRES_TIERS = ("postgres", "postgres_concurrency", "migration")
 _LIVE_MINERU_TARGET = (
     "tests/app/ingestion/test_mineru_executable_contract.py::"
     "test_opt_in_live_mineru_provider_emits_reviewed_v2_boundary_shape"
@@ -202,6 +202,17 @@ def _workflow_matrix_tiers(job: dict[str, object]) -> tuple[str, ...]:
     assert isinstance(tiers, list)
     assert all(isinstance(tier, str) for tier in tiers)
     return tuple(tiers)
+
+
+def _workflow_postgres_tier_steps(job: dict[str, object]) -> list[dict[str, object]]:
+    steps = job.get("steps")
+    assert isinstance(steps, list)
+    return [
+        step
+        for step in steps
+        if isinstance(step, dict)
+        and str(step.get("run", "")).startswith("bash scripts/run-tests-bounded.sh ")
+    ]
 
 
 def test_required_lane_expressions_collect_one_exclusive_execution_tier() -> None:
@@ -377,6 +388,42 @@ def test_ci_uses_exact_required_backend_lane_matrices() -> None:
         assert "if" not in tier_steps[0]
 
 
+def test_ci_runs_all_postgres_lanes_serially_without_hiding_failures() -> None:
+    job = _workflow_job(_load_workflow(), "backend-postgres")
+
+    assert "strategy" not in job
+    assert job.get("if") == "needs.changes.outputs.backend == 'true'"
+    assert job.get("timeout-minutes") == 25
+    assert not job.get("continue-on-error")
+    env = job.get("env")
+    assert isinstance(env, dict)
+    assert env.get("TEST_REQUIRE_AGGREGATE_TIMEOUT") == "1"
+    assert env.get("TEST_REQUIRE_MEMORY_BOUND") == "1"
+
+    tier_steps = _workflow_postgres_tier_steps(job)
+    assert [step["run"] for step in tier_steps] == [
+        f"bash scripts/run-tests-bounded.sh {tier}"
+        for tier in _EXPECTED_CI_POSTGRES_TIERS
+    ]
+    for step in tier_steps:
+        assert step.get("working-directory") == "backend"
+        # A failed lane must not suppress the remaining checks or turn CI green.
+        assert step.get("if") == (
+            "${{ !cancelled() && steps.postgres_preflight.outcome == 'success' }}"
+        )
+        assert not step.get("continue-on-error")
+
+    steps = job["steps"]
+    assert isinstance(steps, list)
+    preflight = next(step for step in steps if step.get("id") == "postgres_preflight")
+    assert steps.index(preflight) < steps.index(tier_steps[0])
+    assert "if" not in preflight
+    assert not preflight.get("continue-on-error")
+    cleanup = steps[-1]
+    assert cleanup.get("if") == "always()"
+    assert "docker rm --force math-reader-postgres-test" in cleanup["run"]
+
+
 def test_required_local_and_ci_tier_node_unions_are_exact_and_disjoint() -> None:
     local_nodes: dict[str, set[str]] = {}
     for tier, marker_expression in _REQUIRED_TIER_EXPRESSIONS.items():
@@ -414,6 +461,11 @@ def test_required_local_and_ci_tier_node_unions_are_exact_and_disjoint() -> None
         tier
         for job_name in _EXPECTED_CI_MATRICES
         for tier in _workflow_matrix_tiers(_workflow_job(workflow, job_name))
+    ) + tuple(
+        str(step["run"]).removeprefix("bash scripts/run-tests-bounded.sh ")
+        for step in _workflow_postgres_tier_steps(
+            _workflow_job(workflow, "backend-postgres")
+        )
     )
     required_ci_union = set().union(*(local_nodes[tier] for tier in ci_tiers))
     assert required_ci_union == required_local_union
