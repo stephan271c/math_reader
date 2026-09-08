@@ -2,16 +2,12 @@
 
 The raw PDF text is evidence for what the user selected; the aligned Markdown
 is the richer candidate representation.  One monotonic token correspondence
-therefore drives coverage, excess, and both raw-edge splice offsets.  The
-legacy ``text_match_score`` remains a compatibility-only character ratio and
-is never consulted by the decision policy.
+therefore drives coverage, excess, and both raw-edge splice offsets.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from difflib import SequenceMatcher
-import re
 from typing import Literal
 
 from doc_processing.layout.alignment.ordered_alignment import ordered_token_pairs
@@ -29,7 +25,6 @@ SELECTION_DIRECTIONAL_POLICY_ID = "selection-directional-evidence-v1"
 _MIN_CANDIDATE_EXTRA_TOKEN_BUDGET = 12
 _CANDIDATE_EXTRA_TOKENS_PER_RAW_TOKEN = 3
 _PARTIAL_WORD_MIN_CHARACTERS = 3
-_WHITESPACE_RE = re.compile(r"\s+")
 
 RawEdgeOutcomeReason = Literal[
     "empty_raw_kept_aligned",
@@ -156,7 +151,6 @@ class RawEdgePolicyResult:
     """Resolved text plus the evidence and named policy outcome."""
 
     text: str
-    text_match_score: float
     preserved_raw_edges: bool
     fell_back_to_raw: bool
     outcome_reason: RawEdgeOutcomeReason
@@ -180,14 +174,12 @@ def apply_raw_edge_policy(
     if not raw_text.strip():
         return _result(
             text=result_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="empty_raw_kept_aligned",
         )
     if not result_text.strip():
         return _result(
             text=raw_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="empty_candidate_used_raw",
             fell_back_to_raw=True,
@@ -196,7 +188,6 @@ def apply_raw_edge_policy(
     if preserve_inpainted_markdown:
         return _result(
             text=result_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="inpainted_markdown_preserved",
         )
@@ -205,13 +196,11 @@ def apply_raw_edge_policy(
         if raw_text.strip() == result_text.strip():
             return _result(
                 text=result_text,
-                raw_text=raw_text,
                 evidence=evidence,
                 reason="punctuation_exact_kept_aligned",
             )
         return _result(
             text=raw_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="punctuation_only_used_raw",
             fell_back_to_raw=True,
@@ -220,7 +209,6 @@ def apply_raw_edge_policy(
     if not evidence.candidate_excess_within_budget:
         return _result(
             text=raw_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="candidate_excess_used_raw",
             fell_back_to_raw=True,
@@ -233,7 +221,6 @@ def apply_raw_edge_policy(
                 result_text,
                 evidence.raw_suffix,
             ),
-            raw_text=raw_text,
             evidence=evidence,
             reason="raw_edges_spliced",
             preserved_raw_edges=True,
@@ -242,7 +229,6 @@ def apply_raw_edge_policy(
     if evidence.raw_coverage == 1.0:
         return _result(
             text=result_text,
-            raw_text=raw_text,
             evidence=evidence,
             reason="raw_fully_explained",
         )
@@ -256,7 +242,6 @@ def apply_raw_edge_policy(
         if mixed_text != result_text.strip():
             return _result(
                 text=mixed_text,
-                raw_text=raw_text,
                 evidence=evidence,
                 reason="raw_edges_spliced",
                 preserved_raw_edges=True,
@@ -268,7 +253,6 @@ def apply_raw_edge_policy(
         reason = "raw_coverage_too_low_used_raw"
     return _result(
         text=raw_text,
-        raw_text=raw_text,
         evidence=evidence,
         reason=reason,
         fell_back_to_raw=True,
@@ -284,14 +268,16 @@ def compare_raw_to_markdown(
 
     raw = RenderedAlignmentTokens.from_text(raw_text)
     candidate = RenderedAlignmentTokens.from_text(candidate_text)
+    raw_values = raw.values
+    candidate_values = candidate.values
     pairs = _with_partial_word_edges(
         tuple(
             (pair.source_index, pair.candidate_index, "exact")
-            for pair in ordered_token_pairs(raw.values, candidate.values)
+            for pair in ordered_token_pairs(raw_values, candidate_values)
             if pair.kind == "exact"
         ),
-        raw_values=raw.values,
-        candidate_values=candidate.values,
+        raw_values=raw_values,
+        candidate_values=candidate_values,
     )
     correspondences = tuple(
         SelectionTokenCorrespondence(
@@ -305,8 +291,8 @@ def compare_raw_to_markdown(
                 candidate.tokens[pair[1]].raw_start,
                 candidate.tokens[pair[1]].raw_end,
             ),
-            raw_value=raw.values[pair[0]],
-            candidate_value=candidate.values[pair[1]],
+            raw_value=raw_values[pair[0]],
+            candidate_value=candidate_values[pair[1]],
             kind=pair[2],
         )
         for pair in pairs
@@ -435,22 +421,13 @@ def _join_parts(*parts: str) -> str:
 def _result(
     *,
     text: str,
-    raw_text: str,
     evidence: RawToMarkdownEvidence,
     reason: RawEdgeOutcomeReason,
     preserved_raw_edges: bool = False,
     fell_back_to_raw: bool = False,
 ) -> RawEdgePolicyResult:
-    compatibility_score = 0.0
-    if raw_text.strip() and not fell_back_to_raw:
-        compatibility_score = SequenceMatcher(
-            None,
-            _WHITESPACE_RE.sub(" ", raw_text).strip().lower(),
-            _WHITESPACE_RE.sub(" ", text).strip().lower(),
-        ).ratio()
     return RawEdgePolicyResult(
         text=text.strip(),
-        text_match_score=compatibility_score,
         preserved_raw_edges=preserved_raw_edges,
         fell_back_to_raw=fell_back_to_raw,
         outcome_reason=reason,

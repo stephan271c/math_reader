@@ -667,7 +667,6 @@ def test_resolve_from_alignment_index_falls_back_when_resolved_text_is_unrelated
     assert result.matched_page_indices == ()
     assert result.line_regions == ()
     assert result.matched_blocks_by_page == ()
-    assert result.text_match_score == 0.0
     assert result.resolution_method == "raw_pdf_text"
 
 

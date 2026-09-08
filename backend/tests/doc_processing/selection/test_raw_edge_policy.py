@@ -4,6 +4,8 @@ from difflib import SequenceMatcher
 
 import pytest
 
+from doc_processing.matching.normalization import RenderedAlignmentTokens
+
 from doc_processing.selection.raw_edge_policy import (
     apply_raw_edge_policy,
     compare_raw_to_markdown,
@@ -233,19 +235,55 @@ def test_raw_to_markdown_exact_metrics_match_correspondences() -> None:
     )
 
 
-def test_text_match_score_reports_character_similarity_separately() -> None:
-    raw_text = "alpha beta"
-    result = apply_raw_edge_policy(
-        raw_text=raw_text,
-        result_text="alpha beta gamma",
-    )
+def test_runtime_policy_does_not_compute_character_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unexpected_ratio(*args: object, **kwargs: object) -> None:
+        raise AssertionError("runtime selection must not compute character similarity")
 
-    assert (
-        result.text_match_score
-        == SequenceMatcher(
-            None,
-            raw_text,
-            result.text,
-        ).ratio()
+    monkeypatch.setattr(SequenceMatcher, "ratio", unexpected_ratio)
+    result = apply_raw_edge_policy(
+        raw_text="alpha beta", result_text="alpha beta gamma"
     )
-    assert result.text_match_score != result.evidence.raw_coverage
+    assert result.text == "alpha beta gamma"
+    assert result.outcome_reason == "raw_fully_explained"
+    assert result.evidence.raw_coverage == 1.0
+
+
+def test_normalized_equality_retains_original_raw_and_markdown_spans() -> None:
+    raw = "… inter-\nnal α α …"
+    candidate = r"internal $\alpha$ $\alpha$"
+    evidence = compare_raw_to_markdown(raw_text=raw, candidate_text=candidate)
+    assert [
+        (pair.raw_token_index, pair.candidate_token_index, pair.kind)
+        for pair in evidence.correspondences
+    ] == [
+        (0, 0, "exact"),
+        (1, 1, "exact"),
+        (2, 2, "exact"),
+    ]
+    assert [
+        raw[pair.raw_span[0] : pair.raw_span[1]] for pair in evidence.correspondences
+    ] == ["inter-\nnal", "α", "α"]
+    assert [
+        candidate[pair.candidate_span[0] : pair.candidate_span[1]]
+        for pair in evidence.correspondences
+    ] == ["internal", r"\alpha", r"\alpha"]
+    assert (evidence.raw_prefix, evidence.raw_suffix) == ("…", "…")
+
+
+def test_comparison_materializes_each_token_sequence_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_values = RenderedAlignmentTokens.values
+    reads = []
+
+    def values(tokens: RenderedAlignmentTokens) -> tuple[str, ...]:
+        reads.append(tokens.raw_text)
+        return original_values.__get__(tokens, RenderedAlignmentTokens)
+
+    monkeypatch.setattr(RenderedAlignmentTokens, "values", property(values))
+    text = "alpha beta " * 50
+    evidence = compare_raw_to_markdown(raw_text=text, candidate_text=text)
+    assert evidence.correspondence_count == 100
+    assert reads == [text, text]

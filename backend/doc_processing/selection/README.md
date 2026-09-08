@@ -95,5 +95,5 @@ compatibility paths, but application reads should hydrate current page shards fi
 - Mapped Markdown is trusted only when directional evidence explains the raw
   selection. Missing raw middle content, unsafe excess, crossing anchors, and
   unrelated candidates fall back rather than fabricating continuity.
-- `text_match_score` is compatibility telemetry; it is never an input to the
-  directional selection policy.
+- Character similarity scores are evaluation-only; runtime selection retains
+  only directional evidence consumed by its policy.

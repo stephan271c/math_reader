@@ -1,11 +1,146 @@
 from __future__ import annotations
 
 import pytest
+from itertools import product
+
+from doc_processing.layout.alignment import ordered_alignment
 
 from doc_processing.layout.alignment.ordered_alignment import (
     OrderedAlignmentEvidence,
     ordered_alignment_for_text,
 )
+
+
+def _reference_character_distance(left: str, right: str) -> int:
+    previous = list(range(len(right) + 1))
+    for index, char in enumerate(left, 1):
+        current = [index]
+        for other_index, other in enumerate(right, 1):
+            current.append(
+                min(
+                    previous[other_index] + 1,
+                    current[-1] + 1,
+                    previous[other_index - 1] + (char != other),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _reference_steps(source: tuple[str, ...], candidate: tuple[str, ...]) -> tuple:
+    """Small full-matrix oracle for the original weighted DP/traceback contract."""
+    costs = [[0] * (len(candidate) + 1) for _ in range(len(source) + 1)]
+    for i in range(len(source) + 1):
+        costs[i][0] = i * 2
+    for j in range(len(candidate) + 1):
+        costs[0][j] = j
+
+    def diagonal_cost(i: int, j: int) -> int:
+        if source[i - 1] == candidate[j - 1]:
+            return 0
+        return (
+            1
+            if _reference_character_distance(source[i - 1], candidate[j - 1]) <= 1
+            else 3
+        )
+
+    for i in range(1, len(source) + 1):
+        for j in range(1, len(candidate) + 1):
+            costs[i][j] = min(
+                costs[i - 1][j - 1] + diagonal_cost(i, j),
+                costs[i - 1][j] + 2,
+                costs[i][j - 1] + 1,
+            )
+    i, j = len(source), len(candidate)
+    steps = []
+    while i or j:
+        if i and j and costs[i][j] == costs[i - 1][j - 1] + diagonal_cost(i, j):
+            cost = diagonal_cost(i, j)
+            steps.append(
+                (
+                    i - 1,
+                    j - 1,
+                    {0: "exact", 1: "small_typo", 3: "substitution"}[cost],
+                    cost,
+                )
+            )
+            i -= 1
+            j -= 1
+        elif i and costs[i][j] == costs[i - 1][j] + 2:
+            steps.append((i - 1, None, "deletion", 2))
+            i -= 1
+        else:
+            steps.append((None, j - 1, "insertion", 1))
+            j -= 1
+    return tuple(reversed(steps))
+
+
+def test_complete_alignments_and_evidence_match_bounded_reference() -> None:
+    # 1,600 pairs exhaustively exercise repetitions, ties, substitutions, and
+    # insertions/deletions. Character-distance semantics have a separate oracle.
+    sequences = [
+        tokens
+        for size in range(4)
+        for tokens in product(("aa", "ab", "zz"), repeat=size)
+    ]
+    for source, candidate in product(sequences, repeat=2):
+        expected = _reference_steps(source, candidate)
+        actual = ordered_alignment._align_tokens(source, candidate)
+        assert (
+            tuple(
+                (step.source_index, step.candidate_index, step.kind, step.cost)
+                for step in actual
+            )
+            == expected
+        ), (source, candidate)
+        pairs = ordered_alignment.ordered_token_pairs(source, candidate)
+        assert tuple(
+            (pair.source_index, pair.candidate_index, pair.kind) for pair in pairs
+        ) == tuple(step[:3] for step in expected if step[2] in {"exact", "small_typo"})
+        evidence = ordered_alignment.ordered_alignment_evidence(source, candidate)
+        assert evidence.matched_ordered_source_tokens == sum(
+            step[2] == "exact" for step in expected
+        )
+        assert evidence.substitutions == sum(
+            step[2] == "small_typo" for step in expected
+        )
+        assert evidence.edit_cost == sum(step[3] for step in expected)
+
+
+def test_compiled_typo_cost_matches_character_distance_reference() -> None:
+    words = [
+        "",
+        "a",
+        "aa",
+        "ab",
+        "ba",
+        "α",
+        "αβ",
+        "🙂",
+        "a🙂",
+        "internal",
+        "internl",
+        "zzzzz",
+    ]
+    for source, candidate in product(words, repeat=2):
+        assert ordered_alignment._substitution_cost(source, candidate) == (
+            1 if _reference_character_distance(source, candidate) <= 1 else 3
+        )
+
+
+@pytest.mark.parametrize("tokens", [(), ("repeated",) * 200, ("alpha", "beta") * 100])
+def test_equal_tokens_skip_all_typo_comparisons(
+    monkeypatch: pytest.MonkeyPatch, tokens: tuple[str, ...]
+) -> None:
+    def unexpected_comparison(*args: object) -> None:
+        raise AssertionError("normalized equality must bypass matrix comparisons")
+
+    monkeypatch.setattr(ordered_alignment, "_substitution_cost", unexpected_comparison)
+    pairs = ordered_alignment.ordered_token_pairs(tokens, tokens)
+    assert [(pair.source_index, pair.candidate_index, pair.kind) for pair in pairs] == [
+        (index, index, "exact") for index in range(len(tokens))
+    ]
+    assert ordered_alignment.ordered_alignment_evidence(tokens, tokens).exact
 
 
 @pytest.mark.parametrize(

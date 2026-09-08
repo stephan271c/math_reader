@@ -208,10 +208,6 @@ class SelectionResolutionDebugMetrics:
         return any(kind != "core" for kind in self.alignment_context_envelope_kinds)
 
     @property
-    def text_match_score(self) -> float:
-        return round(self.raw_edge_policy.text_match_score, 4)
-
-    @property
     def preserved_raw_edges(self) -> bool:
         return self.raw_edge_policy.preserved_raw_edges
 
@@ -289,11 +285,6 @@ class SelectionResolutionResult:
     matched_blocks_by_page: tuple[MatchedBlocksByPage, ...]
     resolution_method: SelectionResolutionMethod
     debug_metrics: SelectionResolutionDebugMetrics
-
-    @property
-    def text_match_score(self) -> float:
-        """Legacy public score; directional policy never consumes this value."""
-        return self.debug_metrics.text_match_score
 
 
 @dataclass(frozen=True, slots=True)

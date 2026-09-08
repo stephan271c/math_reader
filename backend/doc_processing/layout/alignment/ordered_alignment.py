@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, cast
 
+from rapidfuzz.distance import Levenshtein
+
 from doc_processing.matching.normalization import RenderedAlignmentTokens
 
 
@@ -195,29 +197,10 @@ class OrderedAlignmentEvidence:
         }
 
 
-def _bounded_edit_distance(left: str, right: str, maximum: int = 1) -> int | None:
-    if abs(len(left) - len(right)) > maximum:
-        return None
-    previous = list(range(len(right) + 1))
-    for left_index, left_char in enumerate(left, start=1):
-        current = [left_index]
-        for right_index, right_char in enumerate(right, start=1):
-            current.append(
-                min(
-                    previous[right_index] + 1,
-                    current[right_index - 1] + 1,
-                    previous[right_index - 1] + int(left_char != right_char),
-                )
-            )
-        if min(current) > maximum:
-            return None
-        previous = current
-    distance = previous[-1]
-    return distance if distance <= maximum else None
-
-
 def _substitution_cost(source: str, candidate: str) -> int:
-    return 1 if _bounded_edit_distance(source, candidate) is not None else 3
+    # RapidFuzz is already a production dependency. Its bounded unit-cost
+    # character distance preserves the historical single-edit typo threshold.
+    return 1 if Levenshtein.distance(source, candidate, score_cutoff=1) <= 1 else 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,74 +217,76 @@ def _align_tokens(
 ) -> tuple[_AlignmentStep, ...]:
     """Return one deterministic minimum-cost global token alignment.
 
-    Candidate insertions cost less than missing source prose. Stable ties prefer
-    exact/typo diagonal evidence, then source deletion, then candidate insertion.
+    Insertions cost 1, source deletions 2, exact diagonals 0, single-character
+    typos 1, and other substitutions 3. All ties prefer the diagonal (including
+    a cost-3 substitution), then deletion, then insertion. Keeping the selected
+    operation at each cell preserves that traceback with only two cost rows.
     """
-    rows = len(source) + 1
-    columns = len(candidate) + 1
-    costs = [[0] * columns for _ in range(rows)]
-    for source_index in range(1, rows):
-        costs[source_index][0] = source_index * 2
-    for candidate_index in range(1, columns):
-        costs[0][candidate_index] = candidate_index
+    if source == candidate:
+        # Only exact diagonals can form a zero-cost path, even with repeated
+        # tokens. Emit their original coordinates without a quadratic table.
+        return tuple(
+            _AlignmentStep(index, index, "exact", 0) for index in range(len(source))
+        )
 
-    for source_index in range(1, rows):
-        for candidate_index in range(1, columns):
-            source_value = source[source_index - 1]
-            candidate_value = candidate[candidate_index - 1]
+    columns = len(candidate) + 1
+    previous = list(range(columns))
+    operations: list[bytearray] = []
+    for source_index, source_value in enumerate(source, start=1):
+        current = [source_index * 2] + [0] * len(candidate)
+        row = bytearray(columns)
+        for candidate_index, candidate_value in enumerate(candidate, start=1):
             diagonal_cost = (
                 0
                 if source_value == candidate_value
                 else _substitution_cost(source_value, candidate_value)
             )
-            costs[source_index][candidate_index] = min(
-                costs[source_index - 1][candidate_index - 1] + diagonal_cost,
-                costs[source_index - 1][candidate_index] + 2,
-                costs[source_index][candidate_index - 1] + 1,
-            )
+            diagonal = previous[candidate_index - 1] + diagonal_cost
+            deletion = previous[candidate_index] + 2
+            insertion = current[candidate_index - 1] + 1
+            if diagonal <= deletion and diagonal <= insertion:
+                current[candidate_index] = diagonal
+                # Codes 0/1/3 retain both the diagonal's kind and its cost.
+                row[candidate_index] = diagonal_cost
+            elif deletion <= insertion:
+                current[candidate_index] = deletion
+                row[candidate_index] = 4
+            else:
+                current[candidate_index] = insertion
+                row[candidate_index] = 5
+        operations.append(row)
+        previous = current
 
     steps: list[_AlignmentStep] = []
     source_index = len(source)
     candidate_index = len(candidate)
     while source_index or candidate_index:
-        if source_index and candidate_index:
-            source_value = source[source_index - 1]
-            candidate_value = candidate[candidate_index - 1]
-            diagonal_cost = (
-                0
-                if source_value == candidate_value
-                else _substitution_cost(source_value, candidate_value)
+        operation = (
+            operations[source_index - 1][candidate_index]
+            if source_index and candidate_index
+            else 4
+            if source_index
+            else 5
+        )
+        if operation <= 3:
+            kind = (
+                "exact"
+                if operation == 0
+                else "small_typo"
+                if operation == 1
+                else "substitution"
             )
-            if (
-                costs[source_index][candidate_index]
-                == costs[source_index - 1][candidate_index - 1] + diagonal_cost
-            ):
-                if diagonal_cost == 0:
-                    kind = "exact"
-                elif diagonal_cost == 1:
-                    kind = "small_typo"
-                else:
-                    kind = "substitution"
-                steps.append(
-                    _AlignmentStep(
-                        source_index - 1,
-                        candidate_index - 1,
-                        kind,
-                        diagonal_cost,
-                    )
-                )
-                source_index -= 1
-                candidate_index -= 1
-                continue
-        if source_index and (
-            costs[source_index][candidate_index]
-            == costs[source_index - 1][candidate_index] + 2
-        ):
+            steps.append(
+                _AlignmentStep(source_index - 1, candidate_index - 1, kind, operation)
+            )
+            source_index -= 1
+            candidate_index -= 1
+        elif operation == 4:
             steps.append(_AlignmentStep(source_index - 1, None, "deletion", 2))
             source_index -= 1
-            continue
-        steps.append(_AlignmentStep(None, candidate_index - 1, "insertion", 1))
-        candidate_index -= 1
+        else:
+            steps.append(_AlignmentStep(None, candidate_index - 1, "insertion", 1))
+            candidate_index -= 1
     steps.reverse()
     return tuple(steps)
 
