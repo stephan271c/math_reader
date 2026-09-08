@@ -6,7 +6,6 @@ from dataclasses import dataclass
 
 from ..layout_region_config import BLOCK_ALIGN_FUZZY_THRESHOLDS
 from ..layout_region_helpers import (
-    accepted_score_match,
     line_span_candidate_sort_key,
     sorted_top_line_span_candidates,
 )
@@ -17,6 +16,8 @@ from ..layout_region_types import (
 from .line_match_modes import (
     LineFuzzyCandidateMode,
 )
+from doc_processing.matching.scoring import DEFAULT_COMPOSITE_WEIGHTS, similarity_ratios
+from .line_candidate_selection import select_monotonic_line_candidates
 from doc_processing.matching.tokens import (
     TokenWindow,
     TokenVariantMode,
@@ -105,6 +106,52 @@ def _window_length_bounds(expected_len: int, available_len: int) -> range:
     return range(lower, upper + 1)
 
 
+class _FuzzyWindowEvidence:
+    """Bounded reuse of window text and decision scores during one search.
+
+    Alignment needs no recall/precision diagnostics. Retaining these mostly
+    one-use pairs in the shared statement scorer outlives their useful scope.
+    """
+
+    def __init__(self, token_window: TokenWindow) -> None:
+        self.token_window = token_window
+        self.windows: dict[tuple[int, int], str] = {}
+        self.scores: dict[tuple[str, str], tuple[float, float] | None] = {}
+
+    def accepted(self, query: str, start: int, end: int) -> tuple[float, float] | None:
+        span = (start, end)
+        candidate = self.windows.get(span)
+        if candidate is None:
+            values = self.token_window.values_for(start, end)
+            if values is None:
+                return None
+            candidate = " ".join(values)
+            if len(self.windows) >= 4096:
+                self.windows.clear()
+            self.windows[span] = candidate
+        key = (query, candidate)
+        if key in self.scores:
+            return self.scores[key]
+        token_set, token_ratio, partial = similarity_ratios(query, candidate, True)
+        composite = round(
+            DEFAULT_COMPOSITE_WEIGHTS.composite(token_set, token_ratio, partial), 4
+        )
+        token_set = round(token_set, 4)
+        partial = round(partial, 4)
+        thresholds = BLOCK_ALIGN_FUZZY_THRESHOLDS
+        result = (
+            (token_set, composite)
+            if token_set >= thresholds.token_set_ratio
+            or partial >= thresholds.partial_ratio
+            or composite >= thresholds.composite
+            else None
+        )
+        if len(self.scores) >= 8192:
+            self.scores.clear()
+        self.scores[key] = result
+        return result
+
+
 def _fuzzy_line_span_candidates(
     *,
     line: CandidateLine,
@@ -112,6 +159,7 @@ def _fuzzy_line_span_candidates(
     variant_tokens: list[str],
     mode: TokenVariantMode,
     token_window: TokenWindow,
+    evidence: _FuzzyWindowEvidence,
 ) -> Iterator[LineSpanCandidate]:
     available_len = token_window.token_count
     if not variant_tokens or available_len <= 0:
@@ -122,18 +170,10 @@ def _fuzzy_line_span_candidates(
         max_start = token_window.end_token - span_len
         for token_start in range(token_window.start_token, max_start + 1):
             token_end = token_start + span_len
-            candidate_values = token_window.values_for(token_start, token_end)
-            if candidate_values is None:
-                continue
-            candidate_norm = " ".join(candidate_values)
-            accepted = accepted_score_match(
-                query_norm,
-                candidate_norm,
-                thresholds=BLOCK_ALIGN_FUZZY_THRESHOLDS,
-            )
+            accepted = evidence.accepted(query_norm, token_start, token_end)
             if accepted is None:
                 continue
-            scores, composite = accepted
+            token_set_ratio, composite = accepted
             raw_span = token_window.raw_span_for_absolute_strict(token_start, token_end)
             if raw_span is None:
                 continue
@@ -141,7 +181,7 @@ def _fuzzy_line_span_candidates(
             score = round(
                 _FUZZY_BASE_SCORE_BY_VARIANT[mode]
                 + _FUZZY_COMPOSITE_WEIGHT * composite
-                + _FUZZY_TOKEN_SET_WEIGHT * scores["token_set_ratio"]
+                + _FUZZY_TOKEN_SET_WEIGHT * token_set_ratio
                 + _FUZZY_SPATIAL_WEIGHT * line.spatial_score
                 - _FUZZY_SPAN_PENALTY_WEIGHT * span_penalty,
                 4,
@@ -174,10 +214,12 @@ def gapped_edge_line_span_candidates(
     if not edge_counts:
         return []
 
+    evidence = _FuzzyWindowEvidence(token_window)
     prefix_candidates_by_count = {
         prefix_count: _variant_span_candidates(
             line=line,
             line_offset=line_offset,
+            evidence=evidence,
             variant_tokens=full_tokens[:prefix_count],
             mode="prefix",
             token_window=token_window,
@@ -188,6 +230,7 @@ def gapped_edge_line_span_candidates(
         suffix_count: _variant_span_candidates(
             line=line,
             line_offset=line_offset,
+            evidence=evidence,
             variant_tokens=full_tokens[-suffix_count:],
             mode="suffix",
             token_window=token_window,
@@ -362,7 +405,7 @@ def compact_line_span_candidates(
     )
 
 
-def _variant_span_candidates(
+def _exact_variant_span_candidates(
     *,
     line: CandidateLine,
     line_offset: int,
@@ -370,7 +413,7 @@ def _variant_span_candidates(
     mode: TokenVariantMode,
     token_window: TokenWindow,
 ) -> list[LineSpanCandidate]:
-    """Generate exact and fuzzy candidates for one full/prefix/suffix variant."""
+    """Generate bounded exact occurrences without scoring fuzzy windows."""
     if not variant_tokens:
         return []
 
@@ -401,12 +444,48 @@ def _variant_span_candidates(
         )
         _upsert_bounded_line_span_candidate(by_span, candidate)
 
+    return sorted_top_line_span_candidates(by_span.values())
+
+
+def _maximum_fuzzy_score(line: CandidateLine, mode: TokenVariantMode) -> float:
+    return round(
+        _FUZZY_BASE_SCORE_BY_VARIANT[mode]
+        + 100 * (_FUZZY_COMPOSITE_WEIGHT + _FUZZY_TOKEN_SET_WEIGHT)
+        + _FUZZY_SPATIAL_WEIGHT * line.spatial_score,
+        4,
+    )
+
+
+def _variant_span_candidates(
+    *,
+    line: CandidateLine,
+    line_offset: int,
+    variant_tokens: list[str],
+    mode: TokenVariantMode,
+    token_window: TokenWindow,
+    evidence: _FuzzyWindowEvidence | None = None,
+) -> list[LineSpanCandidate]:
+    by_span = {
+        (candidate.token_start, candidate.token_end): candidate
+        for candidate in _exact_variant_span_candidates(
+            line=line,
+            line_offset=line_offset,
+            variant_tokens=variant_tokens,
+            mode=mode,
+            token_window=token_window,
+        )
+    }
+    if len(by_span) == 8 and min(
+        item.score for item in by_span.values()
+    ) > _maximum_fuzzy_score(line, mode):
+        return sorted_top_line_span_candidates(by_span.values())
     for candidate in _fuzzy_line_span_candidates(
         line=line,
         line_offset=line_offset,
         variant_tokens=variant_tokens,
         mode=mode,
         token_window=token_window,
+        evidence=evidence or _FuzzyWindowEvidence(token_window),
     ):
         _upsert_bounded_line_span_candidate(by_span, candidate)
 
@@ -430,18 +509,32 @@ def line_span_candidates_for_lines(
         if any(value is not None for value in compact_lines)
         else None
     )
+    evidence = _FuzzyWindowEvidence(token_window)
     candidates_by_line: list[list[LineSpanCandidate]] = []
     for line, line_offset, compact_line in zip(
         lines, line_offsets, compact_lines, strict=True
     ):
         by_span: dict[tuple[int, int], LineSpanCandidate] = {}
-        for mode, variant_tokens, _token_count in prefix_suffix_token_variants(
+        for mode, variant_tokens, token_count in prefix_suffix_token_variants(
             line.line_tokens
         ):
+            # A full population whose scores strictly exceed every candidate
+            # this variant can produce cannot change best-per-span or top-eight.
+            maximum_exact_score = round(
+                _EXACT_BASE_SCORE_BY_VARIANT[mode]
+                + _EXACT_COVERAGE_WEIGHT * (token_count / max(1, len(line.line_tokens)))
+                + _EXACT_SPATIAL_WEIGHT * line.spatial_score,
+                4,
+            )
+            if len(by_span) == 8 and min(item.score for item in by_span.values()) > max(
+                maximum_exact_score, _maximum_fuzzy_score(line, mode)
+            ):
+                continue
             for candidate in _variant_span_candidates(
                 line=line,
                 line_offset=line_offset,
                 variant_tokens=variant_tokens,
+                evidence=evidence,
                 mode=mode,
                 token_window=token_window,
             ):
@@ -469,6 +562,60 @@ def line_span_candidates_for_lines(
     return candidates_by_line
 
 
+def try_exact_line_mapping(
+    lines: Sequence[CandidateLine], *, token_window: TokenWindow
+) -> list[LineSpanCandidate] | None:
+    """Settle a full global mapping only when no fuzzy candidate can improve it.
+
+    Every row must attain its independent exact/compact maximum in order, and
+    that maximum must strictly exceed the fuzzy upper bound. Thus neither
+    mapped count, total score, nor deterministic tie order can improve by
+    adding fuzzy candidates. All exact occurrences retain the usual top-eight
+    cap; conflicting or weaker mappings fall back to the exhaustive search.
+    """
+    compact_lines = [_compact_line_value(line) for line in lines]
+    compact_evidence = (
+        _build_compact_window_evidence(token_window)
+        if any(value is not None for value in compact_lines)
+        else None
+    )
+    rows: list[list[LineSpanCandidate]] = []
+    for offset, (line, compact_line) in enumerate(
+        zip(lines, compact_lines, strict=True)
+    ):
+        by_span: dict[tuple[int, int], LineSpanCandidate] = {}
+        for mode, tokens, _ in prefix_suffix_token_variants(line.line_tokens):
+            for candidate in _exact_variant_span_candidates(
+                line=line,
+                line_offset=offset,
+                variant_tokens=tokens,
+                mode=mode,
+                token_window=token_window,
+            ):
+                _upsert_bounded_line_span_candidate(by_span, candidate)
+        if compact_line is not None and compact_evidence is not None:
+            for candidate in _compact_line_span_candidates(
+                line=line,
+                line_offset=offset,
+                token_window=token_window,
+                compact_line=compact_line,
+                evidence=compact_evidence,
+            ):
+                _upsert_bounded_line_span_candidate(by_span, candidate)
+        row = sorted_top_line_span_candidates(by_span.values())
+        fuzzy_upper_bound = _maximum_fuzzy_score(line, "full")
+        if not row or row[0].score <= fuzzy_upper_bound:
+            return None
+        rows.append(row)
+    selected = select_monotonic_line_candidates(rows)
+    result: list[LineSpanCandidate] = []
+    for row, candidate in zip(rows, selected, strict=True):
+        if candidate is None or candidate.score != row[0].score:
+            return None
+        result.append(candidate)
+    return result
+
+
 def line_span_candidates_for_window(
     line: CandidateLine,
     *,
@@ -490,4 +637,5 @@ __all__ = [
     "gapped_edge_line_span_candidates",
     "line_span_candidates_for_lines",
     "line_span_candidates_for_window",
+    "try_exact_line_mapping",
 ]

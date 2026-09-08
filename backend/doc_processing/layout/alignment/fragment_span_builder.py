@@ -20,6 +20,7 @@ from .fragment_interpolation import (
 from ..geometry import block_to_pdf_region, required_page_meta_by_index
 from ..layout_region_types import (
     CandidateLine,
+    LineSpanCandidate,
     DocumentFragmentSpan,
     LineRegion,
     MarkdownBlockSpan,
@@ -33,6 +34,7 @@ from .line_match_modes import is_fuzzy_line_anchor, is_strong_line_anchor
 from .line_candidate_selection import select_monotonic_line_candidates
 from .line_span_candidates import (
     line_span_candidates_for_lines,
+    try_exact_line_mapping,
 )
 from ..artifacts.pdf_line_index import PdfLineIndex, normalize_geometry_match_text
 from .ordered_context import project_candidate_context
@@ -150,12 +152,16 @@ def _align_block_line_fragments(
     if not token_window.has_tokens:
         return []
 
-    candidates_by_line = line_span_candidates_for_lines(
-        lines,
-        line_offsets=range(len(lines)),
-        token_window=token_window,
-    )
-    monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
+    exact_mapping = try_exact_line_mapping(lines, token_window=token_window)
+    monotonic_mapping: list[LineSpanCandidate | None] = list(exact_mapping or [])
+    candidates_by_line = []
+    if exact_mapping is None:
+        candidates_by_line = line_span_candidates_for_lines(
+            lines,
+            line_offsets=range(len(lines)),
+            token_window=token_window,
+        )
+        monotonic_mapping = select_monotonic_line_candidates(candidates_by_line)
 
     segment_start = 0
     while segment_start < len(monotonic_mapping):

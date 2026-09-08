@@ -400,3 +400,150 @@ def test_equal_retry_window_reuses_ordinary_evidence_and_only_builds_gapped_vari
     )
 
     assert selected is retry_only
+
+
+@pytest.mark.parametrize(
+    ("markdown", "texts"),
+    [
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["alpha beta gamma delta", "epsilon zeta eta theta"],
+        ),
+        ("alpha beta gamma delta " * 4, ["alpha beta gamma delta"] * 3),
+        (
+            "heading alpha beta heading gamma delta",
+            ["heading", "alpha beta", "heading", "gamma delta"],
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["alphabetagammadelta", "epsilonzetaetatheta"],
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["epsilon zeta eta theta", "alpha beta gamma delta"],
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["alpha beta typo delta", "epsilon zeta"],
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["alpha beta gamma delta extra", "extra epsilon zeta eta theta"],
+        ),
+        (
+            "alpha beta gamma delta epsilon zeta eta theta",
+            ["alpha beta", "unmatched unicorn", "epsilon zeta"],
+        ),
+    ],
+)
+def test_exact_staging_agrees_with_exhaustive_selection(markdown, texts) -> None:
+    from doc_processing.layout.alignment.line_candidate_selection import (
+        select_monotonic_line_candidates,
+    )
+
+    window = TokenizedText.from_text(
+        markdown, normalize_geometry_match_text
+    ).full_window
+    lines = [
+        _candidate_line(text, line_index=index) for index, text in enumerate(texts)
+    ]
+    exhaustive = select_monotonic_line_candidates(
+        line_span_candidates_for_lines(
+            lines, line_offsets=range(len(lines)), token_window=window
+        )
+    )
+    staged = candidates_module.try_exact_line_mapping(lines, token_window=window)
+    if staged is not None:
+        assert staged == exhaustive
+    else:
+        assert any(
+            item is None or item.mode.startswith("fuzzy") for item in exhaustive
+        ) or texts[0].startswith("epsilon")
+
+
+def test_exact_global_pass_skips_fuzzy_scores_and_retains_repeated_alternatives(
+    monkeypatch,
+) -> None:
+    window = TokenizedText.from_text(
+        "alpha beta gamma delta " * 4, normalize_geometry_match_text
+    ).full_window
+    lines = [
+        _candidate_line("alpha beta gamma delta", line_index=index)
+        for index in range(3)
+    ]
+    monkeypatch.setattr(
+        candidates_module,
+        "similarity_ratios",
+        lambda *_args: pytest.fail("settled exact mapping scored fuzzily"),
+    )
+    selected = candidates_module.try_exact_line_mapping(lines, token_window=window)
+    assert selected is not None
+    assert [(item.token_start, item.token_end) for item in selected] == [
+        (0, 4),
+        (4, 8),
+        (8, 12),
+    ]
+
+
+def test_locally_exact_match_cannot_skip_competing_global_fuzzy_mapping() -> None:
+    from doc_processing.layout.alignment.line_candidate_selection import (
+        select_monotonic_line_candidates,
+    )
+
+    window = TokenizedText.from_text(
+        "alpha beta gamma delta", normalize_geometry_match_text
+    ).full_window
+    lines = [
+        _candidate_line("alpha beta gamma delta"),
+        _candidate_line("alpha beta gamma delta", line_index=1),
+    ]
+    assert candidates_module.try_exact_line_mapping(lines, token_window=window) is None
+    selected = select_monotonic_line_candidates(
+        line_span_candidates_for_lines(lines, line_offsets=[0, 1], token_window=window)
+    )
+    assert all(item is not None for item in selected)
+    assert any(item.mode.startswith("fuzzy") for item in selected if item is not None)
+
+
+def test_fuzzy_fallback_preserves_legacy_scores_without_global_cache_retention() -> (
+    None
+):
+    from doc_processing.matching import scoring
+
+    window = TokenizedText.from_text(
+        "alpha beta changed delta epsilon", normalize_geometry_match_text
+    ).full_window
+    scoring._similarity_scores.cache_clear()
+    line_span_candidates_for_window(
+        _candidate_line("alpha beta gamma delta epsilon"),
+        line_offset=0,
+        token_window=window,
+    )
+    assert scoring._similarity_scores.cache_info().currsize == 0
+    scoring.score_statements("ordinary consumer", "ordinary comparison")
+    scoring.score_statements("ordinary consumer", "ordinary comparison")
+    assert scoring._similarity_scores.cache_info().hits == 1
+
+
+def test_fuzzy_fallback_reuses_scores_for_repeated_lines(monkeypatch) -> None:
+    window = TokenizedText.from_text(
+        "alpha beta gamma delta epsilon zeta eta theta",
+        normalize_geometry_match_text,
+    ).full_window
+    calls: list[tuple[str, str]] = []
+    original = candidates_module.similarity_ratios
+
+    def score(query: str, candidate: str, include_partial: bool):
+        calls.append((query, candidate))
+        return original(query, candidate, include_partial)
+
+    monkeypatch.setattr(candidates_module, "similarity_ratios", score)
+    lines = [
+        _candidate_line("alpha beta typo delta", line_index=index) for index in range(3)
+    ]
+    rows = line_span_candidates_for_lines(
+        lines, line_offsets=[0, 1, 2], token_window=window
+    )
+    assert calls
+    assert len(calls) == len(set(calls))
+    assert _signatures(rows[0]) == _signatures(rows[1]) == _signatures(rows[2])

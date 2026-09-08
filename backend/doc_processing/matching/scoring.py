@@ -56,16 +56,23 @@ def _format_weight(value: float) -> str:
     return f"{value:g}".replace(".", "p")
 
 
-@lru_cache(maxsize=500_000)
-def _similarity_scores(
+def similarity_ratios(
     gold_norm: str, pred_norm: str, include_partial: bool
 ) -> tuple[float, float, float]:
+    """Compute the three similarity ratios without retaining input strings."""
     token_set_ratio = float(fuzz.token_set_ratio(gold_norm, pred_norm))
     token_ratio = float(fuzz.token_ratio(gold_norm, pred_norm))
     partial_ratio = (
         float(fuzz.partial_ratio(gold_norm, pred_norm)) if include_partial else 0.0
     )
     return token_set_ratio, token_ratio, partial_ratio
+
+
+@lru_cache(maxsize=500_000)
+def _similarity_scores(
+    gold_norm: str, pred_norm: str, include_partial: bool
+) -> tuple[float, float, float]:
+    return similarity_ratios(gold_norm, pred_norm, include_partial)
 
 
 def score_statements(
