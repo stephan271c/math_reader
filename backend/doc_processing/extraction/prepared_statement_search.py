@@ -10,7 +10,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 import unicodedata
 
 from doc_processing.matching.evidence import TokenEvidenceMemo
@@ -18,6 +18,14 @@ from doc_processing.matching.normalization import (
     STATEMENT_OFFSET_PROFILE_ID,
     StatementOffsetTokens,
 )
+
+
+if TYPE_CHECKING:
+    from .statement_offsets import StatementRecoveryAlignmentGroup
+
+# Source identity/provenance, normalization profiles, query tokens, and absolute
+# window bounds identify tier-independent alignment work within one operation.
+StatementAlignmentGroupKey = tuple[str, int, str, str, str, tuple[str, ...], int, int]
 
 
 LIGHT_EXACT_PROFILE_ID = "statement-light-exact-casefold-ws-v1"
@@ -249,6 +257,9 @@ class PreparedStatementSearchContext:
         self._scopes: dict[tuple[str, int, str], PreparedStatementSearchScope] = {}
         self._queries: dict[tuple[str, str], PreparedStatementSearchQuery] = {}
         self.token_evidence = TokenEvidenceMemo()
+        self.statement_alignment_groups: dict[
+            StatementAlignmentGroupKey, StatementRecoveryAlignmentGroup | None
+        ] = {}
 
     def prepare_scope(
         self,

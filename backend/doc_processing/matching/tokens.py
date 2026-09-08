@@ -219,12 +219,29 @@ def find_token_sequence_matches(
     if max_start < start_token:
         return []
 
-    haystack_values = tuple(haystack)
+    # KMP avoids query-sized copies at every source position and retains
+    # overlapping matches by falling back to the longest supported prefix.
     needle_values = tuple(needle)
+    prefix_lengths = [0] * needle_len
+    supported = 0
+    for index in range(1, needle_len):
+        while supported and needle_values[index] != needle_values[supported]:
+            supported = prefix_lengths[supported - 1]
+        if needle_values[index] == needle_values[supported]:
+            supported += 1
+        prefix_lengths[index] = supported
+
     matches: list[tuple[int, int]] = []
-    for index in range(start_token, max_start + 1):
-        if haystack_values[index : index + needle_len] == needle_values:
-            matches.append((index, index + needle_len))
+    supported = 0
+    for index in range(start_token, end_token):
+        value = haystack[index]
+        while supported and value != needle_values[supported]:
+            supported = prefix_lengths[supported - 1]
+        if value == needle_values[supported]:
+            supported += 1
+        if supported == needle_len:
+            matches.append((index + 1 - needle_len, index + 1))
+            supported = prefix_lengths[supported - 1]
     return matches
 
 

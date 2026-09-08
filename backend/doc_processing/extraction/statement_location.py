@@ -1396,6 +1396,12 @@ def _locate_statement_rows(
     structural_candidates: list[list[_LocationCandidate]] = [
         [] for _request in requests
     ]
+    # Query/scope and stage options are fixed for each row in this operation.
+    # Cache only raw evidence by row and permitted interval; admission below
+    # must run again as neighboring assignments change.
+    structural_searches: dict[
+        tuple[int, tuple[int, int]], list[StatementRecoveryCandidate]
+    ] = {}
     while True:
         before_count = len(selected)
         for index, (scope, query) in enumerate(zip(scopes, queries, strict=True)):
@@ -1411,53 +1417,56 @@ def _locate_statement_rows(
             )
             if interval is None:
                 continue
-            shared_structural = enumerate_statement_recovery_candidates(
-                scope,
-                query,
-                start_at=interval[0],
-                end_at=interval[1],
-                tiers=frozenset({"exact_fragment", "two_sided"}),
-                search_context=context,
-            )
-            exact_fragment_candidates = [
-                candidate
-                for candidate in shared_structural.candidates
-                if candidate.tier == "exact_fragment"
-            ]
-            two_sided_candidates = [
-                candidate
-                for candidate in shared_structural.candidates
-                if candidate.tier == "two_sided"
-            ]
-            prefix_candidates = [
-                statement_recovery_candidate_from_match(
+            search_key = (index, interval)
+            if search_key not in structural_searches:
+                shared_structural = enumerate_statement_recovery_candidates(
                     scope,
                     query,
-                    match,
-                    tier="exact_fragment",
-                    token_evidence=_cached_token_evidence(
-                        scope,
-                        query,
-                        raw_start=match.span[0],
-                        raw_end=match.span[1],
-                        cache=evidence_cache,
-                        search_context=context,
-                    ),
-                    search_context=context,
-                )
-                for match in enumerate_prefix_recovery_span_matches(
-                    scope,
-                    query,
-                    context=context,
                     start_at=interval[0],
                     end_at=interval[1],
+                    tiers=frozenset({"exact_fragment", "two_sided"}),
+                    search_context=context,
                 )
-            ]
-            raw_candidates = [
-                *exact_fragment_candidates,
-                *prefix_candidates,
-                *two_sided_candidates,
-            ]
+                exact_fragment_candidates = [
+                    candidate
+                    for candidate in shared_structural.candidates
+                    if candidate.tier == "exact_fragment"
+                ]
+                two_sided_candidates = [
+                    candidate
+                    for candidate in shared_structural.candidates
+                    if candidate.tier == "two_sided"
+                ]
+                prefix_candidates = [
+                    statement_recovery_candidate_from_match(
+                        scope,
+                        query,
+                        match,
+                        tier="exact_fragment",
+                        token_evidence=_cached_token_evidence(
+                            scope,
+                            query,
+                            raw_start=match.span[0],
+                            raw_end=match.span[1],
+                            cache=evidence_cache,
+                            search_context=context,
+                        ),
+                        search_context=context,
+                    )
+                    for match in enumerate_prefix_recovery_span_matches(
+                        scope,
+                        query,
+                        context=context,
+                        start_at=interval[0],
+                        end_at=interval[1],
+                    )
+                ]
+                structural_searches[search_key] = [
+                    *exact_fragment_candidates,
+                    *prefix_candidates,
+                    *two_sided_candidates,
+                ]
+            raw_candidates = structural_searches[search_key]
             candidates = admit_stage_candidates(index, raw_candidates)
             structural_candidates[index] = _deduplicate_candidates(
                 [*structural_candidates[index], *candidates]
@@ -1487,6 +1496,9 @@ def _locate_statement_rows(
     }
 
     fuzzy_candidates: list[list[_LocationCandidate]] = [[] for _request in requests]
+    approximate_searches: dict[
+        tuple[int, tuple[int, int]], StatementRecoveryCandidateResult
+    ] = {}
     while True:
         before_count = len(selected)
         for index, (scope, query) in enumerate(zip(scopes, queries, strict=True)):
@@ -1502,15 +1514,20 @@ def _locate_statement_rows(
             )
             if interval is None:
                 continue
-            shared_approximate = enumerate_statement_recovery_candidates(
-                scope,
-                query,
-                start_at=interval[0],
-                end_at=interval[1],
-                max_approximate_candidates=_MAX_APPROXIMATE_CANDIDATES,
-                tiers=frozenset({"semi_global", "fuzzy_fragment"}),
-                search_context=context,
-            )
+            search_key = (index, interval)
+            if search_key not in approximate_searches:
+                approximate_searches[search_key] = (
+                    enumerate_statement_recovery_candidates(
+                        scope,
+                        query,
+                        start_at=interval[0],
+                        end_at=interval[1],
+                        max_approximate_candidates=_MAX_APPROXIMATE_CANDIDATES,
+                        tiers=frozenset({"semi_global", "fuzzy_fragment"}),
+                        search_context=context,
+                    )
+                )
+            shared_approximate = approximate_searches[search_key]
             approximate = list(shared_approximate.candidates)
             approximate.sort(key=_candidate_key, reverse=True)
             truncated_by_statement[index] = (

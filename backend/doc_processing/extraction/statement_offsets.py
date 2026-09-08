@@ -440,22 +440,23 @@ def enumerate_exact_fragment_span_matches(
         return ()
 
     runs: dict[tuple[int, int, str], StatementRecoverySpanMatch] = {}
-    seen_alignments: set[tuple[int, int, int, int]] = set()
     for query_start, value in enumerate(query_values):
         for source_start in scope.posting_positions(
             value,
             start_token=token_start,
             end_token=token_end,
         ):
+            # Only the leftmost equal pair on a diagonal can start a maximal
+            # run. Interior seeds need no extension or deduplication.
+            if (
+                query_start > 0
+                and source_start > token_start
+                and query_values[query_start - 1]
+                == scope.token_values[source_start - 1]
+            ):
+                continue
             left_query = query_start
             left_source = source_start
-            while (
-                left_query > 0
-                and left_source > token_start
-                and query_values[left_query - 1] == scope.token_values[left_source - 1]
-            ):
-                left_query -= 1
-                left_source -= 1
 
             right_query = query_start + 1
             right_source = source_start + 1
@@ -467,10 +468,6 @@ def enumerate_exact_fragment_span_matches(
                 right_query += 1
                 right_source += 1
 
-            alignment = (left_query, right_query, left_source, right_source)
-            if alignment in seen_alignments:
-                continue
-            seen_alignments.add(alignment)
             support_count = right_query - left_query
             if support_count < _MIN_EXACT_FRAGMENT_TOKENS or support_count == len(
                 query_values
@@ -890,13 +887,31 @@ def _enumerate_approximate_candidates(
                     seen_groups.add(endpoint_candidate.alignment_group_id)
                     candidates.append(endpoint_candidate)
             continue
-        alignment = align_token_sequences_semi_global(
+        group_key = (
+            scope.scope_id,
+            scope.document_start,
+            scope.raw_text,
+            scope.profile_id,
+            query.profile_id,
             query_values,
-            window_values,
+            window.token_start,
+            window.token_end,
         )
-        if alignment is None:
+        groups = (
+            search_context.statement_alignment_groups
+            if search_context is not None
+            else {}
+        )
+        if group_key not in groups:
+            alignment = align_token_sequences_semi_global(query_values, window_values)
+            groups[group_key] = (
+                _alignment_group(scope, alignment, window_start=window_start)
+                if alignment is not None
+                else None
+            )
+        group = groups[group_key]
+        if group is None:
             continue
-        group = _alignment_group(scope, alignment, window_start=window_start)
         if group.identity in seen_groups:
             continue
         seen_groups.add(group.identity)
@@ -1054,12 +1069,15 @@ def enumerate_two_sided_recovery_candidates(
             start_token=token_start,
             end_token=token_end,
         )
+        suffix_starts = [start for start, _end in suffix_matches]
         for prefix_start, prefix_end in prefix_matches:
-            for suffix_start, suffix_end in suffix_matches:
-                if suffix_start < prefix_end:
-                    continue
-                if suffix_end - prefix_start > len(query_values) * 3 + 24:
-                    continue
+            first_suffix = bisect_left(suffix_starts, prefix_end)
+            last_suffix = bisect_right(
+                suffix_starts,
+                prefix_start + len(query_values) * 3 + 24 - anchor_count,
+            )
+            for suffix_index in range(first_suffix, last_suffix):
+                suffix_start, suffix_end = suffix_matches[suffix_index]
                 token_span = (prefix_start, suffix_end)
                 if token_span in seen_token_spans:
                     continue
@@ -1281,6 +1299,9 @@ def _select_proof_recovery_candidates(
     max_approximate_candidates: int = 256,
     search_context: PreparedStatementSearchContext | None = None,
 ) -> tuple[ProofRecoverySearchTier, StatementRecoveryCandidateResult]:
+    # Standalone callers also share full/fuzzy-fallback window alignments for
+    # the lifetime of this proof search.
+    search_context = search_context or PreparedStatementSearchContext()
     if len(query.token_values) < _LONG_PROOF_ENDPOINT_MIN_TOKENS:
         return (
             "standard",

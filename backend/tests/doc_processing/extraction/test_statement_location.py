@@ -1742,3 +1742,89 @@ def test_atomic_chunk_protection_requires_unique_untruncated_evidence() -> None:
 
     assert tied.atomic_chunk_protection is False
     assert truncated.atomic_chunk_protection is False
+
+
+@pytest.mark.parametrize("separate_scopes", [False, True])
+def test_iterative_search_reuses_unchanged_intervals_and_recomputes_changed_ones(
+    monkeypatch: pytest.MonkeyPatch, separate_scopes: bool
+) -> None:
+    from collections import Counter
+
+    statement = " ".join(f"token{index}" for index in range(20))
+    fragment = " ".join(
+        [
+            *(f"token{index}" for index in range(5, 10)),
+            "ocrnoise",
+            *(f"token{index}" for index in range(10, 16)),
+        ]
+    )
+    missing = "absent unknown nonexistent nowhere missing words entirely"
+    preamble = "unrelated introductory paragraph"
+    markdown = f"{preamble}\n\n{fragment}"
+    if separate_scopes:
+        first_scope = _part_scope(
+            preamble, document_markdown=markdown, part_name="first"
+        )
+        second_scope = _part_scope(
+            fragment,
+            document_markdown=markdown,
+            part_name="second",
+            document_start=markdown.index(fragment),
+        )
+    else:
+        first_scope = second_scope = None
+    requests = [
+        StatementLocationRequest(missing, first_scope),
+        StatementLocationRequest(statement, second_scope),
+    ]
+    # Independently located rows provide the complete evidence/atom expectation.
+    expected = [
+        locate_statement_rows_joint([request], document_markdown=markdown)[0]
+        for request in requests
+    ]
+    searches = Counter()
+    intervals = []
+    original_search = statement_location_module.enumerate_statement_recovery_candidates
+    original_interval = statement_location_module._permitted_local_interval
+
+    def track_search(scope, query, **kwargs):
+        if query.raw_text == missing:
+            searches[
+                (kwargs.get("tiers"), kwargs.get("start_at", 0), kwargs.get("end_at"))
+            ] += 1
+        return original_search(scope, query, **kwargs)
+
+    def track_interval(index, scope, selected, **kwargs):
+        interval = original_interval(index, scope, selected, **kwargs)
+        if index == 0:
+            intervals.append(interval)
+        return interval
+
+    monkeypatch.setattr(
+        statement_location_module,
+        "enumerate_statement_recovery_candidates",
+        track_search,
+    )
+    monkeypatch.setattr(
+        statement_location_module, "_permitted_local_interval", track_interval
+    )
+    actual = locate_statement_rows_joint(requests, document_markdown=markdown)
+
+    assert [row.location for row in actual] == [row.location for row in expected]
+    assert [row.statement_atoms for row in actual] == [
+        row.statement_atoms for row in expected
+    ]
+    assert actual[0].location.document_span is None
+    assert actual[1].location.document_span == (markdown.index(fragment), len(markdown))
+    fuzzy = frozenset({"semi_global", "fuzzy_fragment"})
+    fuzzy_searches = {key: count for key, count in searches.items() if key[0] == fuzzy}
+    assert len(fuzzy_searches) == (1 if separate_scopes else 2)
+    assert set(fuzzy_searches.values()) == {1}
+    if separate_scopes:
+        assert len(intervals) >= 3
+        assert len(set(intervals)) == 1
+    else:
+        assert {key[1:] for key in fuzzy_searches} == {
+            (0, len(markdown)),
+            (0, markdown.index(fragment)),
+        }
