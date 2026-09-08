@@ -434,3 +434,87 @@ def test_compact_mapping_admission_checks_target_page_and_source_bounds(
             pdf_line_index=canonical,
             markdown_text="first",
         )
+
+
+def test_hydration_uses_page_membership_without_rescanning_canonical_lines() -> None:
+    class CountedLines(list[PdfLine]):
+        full_scans = 0
+        positional_reads = 0
+
+        def __iter__(self):
+            self.full_scans += 1
+            return super().__iter__()
+
+        def __getitem__(self, position):
+            self.positional_reads += 1
+            return super().__getitem__(position)
+
+    # Storage positions, page ordering, and canonical identity are deliberately
+    # different. Using a global ID as a list offset corrupts this fixture.
+    lines = CountedLines(
+        [
+            _line(701, 1, "Second page first", 10),
+            _line(17, 0, "First page first", 10),
+            _line(209, 1, "Second page second", 30),
+            _line(41, 0, "First page second", 30),
+        ]
+    )
+    canonical = PdfLineIndex(
+        pages=[PdfPageMeta(page, 100, 100) for page in range(3)],
+        lines=lines,
+    )
+    lines.full_scans = 0
+    lines.positional_reads = 0
+    generation = uuid4()
+    page_ids = ((17, 41), (701, 209), ())
+    shards = tuple(
+        AlignmentPageShard(
+            page_index=page,
+            alignment_json={
+                "mappings": [
+                    {
+                        "markdown_start": 0,
+                        "markdown_end": 5,
+                        "global_pdf_line_index": global_id,
+                    }
+                    for global_id in ids
+                ]
+                + [
+                    {
+                        "markdown_start": 6,
+                        "markdown_end": 12,
+                        "global_pdf_line_index": None,
+                        "page_index": page,
+                        "inferred_bbox": [10.0, 50.0, 90.0, 60.0],
+                    }
+                ],
+            },
+            pipeline_generation_id=generation,
+            ocr_revision=1,
+            pdf_line_index=canonical,
+            markdown_text="first second",
+        )
+        for page, ids in enumerate(page_ids)
+    )
+    assert lines.full_scans == 0
+    assert lines.positional_reads == len(lines)
+    index = SelectionAlignmentIndex.from_page_shards(shards)
+    for page, ids in enumerate(page_ids):
+        assert (
+            tuple(line.global_line_index for line in index.lines_for_page(page)) == ids
+        )
+        mappings = index.mappings_for_page(page)
+        assert len(mappings) == len(ids) + 1
+        assert mappings[-1].is_inferred
+        assert all(mapping.page_index == page for mapping in mappings)
+        assert index.lines_for_page(page) is index.lines_for_page(page)
+        assert index.mappings_for_page(page) is mappings
+    assert index.lines_for_page(99) == ()
+    assert index.mappings_for_page(99) == ()
+    assert {item.page_index for item in index.mappings_for_markdown_span(0, 12)} == {
+        0,
+        1,
+        2,
+    }
+    with pytest.raises(TypeError):
+        canonical.lines_by_global_index[17] = lines[0]  # type: ignore[index]

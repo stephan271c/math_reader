@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 import math
+from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict, cast
 from uuid import UUID
 
@@ -180,11 +181,27 @@ class SelectionAlignmentIndex:
 
     lines: tuple[AlignmentLineReadModel, ...]
     mappings: tuple[AlignmentMappingReadModel, ...] = ()
+    _lines_by_page: Mapping[int, tuple[AlignmentLineReadModel, ...]] = field(
+        init=False, repr=False, compare=False
+    )
+    _mappings_by_page: Mapping[int, tuple[AlignmentMappingReadModel, ...]] = field(
+        init=False, repr=False, compare=False
+    )
     _mapping_span_index: SpanOverlapIndex[_IndexedMapping] = field(
         init=False, repr=False, compare=False
     )
 
     def __post_init__(self) -> None:
+        lines_by_page: dict[int, list[AlignmentLineReadModel]] = {}
+        for line in self.lines:
+            lines_by_page.setdefault(line.page_index, []).append(line)
+        object.__setattr__(
+            self,
+            "_lines_by_page",
+            MappingProxyType(
+                {page: tuple(lines) for page, lines in lines_by_page.items()}
+            ),
+        )
         mappings = self.mappings
         if not mappings:
             mappings = tuple(
@@ -201,6 +218,16 @@ class SelectionAlignmentIndex:
                 and fragment.markdown_end is not None
             )
             object.__setattr__(self, "mappings", mappings)
+        mappings_by_page: dict[int, list[AlignmentMappingReadModel]] = {}
+        for mapping in mappings:
+            mappings_by_page.setdefault(mapping.page_index, []).append(mapping)
+        object.__setattr__(
+            self,
+            "_mappings_by_page",
+            MappingProxyType(
+                {page: tuple(items) for page, items in mappings_by_page.items()}
+            ),
+        )
         object.__setattr__(
             self,
             "_mapping_span_index",
@@ -211,6 +238,18 @@ class SelectionAlignmentIndex:
                 ]
             ),
         )
+
+    def lines_for_page(self, page_index: int) -> tuple[AlignmentLineReadModel, ...]:
+        """Return page-local selection lines without scanning the document."""
+
+        return self._lines_by_page.get(page_index, ())
+
+    def mappings_for_page(
+        self, page_index: int
+    ) -> tuple[AlignmentMappingReadModel, ...]:
+        """Return direct and inferred mappings in their original page order."""
+
+        return self._mappings_by_page.get(page_index, ())
 
     def mappings_for_markdown_span(
         self, start: object, end: object
@@ -391,19 +430,12 @@ class AlignmentPageShard:
         raw_mappings = payload.get("mappings")
         if not isinstance(raw_mappings, list):
             raise AlignmentShardInvariantError("alignment JSON mappings must be a list")
-        canonical_page_lines = tuple(
-            line
-            for line in self.pdf_line_index.lines
-            if line.page_index == self.page_index
-        )
-        lines_by_index = {
-            line.global_line_index: line for line in self.pdf_line_index.lines
-        }
+        canonical_page_lines = self.pdf_line_index.lines_for_page(self.page_index)
         mappings = tuple(
             _mapping_from_json(
                 item,
                 page_index=self.page_index,
-                lines_by_global_index=lines_by_index,
+                lines_by_global_index=self.pdf_line_index.lines_by_global_index,
                 markdown_text=self.markdown_text,
             )
             for item in raw_mappings

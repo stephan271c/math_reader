@@ -5,6 +5,7 @@ from __future__ import annotations
 import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any, NotRequired, TypedDict, cast
 
 import pymupdf
@@ -244,6 +245,9 @@ class PdfLineIndex:
     lines: list[PdfLine]
     page_to_lines: dict[int, list[int]] = field(init=False)
     _page_by_index: dict[int, PdfPageMeta] = field(init=False, repr=False)
+    lines_by_global_index: Mapping[int, PdfLine] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         page_to_lines = _validate_pdf_line_index_parts(
@@ -251,6 +255,11 @@ class PdfLineIndex:
             lines=self.lines,
         )
         object.__setattr__(self, "page_to_lines", page_to_lines)
+        object.__setattr__(
+            self,
+            "lines_by_global_index",
+            MappingProxyType({line.global_line_index: line for line in self.lines}),
+        )
         object.__setattr__(
             self,
             "_page_by_index",
@@ -284,6 +293,13 @@ class PdfLineIndex:
             "lines": [line.to_payload() for line in self.lines],
         }
         return payload
+
+    def lines_for_page(self, page_index: int) -> tuple[PdfLine, ...]:
+        """Read canonical page membership by position, preserving sparse IDs."""
+
+        return tuple(
+            self.lines[position] for position in self.page_to_lines.get(page_index, ())
+        )
 
     def page_view(self, page_index: int) -> PdfLineIndex:
         """Return a page-local immutable-record view without rebuilding geometry."""

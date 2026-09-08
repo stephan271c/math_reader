@@ -619,3 +619,96 @@ async def _call_required_current_alignment_method(
             session=session,
         )
     raise AssertionError(f"unknown alignment method {method_name!r}")
+
+
+async def test_repeated_document_reads_observe_same_revision_rebuild_and_deletion(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from app.documents.repositories.alignment import DocumentAlignmentRepository
+
+    async with session_factory() as session:
+        document = Document(
+            pipeline_generation_id=_GENERATION_ID,
+            title="Repeated alignment reads",
+            original_filename="repeated-alignment.pdf",
+            status=DocumentStatus.ocr_ready,
+        )
+        session.add(document)
+        await session.flush()
+        source = AlignmentReadSource(
+            document_id=document.id,
+            pipeline_generation_id=_GENERATION_ID,
+            ocr_revision=0,
+            ocr_markdown="Mapped markdown.",
+            pdf_line_index=valid_pdf_line_index(),
+        )
+        session.add(DocumentArtifact(document_id=document.id, ocr_revision=0))
+        session.add(
+            current_alignment_page(
+                document_id=document.id,
+                pipeline_generation_id=_GENERATION_ID,
+            )
+        )
+        await session.commit()
+
+    reader = AlignmentIndexReader()
+    async with session_factory() as session:
+        original = await reader.require_current_document_alignment_index(
+            source=source,
+            session=session,
+        )
+
+    async with session_factory() as session:
+        repository = DocumentAlignmentRepository(session)
+        previous = await repository.get_alignment_page(
+            document_id=source.document_id,
+            page_index=0,
+        )
+        assert previous is not None
+        previous_build = previous.alignment_build_id
+        replacements = await repository.replace_alignment_pages(
+            document_id=source.document_id,
+            shards=[
+                alignment_shards.AlignmentPageShard(
+                    page_index=0,
+                    alignment_json={
+                        "mappings": [
+                            {
+                                "markdown_start": 7,
+                                "markdown_end": 16,
+                                "global_pdf_line_index": 0,
+                            }
+                        ]
+                    },
+                    pipeline_generation_id=_GENERATION_ID,
+                    ocr_revision=0,
+                    pdf_line_index=source.pdf_line_index,
+                    markdown_text=source.ocr_markdown,
+                )
+            ],
+        )
+        assert replacements[0].alignment_build_id != previous_build
+        await session.commit()
+
+    async with session_factory() as session:
+        rebuilt = await reader.require_current_document_alignment_index(
+            source=source,
+            session=session,
+        )
+    assert (
+        original.lines_for_page(0)[0].markdown_fragments[0].text == "Mapped markdown."
+    )
+    assert rebuilt.lines_for_page(0)[0].markdown_fragments[0].text == "markdown."
+
+    async with session_factory() as session:
+        await DocumentAlignmentRepository(session).delete_alignment_pages(
+            document_id=source.document_id,
+        )
+        await session.commit()
+    async with session_factory() as session:
+        with pytest.raises(AlignmentUnavailableError) as error:
+            await reader.require_current_document_alignment_index(
+                source=source,
+                session=session,
+            )
+    assert error.value.details["missing_page_indices"] == [0]
