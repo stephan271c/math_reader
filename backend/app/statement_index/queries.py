@@ -31,6 +31,7 @@ from app.statement_index.schemas import (
     RAGStatementSourceRecord,
     StatementDisplayNameRecord,
     StatementIndexRecord,
+    StatementSelectionRecord,
     StatementRetrievalGraphRecord,
 )
 
@@ -228,6 +229,77 @@ class StatementIndexQueries:
             )
         )
         return _hydrate_statement_index_records(result.all())
+
+    async def find_selection_candidates(
+        self,
+        *,
+        document_id: UUID,
+        spans: Sequence[tuple[int, int]],
+    ) -> list[StatementSelectionRecord]:
+        """Read current published spans without loading text, labels or graphs.
+
+        Keep disjoint query intervals separate: their outer hull can contain
+        unrelated statements. This reads the same published table and naming
+        contract as other statement queries, without a statement freshness cache.
+        """
+        if not spans:
+            return []
+        overlap = []
+        for start, end in spans:
+            if not 0 <= start < end:
+                raise ValueError(
+                    "Selection candidate spans must be positive half-open ranges."
+                )
+            overlap.extend(
+                (
+                    and_(
+                        DocumentStatement.markdown_start_offset < end,
+                        DocumentStatement.markdown_end_offset > start,
+                    ),
+                    and_(
+                        DocumentStatement.proof_markdown_start_offset < end,
+                        DocumentStatement.proof_markdown_end_offset > start,
+                    ),
+                )
+            )
+        rows = await self.session.execute(
+            select(
+                DocumentStatement.statement_index,
+                DocumentStatement.markdown_start_offset,
+                DocumentStatement.markdown_end_offset,
+                DocumentStatement.proof_markdown_start_offset,
+                DocumentStatement.proof_markdown_end_offset,
+            )
+            .where(
+                DocumentStatement.document_id == document_id,
+                _app_named_statement_filter(),
+                or_(*overlap),
+            )
+            .order_by(DocumentStatement.statement_index.asc())
+        )
+        output = []
+        for row in rows.all():
+            try:
+                output.append(
+                    StatementSelectionRecord(
+                        statement_index=row.statement_index,
+                        source_span=SelectedStatementSpan(
+                            start_offset=row.markdown_start_offset,
+                            end_offset=row.markdown_end_offset,
+                        ),
+                        proof_source_span=_accepted_markdown_span(
+                            row.proof_markdown_start_offset,
+                            row.proof_markdown_end_offset,
+                        ),
+                    )
+                )
+            except (TypeError, ValueError) as exc:
+                raise StatementIndexStorageInvariantError(
+                    "DocumentStatement durable span invariant failed while hydrating "
+                    f"selection document_id={document_id!s}, "
+                    f"statement_index={row.statement_index}."
+                ) from exc
+        return output
 
     async def list_by_document(
         self,

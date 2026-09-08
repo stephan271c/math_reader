@@ -775,3 +775,244 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
             alignment_index=_alignment_index("Unmapped selection."),
         )
     assert result == draft
+
+
+def test_geometry_shortlist_preserves_exhaustive_coverage_with_raw_and_inferred_lines():
+    """Pruning must admit every old-policy overlap, including non-source raw edges."""
+    from itertools import combinations
+    from app.documents.regions import AppLineRegion
+    from app.documents.selection.statement_expansion import (
+        _SelectionRegionLookup,
+        _candidate_spans_for_selection,
+        _current_statement_line_regions,
+        _line_regions_overlap,
+        _score_statement_by_line_regions,
+    )
+    from app.statement_index.schemas import (
+        SelectedStatementSpan,
+        StatementSelectionRecord,
+    )
+    from doc_processing.selection.shards import AlignmentMappingReadModel
+
+    markdown = "Statement.\nUnrelated.\nProof one.\nProof two.\nOther page."
+    canonical = _alignment_index(
+        markdown,
+        geometry=[
+            (0, (0.0, 0.0, 100.0, 20.0)),
+            (0, (0.0, 30.0, 100.0, 50.0)),
+            (1, (0.0, 0.0, 100.0, 20.0)),
+            (1, (0.0, 30.0, 100.0, 50.0)),
+            (2, (0.0, 0.0, 100.0, 20.0)),
+        ],
+    )
+    inferred = AlignmentMappingReadModel(
+        markdown_start=canonical.mappings[3].markdown_start,
+        markdown_end=canonical.mappings[3].markdown_end,
+        line=None,
+        page_index=1,
+        bbox_2d=(110.0, 30.0, 210.0, 50.0),
+    )
+    alignment = SelectionAlignmentIndex(
+        lines=canonical.lines, mappings=(*canonical.mappings, inferred)
+    )
+    records = [
+        StatementSelectionRecord(
+            statement_index=i,
+            source_span=SelectedStatementSpan(
+                mapping.markdown_start, mapping.markdown_end
+            ),
+            proof_source_span=(
+                SelectedStatementSpan(
+                    canonical.mappings[2].markdown_start,
+                    canonical.mappings[3].markdown_end,
+                )
+                if i == 0
+                else None
+            ),
+        )
+        for i, mapping in enumerate(canonical.mappings)
+    ]
+    geometry = _current_statement_line_regions(records, alignment_index=alignment)
+    selected_regions = [
+        # Canonical mapped identity, repeated bbox on a different page,
+        # identityless geometry, raw identity matching only inferred geometry,
+        # conflicting canonical identity (bbox must not match), and a raw-only page.
+        AppLineRegion(0, (0.0, 0.0, 100.0, 20.0), global_line_index=0),
+        AppLineRegion(1, (0.0, 0.0, 100.0, 20.0), global_line_index=2),
+        AppLineRegion(1, (0.0, 30.0, 100.0, 50.0)),
+        AppLineRegion(1, (110.0, 30.0, 210.0, 50.0), global_line_index=999),
+        AppLineRegion(0, (0.0, 0.0, 100.0, 20.0), global_line_index=999),
+        AppLineRegion(7, (0.0, 0.0, 100.0, 20.0), global_line_index=700),
+    ]
+    for size in (1, 2, 3):
+        for selected in combinations(selected_regions, size):
+            # Repeated rectangles must never inflate coverage.
+            selection = _SelectionRegionLookup([*selected, selected[0]])
+            spans = _candidate_spans_for_selection(selection, alignment_index=alignment)
+            for record in records:
+                regions = geometry[record.statement_index]
+                expected = sum(
+                    any(_line_regions_overlap(left, right) for left in selected)
+                    for right in regions
+                ) / len(regions)
+                score = _score_statement_by_line_regions(
+                    record, statement_line_regions=regions, selection_regions=selection
+                )
+                assert score.coverage == expected
+                candidate = any(
+                    start < part.end_offset and end > part.start_offset
+                    for start, end in spans
+                    for part in (record.source_span, record.proof_source_span)
+                    if part is not None
+                )
+                if expected > 0:
+                    assert candidate, (record.statement_index, selected)
+                assert score.can_expand(0.5) == (expected >= 0.5)
+
+
+async def test_disjoint_selection_queries_only_relevant_published_spans(
+    session_factory,
+    monkeypatch,
+):
+    from sqlalchemy import event, update
+    from app.documents.regions import AppLineRegion
+    from app.documents.selection import statement_expansion as expansion
+
+    markdown = "\n".join(f"Lemma {i}. Body." for i in range(120))
+    alignment = _alignment_index(
+        markdown,
+        geometry=[
+            (i // 20, (0.0, float(i % 20 * 20), 100.0, float(i % 20 * 20 + 15)))
+            for i in range(120)
+        ],
+    )
+    document_id = uuid4()
+    await _seed_statement_document(
+        session_factory,
+        document_id=document_id,
+        markdown=markdown,
+        resolved_payload={
+            "statements": [
+                dict(
+                    index=i,
+                    type="Lemma",
+                    author_label=str(i),
+                    system_number=str(i),
+                    statement=line.text,
+                    markdown_start_offset=line.markdown_fragments[0].markdown_start,
+                    markdown_end_offset=line.markdown_fragments[0].markdown_end,
+                )
+                for i, line in enumerate(alignment.lines)
+            ]
+        },
+    )
+    selected = [alignment.lines[i] for i in (0, 119)]
+    draft = ResolvedSelectionDraft(
+        document_id=document_id,
+        text="disjoint",
+        sentence_indices=[],
+        source_offsets=SelectionOffsets(None, None),
+        line_regions=[
+            AppLineRegion(
+                line.page_index, line.bbox_2d, global_line_index=line.global_line_index
+            )
+            for line in selected
+        ],
+    )
+    hydrated = []
+    original = expansion._current_statement_line_regions
+
+    def record_candidates(statements, **kwargs):
+        hydrated.append([statement.statement_index for statement in statements])
+        return original(statements, **kwargs)
+
+    monkeypatch.setattr(expansion, "_current_statement_line_regions", record_candidates)
+    async with session_factory() as session:
+        sql = []
+
+        def record_sql(conn, cursor, statement, parameters, context, executemany):
+            sql.append(statement)
+
+        event.listen(session.bind.sync_engine, "before_cursor_execute", record_sql)
+        try:
+            result = await expand_selection_to_statements(
+                document_id=document_id,
+                markdown_text=markdown,
+                sentence_spans=(),
+                result=draft,
+                session=session,
+                alignment_index=alignment,
+            )
+            assert hydrated == [[0, 119]]
+            assert len(sql) == 1
+            assert "document_statement_labels" not in sql[0]
+            assert "document_statement_edges" not in sql[0]
+            assert "statement_text" not in sql[0]
+            assert result.text == markdown
+            assert [region.global_line_index for region in result.line_regions] == list(
+                range(120)
+            )
+
+            # Republishing accepted spans with the same alignment must be visible
+            # immediately; expansion never keys statement freshness by OCR revision.
+            replacement = alignment.lines[40].markdown_fragments[0]
+            await session.execute(
+                update(DocumentStatement)
+                .where(
+                    DocumentStatement.document_id == document_id,
+                    DocumentStatement.statement_index == 119,
+                )
+                .values(
+                    markdown_start_offset=replacement.markdown_start,
+                    markdown_end_offset=replacement.markdown_end,
+                )
+            )
+            result = await expand_selection_to_statements(
+                document_id=document_id,
+                markdown_text=markdown,
+                sentence_spans=(),
+                result=draft,
+                session=session,
+                alignment_index=alignment,
+            )
+            assert hydrated[-1] == [0]
+            assert result.text == alignment.lines[0].text
+        finally:
+            event.remove(session.bind.sync_engine, "before_cursor_execute", record_sql)
+
+
+@pytest.mark.parametrize("page_index,line_id", [(0, 999), (7, 0)])
+async def test_empty_geometry_candidates_need_no_sql_or_span_hydration(
+    monkeypatch,
+    page_index,
+    line_id,
+):
+    from app.documents.regions import AppLineRegion
+
+    def unexpected_geometry(*args, **kwargs):
+        pytest.fail("An empty shortlist must not hydrate statement geometry")
+
+    monkeypatch.setattr(
+        SelectionAlignmentIndex, "line_regions_for_markdown_span", unexpected_geometry
+    )
+    document_id = uuid4()
+    draft = ResolvedSelectionDraft(
+        document_id=document_id,
+        text="Raw-only selection",
+        sentence_indices=[],
+        source_offsets=SelectionOffsets(None, None),
+        line_regions=[
+            AppLineRegion(
+                page_index, (0.0, 0.0, 100.0, 20.0), global_line_index=line_id
+            )
+        ],
+    )
+    result = await expand_selection_to_statements(
+        document_id=document_id,
+        markdown_text="Lemma.",
+        sentence_spans=(),
+        result=draft,
+        session=None,
+        alignment_index=_alignment_index("Lemma."),
+    )
+    assert result is draft

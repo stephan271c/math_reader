@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from uuid import UUID, uuid4
 
-import app.documents.selection.resolution as selection_resolution_module
+import doc_processing.selection.resolution as resolver_module
 import pytest
 from app.documents.alignment.reader import (
     AlignmentIndexReader,
@@ -532,87 +532,61 @@ async def test_resolve_with_alignment_returns_raw_text_when_no_line_geometry_mat
     ]
 
 
-@pytest.mark.asyncio
-async def test_same_generation_ocr_republish_invalidates_bounded_sentence_span_cache(
-    session_factory,
+@pytest.mark.parametrize("mapped", [False, True])
+async def test_compact_selection_skips_sentence_preparation_across_revisions(
     monkeypatch,
+    mapped,
 ) -> None:
-    markdown_revisions = [
-        f"OCR revision {revision}. A second sentence." for revision in range(9)
-    ]
-    segmented_markdown: list[str] = []
-    original_splitter = selection_resolution_module.split_markdown_sentences
+    def unused_sentence_work(*args, **kwargs):
+        pytest.fail("Compact selections must not split or scan sentence metadata")
 
-    def counting_splitter(markdown_text: str):
-        segmented_markdown.append(markdown_text)
-        return original_splitter(markdown_text)
-
-    async def fake_alignment_index(self, *, source, session):
-        del self, source, session
+    async def alignment_index(self, *, source, session):
         return _selection_alignment_index(
             _alignment_line(
-                "No geometry match.",
-                markdown_start=None,
-                markdown_end=None,
+                source.ocr_markdown,
+                markdown_start=0 if mapped else None,
+                markdown_end=len(source.ocr_markdown) if mapped else None,
             )
         )
 
-    selection_resolution_module._sentence_spans_by_generation.clear()
+    async def no_statements(self, **kwargs):
+        return []
+
+    from app.statement_index.queries import StatementIndexQueries
+
     monkeypatch.setattr(
-        selection_resolution_module,
-        "split_markdown_sentences",
-        counting_splitter,
+        resolver_module, "split_markdown_sentences", unused_sentence_work
+    )
+    monkeypatch.setattr(
+        resolver_module, "sentence_indices_for_span", unused_sentence_work
     )
     monkeypatch.setattr(
         AlignmentIndexReader,
         "require_current_document_alignment_index",
-        fake_alignment_index,
+        alignment_index,
+    )
+    monkeypatch.setattr(
+        StatementIndexQueries, "find_selection_candidates", no_statements
     )
     pages = [
         SelectionResolvePageRequest(
             page_index=0,
-            rects=[StrictSelectionRect(x0=200, y0=200, x1=300, y1=300)],
+            rects=[StrictSelectionRect(x0=0, y0=0, x1=100, y1=20)],
         )
     ]
-
-    try:
-        async with session_factory() as session:
-            service = SelectionResolutionService()
-            document_id = uuid4()
-            pipeline_generation_id = uuid4()
-            sources = [
-                _selection_source(
-                    document_id,
-                    markdown,
-                    pipeline_generation_id=pipeline_generation_id,
-                    ocr_revision=revision,
-                )
-                for revision, markdown in enumerate(markdown_revisions)
-            ]
-            for source in sources:
-                await service.resolve_with_alignment(
-                    source=source,
-                    pages=pages,
-                    raw_text="Raw text",
-                    session=session,
-                )
-
-            # A same-generation OCR republish gets its own sentence spans. The
-            # newest of nine revisions remains cached, while the oldest was
-            # evicted from the eight-entry cache and must be segmented again.
-            await service.resolve_with_alignment(
-                source=sources[-1],
-                pages=pages,
-                raw_text="Raw text",
-                session=session,
-            )
-            await service.resolve_with_alignment(
-                source=sources[0],
-                pages=pages,
-                raw_text="Raw text",
-                session=session,
-            )
-    finally:
-        selection_resolution_module._sentence_spans_by_generation.clear()
-
-    assert segmented_markdown == [*markdown_revisions, markdown_revisions[0]]
+    document_id, generation = uuid4(), uuid4()
+    for revision in (0, 1, 0):
+        markdown = f"Revision {revision}. A second sentence."
+        response = await SelectionResolutionService().resolve_with_alignment(
+            source=_selection_source(
+                document_id,
+                markdown,
+                pipeline_generation_id=generation,
+                ocr_revision=revision,
+            ),
+            pages=pages,
+            raw_text=markdown,
+            session=None,
+        )
+        assert response.text == markdown
+        assert set(response.model_dump()) == {"document_id", "text", "pages"}

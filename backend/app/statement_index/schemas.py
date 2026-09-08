@@ -57,6 +57,15 @@ def statement_source_span_offsets(
 
 
 @dataclass(slots=True, frozen=True)
+class StatementSelectionRecord:
+    """Published identity and accepted spans needed by selection expansion."""
+
+    statement_index: int
+    source_span: SelectedStatementSpan
+    proof_source_span: SelectedStatementSpan | None
+
+
+@dataclass(slots=True, frozen=True)
 class StatementIndexRecord:
     """Mechanically hydrated statement row detached from ORM state."""
 

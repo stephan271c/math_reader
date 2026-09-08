@@ -7,9 +7,6 @@ current alignment index and builds an app response draft.
 
 from __future__ import annotations
 
-from collections import OrderedDict
-from uuid import UUID
-
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.reader import AlignmentIndexReader
@@ -18,10 +15,6 @@ from app.documents.exceptions import DocumentSelectionUnresolvableError
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import expand_selection_to_statements
-from doc_processing.markdown.parsing import (
-    MarkdownSentenceSpan,
-    split_markdown_sentences,
-)
 from doc_processing.selection.resolution import (
     SelectionGeometry,
     SelectionGeometryError,
@@ -29,33 +22,6 @@ from doc_processing.selection.resolution import (
     SelectionRectGeometry,
     resolve_from_alignment_index,
 )
-
-_SENTENCE_SPAN_CACHE_MAX_ENTRIES = 8
-_sentence_spans_by_generation: OrderedDict[
-    tuple[UUID, UUID, int], tuple[MarkdownSentenceSpan, ...]
-] = OrderedDict()
-
-
-def _sentence_spans_for_source(
-    source: AlignmentReadSource,
-) -> tuple[MarkdownSentenceSpan, ...]:
-    """Reuse sentence locations for a bounded set of canonical OCR revisions."""
-
-    identity = (
-        source.document_id,
-        source.pipeline_generation_id,
-        source.ocr_revision,
-    )
-    cached = _sentence_spans_by_generation.get(identity)
-    if cached is not None:
-        _sentence_spans_by_generation.move_to_end(identity)
-        return cached
-
-    spans = tuple(split_markdown_sentences(source.ocr_markdown))
-    _sentence_spans_by_generation[identity] = spans
-    if len(_sentence_spans_by_generation) > _SENTENCE_SPAN_CACHE_MAX_ENTRIES:
-        _sentence_spans_by_generation.popitem(last=False)
-    return spans
 
 
 class SelectionResolutionService:
@@ -103,13 +69,14 @@ class SelectionResolutionService:
             )
         )
 
-        sentence_spans = _sentence_spans_for_source(source)
+        # Sentence IDs are omitted by the compact response and do not drive
+        # expansion. An explicit empty sequence skips the resolver splitter.
         result = resolve_from_alignment_index(
             alignment=alignment_index,
             pages=geometry,
             raw_text=raw_text,
             markdown_text=source.ocr_markdown,
-            sentence_spans=sentence_spans,
+            sentence_spans=(),
         )
         if result is not None:
             # Statement expansion is post-processing. It never changes the
@@ -121,7 +88,7 @@ class SelectionResolutionService:
             draft = await expand_selection_to_statements(
                 document_id=source.document_id,
                 markdown_text=source.ocr_markdown,
-                sentence_spans=sentence_spans,
+                sentence_spans=(),
                 result=draft,
                 session=session,
                 alignment_index=alignment_index,

@@ -1061,3 +1061,31 @@ def test_deduplication_is_bounded_to_added_context_at_touching_boundary() -> Non
 
     assert result is not None
     assert result.text.count("duplicate repeated phrase") == 2
+
+
+def test_sentence_lookup_is_half_open_and_seeks_to_document_end():
+    from collections.abc import Sequence
+    from doc_processing.markdown.parsing import MarkdownSentenceSpan
+    from doc_processing.selection.resolution import sentence_indices_for_span
+
+    class CountedSentences(Sequence):
+        def __init__(self):
+            self.reads = 0
+            self.spans = tuple(
+                MarkdownSentenceSpan(i, i * 10, i * 10 + 5, "Text.")
+                for i in range(10_000)
+            )
+
+        def __len__(self):
+            return len(self.spans)
+
+        def __getitem__(self, index):
+            self.reads += 1
+            return self.spans[index]
+
+    sentences = CountedSentences()
+    assert sentence_indices_for_span(sentences, 99980, 99995) == [9998, 9999]
+    assert sentences.reads < 20
+    assert sentence_indices_for_span(sentences, 5, 10) == []
+    assert sentence_indices_for_span(sentences, 10, 15) == [1]
+    assert sentence_indices_for_span(sentences, 12, 12) == []

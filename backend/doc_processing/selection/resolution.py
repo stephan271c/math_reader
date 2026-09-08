@@ -9,6 +9,7 @@ selection experiments belong to the ordered-anchor contextual hybrid in todo 141
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import math
@@ -724,7 +725,9 @@ def resolve_from_alignment_index(
         raise SelectionGeometryError(
             "resolve_from_alignment_index requires SelectionGeometry"
         )
-    lines = _resolver_alignment_lines(alignment, markdown_text=markdown_text)
+    lines = _resolver_alignment_lines(
+        alignment, markdown_text=markdown_text, page_indices=pages.page_indices
+    )
     if not lines:
         return None
 
@@ -812,9 +815,14 @@ def _resolver_alignment_lines(
     alignment: Mapping[str, Any] | SelectionAlignmentIndex,
     *,
     markdown_text: str | None,
+    page_indices: set[int],
 ) -> tuple[AlignmentLineReadModel, ...]:
     if isinstance(alignment, SelectionAlignmentIndex):
-        return alignment.lines
+        return tuple(
+            line
+            for page_index in sorted(page_indices)
+            for line in alignment.lines_for_page(page_index)
+        )
 
     return parse_alignment_line_read_models(
         alignment["lines"] if "lines" in alignment else [],
@@ -1528,9 +1536,11 @@ def sentence_indices_for_span(
     if start >= end:
         return []
     indices: list[int] = []
-    for sentence in sentence_spans:
-        if sentence.end <= start:
-            continue
+    # Canonical sentence spans are ordered and non-overlapping. Binary search
+    # the supplied sequence directly so callers need no eager document index.
+    first = bisect_right(sentence_spans, start, key=lambda sentence: sentence.end)
+    for index in range(first, len(sentence_spans)):
+        sentence = sentence_spans[index]
         if sentence.start >= end:
             break
         indices.append(sentence.sentence_index)

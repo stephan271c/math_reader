@@ -10,6 +10,7 @@ resolution or mutate persisted statement/index data.
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final, cast
@@ -21,7 +22,7 @@ from app.documents.exceptions import DocumentSelectionInvariantError
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.regions import AppLineRegion, normalize_line_regions_for_app
 from app.statement_index.schemas import (
-    StatementIndexRecord,
+    StatementSelectionRecord,
     statement_source_span_offsets,
 )
 from app.statement_index.queries import StatementIndexQueries
@@ -81,7 +82,7 @@ class StatementPartSpan:
 class StatementSelectionMatch:
     """Scored overlap between a resolved selection and one statement record."""
 
-    statement: StatementIndexRecord
+    statement: StatementSelectionRecord
     coverage: float
     expanded_offsets: SelectionOffsets
 
@@ -193,23 +194,29 @@ async def expand_selection_to_statements(
         # Offset scoring is the precise path: offsets are zero-based, half-open
         # markdown spans carried forward from alignment resolution.
         queries = StatementIndexQueries(session)
-        candidates = await queries.find_overlapping_offsets(
+        candidates = await queries.find_selection_candidates(
             document_id=document_id,
-            start=start,
-            end=end,
+            spans=[(start, end)],
         )
         scored = [
             _score_statement_by_offsets(statement, start=start, end=end)
             for statement in candidates
         ]
     else:
-        # Raw fallback or raw-edge policy can leave no source offsets. In that
-        # case, statement overlap is scored over app line regions.
+        # Disjoint rectangles and raw edges intentionally lack one source span.
+        # Reverse the existing line-overlap policy onto current page mappings
+        # first, including inferred geometry, then query their disjoint spans.
         line_regions = result.line_regions
         if not line_regions:
             return result
         queries = StatementIndexQueries(session)
-        candidates = await queries.list_by_document(document_id=document_id)
+        selection_regions = _SelectionRegionLookup(line_regions)
+        candidate_spans = _candidate_spans_for_selection(
+            selection_regions, alignment_index=alignment_index
+        )
+        candidates = await queries.find_selection_candidates(
+            document_id=document_id, spans=candidate_spans
+        )
         current_regions = _current_statement_line_regions(
             candidates,
             alignment_index=alignment_index,
@@ -218,7 +225,7 @@ async def expand_selection_to_statements(
             _score_statement_by_line_regions(
                 statement,
                 statement_line_regions=current_regions[statement.statement_index],
-                selection_line_regions=line_regions,
+                selection_regions=selection_regions,
             )
             for statement in candidates
         ]
@@ -279,7 +286,7 @@ def _span_overlap(a_start: int, a_end: int, b_start: int, b_end: int) -> int:
 
 
 def _statement_part_spans(
-    statement: StatementIndexRecord,
+    statement: StatementSelectionRecord,
 ) -> list[StatementPartSpan]:
     spans: list[StatementPartSpan] = []
     statement_start, statement_end = statement_source_span_offsets(
@@ -356,7 +363,7 @@ def _expanded_offsets(spans: list[StatementPartSpan]) -> SelectionOffsets:
 
 
 def _score_statement_by_offsets(
-    statement: StatementIndexRecord,
+    statement: StatementSelectionRecord,
     *,
     start: int,
     end: int,
@@ -388,10 +395,10 @@ def _score_statement_by_offsets(
 
 
 def _score_statement_by_line_regions(
-    statement: StatementIndexRecord,
+    statement: StatementSelectionRecord,
     *,
     statement_line_regions: list[AppLineRegion],
-    selection_line_regions: list[AppLineRegion],
+    selection_regions: _SelectionRegionLookup,
 ) -> StatementSelectionMatch | None:
     """Score statement coverage by line geometry when source offsets are absent."""
     spans = _statement_part_spans(statement)
@@ -402,10 +409,7 @@ def _score_statement_by_line_regions(
     covered = sum(
         1
         for statement_region in all_regions
-        if any(
-            _line_regions_overlap(selection_region, statement_region)
-            for selection_region in selection_line_regions
-        )
+        if selection_regions.overlaps(statement_region)
     )
     record_coverage = covered / len(all_regions)
     return StatementSelectionMatch(
@@ -413,6 +417,66 @@ def _score_statement_by_line_regions(
         coverage=record_coverage,
         expanded_offsets=_expanded_offsets(spans),
     )
+
+
+class _SelectionRegionLookup:
+    """Identity matches are constant-time; bbox fallback stays on one page."""
+
+    def __init__(self, regions: Sequence[AppLineRegion]) -> None:
+        self.identities = {
+            region.identity_key for region in regions if region.identity_key is not None
+        }
+        self.by_page: dict[int, list[AppLineRegion]] = defaultdict(list)
+        self.identityless_by_page: dict[int, list[AppLineRegion]] = defaultdict(list)
+        for region in regions:
+            self.by_page[region.page_index].append(region)
+            if region.identity_key is None:
+                self.identityless_by_page[region.page_index].append(region)
+
+    def overlaps(self, region: AppLineRegion) -> bool:
+        identity = region.identity_key
+        if identity is not None and identity in self.identities:
+            return True
+        candidates = (
+            self.by_page if identity is None else self.identityless_by_page
+        ).get(region.page_index, ())
+        return any(_line_regions_overlap(selected, region) for selected in candidates)
+
+
+def _candidate_spans_for_selection(
+    selection: _SelectionRegionLookup,
+    *,
+    alignment_index: SelectionAlignmentIndex,
+) -> list[tuple[int, int]]:
+    """Superset of every statement with positive existing geometry coverage.
+
+    Every statement region comes from a current mapping overlapping an accepted
+    statement/proof span. Testing those same mappings against selected regions
+    therefore cannot prune a covered statement, even for unmapped raw lines or
+    inferred geometry. Canonical mapping spans can exceed the selected fragment;
+    this intentionally admits extra candidates for the final coverage check.
+    """
+    spans = set()
+    for page_index in selection.by_page:
+        for mapping in alignment_index.mappings_for_page(page_index):
+            line = mapping.line
+            region = AppLineRegion(
+                page_index=mapping.page_index,
+                bbox_2d=mapping.bbox_2d,
+                global_line_index=line.global_line_index if line is not None else None,
+                block_index=line.block_index if line is not None else None,
+                line_index=line.line_index if line is not None else None,
+            )
+            if selection.overlaps(region):
+                spans.add((mapping.markdown_start, mapping.markdown_end))
+    # Merge overlapping/adjacent mappings only; never bridge disjoint text.
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
 
 def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
@@ -432,7 +496,7 @@ def _line_regions_overlap(left: AppLineRegion, right: AppLineRegion) -> bool:
 
 
 def _current_statement_line_regions(
-    statements: Sequence[StatementIndexRecord],
+    statements: Sequence[StatementSelectionRecord],
     *,
     alignment_index: SelectionAlignmentIndex,
 ) -> dict[int, list[AppLineRegion]]:
