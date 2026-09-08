@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any
+
+from doc_processing.matching.text_spans import _has_token_boundaries
 
 
 class CompactAlignmentRebuildError(ValueError):
@@ -13,9 +15,39 @@ class CompactAlignmentRebuildError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class AcceptedExactBlockOccurrence:
+    """First whole-token exact occurrence within an ownership search window.
+
+    The page's provisional anchor is insufficient evidence: ownership searches
+    permit embedded-token matches, and may start after the fragment cursor.
+    Only a direct match satisfying the strict boundary policy is retained here.
+    """
+
+    page_block_seq: int
+    content: str
+    start: int
+    end: int
+    search_start: int
+    search_end: int
+
+    def span_for_forward_search(
+        self, content: str, *, cursor: int
+    ) -> tuple[int, int] | None:
+        # A narrower exact search proves the first strict forward result even
+        # when the caller's end is the document end. It says nothing about text
+        # before search_start, later occurrences, or previous-page fallback.
+        if content == self.content and self.search_start <= cursor <= self.start:
+            return self.start, self.end
+        return None
+
+
+@dataclass(frozen=True, slots=True)
 class PageMarkdownRange:
     start: int
     end: int
+    accepted_block_occurrences: tuple[AcceptedExactBlockOccurrence, ...] = field(
+        default=(), compare=False
+    )
 
 
 def _block_content(block: object) -> str:
@@ -180,6 +212,7 @@ def partition_markdown_across_ocr_pages(
     lower_bounds = [0] * (page_count + 1)
     upper_bounds = [len(markdown)] * (page_count + 1)
     page_anchor_starts: dict[int, int] = {}
+    accepted_occurrences: dict[int, list[AcceptedExactBlockOccurrence]] = {}
     for blocks in ocr_pages:
         contents = [_block_content(block) for block in blocks]
         contents_by_page.append(contents)
@@ -223,7 +256,7 @@ def partition_markdown_across_ocr_pages(
         )
         page_anchor_end = page_anchor_start
         page_search_cursor = page_anchor_start
-        for content in contents_by_page[page_index]:
+        for page_block_seq, content in enumerate(contents_by_page[page_index]):
             if not content.strip():
                 continue
             position = markdown.find(
@@ -234,6 +267,17 @@ def partition_markdown_across_ocr_pages(
             if position < 0:
                 continue
             page_anchor_end = position + len(content)
+            if _has_token_boundaries(markdown, start=position, end=page_anchor_end):
+                accepted_occurrences.setdefault(page_index, []).append(
+                    AcceptedExactBlockOccurrence(
+                        page_block_seq=page_block_seq,
+                        content=content,
+                        start=position,
+                        end=page_anchor_end,
+                        search_start=page_search_cursor,
+                        search_end=next_page_anchor_start,
+                    )
+                )
             page_search_cursor = page_anchor_end
         if page_anchor_end == page_anchor_start:
             raise CompactAlignmentRebuildError(
@@ -308,7 +352,8 @@ def partition_markdown_across_ocr_pages(
     ):
         raise CompactAlignmentRebuildError("Markdown page partition is incomplete")
     return tuple(
-        PageMarkdownRange(start, end) for start, end in zip(finalized, finalized[1:])
+        PageMarkdownRange(start, end, tuple(accepted_occurrences.get(page_index, ())))
+        for page_index, (start, end) in enumerate(zip(finalized, finalized[1:]))
     )
 
 
@@ -480,6 +525,7 @@ def build_total_compact_alignment_pages(
 
 
 __all__ = [
+    "AcceptedExactBlockOccurrence",
     "CompactAlignmentRebuildError",
     "PageMarkdownRange",
     "bounded_page_geometry_bbox",

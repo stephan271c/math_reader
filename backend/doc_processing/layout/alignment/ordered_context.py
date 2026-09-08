@@ -13,7 +13,9 @@ from ..layout_region_types import (
     MarkdownBlockSpan,
     TextSpanBounds,
 )
-from .ordered_alignment import ordered_alignment_for_text
+from doc_processing.matching.normalization import RenderedAlignmentTokens
+
+from .ordered_alignment import ordered_alignment_evidence
 
 _DISPLAY_MATH_RE = re.compile(
     r"\$\$(?:.|\n)*?\$\$|\\\[(?:.|\n)*?\\\]|"
@@ -91,6 +93,114 @@ def _sentence_spans(text: str, block: MarkdownBlockSpan) -> list[TextSpanBounds]
     ]
 
 
+class PreparedContextProjection:
+    """Page-lifetime rendered tokens and block structure for context projection."""
+
+    def __init__(self, markdown: str) -> None:
+        self.markdown = markdown
+        self._structure: dict[
+            tuple[int, int], tuple[list[TextSpanBounds], list[TextSpanBounds]]
+        ] = {}
+        self._source_tokens: dict[str, RenderedAlignmentTokens] = {}
+        self._envelope_tokens: dict[tuple[int, int], RenderedAlignmentTokens] = {}
+
+    def _structure_for(
+        self, block: MarkdownBlockSpan
+    ) -> tuple[list[TextSpanBounds], list[TextSpanBounds]]:
+        key = (block.start, block.end)
+        if key not in self._structure:
+            self._structure[key] = (
+                _formula_spans(self.markdown, start=block.start, end=block.end),
+                _sentence_spans(self.markdown, block),
+            )
+        return self._structure[key]
+
+    def project(
+        self,
+        *,
+        block_spans: Sequence[MarkdownBlockSpan],
+        core_start: int,
+        core_end: int,
+        pdf_text: str,
+    ) -> ProjectedAlignmentContext:
+        """Choose rectangle-local Markdown without crossing the owning OCR block."""
+        core = TextSpanBounds(core_start, core_end)
+        block = _owner_block(block_spans, core_start, core_end)
+        if block is None:
+            return ProjectedAlignmentContext(core, core, "core")
+
+        formulas, sentences = self._structure_for(block)
+        source = self._source_tokens.get(pdf_text)
+        if source is None:
+            source = RenderedAlignmentTokens.from_text(pdf_text)
+            self._source_tokens[pdf_text] = source
+
+        candidates: list[tuple[TextSpanBounds, ContextEnvelopeKind]] = [(core, "core")]
+        candidates.extend(
+            (span, "formula_environment")
+            for span in formulas
+            if span.start <= core.start < core.end <= span.end
+        )
+        candidates.extend(
+            (span, "containing_sentence")
+            for span in sentences
+            if span.start <= core.start < core.end <= span.end
+        )
+        candidates.extend(
+            (
+                TextSpanBounds(sentences[index].start, sentences[index + 1].end),
+                "adjacent_sentences",
+            )
+            for index in range(len(sentences) - 1)
+            if sentences[index].start <= core.start
+            and core.end <= sentences[index + 1].end
+            and not any(
+                sentence.start <= core.start < core.end <= sentence.end
+                for sentence in sentences[index : index + 2]
+            )
+        )
+        if len(sentences) <= 1:
+            candidates.append((TextSpanBounds(block.start, block.end), "ocr_block"))
+
+        deduped: dict[tuple[int, int], tuple[TextSpanBounds, ContextEnvelopeKind]] = {}
+        for span, kind in candidates:
+            previous = deduped.get((span.start, span.end))
+            if (
+                previous is None
+                or _STRUCTURE_BONUS[kind] > _STRUCTURE_BONUS[previous[1]]
+            ):
+                deduped[(span.start, span.end)] = (span, kind)
+
+        scored: list[LocalContextScore] = []
+        for span, kind in deduped.values():
+            key = (span.start, span.end)
+            candidate = self._envelope_tokens.get(key)
+            if candidate is None:
+                candidate = RenderedAlignmentTokens.from_text(
+                    self.markdown[span.start : span.end]
+                )
+                self._envelope_tokens[key] = candidate
+            evidence = ordered_alignment_evidence(
+                source.values,
+                candidate.values,
+                warnings=tuple(sorted(set(source.warnings) | set(candidate.warnings))),
+            )
+            extra = evidence.unexplained_candidate_tokens
+            scored.append(
+                LocalContextScore(
+                    span=span,
+                    kind=kind,
+                    supported_source_tokens=evidence.supported_source_tokens,
+                    missing_source_tokens=evidence.missing_source_tokens,
+                    substitutions=evidence.substitutions,
+                    extra_candidate_tokens=extra,
+                    utility=_STRUCTURE_BONUS[kind] - _EXTRA_TOKEN_PENALTY * extra,
+                )
+            )
+        best = max(scored, key=lambda item: item.sort_key)
+        return ProjectedAlignmentContext(core, best.span, best.kind)
+
+
 def project_candidate_context(
     *,
     document_markdown: str,
@@ -99,73 +209,17 @@ def project_candidate_context(
     core_end: int,
     pdf_text: str,
 ) -> ProjectedAlignmentContext:
-    """Choose rectangle-local Markdown without crossing the owning OCR block."""
-    core = TextSpanBounds(core_start, core_end)
-    block = _owner_block(block_spans, core_start, core_end)
-    if block is None:
-        return ProjectedAlignmentContext(core, core, "core")
-
-    candidates: list[tuple[TextSpanBounds, ContextEnvelopeKind]] = [(core, "core")]
-    candidates.extend(
-        (span, "formula_environment")
-        for span in _formula_spans(
-            document_markdown,
-            start=block.start,
-            end=block.end,
-        )
-        if span.start <= core.start < core.end <= span.end
+    return PreparedContextProjection(document_markdown).project(
+        block_spans=block_spans,
+        core_start=core_start,
+        core_end=core_end,
+        pdf_text=pdf_text,
     )
-    sentences = _sentence_spans(document_markdown, block)
-    candidates.extend(
-        (span, "containing_sentence")
-        for span in sentences
-        if span.start <= core.start < core.end <= span.end
-    )
-    candidates.extend(
-        (
-            TextSpanBounds(sentences[index].start, sentences[index + 1].end),
-            "adjacent_sentences",
-        )
-        for index in range(len(sentences) - 1)
-        if sentences[index].start <= core.start
-        and core.end <= sentences[index + 1].end
-        and not any(
-            sentence.start <= core.start < core.end <= sentence.end
-            for sentence in sentences[index : index + 2]
-        )
-    )
-    if len(sentences) <= 1:
-        candidates.append((TextSpanBounds(block.start, block.end), "ocr_block"))
-
-    deduped: dict[tuple[int, int], tuple[TextSpanBounds, ContextEnvelopeKind]] = {}
-    for span, kind in candidates:
-        previous = deduped.get((span.start, span.end))
-        if previous is None or _STRUCTURE_BONUS[kind] > _STRUCTURE_BONUS[previous[1]]:
-            deduped[(span.start, span.end)] = (span, kind)
-
-    scored: list[LocalContextScore] = []
-    for span, kind in deduped.values():
-        evidence = ordered_alignment_for_text(
-            pdf_text, document_markdown[span.start : span.end]
-        )
-        extra = evidence.unexplained_candidate_tokens
-        scored.append(
-            LocalContextScore(
-                span=span,
-                kind=kind,
-                supported_source_tokens=evidence.supported_source_tokens,
-                missing_source_tokens=evidence.missing_source_tokens,
-                substitutions=evidence.substitutions,
-                extra_candidate_tokens=extra,
-                utility=_STRUCTURE_BONUS[kind] - _EXTRA_TOKEN_PENALTY * extra,
-            )
-        )
-    best = max(scored, key=lambda item: item.sort_key)
-    return ProjectedAlignmentContext(core, best.span, best.kind)
 
 
 __all__ = [
     "LocalContextScore",
     "ProjectedAlignmentContext",
+    "PreparedContextProjection",
     "project_candidate_context",
 ]

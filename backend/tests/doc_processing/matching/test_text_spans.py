@@ -159,3 +159,48 @@ def test_strict_full_text_span_rejects_embedded_token_normalized_match() -> None
 
 def test_strict_full_text_span_returns_none_for_blank_text() -> None:
     assert find_strict_full_text_span("content", "   ") is None
+
+
+@pytest.mark.parametrize(
+    ("markdown", "query", "start", "end", "expected"),
+    [
+        ("İ filler TARGET.", "target.", 9, 16, (9, 16)),
+        ("prefix İ suffix", "i\u0307", 7, 8, (7, 8)),
+        ("prefix i\u0307 suffix", "İ", 7, 9, (7, 9)),
+        ("x ALPHA\nBETA. y", "alpha beta.", 2, 13, (2, 13)),
+        ("x ALPHA\nBETA. y", "alpha beta.", 2, 12, None),
+        ("x A.B\n(C) y", "a.b (c)", 2, 9, (2, 9)),
+    ],
+)
+def test_prepared_search_preserves_raw_unicode_and_bounded_offsets(
+    markdown, query, start, end, expected
+) -> None:
+    from doc_processing.matching.text_spans import PreparedStrictTextSearch
+
+    prepared = PreparedStrictTextSearch(markdown)
+    for _ in range(3):
+        assert prepared.find_span(query, start_at=start, end_at=end) == expected
+        assert (
+            find_strict_full_text_span(markdown, query, start_at=start, end_at=end)
+            == expected
+        )
+
+
+def test_prepared_case_search_lowers_document_only_once() -> None:
+    from doc_processing.matching.text_spans import PreparedStrictTextSearch
+
+    class CountedText(str):
+        calls = 0
+
+        def lower(self):
+            self.calls += 1
+            return super().lower()
+
+    markdown = CountedText("Alpha Beta. " * 20)
+    prepared = PreparedStrictTextSearch(markdown)
+    for start in range(0, len(markdown), 12):
+        assert prepared.find_span("alpha beta.", start_at=start, end_at=start + 11) == (
+            start,
+            start + 11,
+        )
+    assert markdown.calls == 1

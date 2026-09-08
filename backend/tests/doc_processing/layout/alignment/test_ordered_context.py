@@ -96,3 +96,68 @@ def test_projection_prefers_complete_formula_environment() -> None:
         markdown[context.envelope.start : context.envelope.end] == "$$ f(x) = x + 1 $$"
     )
     assert context.envelope_kind == "formula_environment"
+
+
+def test_prepared_projection_reuses_structure_and_rendered_envelopes(
+    monkeypatch,
+) -> None:
+    from unittest.mock import Mock
+    from doc_processing.layout.alignment import ordered_context
+
+    markdown = "The selected result is valid. A separate sentence follows."
+    block = _block(markdown)
+    projection = ordered_context.PreparedContextProjection(markdown)
+    sentence_spans = Mock(wraps=ordered_context._sentence_spans)
+    formula_spans = Mock(wraps=ordered_context._formula_spans)
+    prepare_tokens = Mock(wraps=ordered_context.RenderedAlignmentTokens.from_text)
+    monkeypatch.setattr(ordered_context, "_sentence_spans", sentence_spans)
+    monkeypatch.setattr(ordered_context, "_formula_spans", formula_spans)
+    monkeypatch.setattr(
+        ordered_context.RenderedAlignmentTokens, "from_text", prepare_tokens
+    )
+    results = [
+        projection.project(
+            block_spans=[block], core_start=4, core_end=19, pdf_text="selected result"
+        )
+        for _ in range(12)
+    ]
+    assert all(result == results[0] for result in results)
+    assert results[0].envelope == TextSpanBounds(0, 29)
+    assert sentence_spans.call_count == formula_spans.call_count == 1
+    assert prepare_tokens.call_count == 3
+
+
+def test_prepared_projection_preserves_candidates_across_overlapping_windows() -> None:
+    from doc_processing.layout.alignment.ordered_context import (
+        PreparedContextProjection,
+    )
+
+    texts = [
+        "First. $$ x = y + 1 $$ Last.",
+        "Before. The selected result is useful. After.",
+    ]
+    markdown = "\n".join(texts)
+    blocks = [_block(texts[0]), _block(texts[1], start=len(texts[0]) + 1)]
+    projection = PreparedContextProjection(markdown)
+    for core_text in ("x = y", "selected result", "First", "Last"):
+        start = markdown.index(core_text)
+        for window in (
+            blocks,
+            [block for block in blocks if block.start <= start < block.end],
+        ):
+            args = dict(
+                block_spans=window,
+                core_start=start,
+                core_end=start + len(core_text),
+                pdf_text=core_text,
+            )
+            assert projection.project(**args) == project_candidate_context(
+                document_markdown=markdown, **args
+            )
+    result = projection.project(
+        block_spans=blocks,
+        core_start=blocks[0].end - 2,
+        core_end=blocks[1].start + 2,
+        pdf_text="t Be",
+    )
+    assert result.envelope == result.core

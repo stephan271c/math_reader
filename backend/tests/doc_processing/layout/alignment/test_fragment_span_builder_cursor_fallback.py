@@ -318,3 +318,134 @@ def test_document_fragment_builder_rejects_prefix_block_match() -> None:
     )
 
     assert fragments == []
+
+
+def test_page_fragment_builder_reuses_accepted_exact_ownership_occurrences(
+    monkeypatch,
+) -> None:
+    from doc_processing.layout.alignment import fragment_span_builder
+    from doc_processing.selection.compact_page_ownership import (
+        partition_markdown_across_ocr_pages,
+    )
+
+    contents = ["First paragraph.", "", "Second paragraph.", "First paragraph."]
+    markdown = "\n".join(contents)
+    pages = [
+        [_ocr_block(index=i, content=content) for i, content in enumerate(contents)]
+    ]
+    owned = partition_markdown_across_ocr_pages(markdown, pages)[0]
+    index = build_selection_page_geometry_bbox_index("doc-1", pages, page_index=0)
+    expected = build_text_page_fragment_spans(
+        document_markdown=markdown, bbox_index=index, page_index=0, start_cursor=0
+    )
+
+    def unexpected_search(*args, **kwargs):
+        raise AssertionError("Accepted compatible exact occurrence was searched again")
+
+    monkeypatch.setattr(
+        fragment_span_builder,
+        "_find_strict_ocr_block_span_near_cursor",
+        unexpected_search,
+    )
+    actual = build_text_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=index,
+        page_index=0,
+        start_cursor=0,
+        accepted_block_occurrences=owned.accepted_block_occurrences,
+    )
+    assert actual == expected
+    assert [markdown[item.start : item.end] for item in actual[0]] == [
+        content for content in contents if content
+    ]
+
+
+def test_page_fragment_builder_preserves_strict_search_before_ownership_anchor() -> (
+    None
+):
+    from doc_processing.selection.compact_page_ownership import (
+        partition_markdown_across_ocr_pages,
+    )
+
+    markdown = "Header\nPrevious body.\nHeader\nCurrent body."
+    pages = [
+        [_ocr_block(index=0, content="Previous body.")],
+        [
+            _ocr_block(index=1, content="Header"),
+            _ocr_block(index=2, content="Current body."),
+        ],
+    ]
+    owned = partition_markdown_across_ocr_pages(markdown, pages)[1]
+    assert owned.accepted_block_occurrences[0].start == markdown.rindex("Header")
+    index = build_selection_page_geometry_bbox_index("doc-1", pages, page_index=1)
+    expected = build_text_page_fragment_spans(
+        document_markdown=markdown, bbox_index=index, page_index=1, start_cursor=0
+    )
+    actual = build_text_page_fragment_spans(
+        document_markdown=markdown,
+        bbox_index=index,
+        page_index=1,
+        start_cursor=0,
+        accepted_block_occurrences=owned.accepted_block_occurrences,
+    )
+    assert actual == expected
+    assert actual[0][0].start == 0
+
+
+def test_ownership_occurrence_does_not_bypass_strict_boundaries_or_fallback() -> None:
+    from doc_processing.selection.compact_page_ownership import (
+        partition_markdown_across_ocr_pages,
+    )
+
+    # The page anchor's substring match is embedded in a token; strict search
+    # must find the later whole-token occurrence instead.
+    markdown = "prefixToken Token\nTail."
+    pages = [
+        [_ocr_block(index=0, content="Token"), _ocr_block(index=1, content="Tail.")]
+    ]
+    owned = partition_markdown_across_ocr_pages(markdown, pages)[0]
+    assert [item.page_block_seq for item in owned.accepted_block_occurrences] == [1]
+    index = build_selection_page_geometry_bbox_index("doc-1", pages, page_index=0)
+    for cursor, fallback in [(0, None), (len(markdown), 0), (len(markdown), 17)]:
+        expected = build_text_page_fragment_spans(
+            document_markdown=markdown,
+            bbox_index=index,
+            page_index=0,
+            start_cursor=cursor,
+            fallback_start=fallback,
+        )
+        actual = build_text_page_fragment_spans(
+            document_markdown=markdown,
+            bbox_index=index,
+            page_index=0,
+            start_cursor=cursor,
+            fallback_start=fallback,
+            accepted_block_occurrences=owned.accepted_block_occurrences,
+        )
+        assert actual == expected
+
+
+def test_standalone_builders_share_case_search_within_page_and_document() -> None:
+    class CountedText(str):
+        calls = 0
+
+        def lower(self):
+            self.calls += 1
+            return super().lower()
+
+    blocks = [
+        [_ocr_block(index=index, content=f"Block {index} text.") for index in range(5)]
+    ]
+    markdown = CountedText("\n".join(block["content"].upper() for block in blocks[0]))
+    page_bbox = build_selection_page_geometry_bbox_index("doc-1", blocks, page_index=0)
+    page_fragments, cursor = build_text_page_fragment_spans(
+        document_markdown=markdown, bbox_index=page_bbox, page_index=0, start_cursor=0
+    )
+    assert len(page_fragments) == 5
+    assert cursor == len(markdown)
+    assert markdown.calls == 1
+    markdown.calls = 0
+    bbox = build_document_statement_bbox_index("doc-1", blocks)
+    document_fragments = build_text_document_fragment_spans(markdown, bbox)
+    assert document_fragments == page_fragments
+    assert markdown.calls == 1

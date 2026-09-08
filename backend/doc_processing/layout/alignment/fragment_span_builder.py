@@ -37,9 +37,12 @@ from .line_span_candidates import (
     try_exact_line_mapping,
 )
 from ..artifacts.pdf_line_index import PdfLineIndex, normalize_geometry_match_text
-from .ordered_context import project_candidate_context
-from doc_processing.matching.text_spans import find_strict_full_text_span
+from .ordered_context import PreparedContextProjection
+from doc_processing.matching.text_spans import (
+    PreparedStrictTextSearch,
+)
 from doc_processing.matching.tokens import TokenRange, TokenWindow, TokenizedText
+from doc_processing.selection.compact_page_ownership import AcceptedExactBlockOccurrence
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +129,7 @@ def _align_block_line_fragments(
     candidate_groups: list[list[CandidateLine]],
     pdf_region_for_block: Callable[[IndexedOcrBlock], PdfBlockRegion],
     page_token_source: _PageTokenSource | None = None,
+    context_projection: PreparedContextProjection | None = None,
 ) -> list[DocumentFragmentSpan]:
     if not block_spans:
         return []
@@ -204,6 +208,7 @@ def _align_block_line_fragments(
                 monotonic_mapping[line_index] = candidate
         segment_start = segment_end
 
+    projection = context_projection or PreparedContextProjection(document_markdown)
     fragments = []
     unresolved: list[int] = []
     for line_index, (line, candidate) in enumerate(
@@ -230,8 +235,7 @@ def _align_block_line_fragments(
 
         candidate_start = token_source_start + candidate.raw_start
         candidate_end = token_source_start + candidate.raw_end
-        context = project_candidate_context(
-            document_markdown=document_markdown,
+        context = projection.project(
             block_spans=block_spans,
             core_start=candidate_start,
             core_end=candidate_end,
@@ -308,9 +312,10 @@ def _find_strict_ocr_block_span_near_cursor(
     *,
     cursor: int,
     fallback_start: int | None,
+    prepared_search: PreparedStrictTextSearch | None = None,
 ) -> tuple[int, int] | None:
-    span = find_strict_full_text_span(
-        markdown_text,
+    search = prepared_search or PreparedStrictTextSearch(markdown_text)
+    span = search.find_span(
         content,
         start_at=cursor,
     )
@@ -323,8 +328,7 @@ def _find_strict_ocr_block_span_near_cursor(
     clamped_cursor = max(0, min(cursor, len(markdown_text)))
     if clamped_fallback_start >= clamped_cursor:
         return None
-    return find_strict_full_text_span(
-        markdown_text,
+    return search.find_span(
         content,
         start_at=clamped_fallback_start,
         end_at=clamped_cursor,
@@ -351,6 +355,7 @@ def build_pdf_backed_document_fragment_spans(
     page_meta = required_page_meta_by_index(pdf_line_index)
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
+    prepared_search = PreparedStrictTextSearch(document_markdown)
 
     for block in bbox_index["blocks"]:
         content = block["content"]
@@ -362,6 +367,7 @@ def build_pdf_backed_document_fragment_spans(
             content,
             cursor=cursor,
             fallback_start=None,
+            prepared_search=prepared_search,
         )
         if block_span is None:
             continue
@@ -403,6 +409,7 @@ def build_text_document_fragment_spans(
 
     block_spans: list[MarkdownBlockSpan] = []
     cursor = 0
+    prepared_search = PreparedStrictTextSearch(document_markdown)
     for block in bbox_index["blocks"]:
         content = block["content"]
         if not content.strip():
@@ -413,6 +420,7 @@ def build_text_document_fragment_spans(
             content,
             cursor=cursor,
             fallback_start=None,
+            prepared_search=prepared_search,
         )
         if block_span is None:
             continue
@@ -431,9 +439,16 @@ def _block_spans_for_page(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
+    accepted_block_occurrences: Sequence[AcceptedExactBlockOccurrence] = (),
+    prepared_search: PreparedStrictTextSearch | None = None,
 ) -> tuple[list[MarkdownBlockSpan], int]:
     block_spans: list[MarkdownBlockSpan] = []
     cursor = start_cursor
+    search = prepared_search or PreparedStrictTextSearch(document_markdown)
+    occurrences_by_sequence = {
+        occurrence.page_block_seq: occurrence
+        for occurrence in accepted_block_occurrences
+    }
 
     page_block_indices = block_positions_for_page(bbox_index, page_index)
     for local_block_index in page_block_indices:
@@ -442,12 +457,20 @@ def _block_spans_for_page(
         if not content.strip():
             continue
 
-        block_span = _find_strict_ocr_block_span_near_cursor(
-            document_markdown,
-            content,
-            cursor=cursor,
-            fallback_start=fallback_start,
+        occurrence = occurrences_by_sequence.get(block["page_block_seq"])
+        block_span = (
+            occurrence.span_for_forward_search(content, cursor=cursor)
+            if occurrence is not None
+            else None
         )
+        if block_span is None:
+            block_span = _find_strict_ocr_block_span_near_cursor(
+                document_markdown,
+                content,
+                cursor=cursor,
+                fallback_start=fallback_start,
+                prepared_search=search,
+            )
         if block_span is None:
             continue
 
@@ -496,6 +519,7 @@ def align_ordered_block_spans(
             raise ValueError("PDF block region was not precomputed") from exc
 
     page_token_source: _PageTokenSource | None = None
+    context_projection = PreparedContextProjection(document_markdown)
 
     def align_positions(
         positions: Sequence[int],
@@ -510,6 +534,7 @@ def align_ordered_block_spans(
             candidate_groups=geometry_evidence.candidate_line_groups(positions),
             pdf_region_for_block=pdf_region_for_block,
             page_token_source=shared_source,
+            context_projection=context_projection,
         )
 
     fragments: list[DocumentFragmentSpan] = []
@@ -636,6 +661,8 @@ def build_pdf_backed_page_fragment_spans(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
+    accepted_block_occurrences: Sequence[AcceptedExactBlockOccurrence] = (),
+    prepared_search: PreparedStrictTextSearch | None = None,
     line_region_matcher: Callable[[str, Sequence[PdfRegion]], list[LineRegion]]
     | None = None,
 ) -> tuple[list[DocumentFragmentSpan], int]:
@@ -649,6 +676,8 @@ def build_pdf_backed_page_fragment_spans(
         page_index=page_index,
         start_cursor=start_cursor,
         fallback_start=fallback_start,
+        accepted_block_occurrences=accepted_block_occurrences,
+        prepared_search=prepared_search,
     )
     if not block_spans:
         return [], next_cursor
@@ -672,6 +701,8 @@ def build_text_page_fragment_spans(
     page_index: int,
     start_cursor: int,
     fallback_start: int | None = None,
+    accepted_block_occurrences: Sequence[AcceptedExactBlockOccurrence] = (),
+    prepared_search: PreparedStrictTextSearch | None = None,
 ) -> tuple[list[TextDocumentFragmentSpan], int]:
     if not document_markdown or bbox_index is None:
         return [], start_cursor
@@ -682,5 +713,7 @@ def build_text_page_fragment_spans(
         page_index=page_index,
         start_cursor=start_cursor,
         fallback_start=fallback_start,
+        accepted_block_occurrences=accepted_block_occurrences,
+        prepared_search=prepared_search,
     )
     return align_text_ordered_block_spans(block_spans=block_spans), next_cursor

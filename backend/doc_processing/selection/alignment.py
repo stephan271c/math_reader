@@ -56,12 +56,14 @@ from doc_processing.layout.artifacts.pdf_line_index import (
     PdfPageMeta,
     normalize_geometry_match_text,
 )
+from doc_processing.matching.text_spans import PreparedStrictTextSearch
 from doc_processing.matching.tokens import (
     TokenWindow,
     TokenizedText,
 )
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 from doc_processing.selection.compact_page_ownership import (
+    AcceptedExactBlockOccurrence,
     CompactAlignmentRebuildError,
     bounded_page_geometry_bbox,
     partition_markdown_across_ocr_pages,
@@ -1073,6 +1075,8 @@ def _build_alignment_shard_for_page(
     markdown_fallback_start: int | None,
     owned_markdown_start: int,
     owned_markdown_end: int,
+    accepted_block_occurrences: Sequence[AcceptedExactBlockOccurrence],
+    prepared_search: PreparedStrictTextSearch,
 ) -> tuple[AlignmentPageShard, int]:
     """Build one page's block-window alignments, then serialize its shard."""
     bbox_index = build_selection_page_geometry_bbox_index(
@@ -1104,6 +1108,8 @@ def _build_alignment_shard_for_page(
         page_index=page_index,
         start_cursor=markdown_search_cursor,
         fallback_start=markdown_fallback_start,
+        accepted_block_occurrences=accepted_block_occurrences,
+        prepared_search=prepared_search,
         line_region_matcher=page_line_region_matcher,
     )
     if (
@@ -1201,6 +1207,7 @@ def iter_alignment_page_shards(
         )
 
     markdown_cursor = 0
+    prepared_search = PreparedStrictTextSearch(markdown_text)
     previous_page_markdown_start: int | None = None
     previous_pages_mapping_end = 0
     try:
@@ -1234,6 +1241,8 @@ def iter_alignment_page_shards(
             markdown_fallback_start=previous_page_markdown_start,
             owned_markdown_start=owned_range.start,
             owned_markdown_end=owned_range.end,
+            accepted_block_occurrences=owned_range.accepted_block_occurrences,
+            prepared_search=prepared_search,
         )
         previous_page_markdown_start = page_search_start
         for mapping in shard.alignment_json["mappings"]:
