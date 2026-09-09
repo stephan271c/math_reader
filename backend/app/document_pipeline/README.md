@@ -81,7 +81,12 @@ paid-call idempotence boundary for a legitimate resumed attempt.
 ## Usage
 
 HTTP and ingestion code obtain publishers through the builders in
-`app.ingestion.composition`. Worker discovery imports `tasks.py`; its four
+`app.ingestion.composition` and `app.document_pipeline.composition`. Producers
+use the stable identities in `task_names.py` with `Celery.send_task`; shared
+broker, queue routing, and serializer settings live in `app.task_queue`. These
+imports do not register workers or create worker provider/embedding resources.
+Worker continuation uses the same publication contract. Worker discovery
+imports `tasks.py` through `app.celery_app`; its four
 `process_document_*_task` names are the stable Celery entry points.
 
 Use `DocumentPipelineStateService` inside a caller-owned `AsyncSession` for

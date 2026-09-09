@@ -1,7 +1,8 @@
 """Celery worker entry point for document pipeline tasks.
 
-Worker configuration lives here; task modules are imported at the bottom so
-registration happens after queue routing and logging hooks are configured.
+Worker resources and lifecycle hooks live here. Shared queue configuration
+lives in app.task_queue; task modules are imported at the bottom so registration
+happens after queue routing and logging hooks are configured.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ import asyncio
 from datetime import UTC, datetime
 import logging
 
-from celery import Celery, bootsteps, signals
+from celery import bootsteps, signals
 
 # Import mapped models for SQLAlchemy metadata side effects before task modules
 # touch persistence services in worker processes.
@@ -22,16 +23,11 @@ from app.core.config import (
     get_settings,
 )
 from app.document_pipeline.task_names import (
-    DOCUMENT_OCR_TASK_NAME,
-    DOCUMENT_RAG_TASK_NAME,
-    DOCUMENT_STATEMENTS_TASK_NAME,
-    DOCUMENT_METADATA_TASK_NAME,
     DOCUMENT_METADATA_STARTUP_TASK_NAME,
 )
 from app.db.types import validate_production_embedding_dimensions
 from app.external_sources.task_names import (
     EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-    EXTERNAL_SOURCE_SYNC_TASK_NAME,
 )
 from app.host_tools.client import AvailableHostToolSnapshot
 from app.host_tools.contracts import describe_mineru_capability
@@ -47,6 +43,7 @@ from app.ingestion.ocr_providers.mineru_runtime import (
     UnavailableMineruRuntime,
 )
 from app.observability.logging import configure_logging
+from app.task_queue import get_task_queue_app
 from app.rag.embeddings import EmbeddingModelCache
 from app.settings.application_preferences import get_process_boot_ocr_preference
 
@@ -58,40 +55,7 @@ mineru_process_state = MineruProcessState()
 mineru_runtime_resolver = MineruExecutableResolver()
 host_tool_process_state = HostToolProcessState()
 embedding_runtime = EmbeddingModelCache(settings)
-_late_ack_visibility_timeout_seconds = (
-    max(
-        settings.statement_task_time_limit_seconds,
-        settings.rag_task_time_limit_seconds,
-        settings.external_source_task_time_limit_seconds,
-    )
-    + 300
-)
-
-celery_app = Celery(
-    "math_reader",
-    broker=settings.resolved_celery_broker_url,
-)
-
-celery_app.conf.update(
-    task_default_queue=DOCUMENT_PIPELINE_QUEUE_NAME,
-    task_routes={
-        DOCUMENT_OCR_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
-        DOCUMENT_STATEMENTS_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
-        DOCUMENT_METADATA_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
-        DOCUMENT_METADATA_STARTUP_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
-        DOCUMENT_RAG_TASK_NAME: {"queue": DOCUMENT_PIPELINE_QUEUE_NAME},
-        EXTERNAL_SOURCE_DISPATCH_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
-        EXTERNAL_SOURCE_SYNC_TASK_NAME: {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
-    },
-    task_serializer="json",
-    accept_content=["json"],
-    broker_connection_retry_on_startup=True,
-    # Redis must not redeliver a healthy late-ack task before Celery's hard
-    # task limit can stop it. Worker-loss rejection still requeues promptly.
-    broker_transport_options={
-        "visibility_timeout": _late_ack_visibility_timeout_seconds,
-    },
-)
+celery_app = get_task_queue_app(settings)
 
 
 @signals.worker_ready.connect

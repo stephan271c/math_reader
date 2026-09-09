@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
 
+from celery import Celery
 from celery.exceptions import OperationalError as CeleryOperationalError
 
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
@@ -33,7 +34,7 @@ class PipelineTaskDispatchSpec:
     """Static publication settings for one pipeline phase and queue."""
 
     pipeline_phase: str
-    task: Any
+    task_name: str
     queue: str
     dispatch_error_message: str = "Pipeline task could not be dispatched."
 
@@ -41,6 +42,7 @@ class PipelineTaskDispatchSpec:
 def dispatch_pipeline_task(
     *,
     spec: PipelineTaskDispatchSpec,
+    celery_app: Celery,
     document_id: UUID,
     expected_generation_id: UUID,
     task_args: Sequence[Any] = (),
@@ -77,7 +79,8 @@ def dispatch_pipeline_task(
         headers.update(task_headers)
     task_id = str(uuid4())
     try:
-        spec.task.apply_async(
+        celery_app.send_task(
+            spec.task_name,
             args=[document_id, *task_args],
             queue=spec.queue,
             headers=headers,

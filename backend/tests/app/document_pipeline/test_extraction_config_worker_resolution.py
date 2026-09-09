@@ -8,6 +8,11 @@ import httpx
 import pytest
 from sqlalchemy import select
 
+from app.document_pipeline.task_names import (
+    DOCUMENT_STATEMENTS_TASK_NAME,
+)
+from tests.app.task_publication import patch_task_publication
+
 from app.document_pipeline.state import (
     DocumentPipelineStateService,
     statement_extraction_progress,
@@ -344,11 +349,7 @@ async def test_responses_selection_reaches_queue_worker_and_responses_endpoint(
         reference = reference_from_admitted_config(admitted)
 
     apply_async = ApplyAsyncCapture()
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
+    patch_task_publication(monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, apply_async)
     generation_id = await _generation(session_factory, document_id)
     dispatch = await pipeline_tasks.build_celery_document_pipeline_publisher(
         session_factory,

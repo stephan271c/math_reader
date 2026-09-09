@@ -171,10 +171,10 @@ def captured_document_tasks(
             )
         )
 
-    monkeypatch.setattr(
-        "app.document_pipeline.tasks.process_document_metadata_task.apply_async",
-        enqueue_metadata,
-    )
+    from app.document_pipeline.task_names import DOCUMENT_METADATA_TASK_NAME
+    from tests.app.task_publication import patch_task_publication
+
+    patch_task_publication(monkeypatch, DOCUMENT_METADATA_TASK_NAME, enqueue_metadata)
 
     async def enqueue_ocr(
         self,

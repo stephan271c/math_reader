@@ -5,9 +5,15 @@ from uuid import uuid4
 
 import pytest
 
+from app.document_pipeline.task_names import (
+    DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_METADATA_TASK_NAME,
+)
+from tests.app.task_publication import patch_task_publication
+
 from app.core.config import Settings
 from app.document_pipeline.metadata_startup import retry_document_metadata_on_startup
-from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact, DocumentSearchMetadata
 from app.ingestion.document_metadata import (
@@ -152,7 +158,7 @@ async def test_startup_retry_is_bounded_and_isolates_broker_failure(
 ):
     from celery.exceptions import OperationalError
     import app.document_pipeline.metadata_startup as startup
-    from app.document_pipeline.tasks import process_document_metadata_task
+    from app.task_queue import get_task_queue_app
 
     started_at = datetime.now(UTC)
     reference = emergency_extraction_reference()
@@ -173,14 +179,14 @@ async def test_startup_retry_is_bounded_and_isolates_broker_failure(
             )
             await session.commit()
     monkeypatch.setattr(startup, "METADATA_STARTUP_RETRY_LIMIT", 2)
-    enqueue = process_document_metadata_task.apply_async
+    enqueue = get_task_queue_app(service.settings).send_task
 
     def publish(**kwargs):
         if str(kwargs["args"][0]) == str(ids[0]):
             raise OperationalError("broker unavailable")
-        return enqueue(**kwargs)
+        return enqueue(DOCUMENT_METADATA_TASK_NAME, **kwargs)
 
-    monkeypatch.setattr(process_document_metadata_task, "apply_async", publish)
+    patch_task_publication(monkeypatch, DOCUMENT_METADATA_TASK_NAME, publish)
     await retry_document_metadata_on_startup(
         session_factory,
         publisher=build_celery_document_pipeline_publisher(
@@ -378,9 +384,10 @@ async def test_ocr_dispatches_siblings_independently(
     session_factory, app_factory, monkeypatch, metadata_fails, statements_fail
 ):
     from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
-    from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
+    from app.document_pipeline.composition import (
+        build_celery_document_pipeline_publisher,
+    )
     from app.observability.contracts import CorrelationSnapshot
-    import app.document_pipeline.tasks as tasks
 
     calls = []
 
@@ -394,11 +401,9 @@ async def test_ocr_dispatches_siblings_independently(
         if statements_fail:
             raise ConnectionError("statement broker rejected")
 
-    monkeypatch.setattr(
-        tasks.process_document_metadata_task, "apply_async", metadata_publish
-    )
-    monkeypatch.setattr(
-        tasks.process_document_statements_task, "apply_async", statement_publish
+    patch_task_publication(monkeypatch, DOCUMENT_METADATA_TASK_NAME, metadata_publish)
+    patch_task_publication(
+        monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, statement_publish
     )
     document_id = await app_factory.create_ocr_ready_document()
     async with session_factory() as session:

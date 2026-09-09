@@ -11,13 +11,17 @@ from celery.exceptions import OperationalError as CeleryOperationalError
 import pytest
 from sqlalchemy import select
 
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
+)
+from tests.app.task_publication import patch_task_publication
+
 from app.celery_app import celery_app
 from app.core.config import get_settings
 from app.document_pipeline.task_names import (
-    DOCUMENT_OCR_TASK_NAME,
     DOCUMENT_PIPELINE_TASK_NAMES,
-    DOCUMENT_RAG_TASK_NAME,
-    DOCUMENT_STATEMENTS_TASK_NAME,
 )
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 from app.document_pipeline.publication import (
@@ -37,6 +41,7 @@ from app.documents.models import (
 )
 from app.documents.enums import DocumentStatus, RAGIndexingState
 import app.document_pipeline.tasks as pipeline_tasks
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
 from app.document_pipeline.tasks import (
     _process_document_rag,
@@ -44,7 +49,6 @@ from app.document_pipeline.tasks import (
     process_document_rag_task,
     process_document_statements,
     process_document_statements_task,
-    build_celery_document_pipeline_publisher,
 )
 from app.ingestion.extraction_config_handoff import ExtractionConfigReference
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
@@ -211,11 +215,9 @@ async def test_celery_publisher_preserves_phase_payloads(
     async def fake_record_pipeline_enqueue_event(*args, **kwargs) -> None:
         del args, kwargs
 
-    monkeypatch.setattr(process_document_ocr_task, "apply_async", capture_ocr_task)
-    monkeypatch.setattr(
-        process_document_statements_task,
-        "apply_async",
-        capture_statement_task,
+    patch_task_publication(monkeypatch, DOCUMENT_OCR_TASK_NAME, capture_ocr_task)
+    patch_task_publication(
+        monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, capture_statement_task
     )
     monkeypatch.setattr(
         pipeline,
@@ -254,7 +256,7 @@ async def test_celery_publisher_preserves_phase_payloads(
         expected_generation_id=pipeline_generation_id,
         parent_request_id="req_parent",
     )
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
+    patch_task_publication(monkeypatch, DOCUMENT_RAG_TASK_NAME, capture_rag_task)
     rag_dispatch = await publisher.dispatch_rag(
         document_id,
         run_token=run_token,
@@ -320,7 +322,7 @@ async def test_rag_publication_failure_compensates_and_revokes_claimability(
         del args, queue, headers, task_id
         raise CeleryOperationalError("Redis is unavailable")
 
-    monkeypatch.setattr(process_document_rag_task, "apply_async", fail_rag_task)
+    patch_task_publication(monkeypatch, DOCUMENT_RAG_TASK_NAME, fail_rag_task)
 
     with pytest.raises(
         DocumentPipelineDispatchError,
@@ -432,7 +434,7 @@ async def test_automatic_handoff_delivers_exact_durable_token_to_bound_worker(
         captured["observed_task"] = enqueued_task
         captured["settings"] = settings
 
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
+    patch_task_publication(monkeypatch, DOCUMENT_RAG_TASK_NAME, capture_rag_task)
     monkeypatch.setattr(
         pipeline,
         "async_record_pipeline_enqueue_event",
@@ -547,7 +549,7 @@ async def test_generic_rag_phase_republishes_same_token_for_handoff_repair(
     async def ignore_enqueue_event(*args, **kwargs) -> None:
         return None
 
-    monkeypatch.setattr(process_document_rag_task, "apply_async", capture_rag_task)
+    patch_task_publication(monkeypatch, DOCUMENT_RAG_TASK_NAME, capture_rag_task)
     monkeypatch.setattr(
         pipeline,
         "async_record_pipeline_enqueue_event",

@@ -6,21 +6,29 @@ from uuid import UUID, uuid4
 from celery.exceptions import OperationalError as CeleryOperationalError
 import pytest
 
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
+)
+from tests.app.task_publication import patch_task_publication
+
 from app.document_pipeline.exceptions import DocumentPipelineDispatchError
 import app.document_pipeline.publication as publication
 from app.document_pipeline.publication import EnqueuedPipelineTask
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document
-import app.document_pipeline.tasks as pipeline_tasks
+from app.core.config import get_settings
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 import app.observability.pipeline as pipeline_observability
 from tests.app.apply_async_capture import ApplyAsyncCapture
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 
 
 def _publisher(session_factory):
-    return pipeline_tasks.build_celery_document_pipeline_publisher(
+    return build_celery_document_pipeline_publisher(
         session_factory,
-        pipeline_tasks.settings,
+        get_settings(),
     )
 
 
@@ -36,7 +44,8 @@ def _dispatch_result(
     captured_task_ids: list[str] | None = None,
     pipeline_generation_id: UUID | None = None,
 ) -> EnqueuedPipelineTask:
-    def apply_async(*, args, queue, headers, task_id):
+    def send_task(name, *, args, queue, headers, task_id):
+        assert name == DOCUMENT_OCR_TASK_NAME
         if captured_args is not None:
             captured_args.append(args)
         if captured_headers is not None:
@@ -46,9 +55,10 @@ def _dispatch_result(
         return celery_result
 
     return publication.dispatch_pipeline_task(
+        celery_app=SimpleNamespace(send_task=send_task),
         spec=publication.PipelineTaskDispatchSpec(
             pipeline_phase="ocr",
-            task=SimpleNamespace(apply_async=apply_async),
+            task_name=DOCUMENT_OCR_TASK_NAME,
             queue="document-pipeline",
         ),
         document_id=document_id or uuid4(),
@@ -183,7 +193,8 @@ def test_dispatch_uses_preassigned_task_id_independently_of_result(
 
 
 def test_dispatch_translates_apply_async_transport_errors() -> None:
-    def apply_async(*, args, queue, headers, task_id):
+    def send_task(name, *, args, queue, headers, task_id):
+        assert name == DOCUMENT_OCR_TASK_NAME
         del args, queue, headers, task_id
         raise CeleryOperationalError("redis unavailable")
 
@@ -192,9 +203,10 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
         match="custom dispatch failure",
     ) as exc_info:
         publication.dispatch_pipeline_task(
+            celery_app=SimpleNamespace(send_task=send_task),
             spec=publication.PipelineTaskDispatchSpec(
                 pipeline_phase="ocr",
-                task=SimpleNamespace(apply_async=apply_async),
+                task_name=DOCUMENT_OCR_TASK_NAME,
                 queue="document-pipeline",
                 dispatch_error_message="custom dispatch failure",
             ),
@@ -208,15 +220,17 @@ def test_dispatch_translates_apply_async_transport_errors() -> None:
 
 
 def test_dispatch_does_not_translate_non_transport_apply_async_errors() -> None:
-    def apply_async(*, args, queue, headers, task_id):
+    def send_task(name, *, args, queue, headers, task_id):
+        assert name == DOCUMENT_OCR_TASK_NAME
         del args, queue, headers, task_id
         raise TypeError("bad task payload")
 
     with pytest.raises(TypeError, match="bad task payload"):
         publication.dispatch_pipeline_task(
+            celery_app=SimpleNamespace(send_task=send_task),
             spec=publication.PipelineTaskDispatchSpec(
                 pipeline_phase="ocr",
-                task=SimpleNamespace(apply_async=apply_async),
+                task_name=DOCUMENT_OCR_TASK_NAME,
                 queue="document-pipeline",
             ),
             document_id=uuid4(),
@@ -238,11 +252,7 @@ async def test_statement_dispatch_records_live_task_ownership(
         generation_id = document.pipeline_generation_id
 
     apply_async = ApplyAsyncCapture()
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
+    patch_task_publication(monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, apply_async)
 
     dispatch = await _publisher(session_factory).dispatch_statements(
         document_id,
@@ -281,11 +291,7 @@ async def test_enqueue_records_after_success_with_parent_request_header(
         captured["retry_attempt"] = retry_attempt
         captured["session_factory"] = session_factory
 
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_ocr_task,
-        "apply_async",
-        apply_async,
-    )
+    patch_task_publication(monkeypatch, DOCUMENT_OCR_TASK_NAME, apply_async)
     monkeypatch.setattr(
         pipeline_observability,
         "async_record_pipeline_enqueue_event",
@@ -330,11 +336,7 @@ async def test_enqueue_failure_does_not_record_enqueued_event(
     async def record_enqueue(**_kwargs):
         calls.append("record_enqueue")
 
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_ocr_task,
-        "apply_async",
-        apply_async,
-    )
+    patch_task_publication(monkeypatch, DOCUMENT_OCR_TASK_NAME, apply_async)
     monkeypatch.setattr(
         pipeline_observability,
         "async_record_pipeline_enqueue_event",
@@ -376,11 +378,7 @@ async def test_rag_publication_returns_before_enqueue_observation(
         captured["record_settings"] = settings
         captured["retry_attempt"] = retry_attempt
 
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_rag_task,
-        "apply_async",
-        apply_async,
-    )
+    patch_task_publication(monkeypatch, DOCUMENT_RAG_TASK_NAME, apply_async)
     monkeypatch.setattr(
         pipeline_observability,
         "async_record_pipeline_enqueue_event",

@@ -12,7 +12,7 @@ from app.ingestion.composition import (
 from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDispatcher
 from app.rag.dispatch import DurableAdmittedRAGPhaseDispatcher
 from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
-from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:

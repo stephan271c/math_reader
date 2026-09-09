@@ -5,7 +5,7 @@ from __future__ import annotations
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
-from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 from app.ingestion.extraction_config_dispatcher import (
     ExtractionConfigHandoffDispatcher,
 )

@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
-from typing import Any
 from uuid import UUID
 
+from celery import Celery
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import DOCUMENT_PIPELINE_QUEUE_NAME, Settings
@@ -20,6 +20,12 @@ from app.document_pipeline.publication import (
     PipelineTaskDispatchSpec,
     RAG_RUN_TOKEN_HEADER,
     dispatch_pipeline_task,
+)
+from app.document_pipeline.task_names import (
+    DOCUMENT_OCR_TASK_NAME,
+    DOCUMENT_STATEMENTS_TASK_NAME,
+    DOCUMENT_METADATA_TASK_NAME,
+    DOCUMENT_RAG_TASK_NAME,
 )
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.ingestion.extraction_config_handoff import (
@@ -41,22 +47,20 @@ class CeleryDocumentPipelinePublisher:
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
         *,
-        ocr_task: Any,
-        statement_task: Any,
-        rag_task: Any,
-        metadata_task: Any,
+        celery_app: Celery,
     ) -> None:
+        self.celery_app = celery_app
         self.session_factory = session_factory
         self.settings = settings
         self.ocr_dispatch = PipelineTaskDispatchSpec(
             pipeline_phase=PipelinePhase.OCR.value,
-            task=ocr_task,
+            task_name=DOCUMENT_OCR_TASK_NAME,
             queue=DOCUMENT_PIPELINE_QUEUE_NAME,
             dispatch_error_message="Document OCR task could not be dispatched.",
         )
         self.statement_dispatch = PipelineTaskDispatchSpec(
             pipeline_phase=PipelinePhase.STATEMENT_EXTRACTION.value,
-            task=statement_task,
+            task_name=DOCUMENT_STATEMENTS_TASK_NAME,
             queue=DOCUMENT_PIPELINE_QUEUE_NAME,
             dispatch_error_message=(
                 "Document statement extraction task could not be dispatched."
@@ -64,13 +68,13 @@ class CeleryDocumentPipelinePublisher:
         )
         self.metadata_dispatch = PipelineTaskDispatchSpec(
             pipeline_phase=PipelinePhase.DOCUMENT_METADATA.value,
-            task=metadata_task,
+            task_name=DOCUMENT_METADATA_TASK_NAME,
             queue=DOCUMENT_PIPELINE_QUEUE_NAME,
             dispatch_error_message="Document metadata task could not be dispatched.",
         )
         self.rag_dispatch = PipelineTaskDispatchSpec(
             pipeline_phase=PipelinePhase.RAG.value,
-            task=rag_task,
+            task_name=DOCUMENT_RAG_TASK_NAME,
             queue=DOCUMENT_PIPELINE_QUEUE_NAME,
             dispatch_error_message="Document RAG task could not be dispatched.",
         )
@@ -84,6 +88,7 @@ class CeleryDocumentPipelinePublisher:
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         dispatch = dispatch_pipeline_task(
+            celery_app=self.celery_app,
             spec=self.ocr_dispatch,
             document_id=document_id,
             expected_generation_id=expected_generation_id,
@@ -163,6 +168,7 @@ class CeleryDocumentPipelinePublisher:
                 )
             await session.commit()
         dispatch = dispatch_pipeline_task(
+            celery_app=self.celery_app,
             spec=self.statement_dispatch,
             document_id=document_id,
             expected_generation_id=expected_generation_id,
@@ -202,6 +208,7 @@ class CeleryDocumentPipelinePublisher:
             return None
         try:
             dispatch = dispatch_pipeline_task(
+                celery_app=self.celery_app,
                 spec=self.metadata_dispatch,
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
@@ -225,6 +232,7 @@ class CeleryDocumentPipelinePublisher:
         parent_request_id: str | None,
     ) -> EnqueuedPipelineTask:
         return dispatch_pipeline_task(
+            celery_app=self.celery_app,
             spec=self.rag_dispatch,
             document_id=document_id,
             expected_generation_id=expected_generation_id,

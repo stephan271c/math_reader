@@ -5,7 +5,13 @@ from uuid import UUID, uuid4
 
 import pytest
 
-import app.document_pipeline.tasks as pipeline_tasks
+from app.core.config import get_settings
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
+from app.document_pipeline.task_names import (
+    DOCUMENT_STATEMENTS_TASK_NAME,
+)
+from tests.app.task_publication import patch_task_publication
+
 from app.document_pipeline.flow import (
     DocumentPipelineFlow,
     PipelinePhase,
@@ -82,14 +88,10 @@ async def test_continue_after_ocr_with_config_enqueues_statement_phase(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     apply_async = ApplyAsyncCapture()
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
-    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+    patch_task_publication(monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, apply_async)
+    statement_publisher = build_celery_document_pipeline_publisher(
         session_factory,
-        pipeline_tasks.settings,
+        get_settings(),
     )
     rag_dispatcher = _PreparedRAGDispatcher()
     document_id = await app_factory.create_ocr_ready_document()
@@ -125,14 +127,10 @@ async def test_continue_after_ocr_enqueues_captured_responses_route(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     apply_async = ApplyAsyncCapture()
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
-    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+    patch_task_publication(monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, apply_async)
+    statement_publisher = build_celery_document_pipeline_publisher(
         session_factory,
-        pipeline_tasks.settings,
+        get_settings(),
     )
     rag_dispatcher = _PreparedRAGDispatcher()
     document_id = await app_factory.create_ocr_ready_document()
@@ -169,14 +167,10 @@ async def test_continue_after_ocr_rejects_missing_protocol_and_records_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     apply_async = ApplyAsyncCapture()
-    monkeypatch.setattr(
-        pipeline_tasks.process_document_statements_task,
-        "apply_async",
-        apply_async,
-    )
-    statement_publisher = pipeline_tasks.build_celery_document_pipeline_publisher(
+    patch_task_publication(monkeypatch, DOCUMENT_STATEMENTS_TASK_NAME, apply_async)
+    statement_publisher = build_celery_document_pipeline_publisher(
         session_factory,
-        pipeline_tasks.settings,
+        get_settings(),
     )
     document_id = await app_factory.create_ocr_ready_document()
     generation_id = await _document_generation(session_factory, document_id)

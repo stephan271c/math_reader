@@ -25,7 +25,7 @@ from app.celery_app import (
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
 from app.document_pipeline.flow import DocumentPipelineFlow, PipelinePhase
-from app.document_pipeline.dispatch import CeleryDocumentPipelinePublisher
+from app.document_pipeline.composition import build_celery_document_pipeline_publisher
 from app.document_pipeline.publication import RAG_RUN_TOKEN_HEADER
 from app.document_pipeline.publication import PIPELINE_GENERATION_ID_HEADER
 from app.document_pipeline.state import (
@@ -90,7 +90,7 @@ def _build_document_pipeline_flow(
     session_factory: async_sessionmaker[AsyncSession],
     flow_settings: Settings,
 ) -> DocumentPipelineFlow:
-    """Compose task-owned transition publication after task symbols exist."""
+    """Compose task-owned transitions with the shared producer contract."""
 
     publisher = build_celery_document_pipeline_publisher(session_factory, flow_settings)
     return DocumentPipelineFlow(
@@ -100,22 +100,6 @@ def _build_document_pipeline_flow(
             session_factory,
             publisher=publisher,
         ),
-    )
-
-
-def build_celery_document_pipeline_publisher(
-    session_factory: async_sessionmaker[AsyncSession],
-    publisher_settings: Settings,
-) -> CeleryDocumentPipelinePublisher:
-    """Bind the registered Celery task objects to the concrete queue publisher."""
-
-    return CeleryDocumentPipelinePublisher(
-        session_factory,
-        publisher_settings,
-        ocr_task=process_document_ocr_task,
-        statement_task=process_document_statements_task,
-        rag_task=process_document_rag_task,
-        metadata_task=process_document_metadata_task,
     )
 
 
