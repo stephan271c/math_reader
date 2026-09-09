@@ -21,7 +21,7 @@ from app.ingestion.statements import StatementExtractionService
 from app.ingestion.tex_source import (
     OptionalTexSourceFailure,
     PersistedTexSourceInvariantError,
-    load_document_tex_result,
+    extract_document_tex,
 )
 from app.statement_index.models import DocumentStatement
 from tests.app.observability.recording import diagnostic_events
@@ -65,9 +65,7 @@ async def test_ordinary_pdf_document_has_no_tex_result(
         ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
     )
 
-    assert (
-        await load_document_tex_result(session_factory, document_id=document_id) is None
-    )
+    assert await extract_document_tex(session_factory, document_id=document_id) is None
 
 
 async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
@@ -110,7 +108,7 @@ async def test_valid_exact_arxiv_source_uses_trusted_local_profile(
             _tex_result(), compilation=stub_extract_tex_source(*args, **kwargs)
         ),
     )
-    result = await load_document_tex_result(
+    result = await extract_document_tex(
         session_factory,
         document_id=document_id,
         aux_timeout_seconds=12.5,
@@ -146,7 +144,7 @@ async def test_internal_tex_contract_value_error_remains_fatal(
     )
 
     with pytest.raises(ValueError, match="raw source span"):
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -180,7 +178,7 @@ async def test_internal_tex_finalization_value_error_remains_fatal(
     )
 
     with pytest.raises(ValueError, match="prepared transaction"):
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -223,7 +221,7 @@ async def test_typed_invalid_source_result_degrades_with_bounded_codes(
     )
 
     with pytest.raises(OptionalTexSourceFailure) as raised:
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -252,7 +250,7 @@ async def test_source_processing_oserror_is_explicit_optional_degradation(
     monkeypatch.setattr("app.ingestion.tex_source.extract_tex_source", fail_source_io)
 
     with pytest.raises(OptionalTexSourceFailure) as raised:
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -297,7 +295,7 @@ async def test_rejected_archive_bytes_remain_fatal_and_private(
     )
 
     with pytest.raises(PersistedTexSourceInvariantError) as raised:
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -333,7 +331,7 @@ async def test_disabling_aux_preserves_structural_tex_extraction(
         "open_tex_compiler_session",
         forbidden_compiler,
     )
-    result = await load_document_tex_result(
+    result = await extract_document_tex(
         session_factory,
         document_id=document_id,
         aux_compilation_enabled=False,
@@ -502,7 +500,7 @@ async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
         tex_extraction_module, "open_tex_compiler_session", cancelling_session
     )
     task = asyncio.create_task(
-        load_document_tex_result(session_factory, document_id=document_id)
+        extract_document_tex(session_factory, document_id=document_id)
     )
     assert await asyncio.to_thread(started.wait, 1)
 
@@ -517,7 +515,7 @@ async def test_cancelled_tex_load_cleans_workspace_and_rerun_starts_fresh(
         await task
 
     assert not first_source_root.exists()
-    retried = await load_document_tex_result(
+    retried = await extract_document_tex(
         session_factory,
         document_id=document_id,
     )
@@ -562,7 +560,7 @@ async def test_cancelled_tex_load_does_not_suppress_a_deliberate_rerun(
 
     monkeypatch.setattr(tex_source_module, "_extract_source_archive", blocking_extract)
     task = asyncio.create_task(
-        load_document_tex_result(session_factory, document_id=document_id)
+        extract_document_tex(session_factory, document_id=document_id)
     )
     assert await asyncio.to_thread(started.wait, 1)
 
@@ -571,8 +569,7 @@ async def test_cancelled_tex_load_does_not_suppress_a_deliberate_rerun(
         await task
 
     assert (
-        await load_document_tex_result(session_factory, document_id=document_id)
-        is not None
+        await extract_document_tex(session_factory, document_id=document_id) is not None
     )
     assert calls == 2
 
@@ -590,7 +587,7 @@ async def test_tex_extraction_failure_is_bounded_and_fatal(
     async def fail_load(*args, **kwargs):
         raise RuntimeError("raw source path and compiler log must not persist")
 
-    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fail_load)
+    monkeypatch.setattr("app.ingestion.statements.extract_document_tex", fail_load)
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         assert document is not None
@@ -669,7 +666,7 @@ async def test_optional_tex_parser_failure_preserves_llm_only_storage(
         )
 
     monkeypatch.setattr(
-        "app.ingestion.statements.load_document_tex_result", fail_optional_load
+        "app.ingestion.statements.extract_document_tex", fail_optional_load
     )
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline
@@ -789,7 +786,7 @@ async def test_optional_tex_failure_off_mode_log_omits_source_payload(
         )
 
     monkeypatch.setattr(
-        "app.ingestion.statements.load_document_tex_result", fail_optional_load
+        "app.ingestion.statements.extract_document_tex", fail_optional_load
     )
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async", fake_pipeline

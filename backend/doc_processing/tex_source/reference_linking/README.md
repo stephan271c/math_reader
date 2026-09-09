@@ -20,7 +20,7 @@ document root, perform fuzzy matching, or persist extraction results.
   label, non-math, bibliography, and AUX-derived targets.
 - `mention_resolver.py` applies lookup precedence and
   `ReferenceResolutionPolicy` to one mention at a time.
-- `contracts.py` defines the validated `ReferenceResolutionResult`, including
+- `contracts.py` defines the validated `TexMentionResolution`, including
   candidate evidence for linked, unlinked, and out-of-scope cases. Ambiguity is
   an unlinked internal result with reason `ambiguous` and multiple candidates.
 

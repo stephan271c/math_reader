@@ -94,7 +94,7 @@ export function deriveLocalUploadListStateByTempId(options: {
   uploadErrorTempIds: ReadonlySet<string>;
   viewerState: ViewerState;
 }): LocalUploadListStateByTempId {
-  const result: LocalUploadListStateByTempId = {};
+  const uploadStates: LocalUploadListStateByTempId = {};
 
   for (const viewerDocumentId of options.viewerState.openDocumentIds) {
     const document = options.viewerState.documents[viewerDocumentId];
@@ -104,35 +104,35 @@ export function deriveLocalUploadListStateByTempId(options: {
     const backendDocumentId = draft?.backendDocumentId;
 
     if (document.status === "loading") {
-      result[viewerDocumentId] = {
+      uploadStates[viewerDocumentId] = {
         status: "opening",
       };
       continue;
     }
 
     if (options.pendingUploadTempIds.has(viewerDocumentId)) {
-      result[viewerDocumentId] = {
+      uploadStates[viewerDocumentId] = {
         status: "uploading",
       };
       continue;
     }
 
     if (options.uploadErrorTempIds.has(viewerDocumentId) && draft?.file) {
-      result[viewerDocumentId] = {
+      uploadStates[viewerDocumentId] = {
         status: "error",
       };
       continue;
     }
 
     if (backendDocumentId) {
-      result[viewerDocumentId] = {
+      uploadStates[viewerDocumentId] = {
         status: "synced",
       };
       continue;
     }
   }
 
-  return result;
+  return uploadStates;
 }
 
 export function useLocalUploadMutationDisplayInputs(): LocalUploadMutationDisplayInputs {

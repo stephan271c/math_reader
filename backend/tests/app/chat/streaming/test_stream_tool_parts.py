@@ -275,7 +275,7 @@ def test_statement_tool_output_sse_emits_only_compact_completion_marker() -> Non
         ToolOutputResult(
             status="success",
             output=output,
-            tool_name="statement_search",
+            tool_name="search_statements",
         ),
     )
 
@@ -295,7 +295,7 @@ def test_live_statement_output_rejects_removed_model_fields() -> None:
         tool_output_result(
             ToolMessage(
                 content=json.dumps(output),
-                name="statement_search",
+                name="search_statements",
                 tool_call_id="call-statement",
                 artifact=_statement_artifact(),
             )
@@ -340,7 +340,7 @@ def test_live_retrieval_output_rejects_historical_full_statement_shape() -> None
         tool_output_result(
             ToolMessage(
                 content=json.dumps(output),
-                name="retrieve_project_context",
+                name="search_project",
                 tool_call_id="call-retrieve",
                 artifact={"sources": []},
             )
@@ -359,7 +359,7 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
         tool_output_result(
             ToolMessage(
                 content=json.dumps([output]),
-                name="retrieve_project_context",
+                name="search_project",
                 tool_call_id="call-retrieve",
                 artifact={"sources": []},
             )
@@ -370,7 +370,7 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
     ("tool_name", "raw_output", "typed_output", "artifact", "is_current"),
     [
         pytest.param(
-            "statement_search",
+            "search_statements",
             _statement_output(current=True),
             AssistantStatementSearchResult.model_validate(
                 _statement_output(current=True)
@@ -380,7 +380,7 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
             id="current-statement",
         ),
         pytest.param(
-            "statement_search",
+            "search_statements",
             _statement_output(current=False),
             _statement_output(current=False),
             _statement_artifact(),
@@ -388,7 +388,7 @@ def test_live_retrieval_output_rejects_unknown_current_statement_field() -> None
             id="historical-statement",
         ),
         pytest.param(
-            "retrieve_project_context",
+            "search_project",
             [_retrieval_output(current=True)],
             (AssistantRetrievalResult.model_validate(_retrieval_output(current=True)),),
             {

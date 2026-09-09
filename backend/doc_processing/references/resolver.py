@@ -35,7 +35,7 @@ from .resolved_graph import (
     attach_used_by_resolved_links,
     statement_by_index,
 )
-from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
+from .results import DocumentReferenceResolution, UnresolvedReferenceRecord
 from .stats import ResolutionStats
 from .traversal import iter_materialized_references
 
@@ -132,7 +132,7 @@ def _resolve_statement_references(
     stats: ResolutionStats,
     unresolved: list[UnresolvedReferenceRecord],
     link_equation_bboxes: bool,
-    bbox_near_window: int,
+    bbox_block_radius: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
 ) -> list[ResolvedReferenceEntry]:
@@ -199,7 +199,7 @@ def _resolve_statement_references(
                 context=context,
                 stats=stats,
                 link_equation_bboxes=link_equation_bboxes,
-                bbox_near_window=bbox_near_window,
+                bbox_block_radius=bbox_block_radius,
                 bbox_global_fallback=bbox_global_fallback,
                 bbox_anchor_topk=bbox_anchor_topk,
             )
@@ -241,7 +241,7 @@ def resolve_reference_graph(
     *,
     bbox_index: DocumentBboxIndex | None,
     link_equation_bboxes: bool,
-    bbox_near_window: int,
+    bbox_block_radius: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
     bbox_page_meta: Mapping[int, Mapping[str, float]] | None = None,
@@ -276,7 +276,7 @@ def resolve_reference_graph(
             stats=stats,
             unresolved=unresolved,
             link_equation_bboxes=link_equation_bboxes,
-            bbox_near_window=bbox_near_window,
+            bbox_block_radius=bbox_block_radius,
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
         )
@@ -297,21 +297,21 @@ def resolve_references(
     *,
     bbox_index: DocumentBboxIndex | None,
     link_equation_bboxes: bool,
-    bbox_near_window: int,
+    bbox_block_radius: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
-) -> ReferenceResolutionResult:
+) -> DocumentReferenceResolution:
     """Resolve standalone input and immediately publish one detached payload."""
 
     resolved = resolve_reference_graph(
         statements,
         bbox_index=bbox_index,
         link_equation_bboxes=link_equation_bboxes,
-        bbox_near_window=bbox_near_window,
+        bbox_block_radius=bbox_block_radius,
         bbox_global_fallback=bbox_global_fallback,
         bbox_anchor_topk=bbox_anchor_topk,
     )
-    return ReferenceResolutionResult(
+    return DocumentReferenceResolution(
         stats=resolved.stats,
         unresolved=resolved.unresolved,
         statements=resolved.graph.publish(),

@@ -23,10 +23,8 @@ def resolve_retrieval_document_id(
     if target == "document":
         if document_id is None:
             raise ModelToolInputError(
-                "retrieve_project_context scope='document' requires document_id."
+                "search_project scope='document' requires document_id."
             )
         return document_id
 
-    raise ModelToolInputError(
-        "retrieve_project_context scope must be project or document."
-    )
+    raise ModelToolInputError("search_project scope must be project or document.")

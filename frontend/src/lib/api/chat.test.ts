@@ -439,7 +439,7 @@ test("history ingress rejects a malformed non-citation display part", async () =
                     document_title: "Notes",
                     show_document_label: false,
                     requested_offset: 1,
-                    requested_limit: 10,
+                    effective_limit: 10,
                     start_line: 1,
                     end_line: 2,
                     total_lines: "two",

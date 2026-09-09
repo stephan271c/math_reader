@@ -167,7 +167,7 @@ async def test_rowless_environment_route_obeys_saved_connection_membership(
         connection.discovery_overlay_json = encode_discovery_overlay(
             DiscoveryObservation(
                 membership=(DiscoveredModel("present-model", "Present"),),
-                capabilities=(),
+                admissions=(),
             )
         )
         await session.commit()
@@ -215,7 +215,7 @@ async def test_saved_explicit_unsupported_rowless_route_survives_metadata_failur
         connection.discovery_overlay_json = encode_discovery_overlay(
             DiscoveryObservation(
                 membership=(member,),
-                capabilities=(),
+                admissions=(),
                 unsupported_model_ids=frozenset({member.remote_model_id}),
             )
         )

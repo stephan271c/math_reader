@@ -12,6 +12,7 @@ from research_pipeline.s02_tex_extract import (
 from research_pipeline.s02_tex_extract.gold_publication import (
     assess_gold_eligibility,
     compare_gold_membership,
+    has_gold_membership_schema,
 )
 from doc_processing.tex_source import (
     TexCompilationArtifacts,
@@ -53,6 +54,7 @@ def test_gold_eligibility_requires_available_statement_extraction(
         declaration_only,
         aux_compiler=lambda _root: _trusted_compilation("main.tex"),
     )
+    assert has_gold_membership_schema({"statements": []}) is True
     assert assess_gold_eligibility(empty).reasons == ("no_statements",)
 
 
@@ -116,7 +118,7 @@ def test_untrusted_regeneration_stages_without_overwriting_or_cleanup(
         lambda source, **kwargs: TexCompilationArtifacts(),
     )
 
-    published = research_module.process_paper(
+    published = research_module.extract_and_publish_gold(
         paper_id,
         tmp_path,
         cleanup=True,
@@ -149,7 +151,7 @@ def test_trusted_regeneration_atomically_replaces_then_cleans_source(
         deterministic_compile,
     )
 
-    published = research_module.process_paper(
+    published = research_module.extract_and_publish_gold(
         paper_id,
         tmp_path,
         cleanup=True,
@@ -184,7 +186,7 @@ def test_publication_failure_preserves_old_gold_stage_and_sources(
     monkeypatch.setattr(research_module, "publish_staged_gold", fail_publish)
 
     with pytest.raises(OSError, match="atomic replacement failure"):
-        research_module.process_paper(paper_id, tmp_path, cleanup=True)
+        research_module.extract_and_publish_gold(paper_id, tmp_path, cleanup=True)
 
     assert output.read_bytes() == old_bytes
     assert (paper_root / "statements.staged.json").is_file()
@@ -207,7 +209,10 @@ def test_malformed_existing_gold_is_staged_without_replacement(
         lambda source, **kwargs: _trusted_compilation("main.tex"),
     )
 
-    assert research_module.process_paper(paper_id, tmp_path, cleanup=True) is None
+    assert (
+        research_module.extract_and_publish_gold(paper_id, tmp_path, cleanup=True)
+        is None
+    )
     assert output.read_bytes() == old_bytes
     assert (paper_root / "statements.staged.json").is_file()
     assert source_root.is_dir()

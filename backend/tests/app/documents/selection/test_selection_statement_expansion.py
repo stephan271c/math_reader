@@ -196,7 +196,7 @@ async def test_statement_context_prefers_stable_line_identity_over_shared_bbox(
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=draft,
+            selection=draft,
             session=session,
             alignment_index=_alignment_index(markdown),
         )
@@ -229,7 +229,7 @@ async def test_statement_context_expands_independent_proof_span(
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text=proof,
@@ -272,7 +272,7 @@ async def test_statement_context_combines_preceding_proof_and_statement_spans(
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text=markdown[selected_start:selected_end],
@@ -442,7 +442,7 @@ async def test_statement_context_expands_statement_without_proof(
             document_id=document_id,
             markdown_text=statement,
             sentence_spans=_sentence_spans(statement),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text=statement[:selected_end],
@@ -515,7 +515,7 @@ async def test_statement_context_below_threshold_keeps_selection_text_and_full_l
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text=statement[:selected_end],
@@ -598,7 +598,7 @@ async def test_statement_context_scores_line_regions_and_expands_deduped_regions
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text="line selection",
@@ -717,7 +717,7 @@ async def test_statement_context_bbox_fallback_requires_page_and_overlap_thresho
             document_id=document_id,
             markdown_text=markdown,
             sentence_spans=_sentence_spans(markdown),
-            result=ResolvedSelectionDraft.from_resolution_result(
+            selection=ResolvedSelectionDraft.from_resolution_result(
                 document_id=document_id,
                 result=selection_resolution_result(
                     text="bbox selection",
@@ -770,7 +770,7 @@ async def test_statement_context_without_offsets_or_line_regions_returns_selecti
             document_id=document_id,
             markdown_text="Unmapped selection.",
             sentence_spans=_sentence_spans("Unmapped selection."),
-            result=draft,
+            selection=draft,
             session=session,
             alignment_index=_alignment_index("Unmapped selection."),
         )
@@ -939,7 +939,7 @@ async def test_disjoint_selection_queries_only_relevant_published_spans(
                 document_id=document_id,
                 markdown_text=markdown,
                 sentence_spans=(),
-                result=draft,
+                selection=draft,
                 session=session,
                 alignment_index=alignment,
             )
@@ -971,7 +971,7 @@ async def test_disjoint_selection_queries_only_relevant_published_spans(
                 document_id=document_id,
                 markdown_text=markdown,
                 sentence_spans=(),
-                result=draft,
+                selection=draft,
                 session=session,
                 alignment_index=alignment,
             )
@@ -1011,7 +1011,7 @@ async def test_empty_geometry_candidates_need_no_sql_or_span_hydration(
         document_id=document_id,
         markdown_text="Lemma.",
         sentence_spans=(),
-        result=draft,
+        selection=draft,
         session=None,
         alignment_index=_alignment_index("Lemma."),
     )

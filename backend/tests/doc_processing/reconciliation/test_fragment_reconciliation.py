@@ -8,7 +8,7 @@ import pytest
 
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
+    SpanLocationEvidence,
 )
 from doc_processing.reconciliation import (
     reconcile_admitted_statements,
@@ -54,7 +54,7 @@ def test_unchanged_standalone_best_effort_location_preserves_evidence(
     method: str,
 ) -> None:
     body = "The standalone LLM statement retains its selected OCR evidence."
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=(7, 7 + len(body)),
         document_span=(0, len(body)),
         location_method=method,  # type: ignore[arg-type]
@@ -304,7 +304,7 @@ def test_fully_reserved_unpaired_llm_location_is_omitted() -> None:
         "An unrelated numerical sequence converges uniformly under a distinct "
         "hypothesis."
     )
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=None,
         document_span=(0, len(reserved)),
         location_method="weak_interval",

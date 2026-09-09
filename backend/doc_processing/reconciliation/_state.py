@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
+    SpanLocationEvidence,
 )
 from doc_processing.matching.content import PreparedStatementContent
 from doc_processing.text_spans import TextSpan
@@ -26,7 +26,7 @@ class _LlmRow:
     index: int
     payload: FlattenedStatement
     normalized: PreparedStatementContent
-    location: CanonicalStatementLocation | LocatedSpan | None
+    location: CanonicalStatementLocation | SpanLocationEvidence | None
 
     @property
     def stable_id(self) -> str:
@@ -44,7 +44,7 @@ class _AdmittedTexRow:
     display_text: str
     normalized: PreparedStatementContent
     admission: TexRenderAdmissionDecision
-    location: CanonicalStatementLocation | LocatedSpan | None
+    location: CanonicalStatementLocation | SpanLocationEvidence | None
 
     @property
     def span(self) -> TextSpan | None:
@@ -57,7 +57,7 @@ class _FinalRow:
     identity: StatementIdentityDecision
     statement_text: str
     origin: StatementTextOrigin
-    location: CanonicalStatementLocation | LocatedSpan | None
+    location: CanonicalStatementLocation | SpanLocationEvidence | None
     llm: _LlmRow | None
     tex: _AdmittedTexRow | None
     reason: str
@@ -68,7 +68,7 @@ class _FinalRow:
 
 
 def _location_span(
-    location: CanonicalStatementLocation | LocatedSpan | None,
+    location: CanonicalStatementLocation | SpanLocationEvidence | None,
 ) -> TextSpan | None:
     if location is None:
         return None

@@ -25,7 +25,7 @@ from .latex_utils.syntax.comments import CommentIndex
 from .latex_utils.syntax.definitions import collect_latex_definition_spans
 from .latex_utils.syntax.math_spans import collect_latex_protected_spans
 from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
-from .source_file_policy import is_generated_tex_source, root_filename_score
+from .source_file_policy import has_editor_artifact_name, root_filename_score
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
@@ -226,7 +226,7 @@ def _admit_source_file(
             )
         )
 
-    if is_generated_tex_source(relative) and not compiler_confirmed:
+    if has_editor_artifact_name(relative) and not compiler_confirmed:
         diagnose(
             "generated_source_ignored",
             "editor/backup-generated TeX source was ignored",

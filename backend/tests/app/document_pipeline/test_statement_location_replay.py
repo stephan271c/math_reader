@@ -261,7 +261,7 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         provider_calls += 1
         raise AssertionError("the synthetic replay must remain provider-free")
 
-    for name in ("get_client", "send_llm_request", "run_llm_jobs"):
+    for name in ("build_client_config", "send_llm_request", "run_llm_jobs"):
         monkeypatch.setattr(extraction_runner, name, fail_provider)
 
     document_id, generation_id = await _seed_replay(
@@ -382,7 +382,7 @@ async def test_synthetic_cached_location_replay_reaches_indexed_without_provider
         embedding_runtime=StubEmbeddingRuntime(
             embed_texts=cast(Callable[..., Any], embed_texts)
         ),
-    ).run_rag_chunking(
+    ).index_document(
         config=app_rag_chunking_config(settings),
         fence=fence,
     )

@@ -48,7 +48,7 @@ PROJECT_RETRIEVAL_UNAVAILABLE_MESSAGE = (
 )
 
 
-async def retrieve_project_context_impl(
+async def search_project_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     settings: Settings,

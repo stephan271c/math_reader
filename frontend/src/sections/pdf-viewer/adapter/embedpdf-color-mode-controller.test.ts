@@ -5,7 +5,7 @@ import test from "node:test";
 import type { EmbedPdfContainer } from "@embedpdf/react-pdf-viewer";
 
 import { EMBEDPDF_PAGE_COLOR_STYLE_ID } from "./embedpdf-page-color-mode";
-import { EmbedPdfViewerPresentation } from "./embedpdf-viewer-presentation";
+import { EmbedPdfColorModeController } from "./embedpdf-color-mode-controller";
 
 function createContainer() {
   const element = document.createElement("embedpdf-container");
@@ -29,15 +29,15 @@ function trackRemovals(style: HTMLStyleElement): () => number {
 }
 
 test("synchronizes exact themes idempotently and owns one page style", () => {
-  const presentation = new EmbedPdfViewerPresentation();
+  const colorModeController = new EmbedPdfColorModeController();
   const first = createContainer();
 
-  presentation.sync(first.container, "dark");
+  colorModeController.sync(first.container, "dark");
   const initialStyle = first.shadowRoot.getElementById(
     EMBEDPDF_PAGE_COLOR_STYLE_ID,
   );
   assert.ok(initialStyle);
-  presentation.sync(first.container, "dark");
+  colorModeController.sync(first.container, "dark");
   assert.equal(
     first.shadowRoot.querySelectorAll(`style#${EMBEDPDF_PAGE_COLOR_STYLE_ID}`)
       .length,
@@ -48,7 +48,7 @@ test("synchronizes exact themes idempotently and owns one page style", () => {
     initialStyle,
   );
 
-  presentation.sync(first.container, "light");
+  colorModeController.sync(first.container, "light");
   assert.deepEqual(first.themes, [
     { preference: "dark" },
     { preference: "light" },
@@ -58,7 +58,7 @@ test("synchronizes exact themes idempotently and owns one page style", () => {
     null,
   );
 
-  presentation.sync(first.container, "dark");
+  colorModeController.sync(first.container, "dark");
   assert.deepEqual(first.themes, [
     { preference: "dark" },
     { preference: "light" },
@@ -72,18 +72,18 @@ test("synchronizes exact themes idempotently and owns one page style", () => {
 });
 
 test("cleans replaced and disposed containers once without stale writes", () => {
-  const presentation = new EmbedPdfViewerPresentation();
+  const colorModeController = new EmbedPdfColorModeController();
   const first = createContainer();
   const second = createContainer();
 
-  presentation.sync(first.container, "dark");
+  colorModeController.sync(first.container, "dark");
   const firstStyle = first.shadowRoot.getElementById(
     EMBEDPDF_PAGE_COLOR_STYLE_ID,
   );
   assert.ok(firstStyle instanceof window.HTMLStyleElement);
   const firstRemovalCount = trackRemovals(firstStyle);
 
-  presentation.sync(second.container, "dark");
+  colorModeController.sync(second.container, "dark");
   assert.equal(
     first.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
     null,
@@ -92,21 +92,21 @@ test("cleans replaced and disposed containers once without stale writes", () => 
   assert.deepEqual(first.themes, [{ preference: "dark" }]);
   assert.deepEqual(second.themes, [{ preference: "dark" }]);
 
-  presentation.sync(second.container, "light");
-  presentation.sync(second.container, "dark");
+  colorModeController.sync(second.container, "light");
+  colorModeController.sync(second.container, "dark");
   const secondStyle = second.shadowRoot.getElementById(
     EMBEDPDF_PAGE_COLOR_STYLE_ID,
   );
   assert.ok(secondStyle instanceof window.HTMLStyleElement);
   const secondRemovalCount = trackRemovals(secondStyle);
 
-  presentation.dispose();
+  colorModeController.dispose();
   assert.equal(
     second.shadowRoot.getElementById(EMBEDPDF_PAGE_COLOR_STYLE_ID),
     null,
   );
   assert.equal(secondRemovalCount(), 1);
-  presentation.dispose();
+  colorModeController.dispose();
   assert.equal(firstRemovalCount(), 1);
   assert.equal(secondRemovalCount(), 1);
   assert.deepEqual(first.themes, [{ preference: "dark" }]);

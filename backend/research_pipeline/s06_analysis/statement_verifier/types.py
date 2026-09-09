@@ -148,7 +148,7 @@ class GoldStatement:
     content_raw: str
     content_norm: str
     tokens: frozenset[str]
-    norm_len: int
+    normalized_char_count: int
     label: str | None
     line_number: int | None
     raw_statement_type: str = ""
@@ -170,7 +170,7 @@ class Candidate:
     statement_raw: str
     statement_norm: str
     tokens: frozenset[str]
-    norm_len: int
+    normalized_char_count: int
     part_file: str
     part_number: int
     index_in_part: int
@@ -184,7 +184,7 @@ class CandidatePosition:
 
 
 @dataclass(frozen=True, slots=True)
-class ResolvedReferenceData:
+class ResolvedReferenceIndex:
     """Resolved-reference lookup maps keyed by verifier candidate identity."""
 
     report_path: Path | str
@@ -370,17 +370,15 @@ class MatchResult:
     match_quality: MatchQuality
     coverage_metrics: CoverageMetrics | None
     recovered_out_of_window: bool
+    reference_candidate: CandidateReport | None
     best_same_type_candidate: CandidateReport | None
     best_cross_type_candidate: CandidateReport | None
     reference_comparison: ReferenceStatementDiff | None = None
 
     def __post_init__(self) -> None:
-        if (
-            self.result in ("matched", "covered")
-            and self.best_same_type_candidate is None
-        ):
+        if self.result in ("matched", "covered") and self.reference_candidate is None:
             raise ValueError(
-                f"{self.result!r} MatchResult requires best_same_type_candidate"
+                f"{self.result!r} MatchResult requires reference_candidate"
             )
         if self.result == "matched" and self.match_quality != "exact":
             raise ValueError("'matched' MatchResult requires match_quality='exact'")
@@ -413,6 +411,9 @@ class MatchResult:
             if self.coverage_metrics
             else None,
             "recovered_out_of_window": self.recovered_out_of_window,
+            "reference_candidate": self.reference_candidate.to_dict()
+            if self.reference_candidate
+            else None,
             "best_same_type_candidate": self.best_same_type_candidate.to_dict()
             if self.best_same_type_candidate
             else None,
@@ -517,9 +518,9 @@ class VerificationReport:
         }
 
 
-class ParseabilityError(RuntimeError):
-    """Raised when verifier inputs are too malformed for a comparable run."""
+class VerifierInputError(RuntimeError):
+    """Raised when missing or invalid verifier inputs prevent a comparable run."""
 
     def __init__(self, errors: list[dict[str, str]]) -> None:
         self.errors = errors
-        super().__init__(f"Found {len(errors)} unparseable llm_output file(s)")
+        super().__init__(f"Found {len(errors)} verifier input issue(s)")

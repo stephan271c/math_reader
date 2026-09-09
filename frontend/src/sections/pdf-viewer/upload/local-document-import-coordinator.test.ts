@@ -4,9 +4,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  LocalUploadOpenOperationOwner,
-  type LocalUploadOpenOperationPorts,
-} from "./local-upload-open-operation-owner";
+  LocalDocumentImportCoordinator,
+  type LocalDocumentImportPorts,
+} from "./local-document-import-coordinator";
 
 function deferred<T>() {
   let reject!: (reason?: unknown) => void;
@@ -43,9 +43,9 @@ function createPorts(options: {
     draft: { file: File; projectId: string };
     tempId: string;
   }> = [];
-  const ports: LocalUploadOpenOperationPorts = {
+  const ports: LocalDocumentImportPorts = {
     createTempId: () => `temp-${options.suffix}`,
-    getUploadProjectId: async () => options.project.promise,
+    ensureUploadProjectId: async () => options.project.promise,
     hasPreview: () => true,
     openPreview: async (input) => {
       openedPreviews.push(input);
@@ -83,7 +83,7 @@ async function flushContinuation(): Promise<void> {
 }
 
 test("current-project open skips selection and completes independently", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "project-1" },
   };
@@ -104,14 +104,14 @@ test("current-project open skips selection and completes independently", async (
 
   const firstFile = fileFixture("First.pdf");
   const secondFile = fileFixture("Second.pdf");
-  const firstOpen = owner.open(
+  const firstOpen = owner.importDocument(
     {
       file: firstFile,
       projectId: "project-1",
     },
     first.ports,
   );
-  const secondOpen = owner.open(
+  const secondOpen = owner.importDocument(
     {
       file: secondFile,
       projectId: "project-1",
@@ -147,7 +147,7 @@ test("current-project open skips selection and completes independently", async (
 });
 
 test("empty-project open records its target before explicit selection", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "" },
   };
@@ -161,7 +161,7 @@ test("empty-project open records its target before explicit selection", async ()
     selection,
     suffix: "created",
   });
-  const opened = owner.open(
+  const opened = owner.importDocument(
     {
       file: fileFixture("Created.pdf"),
       projectId: "",
@@ -198,7 +198,7 @@ test("empty-project open records its target before explicit selection", async ()
 });
 
 test("route publication alone never authorizes an unresolved attempt", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "" },
   };
@@ -210,7 +210,7 @@ test("route publication alone never authorizes an unresolved attempt", async () 
     selection: deferred<void>(),
     suffix: "unresolved",
   });
-  const opened = owner.open(
+  const opened = owner.importDocument(
     {
       file: fileFixture("Unresolved.pdf"),
       projectId: "",
@@ -233,7 +233,7 @@ test("project replacement makes provisioning success and failure inert", async (
     { apiUrl: "http://api.test", projectId: "project-unrelated" },
   ]) {
     for (const outcome of ["resolve", "reject"] as const) {
-      const owner = new LocalUploadOpenOperationOwner();
+      const owner = new LocalDocumentImportCoordinator();
       const currentScope: CurrentScope = {
         current: { apiUrl: "http://api.test", projectId: "" },
       };
@@ -245,7 +245,7 @@ test("project replacement makes provisioning success and failure inert", async (
         selection: deferred<void>(),
         suffix: `${replacement.apiUrl}-${outcome}`,
       });
-      const opened = owner.open(
+      const opened = owner.importDocument(
         {
           file: fileFixture(`${outcome}.pdf`),
           projectId: "",
@@ -264,7 +264,7 @@ test("project replacement makes provisioning success and failure inert", async (
 });
 
 test("current provisioning failure is reported", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "" },
   };
@@ -276,7 +276,7 @@ test("current provisioning failure is reported", async () => {
     selection: deferred<void>(),
     suffix: "failure",
   });
-  const opened = owner.open(
+  const opened = owner.importDocument(
     {
       file: fileFixture("Failure.pdf"),
       projectId: "",
@@ -294,7 +294,7 @@ test("missing and mismatched project IDs stop before selection or preview", asyn
     { capturedProjectId: "", resolvedProjectId: "   " },
     { capturedProjectId: "project-1", resolvedProjectId: "project-2" },
   ]) {
-    const owner = new LocalUploadOpenOperationOwner();
+    const owner = new LocalDocumentImportCoordinator();
     const currentScope: CurrentScope = {
       current: {
         apiUrl: "http://api.test",
@@ -309,7 +309,7 @@ test("missing and mismatched project IDs stop before selection or preview", asyn
       selection: deferred<void>(),
       suffix: "invalid",
     });
-    const opened = owner.open(
+    const opened = owner.importDocument(
       {
         file: fileFixture("Invalid.pdf"),
         projectId: scenario.capturedProjectId,
@@ -325,7 +325,7 @@ test("missing and mismatched project IDs stop before selection or preview", asyn
 
 test("unrelated replacement during selection makes success and failure inert", async () => {
   for (const outcome of ["resolve", "reject"] as const) {
-    const owner = new LocalUploadOpenOperationOwner();
+    const owner = new LocalDocumentImportCoordinator();
     const currentScope: CurrentScope = {
       current: { apiUrl: "http://api.test", projectId: "" },
     };
@@ -338,7 +338,7 @@ test("unrelated replacement during selection makes success and failure inert", a
       selection,
       suffix: `selection-${outcome}`,
     });
-    const opened = owner.open(
+    const opened = owner.importDocument(
       {
         file: fileFixture(`Selection ${outcome}.pdf`),
         projectId: "",
@@ -361,7 +361,7 @@ test("unrelated replacement during selection makes success and failure inert", a
 });
 
 test("overlapping empty opens independently continue to the same resolved target", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "" },
   };
@@ -379,14 +379,14 @@ test("overlapping empty opens independently continue to the same resolved target
     selection: deferred<void>(),
     suffix: "second",
   });
-  const firstOpen = owner.open(
+  const firstOpen = owner.importDocument(
     {
       file: fileFixture("First.pdf"),
       projectId: "",
     },
     first.ports,
   );
-  const secondOpen = owner.open(
+  const secondOpen = owner.importDocument(
     {
       file: fileFixture("Second.pdf"),
       projectId: "",
@@ -426,7 +426,7 @@ test("overlapping empty opens independently continue to the same resolved target
 });
 
 test("overlapping different targets only continue against the latest exact route", async () => {
-  const owner = new LocalUploadOpenOperationOwner();
+  const owner = new LocalDocumentImportCoordinator();
   const currentScope: CurrentScope = {
     current: { apiUrl: "http://api.test", projectId: "" },
   };
@@ -444,14 +444,14 @@ test("overlapping different targets only continue against the latest exact route
     selection: deferred<void>(),
     suffix: "second-target",
   });
-  const firstOpen = owner.open(
+  const firstOpen = owner.importDocument(
     {
       file: fileFixture("First Target.pdf"),
       projectId: "",
     },
     first.ports,
   );
-  const secondOpen = owner.open(
+  const secondOpen = owner.importDocument(
     {
       file: fileFixture("Second Target.pdf"),
       projectId: "",
@@ -483,7 +483,7 @@ test("overlapping different targets only continue against the latest exact route
 
 test("project replacement during preview makes success and failure inert", async () => {
   for (const outcome of ["resolve", "reject"] as const) {
-    const owner = new LocalUploadOpenOperationOwner();
+    const owner = new LocalDocumentImportCoordinator();
     const currentScope: CurrentScope = {
       current: { apiUrl: "http://api.test", projectId: "project-1" },
     };
@@ -496,7 +496,7 @@ test("project replacement during preview makes success and failure inert", async
       selection: deferred<void>(),
       suffix: `preview-${outcome}`,
     });
-    const opened = owner.open(
+    const opened = owner.importDocument(
       {
         file: fileFixture(`Preview ${outcome}.pdf`),
         projectId: "project-1",
@@ -520,7 +520,7 @@ test("project replacement during preview makes success and failure inert", async
 
 test("dispose at every awaited boundary leaves old attempts inert after activation", async () => {
   for (const boundary of ["project", "selection", "preview"] as const) {
-    const owner = new LocalUploadOpenOperationOwner();
+    const owner = new LocalDocumentImportCoordinator();
     const currentScope: CurrentScope = {
       current: {
         apiUrl: "http://api.test",
@@ -537,7 +537,7 @@ test("dispose at every awaited boundary leaves old attempts inert after activati
       selection,
       suffix: boundary,
     });
-    const opened = owner.open(
+    const opened = owner.importDocument(
       {
         file: fileFixture(`${boundary}.pdf`),
         projectId: currentScope.current.projectId,

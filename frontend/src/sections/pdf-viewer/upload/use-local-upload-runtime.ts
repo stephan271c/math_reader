@@ -12,7 +12,7 @@ import {
   useLocalUploadDrafts,
 } from "./use-local-upload-drafts";
 import { useLocalUploadListState } from "./use-local-upload-list-state";
-import { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
+import { LocalDocumentImportCoordinator } from "./local-document-import-coordinator";
 import { useUploadTargetProject } from "./use-upload-target-project";
 
 interface UseLocalUploadRuntimeOptions {
@@ -46,13 +46,13 @@ export function useLocalUploadDraftRuntime({
     localUploadDraftStore,
     localUploadDraftsByTempId,
   } = useLocalUploadDrafts();
-  const [localUploadOpenOperationOwner] = useState(
-    () => new LocalUploadOpenOperationOwner(),
+  const [localDocumentImportCoordinator] = useState(
+    () => new LocalDocumentImportCoordinator(),
   );
   useLayoutEffect(() => {
-    localUploadOpenOperationOwner.activate();
-    return () => localUploadOpenOperationOwner.dispose();
-  }, [localUploadOpenOperationOwner]);
+    localDocumentImportCoordinator.activate();
+    return () => localDocumentImportCoordinator.dispose();
+  }, [localDocumentImportCoordinator]);
   const localUploadListStateByTempId = useLocalUploadListState({
     localUploadDraftsByTempId,
     viewerState,
@@ -69,7 +69,7 @@ export function useLocalUploadDraftRuntime({
     localUploadBackendDocumentIds,
     localUploadDraftStore,
     localUploadListStateByTempId,
-    localUploadOpenOperationOwner,
+    localDocumentImportCoordinator,
   };
 }
 
@@ -83,7 +83,7 @@ export function useLocalUploadActionsRuntime({
   uploadDrafts,
 }: UseLocalUploadActionsRuntimeOptions) {
   const extractionSettings = useExtractionSettings();
-  const getUploadProjectId = useUploadTargetProject({
+  const ensureUploadProjectId = useUploadTargetProject({
     ensureProjectByName,
     projectId,
   });
@@ -100,19 +100,19 @@ export function useLocalUploadActionsRuntime({
     }),
     [getViewerState, openLocalBuffer],
   );
-  const { openLocalDocument, retryUpload } = useLocalUploadActions({
+  const { importLocalDocument, retryUpload } = useLocalUploadActions({
     adapter: localUploadAdapter,
     apiUrl,
     extractionSettings,
-    getUploadProjectId,
+    ensureUploadProjectId,
     localUploadDraftStore: uploadDrafts.localUploadDraftStore,
-    localUploadOpenOperationOwner: uploadDrafts.localUploadOpenOperationOwner,
+    localDocumentImportCoordinator: uploadDrafts.localDocumentImportCoordinator,
     projectId,
     selectProject,
   });
 
   return {
-    openLocalDocument,
+    importLocalDocument,
     retryUpload,
   };
 }

@@ -45,11 +45,11 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
         await compile_model.ainvoke([HumanMessage(content="must not echo")])
     assert {tool.name for tool in captured["tools"]} == {
         "list_project_documents",
-        "retrieve_project_context",
-        "statement_search",
+        "search_project",
+        "search_statements",
         "read_source",
-        "external_source_search",
-        "arxiv_search",
+        "search_external_sources",
+        "search_arxiv",
     }
 
 

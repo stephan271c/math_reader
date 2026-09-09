@@ -13,8 +13,8 @@ class ExternalSourceError(Exception):
     """Base class for classified external-source application failures."""
 
 
-class ExternalSourceHandleError(ExternalSourceError, ValueError):
-    """Raised when a model supplies an invalid external-source read reference."""
+class ExternalSourceInputError(ExternalSourceError, ValueError):
+    """Raised for invalid external-source references or read parameters."""
 
 
 class ExternalSourceNotFoundError(ExternalSourceError, LookupError):
@@ -31,7 +31,7 @@ class ExternalSourceInvariantError(ExternalSourceError, RuntimeError):
 
 __all__ = [
     "ExternalSourceError",
-    "ExternalSourceHandleError",
+    "ExternalSourceInputError",
     "ExternalSourceInvariantError",
     "ExternalSourceNotFoundError",
     "ExternalSourceUnavailableError",

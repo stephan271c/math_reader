@@ -81,8 +81,8 @@ class StatementLocationAlternative:
 
 
 @dataclass(slots=True, frozen=True)
-class LocatedSpan:
-    """Best-effort source location; canonical eligibility is a separate decision."""
+class SpanLocationEvidence:
+    """Span evidence, including unlocated outcomes; admission is a separate decision."""
 
     source_span: tuple[int, int] | None
     document_span: tuple[int, int] | None
@@ -171,7 +171,7 @@ class LocatedSpan:
             raise ValueError("location anomalies must be unique non-empty strings")
 
     @property
-    def is_prefix_fallback(self) -> bool:
+    def has_partial_boundary(self) -> bool:
         """Whether the retained method has only a partial/bounded boundary."""
         return self.location_method in {"bounded_one_sided", "weak_interval"}
 
@@ -239,12 +239,12 @@ class LocatedSpan:
 class CanonicalStatementLocation:
     """A producer-admitted statement location safe for canonical consumers.
 
-    ``LocatedSpan`` remains the sole owner of tuple offsets.  The projections
+    ``SpanLocationEvidence`` remains the sole owner of tuple offsets.  The projections
     here make the admitted document and optional source spans available as the
     shared ``TextSpan`` value type.
     """
 
-    location: LocatedSpan
+    location: SpanLocationEvidence
     validation: StatementSpanValidation
 
     def __post_init__(self) -> None:
@@ -258,7 +258,7 @@ class CanonicalStatementLocation:
     @classmethod
     def admit(
         cls,
-        location: LocatedSpan,
+        location: SpanLocationEvidence,
         validation: StatementSpanValidation,
     ) -> Self | None:
         if not location_evidence.statement_location_is_canonical(location, validation):
@@ -281,7 +281,7 @@ class CanonicalStatementLocation:
             raise ValueError("exact document span must be non-empty and ordered")
         if span.end > len(markdown_text):
             raise ValueError("exact document span is outside the Markdown buffer")
-        location = LocatedSpan(
+        location = SpanLocationEvidence(
             source_span=None,
             document_span=(span.start, span.end),
             location_method="exact_raw",
@@ -323,7 +323,7 @@ class StatementRowLocationResult:
     """
 
     statement_text: str
-    location: LocatedSpan
+    location: SpanLocationEvidence
     validation: StatementSpanValidation
     canonical_location: CanonicalStatementLocation | None
     prepared_scope: PreparedStatementSearchScope
@@ -332,7 +332,7 @@ class StatementRowLocationResult:
     )
     abstention_reason: str | None = None
     proof_text: str | None = None
-    proof_location: LocatedSpan | None = None
+    proof_location: SpanLocationEvidence | None = None
     proof_decision: ProofOwnerDecision | None = None
     statement_atoms: tuple[location_evidence.StatementLocationAtom, ...] = ()
     proof_atoms: tuple[location_evidence.StatementLocationAtom, ...] = ()
@@ -346,8 +346,8 @@ class StatementRowLocationResult:
     def __post_init__(self) -> None:
         if not isinstance(self.statement_text, str):
             raise TypeError("statement text must be a string")
-        if not isinstance(self.location, LocatedSpan):
-            raise TypeError("row location must use LocatedSpan")
+        if not isinstance(self.location, SpanLocationEvidence):
+            raise TypeError("row location must use SpanLocationEvidence")
         if not isinstance(self.validation, StatementSpanValidation):
             raise TypeError("row validation must use StatementSpanValidation")
         if not isinstance(self.prepared_scope, PreparedStatementSearchScope):
@@ -386,9 +386,9 @@ class StatementRowLocationResult:
         if self.proof_text is not None and not isinstance(self.proof_text, str):
             raise TypeError("proof text must be a string or None")
         if self.proof_location is not None and not isinstance(
-            self.proof_location, LocatedSpan
+            self.proof_location, SpanLocationEvidence
         ):
-            raise TypeError("proof location must use LocatedSpan")
+            raise TypeError("proof location must use SpanLocationEvidence")
         if self.proof_decision is not None and not isinstance(
             self.proof_decision, ProofOwnerDecision
         ):
@@ -468,8 +468,8 @@ _START_EVIDENCE_RANK = {
 _MAX_APPROXIMATE_CANDIDATES = 256
 
 
-class ExtractionSpanMismatchError(ValueError):
-    """Raised when part-scoped extracted text resolves outside its source chunk."""
+class MissingExtractionScopeError(ValueError):
+    """Raised when extracted statements lack their originating extraction scopes."""
 
 
 def _candidate_key(
@@ -525,7 +525,7 @@ def _proof_candidates(
 def _proof_location_from_decision(
     decision: ProofOwnerDecision,
     request: ProofOwnerRequest,
-) -> LocatedSpan:
+) -> SpanLocationEvidence:
     candidate = decision.selected_candidate
     alternatives = tuple(
         StatementLocationAlternative(
@@ -541,7 +541,7 @@ def _proof_location_from_decision(
         request.prepared_scope.document_end,
     )
     if candidate is None:
-        return LocatedSpan(
+        return SpanLocationEvidence(
             source_span=None,
             document_span=None,
             structural_bounds=structural_bounds,
@@ -550,7 +550,7 @@ def _proof_location_from_decision(
             candidate_truncated=decision.candidate_truncated,
             anomalies=(decision.reason,),
         )
-    return LocatedSpan(
+    return SpanLocationEvidence(
         source_span=candidate.source_span,
         document_span=candidate.document_span,
         location_method=candidate.method,
@@ -801,7 +801,7 @@ def _candidate_is_canonical(
     document_markdown: str,
     validation_cache: dict[tuple[int, tuple[int, int]], StatementSpanValidation],
 ) -> bool:
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=candidate.source_span,
         document_span=candidate.document_span,
         location_method=candidate.method,
@@ -1122,9 +1122,9 @@ def _complete_structural_boundaries(
         upper=hard_upper,
     )
 
-    extend_start = candidate.is_prefix_fallback and paragraph_start < start
-    extend_end = candidate.is_prefix_fallback and end < paragraph_end
-    if not candidate.is_prefix_fallback and candidate.method in {
+    extend_start = candidate.has_partial_boundary and paragraph_start < start
+    extend_end = candidate.has_partial_boundary and end < paragraph_end
+    if not candidate.has_partial_boundary and candidate.method in {
         "exact_raw",
         "exact_normalized",
     }:
@@ -1216,9 +1216,9 @@ def _located_from_candidate(
     alternatives: tuple[StatementLocationAlternative, ...],
     tie_count: int,
     candidate_truncated: bool,
-) -> LocatedSpan:
+) -> SpanLocationEvidence:
     if candidate is None:
-        return LocatedSpan(
+        return SpanLocationEvidence(
             source_span=None,
             document_span=None,
             structural_bounds=structural_bounds,
@@ -1227,7 +1227,7 @@ def _located_from_candidate(
             candidate_truncated=candidate_truncated,
         )
     evidence = candidate.token_evidence
-    return LocatedSpan(
+    return SpanLocationEvidence(
         source_span=candidate.source_span,
         document_span=candidate.document_span,
         location_method=candidate.method,
@@ -1619,7 +1619,7 @@ def _locate_statement_rows(
         ):
             raise AssertionError("selected statement candidate overlaps a proof hazard")
 
-    output: list[LocatedSpan] = []
+    output: list[SpanLocationEvidence] = []
     for index, (request, candidate) in enumerate(zip(requests, completed, strict=True)):
         scope_start = scopes[index].document_start
         scope_end = scopes[index].document_end
@@ -1746,7 +1746,10 @@ def _locate_statement_rows(
         decisions = all_decisions[: len(owner_requests)]
         by_index: dict[
             int,
-            tuple[LocatedSpan, tuple[location_evidence.StatementLocationAtom, ...]],
+            tuple[
+                SpanLocationEvidence,
+                tuple[location_evidence.StatementLocationAtom, ...],
+            ],
         ] = {}
         proof_decisions_by_index: dict[int, ProofOwnerDecision] = {}
         for proof_request, decision in zip(owner_requests, decisions, strict=True):
@@ -1811,8 +1814,8 @@ def locate_statement_rows_joint(
 
 __all__ = [
     "CanonicalStatementLocation",
-    "ExtractionSpanMismatchError",
-    "LocatedSpan",
+    "MissingExtractionScopeError",
+    "SpanLocationEvidence",
     "StatementLocationAlternative",
     "StatementLocationRequest",
     "StatementRowLocationResult",

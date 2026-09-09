@@ -164,7 +164,7 @@ function lifecycleStreamBody(): Readonly<{
     {
       type: "tool-input-available",
       toolCallId: "tool-lifecycle",
-      toolName: "retrieve_project_context",
+      toolName: "search_project",
       input: { summary: "Retrieve context" },
       title: "Retrieve context",
     },
@@ -377,7 +377,7 @@ test(
         },
         {
           id: "tool-lifecycle",
-          type: "tool-retrieve_project_context" as const,
+          type: "tool-search_project" as const,
           toolCallId: "tool-lifecycle",
           state: "output-available" as const,
           title: "Retrieve context",
@@ -819,7 +819,7 @@ test(
             },
             {
               id: "tool-part-1",
-              type: "tool-statement_search",
+              type: "tool-search_statements",
               toolCallId: "tool-1",
               state: "output-available",
               title: "Search statements",

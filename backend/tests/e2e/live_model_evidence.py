@@ -692,7 +692,7 @@ def _persisted_correlations(
         if (
             call["status"] == "success"
             and (
-                call["name"] in {"external_source_search", "arxiv_search"}
+                call["name"] in {"search_external_sources", "search_arxiv"}
                 or (
                     call["name"] == "read_source"
                     and isinstance(call.get("input"), Mapping)
@@ -796,7 +796,7 @@ def _require_sources_path(
     qualifying_search: Mapping[str, Any] | None = None
     saw_search = False
     for search in calls:
-        if search.get("name") != "external_source_search":
+        if search.get("name") != "search_external_sources":
             continue
         saw_search = True
         tool_input = search.get("input")
@@ -831,9 +831,9 @@ def _require_sources_path(
         corrected = True
     if qualifying_search is None:
         if not saw_search:
-            raise LiveModelEvidenceError("external_source_search was not called.")
+            raise LiveModelEvidenceError("search_external_sources was not called.")
         raise LiveModelEvidenceError(
-            "No successful external_source_search explicitly covered both nlab and stacks."
+            "No successful search_external_sources explicitly covered both nlab and stacks."
         )
 
     fetch_sources: list[str] = []
@@ -858,7 +858,7 @@ def _require_arxiv_path(
     corrected = False
     saw_search = False
     for search_index, search in enumerate(calls):
-        if search.get("name") != "arxiv_search":
+        if search.get("name") != "search_arxiv":
             if (
                 search.get("name") == "read_source"
                 and isinstance(search.get("input"), Mapping)
@@ -926,9 +926,9 @@ def _require_arxiv_path(
             )
         corrected = True
     if not saw_search:
-        raise LiveModelEvidenceError("arxiv_search was not called.")
+        raise LiveModelEvidenceError("search_arxiv was not called.")
     raise LiveModelEvidenceError(
-        "No successful arxiv_search was followed by read_source for its returned paper ID."
+        "No successful search_arxiv was followed by read_source for its returned paper ID."
     )
 
 

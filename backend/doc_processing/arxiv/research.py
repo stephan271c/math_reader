@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import xml.etree.ElementTree as ET
 
 from .acquisition import parse_atom_entry_identifier, parse_atom_xml
-from .contracts import ArxivTransportError
+from .contracts import ArxivUpstreamError
 from .identifier import InvalidArxivIdentifierError, normalize_arxiv_identifier
 
 
@@ -203,7 +203,7 @@ def parse_arxiv_atom(payload: bytes, *, limit: int) -> tuple[ArxivMetadataResult
         raise ArxivResearchContractError("invalid Atom result limit")
     try:
         root = parse_atom_xml(payload)
-    except ArxivTransportError as exc:
+    except ArxivUpstreamError as exc:
         raise ArxivAtomParseError("malformed arXiv Atom feed") from exc
     if root.tag != f"{{{_ATOM}}}feed":
         raise ArxivAtomParseError("unexpected arXiv Atom root")
@@ -368,7 +368,7 @@ def _parse_atom_entry(entry: ET.Element) -> ArxivMetadataResult:
     try:
         identifier = parse_atom_entry_identifier(entry)
         exact_id = admit_versioned_arxiv_id(identifier.requested_id)
-    except (ArxivResearchContractError, ArxivTransportError) as exc:
+    except (ArxivResearchContractError, ArxivUpstreamError) as exc:
         raise ArxivAtomParseError("Atom entry is not exact-versioned") from exc
     authors = tuple(
         value

@@ -60,9 +60,9 @@ export class CitationIndex {
     return this.targetsById.get(targetId);
   }
 
-  fallbackIndex(target: CitationTarget, defaultIndex: number): number {
+  fallbackNumber(target: CitationTarget, defaultNumber: number): number {
     const index = this.targetIndex(target.id);
-    return index === undefined ? defaultIndex : index + 1;
+    return index === undefined ? defaultNumber : index + 1;
   }
 
   resolveSourceRef(rawId: string): CitationTarget | null {

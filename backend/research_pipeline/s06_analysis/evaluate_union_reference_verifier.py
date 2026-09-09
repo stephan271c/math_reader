@@ -45,8 +45,8 @@ from .statement_verifier.types import (
     CandidateReport,
     CoverageMetrics,
     MatchResult,
-    ParseabilityError,
-    ResolvedReferenceData,
+    VerifierInputError,
+    ResolvedReferenceIndex,
 )
 
 METRIC_KEYS = (
@@ -164,6 +164,7 @@ def _matches_from_report(payload: dict[str, Any]) -> list[MatchResult]:
                 match_quality=item.get("match_quality") or "none",
                 coverage_metrics=_coverage_metrics(item.get("coverage_metrics")),
                 recovered_out_of_window=bool(item.get("recovered_out_of_window")),
+                reference_candidate=_candidate_report(item.get("reference_candidate")),
                 best_same_type_candidate=_candidate_report(
                     item.get("best_same_type_candidate")
                 ),
@@ -249,7 +250,7 @@ def _resolved_data_from_union_statements(
     statements: list[dict[str, Any]],
     candidates: list[Any],
     report_path: Path,
-) -> ResolvedReferenceData:
+) -> ResolvedReferenceIndex:
     return build_resolved_reference_data(
         statements=statements,
         candidates=candidates,
@@ -341,7 +342,7 @@ def _load_gold_paper_for_evaluation(
     except json.JSONDecodeError:
         skipped_reasons["malformed_gold_statements_json"] += 1
         return None
-    except ParseabilityError:
+    except VerifierInputError:
         skipped_reasons["invalid_gold_statement_schema"] += 1
         return None
 
@@ -413,7 +414,7 @@ def evaluate_reports(
                 statements,
                 bbox_index=None,
                 link_equation_bboxes=False,
-                bbox_near_window=40,
+                bbox_block_radius=40,
                 bbox_global_fallback=True,
                 bbox_anchor_topk=3,
             )

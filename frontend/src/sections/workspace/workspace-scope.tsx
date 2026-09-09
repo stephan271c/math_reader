@@ -33,7 +33,7 @@ export interface WorkspaceScope {
   loading: boolean;
   projectDocuments: ProjectDocumentSummaryRead[];
   projectDocumentsFailure: WorkspaceProjectDocumentsFailure | null;
-  projectDocumentsReadyForWorkspaceSync: boolean;
+  projectDocumentListReady: boolean;
   projects: ProjectRead[];
   projectsLoaded: boolean;
   requestedProjectId: string;

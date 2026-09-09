@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
+    SpanLocationEvidence,
 )
 from doc_processing.text_spans import TextSpan
 
@@ -16,7 +16,7 @@ from doc_processing.text_spans import TextSpan
 class ResidualGeometryResult:
     """Safe retained geometry and bounded evidence about removed overlap."""
 
-    locations: dict[int, CanonicalStatementLocation | LocatedSpan]
+    locations: dict[int, CanonicalStatementLocation | SpanLocationEvidence]
     partition_count: int
     abstained_count: int
 
@@ -31,7 +31,7 @@ def span_contains(outer: TextSpan, inner: TextSpan) -> bool:
 
 def partition_overlapping_locations(
     markdown_text: str,
-    locations: Mapping[int, CanonicalStatementLocation | LocatedSpan],
+    locations: Mapping[int, CanonicalStatementLocation | SpanLocationEvidence],
 ) -> ResidualGeometryResult:
     """Keep source-ordered locations and abstain from disputed ownership."""
 
@@ -48,7 +48,7 @@ def partition_overlapping_locations(
                 abstained.add(left_index)
                 abstained.add(right_index)
 
-    result: dict[int, CanonicalStatementLocation | LocatedSpan] = {}
+    result: dict[int, CanonicalStatementLocation | SpanLocationEvidence] = {}
     for index, _span in ordered:
         if index not in abstained:
             result[index] = locations[index]
@@ -60,7 +60,9 @@ def partition_overlapping_locations(
     )
 
 
-def _location_span(location: CanonicalStatementLocation | LocatedSpan) -> TextSpan:
+def _location_span(
+    location: CanonicalStatementLocation | SpanLocationEvidence,
+) -> TextSpan:
     if isinstance(location, CanonicalStatementLocation):
         return location.span
     if location.document_span is None:

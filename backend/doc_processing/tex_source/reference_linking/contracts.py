@@ -16,7 +16,9 @@ REFERENCE_RESOLUTION_STATUSES = {"linked", "unlinked", "out_of_scope"}
 
 
 @dataclass(frozen=True, slots=True)
-class ReferenceResolutionResult:
+class TexMentionResolution:
+    """Resolution status and candidate evidence for one TeX reference mention."""
+
     mention: ReferenceMention
     status: ReferenceResolutionStatus
     target: TexReferenceTarget | None = None
@@ -34,7 +36,7 @@ class ReferenceResolutionResult:
         reason: str = "resolved",
         candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> ReferenceResolutionResult:
+    ) -> TexMentionResolution:
         candidate_targets = (target,) if candidates is None else tuple(candidates)
         return cls(
             mention=mention,
@@ -54,7 +56,7 @@ class ReferenceResolutionResult:
         reason: str,
         candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> ReferenceResolutionResult:
+    ) -> TexMentionResolution:
         candidate_targets = tuple(candidates or ())
         return cls(
             mention=mention,
@@ -73,7 +75,7 @@ class ReferenceResolutionResult:
         reason: str = "out_of_scope",
         candidates: Sequence[TexReferenceTarget] | None = None,
         metadata: Mapping[str, Any] | None = None,
-    ) -> ReferenceResolutionResult:
+    ) -> TexMentionResolution:
         candidate_targets = tuple(candidates or ())
         return cls(
             mention=mention,
@@ -91,7 +93,7 @@ class ReferenceResolutionResult:
         candidates: Sequence[TexReferenceTarget],
         *,
         metadata: Mapping[str, Any] | None = None,
-    ) -> ReferenceResolutionResult:
+    ) -> TexMentionResolution:
         if len(candidates) < 2:
             raise ValueError(
                 "ambiguous reference resolution requires at least two candidates"
@@ -110,7 +112,7 @@ class ReferenceResolutionResult:
         candidates: Sequence[TexReferenceTarget],
         *,
         metadata: Mapping[str, Any] | None = None,
-    ) -> ReferenceResolutionResult | None:
+    ) -> TexMentionResolution | None:
         semantic_groups: dict[str, TexReferenceTarget] = {}
         grouped: list[TexReferenceTarget] = []
         for candidate in candidates:
@@ -145,6 +147,6 @@ class ReferenceResolutionResult:
 
 __all__ = [
     "REFERENCE_RESOLUTION_STATUSES",
-    "ReferenceResolutionResult",
+    "TexMentionResolution",
     "ReferenceResolutionStatus",
 ]

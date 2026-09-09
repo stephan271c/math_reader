@@ -282,7 +282,7 @@ class V1CandidateReport:
     type: str
     excerpt: str
     evidence: ResearchPairClassification
-    consumed_by_gold_index: int | None = None
+    other_assignment_gold_index: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -292,7 +292,7 @@ class V1CandidateReport:
             "index_in_part": self.index_in_part,
             "type": self.type,
             "excerpt": self.excerpt,
-            "consumed_by_gold_index": self.consumed_by_gold_index,
+            "other_assignment_gold_index": self.other_assignment_gold_index,
             "evidence": self.evidence.to_dict(),
         }
 
@@ -565,7 +565,7 @@ def _candidate_report(
     candidate: Candidate,
     evidence: ResearchPairClassification,
     *,
-    consumed_by_gold_index: int | None = None,
+    other_assignment_gold_index: int | None = None,
 ) -> V1CandidateReport:
     return V1CandidateReport(
         global_index=candidate.global_index,
@@ -575,7 +575,7 @@ def _candidate_report(
         type=candidate.statement_type,
         excerpt=clip_text(candidate.statement_raw),
         evidence=evidence,
-        consumed_by_gold_index=consumed_by_gold_index,
+        other_assignment_gold_index=other_assignment_gold_index,
     )
 
 
@@ -738,7 +738,7 @@ def compare_paper_v1(
             _candidate_report(
                 best_candidate,
                 best_assessment,
-                consumed_by_gold_index=(
+                other_assignment_gold_index=(
                     selected_candidate_owner.get(_candidate_id(best_candidate))
                     if selected_candidate_owner.get(_candidate_id(best_candidate))
                     != source.index
@@ -752,7 +752,7 @@ def compare_paper_v1(
             _candidate_report(
                 candidate,
                 assessment,
-                consumed_by_gold_index=(
+                other_assignment_gold_index=(
                     selected_candidate_owner.get(_candidate_id(candidate))
                     if selected_candidate_owner.get(_candidate_id(candidate))
                     != source.index
@@ -776,7 +776,6 @@ def compare_paper_v1(
                     ),
                 )
 
-        assessment_for_axes = chosen_assessment
         results.append(
             V1MatchResult(
                 gold_index=source.index,
@@ -784,21 +783,21 @@ def compare_paper_v1(
                 gold_label=source.label,
                 gold_line_number=source.line_number,
                 gold_excerpt=clip_text(source.content_raw),
-                decision_status=_status(assessment_for_axes, selected),
+                decision_status=_status(chosen_assessment, selected),
                 index_eligible=retained,
                 identity_selected=selected,
                 identity_confirmed=confirmed,
                 confirmation_disposition=confirmation,
-                identity=_identity(assessment_for_axes),
-                completeness=_completeness(assessment_for_axes),
+                identity=_identity(chosen_assessment),
+                completeness=_completeness(chosen_assessment),
                 type_agreement=(
-                    assessment_for_axes.type_agreement
-                    if assessment_for_axes is not None
+                    chosen_assessment.type_agreement
+                    if chosen_assessment is not None
                     else "unavailable"
                 ),
                 acceptance_reason=(
-                    assessment_for_axes.reason
-                    if selected and assessment_for_axes is not None
+                    chosen_assessment.reason
+                    if selected and chosen_assessment is not None
                     else unlinked_by_source[source_id].reason
                 ),
                 best_candidate=candidate_report,
@@ -941,7 +940,8 @@ def v1_reference_adapter(matches: list[V1MatchResult]) -> list[MatchResult]:
                 match_quality=quality,  # type: ignore[arg-type]
                 coverage_metrics=None,
                 recovered_out_of_window=False,
-                best_same_type_candidate=candidate_report,
+                reference_candidate=candidate_report,
+                best_same_type_candidate=None,
                 best_cross_type_candidate=None,
             )
         )

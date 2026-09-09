@@ -68,6 +68,6 @@ class ProjectDocumentsContext(TypedDict):
     """Transient bounded project-document projection rendered into the prompt."""
 
     total_count: int
-    rendered_count: int
+    included_count: int
     truncated: bool
     items: list[ProjectDocumentContextItem]

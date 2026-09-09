@@ -28,13 +28,13 @@ from .legacy_serialization import LegacyPayload, legacy_payload_from_result
 from .gold_publication import (
     assess_gold_eligibility,
     compare_gold_membership,
-    is_usable_gold_payload,
+    has_gold_membership_schema,
     publish_staged_gold,
     stage_gold_payload,
 )
 
 
-def process_paper(
+def extract_and_publish_gold(
     paper_id: str,
     data_dir: Path,
     cleanup: bool = False,
@@ -43,7 +43,11 @@ def process_paper(
     aux_timeout_seconds: float = 45.0,
     reference_policy: ReferencePolicy | None = None,
 ) -> LegacyPayload | None:
-    """Adapt one historical paper directory to the promoted typed extractor."""
+    """Extract and stage gold, publishing only when eligible for replacement.
+
+    Return the published payload, or None when extraction is unavailable or
+    output remains staged. With cleanup=True, remove sources after publication.
+    """
     print(f"Processing paper: {paper_id}")
     paper_dir = get_paper_directory(paper_id, data_dir)
     if not paper_dir:
@@ -53,7 +57,7 @@ def process_paper(
     source_dir = extract_source(paper_dir, paper_id)
     if not source_dir:
         return None
-    typed_result = extract_tex_directory(
+    extraction = extract_tex_directory(
         source_dir,
         aux_compiler=(
             partial(
@@ -65,9 +69,9 @@ def process_paper(
         ),
         reference_policy=reference_policy or ReferencePolicy(),
     )
-    if typed_result.status in {"unavailable", "invalid"}:
+    if extraction.status in {"unavailable", "invalid"}:
         return None
-    result = legacy_payload_from_result(typed_result, paper_id=paper_id)
+    gold_payload = legacy_payload_from_result(extraction, paper_id=paper_id)
 
     output_file = paper_dir / "statements.json"
     previous: object | None = None
@@ -78,9 +82,9 @@ def process_paper(
         except (OSError, UnicodeError, json.JSONDecodeError):
             previous_is_usable = False
         else:
-            previous_is_usable = is_usable_gold_payload(previous)
-    staged_file = stage_gold_payload(output_file, result)
-    comparison = compare_gold_membership(previous, result)
+            previous_is_usable = has_gold_membership_schema(previous)
+    staged_file = stage_gold_payload(output_file, gold_payload)
+    comparison = compare_gold_membership(previous, gold_payload)
     if comparison is not None:
         print(
             "  Gold membership: "
@@ -88,7 +92,7 @@ def process_paper(
             f"shared={comparison.shared_count}, old_only={comparison.old_only_count}, "
             f"new_only={comparison.new_only_count}"
         )
-    eligibility = assess_gold_eligibility(typed_result)
+    eligibility = assess_gold_eligibility(extraction)
     if not eligibility.eligible:
         print(
             f"  Staged without replacing gold: {staged_file} "
@@ -110,7 +114,7 @@ def process_paper(
             source_file.unlink()
             print(f"  Deleted source file: {source_file.name}")
 
-    return result
+    return gold_payload
 
 
 def process_all_papers(
@@ -142,7 +146,7 @@ def process_all_papers(
                 continue
 
             paper_id = paper_dir.name
-            result = process_paper(
+            result = extract_and_publish_gold(
                 paper_id,
                 data_dir,
                 cleanup=cleanup,
@@ -235,7 +239,7 @@ def main() -> int:
     )
 
     if args.paper_id:
-        result = process_paper(
+        result = extract_and_publish_gold(
             args.paper_id,
             args.data_dir,
             cleanup=args.cleanup,

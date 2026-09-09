@@ -43,7 +43,7 @@ from .prepared_statement_search import (
 from .statement_offsets import StatementRecoveryCandidate
 
 if TYPE_CHECKING:
-    from .statement_location import LocatedSpan, StatementRowLocationResult
+    from .statement_location import SpanLocationEvidence, StatementRowLocationResult
 
 
 SHORT_MISMATCH_SOURCE_TOKEN_LIMIT = 20
@@ -244,7 +244,7 @@ def _minimum_atom_support(query_token_count: int) -> int:
 
 
 def _primary_location_atom(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     *,
     source_kind: LocationAtomSourceKind,
     canonical: bool,
@@ -342,7 +342,7 @@ def _supported_island_atoms(
 
 def atoms_for_selected_candidate(
     candidate: StatementRecoveryCandidate | None,
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     *,
     source_kind: LocationAtomSourceKind,
     canonical: bool,
@@ -586,7 +586,7 @@ def resolve_part_local_atom_conflicts(
 
 
 def statement_location_is_canonical(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     validation: StatementSpanValidation,
 ) -> bool:
     return (
@@ -598,9 +598,9 @@ def statement_location_is_canonical(
 
 
 def apply_statement_highlight_safety_guard(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     validation: StatementSpanValidation,
-) -> LocatedSpan:
+) -> SpanLocationEvidence:
     """Persist the reviewed statement-only guard without discarding evidence."""
 
     has_structural_boundary = bool(
@@ -640,7 +640,7 @@ def project_statement_location_for_production(
 ) -> ProductionStatementLocation:
     """Publish a canonical span or every independently safe supported atom."""
 
-    selected = select_statement_location_atom_for_production(
+    selected = select_primary_location_atom(
         atoms,
         source_kind=source_kind,
         canonical_offsets=canonical_offsets,
@@ -698,7 +698,7 @@ def project_statement_location_for_production(
     )
 
 
-def select_statement_location_atom_for_production(
+def select_primary_location_atom(
     atoms: Sequence[StatementLocationAtom],
     *,
     source_kind: LocationAtomSourceKind,
@@ -778,7 +778,7 @@ def _production_location_payload(
 
 
 def rich_statement_location_payload(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     validation: StatementSpanValidation,
     *,
     highlight_scope: Literal["statement", "proof"] = "statement",
@@ -809,7 +809,7 @@ def rich_statement_location_payload(
 
 
 def statement_location_payload(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     validation: StatementSpanValidation,
     *,
     highlight_scope: Literal["statement", "proof"] = "statement",
@@ -877,7 +877,7 @@ __all__ = [
     "normalize_statement_location_atoms",
     "project_part_local_proof_atoms",
     "project_statement_location_for_production",
-    "select_statement_location_atom_for_production",
+    "select_primary_location_atom",
     "rich_statement_location_payload",
     "resolve_part_local_atom_conflicts",
     "statement_location_is_canonical",

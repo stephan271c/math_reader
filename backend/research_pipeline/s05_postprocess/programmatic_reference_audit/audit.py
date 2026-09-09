@@ -66,9 +66,11 @@ def audit_comparable_reference_entries(
 ) -> ReferenceAuditPayload:
     """Audit already-projected comparable entries from structured and text sources."""
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
-        structured_entries,
-        programmatic_entries,
+    remaining_structured, remaining_programmatic, exact_match_count = (
+        consume_exact_matches(
+            structured_entries,
+            programmatic_entries,
+        )
     )
     remaining_structured, remaining_programmatic, wrong_type = (
         pair_same_locator_wrong_type(
@@ -81,7 +83,7 @@ def audit_comparable_reference_entries(
         programmatic_reference_total=len(programmatic_entries),
         remaining_structured_entries=remaining_structured,
         remaining_programmatic_entries=remaining_programmatic,
-        exact_match_total=exact_matches,
+        exact_match_total=exact_match_count,
         same_locator_wrong_type_mismatches=wrong_type,
         fuzzy_config=fuzzy_config,
     )
@@ -166,9 +168,11 @@ def _audit_comparable_reference_entries_for_review(
     review_score_is_eligible: LocatorScorePredicate,
 ) -> tuple[ReferenceAuditPayload, list[LocatorCandidateEdge]]:
     fuzzy_config = fuzzy_config or ReferenceFuzzyConfig()
-    remaining_structured, remaining_programmatic, exact_matches = consume_exact_matches(
-        structured_entries,
-        programmatic_entries,
+    remaining_structured, remaining_programmatic, exact_match_count = (
+        consume_exact_matches(
+            structured_entries,
+            programmatic_entries,
+        )
     )
     remaining_structured, remaining_programmatic, wrong_type = (
         pair_same_locator_wrong_type(
@@ -187,7 +191,7 @@ def _audit_comparable_reference_entries_for_review(
         programmatic_reference_total=len(programmatic_entries),
         remaining_structured_entries=remaining_structured,
         remaining_programmatic_entries=remaining_programmatic,
-        exact_match_total=exact_matches,
+        exact_match_total=exact_match_count,
         same_locator_wrong_type_mismatches=wrong_type,
         fuzzy_config=fuzzy_config,
         candidate_edges=audit_edges,

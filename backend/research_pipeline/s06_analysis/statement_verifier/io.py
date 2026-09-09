@@ -25,9 +25,9 @@ from .types import (
     GoldPaper,
     GoldStatement,
     ParseIssue,
-    ParseabilityError,
+    VerifierInputError,
     ParseWarning,
-    ResolvedReferenceData,
+    ResolvedReferenceIndex,
     canonicalize_type,
     tokenize_norm,
 )
@@ -68,8 +68,8 @@ def _normalized_statement_fields(
     return statement_type, statement_norm, tokens, len(statement_norm)
 
 
-def _gold_schema_error(path: Path, message: str) -> ParseabilityError:
-    return ParseabilityError(
+def _gold_schema_error(path: Path, message: str) -> VerifierInputError:
+    return VerifierInputError(
         [
             {
                 "file": str(path),
@@ -122,7 +122,7 @@ def load_gold_paper(path: Path) -> GoldPaper:
             raise _gold_schema_error(path, f"statements[{idx}] must be a mapping")
         statement_text = item.get("statement")
         if not isinstance(statement_text, str) or not statement_text.strip():
-            raise ParseabilityError(
+            raise VerifierInputError(
                 [
                     {
                         "file": str(path),
@@ -131,8 +131,8 @@ def load_gold_paper(path: Path) -> GoldPaper:
                 ]
             )
         raw = statement_text
-        statement_type, norm, tokens, norm_len = _normalized_statement_fields(
-            raw, item.get("type", "")
+        statement_type, norm, tokens, normalized_char_count = (
+            _normalized_statement_fields(raw, item.get("type", ""))
         )
         raw_statement_type = str(item.get("type", "") or "")
         references = _load_optional_mapping_list(
@@ -148,7 +148,7 @@ def load_gold_paper(path: Path) -> GoldPaper:
                 content_raw=raw,
                 content_norm=norm,
                 tokens=tokens,
-                norm_len=norm_len,
+                normalized_char_count=normalized_char_count,
                 label=item.get("label"),
                 line_number=item.get("line_number"),
                 raw_statement_type=raw_statement_type,
@@ -235,8 +235,8 @@ def load_candidates(
 
                 statement = item["statement"]
                 statement_type = item["type"]
-                canonical_type, norm, tokens, norm_len = _normalized_statement_fields(
-                    statement, statement_type
+                canonical_type, norm, tokens, normalized_char_count = (
+                    _normalized_statement_fields(statement, statement_type)
                 )
                 candidates.append(
                     Candidate(
@@ -245,7 +245,7 @@ def load_candidates(
                         statement_raw=statement,
                         statement_norm=norm,
                         tokens=tokens,
-                        norm_len=norm_len,
+                        normalized_char_count=normalized_char_count,
                         part_file=json_path.name,
                         part_number=part_number,
                         index_in_part=idx,
@@ -277,7 +277,7 @@ def candidates_to_gold_statements(candidates: list[Candidate]) -> list[GoldState
             content_raw=c.statement_raw,
             content_norm=c.statement_norm,
             tokens=c.tokens,
-            norm_len=c.norm_len,
+            normalized_char_count=c.normalized_char_count,
             label=None,
             line_number=None,
             raw_statement_type=c.raw_statement_type,
@@ -290,7 +290,7 @@ def load_resolved_reference_data(
     llm_output_dirs: list[Path],
     candidates: list[Candidate],
     resolved_report_name: str,
-) -> tuple[ResolvedReferenceData | None, str | None]:
+) -> tuple[ResolvedReferenceIndex | None, str | None]:
     """Load resolved reference artifacts beside one candidate input root.
 
     Returns ``(data, reason)`` where ``data`` is ``None`` when unavailable.
@@ -329,7 +329,7 @@ def build_resolved_reference_data(
     statements: list[Any],
     candidates: list[Candidate],
     report_path: Path,
-) -> ResolvedReferenceData:
+) -> ResolvedReferenceIndex:
     """Build lookup maps from resolved statements to verifier candidates.
 
     The resolved report is matched to candidates by ``part_file`` and
@@ -373,7 +373,7 @@ def build_resolved_reference_data(
         if isinstance(resolved_index, int) and candidate_global is not None:
             global_index_by_resolved[resolved_index] = candidate_global
 
-    return ResolvedReferenceData(
+    return ResolvedReferenceIndex(
         report_path=report_path,
         candidate_global_to_statement=candidate_global_to_statement,
         global_index_by_resolved=global_index_by_resolved,

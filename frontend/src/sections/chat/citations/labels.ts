@@ -73,7 +73,7 @@ export function documentDisplayLabels(
 
 export function sourceRowTargetLabel(
   target: ChunkCitationTarget,
-  fallbackIndex: number,
+  fallbackNumber: number,
 ): string {
   const canonicalChunkNumber = target.chunkId.match(/^chunk_(\d+)$/)?.[1];
   if (canonicalChunkNumber) {
@@ -81,20 +81,20 @@ export function sourceRowTargetLabel(
   }
 
   const label = target.label.trim();
-  return label || String(fallbackIndex);
+  return label || String(fallbackNumber);
 }
 
 function chunkSourceDescriptor(
   target: ChunkCitationTarget,
-  fallbackIndex: number,
+  fallbackNumber: number,
 ): string {
-  const label = sourceRowTargetLabel(target, fallbackIndex);
+  const label = sourceRowTargetLabel(target, fallbackNumber);
   return /^\d+$/.test(label) ? `chunk ${label}` : label;
 }
 
 function sourceTokenLabelWithDocumentLabel(
   target: CitationTarget,
-  fallbackIndex: number,
+  fallbackNumber: number,
   documentLabel?: DocumentDisplayLabel,
 ): string {
   switch (target.kind) {
@@ -110,7 +110,7 @@ function sourceTokenLabelWithDocumentLabel(
         documentLabel?.label ??
         target.documentTitle?.trim() ??
         target.documentId;
-      const descriptor = chunkSourceDescriptor(target, fallbackIndex);
+      const descriptor = chunkSourceDescriptor(target, fallbackNumber);
       if (documentLabel?.title && documentLabel.hasDuplicateTitle) {
         return `${documentLabel.title} (${documentLabel.ordinal}, ${descriptor})`;
       }
@@ -153,13 +153,13 @@ export function sourceTokenMarkdown(
 
 export function sourceRowTargetLabels(
   targets: readonly ChunkCitationTarget[],
-  fallbackIndexForTarget: (
+  fallbackNumberForTarget: (
     target: ChunkCitationTarget,
     index: number,
   ) => number,
 ): string[] {
   const baseLabels = targets.map((target, index) =>
-    sourceRowTargetLabel(target, fallbackIndexForTarget(target, index)),
+    sourceRowTargetLabel(target, fallbackNumberForTarget(target, index)),
   );
   const labelCounts = new Map<string, number>();
   for (const label of baseLabels) {
@@ -187,13 +187,13 @@ export function fallbackSourceRow(
   );
   if (!chunkTargets.length) return null;
 
-  const explicitChunkIds = new Set(annotation.explicitChunkTargetIds);
-  if (!explicitChunkIds.size) {
+  const explicitTargetIds = new Set(annotation.explicitChunkTargetIds);
+  if (!explicitTargetIds.size) {
     return { label: "Sources", targets: chunkTargets };
   }
 
   const remainingTargets = chunkTargets.filter(
-    (target) => !explicitChunkIds.has(target.id),
+    (target) => !explicitTargetIds.has(target.id),
   );
   return remainingTargets.length
     ? { label: "Other sources", targets: remainingTargets }
@@ -204,12 +204,12 @@ export function renderSourceRow(
   sourceRow: FallbackSourceRow,
   citationIndex: CitationIndex,
 ): RenderSourceRow {
-  const fallbackIndexes = sourceRow.targets.map((target, index) =>
-    citationIndex.fallbackIndex(target, index + 1),
+  const fallbackNumbers = sourceRow.targets.map((target, index) =>
+    citationIndex.fallbackNumber(target, index + 1),
   );
   const labels = sourceRowTargetLabels(
     sourceRow.targets,
-    (_target, index) => fallbackIndexes[index] ?? index + 1,
+    (_target, index) => fallbackNumbers[index] ?? index + 1,
   );
 
   return {
@@ -218,7 +218,7 @@ export function renderSourceRow(
       const label = labels[index] ?? String(index + 1);
       const baseLabel = sourceRowTargetLabel(
         target,
-        fallbackIndexes[index] ?? index + 1,
+        fallbackNumbers[index] ?? index + 1,
       );
       const title = target.snippet ?? target.label;
       return {

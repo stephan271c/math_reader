@@ -292,19 +292,19 @@ class ChatContextRunAccumulator:
             or self._request_projection is None
         ):
             raise RuntimeError("context accounting response has no request basis")
-        result = list(getattr(response, "result", ()) or ())
-        usage = _normalized_response_usage(result)
+        response_messages = list(getattr(response, "result", ()) or ())
+        usage = _normalized_response_usage(response_messages)
         self._basis = _AccountingBasis(
             request_messages=self._request_messages,
             tools=self._request_tools,
-            response_messages=tuple(deepcopy(result)),
+            response_messages=tuple(deepcopy(response_messages)),
             usage=usage,
         )
         self._resolved_basis = None
         anchor_tokens = _provider_anchor_tokens(
             usage,
             request_has_content=self._request_projection.estimated_tokens > 0,
-            response_messages=result,
+            response_messages=response_messages,
         )
         if anchor_tokens is None:
             self._provider_anchor = None
@@ -312,7 +312,7 @@ class ChatContextRunAccumulator:
             return
         anchored_messages = (
             *self._request_projection.message_payloads,
-            *(_model_visible_message(message) for message in result),
+            *(_model_visible_message(message) for message in response_messages),
         )
         self._provider_anchor = ChatContextProviderAnchor(
             message_count=len(anchored_messages),

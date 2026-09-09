@@ -110,7 +110,7 @@ class DocumentIngestService:
         await self.projects.add_new_document(project_id, document_id)
         return document
 
-    async def mark_ocr_pending_for_retry(
+    async def admit_ocr_work(
         self,
         document_id: UUID,
     ) -> DocumentWorkAdmission:

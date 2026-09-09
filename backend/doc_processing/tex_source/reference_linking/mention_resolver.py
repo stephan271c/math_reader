@@ -20,7 +20,7 @@ from doc_processing.references.equation_locator import canonical_equation_label
 
 from .mention_contracts import ReferenceMention
 from .contracts import (
-    ReferenceResolutionResult,
+    TexMentionResolution,
 )
 from ..contracts import TexReferenceTarget
 from .target_index import ReferenceTargetIndex
@@ -55,28 +55,28 @@ def _resolve_non_math_label(
     label_key: SourceLabelKey,
     targets: ReferenceTargetIndex,
     policy: ReferenceResolutionPolicy,
-) -> ReferenceResolutionResult | None:
+) -> TexMentionResolution | None:
     scope_reason = targets.non_math_label_scopes.get(label_key)
     if scope_reason is None:
         return None
 
     metadata = {"scope_reason": scope_reason}
     if policy.reference_scope == "math" and not policy.allow_non_math_targets:
-        return ReferenceResolutionResult.out_of_scope(
+        return TexMentionResolution.out_of_scope(
             mention,
             reason="out_of_scope",
             candidates=targets.non_math_objects_by_label.get(label_key, []),
             metadata=metadata,
         )
 
-    result = ReferenceResolutionResult.choose(
+    result = TexMentionResolution.choose(
         mention,
         targets.non_math_objects_by_label.get(label_key, []),
         metadata=metadata,
     )
     if result is not None:
         return result
-    return ReferenceResolutionResult.out_of_scope(
+    return TexMentionResolution.out_of_scope(
         mention,
         reason="out_of_scope",
         metadata=metadata,
@@ -127,11 +127,11 @@ def _bib_candidate_keys(
 def _resolve_semantic(
     mention: ReferenceMention,
     targets: ReferenceTargetIndex,
-) -> ReferenceResolutionResult:
+) -> TexMentionResolution:
     """Resolve citation-style mentions against source bibliography before aux."""
     citation_item = mention.citation_items[0] if mention.citation_items else None
     if not citation_item:
-        return ReferenceResolutionResult.unlinked(mention, reason="not_found")
+        return TexMentionResolution.unlinked(mention, reason="not_found")
 
     source_keys = _bib_candidate_keys(
         citation_item,
@@ -139,13 +139,13 @@ def _resolve_semantic(
         {},
     )
     if len(source_keys) == 1 and source_keys[0] in targets.bibliography_by_key:
-        result = ReferenceResolutionResult.choose(
+        result = TexMentionResolution.choose(
             mention, targets.bibliography_by_key[source_keys[0]]
         )
         if result is not None:
             return result
     if len(source_keys) > 1:
-        return ReferenceResolutionResult.ambiguous(
+        return TexMentionResolution.ambiguous(
             mention,
             candidates=[
                 target
@@ -160,13 +160,13 @@ def _resolve_semantic(
         targets.marker_to_bib_keys,
     )
     if len(aux_keys) == 1 and aux_keys[0] in targets.aux_bibliography_by_key:
-        return ReferenceResolutionResult.linked(
+        return TexMentionResolution.linked(
             mention,
             targets.aux_bibliography_by_key[aux_keys[0]],
             reason="resolved",
         )
     if len(aux_keys) > 1:
-        return ReferenceResolutionResult.ambiguous(
+        return TexMentionResolution.ambiguous(
             mention,
             candidates=[
                 targets.aux_bibliography_by_key[key]
@@ -174,7 +174,7 @@ def _resolve_semantic(
                 if key in targets.aux_bibliography_by_key
             ],
         )
-    return ReferenceResolutionResult.unlinked(mention, reason="not_found")
+    return TexMentionResolution.unlinked(mention, reason="not_found")
 
 
 def _resolve_aux_number_labels(
@@ -182,13 +182,11 @@ def _resolve_aux_number_labels(
     eq_label: str,
     aux_label_keys: Sequence[SourceLabelKey],
     targets: ReferenceTargetIndex,
-) -> ReferenceResolutionResult | None:
+) -> TexMentionResolution | None:
     statement_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         statement_candidates.extend(targets.by_label.get(label_key, []))
-    result = ReferenceResolutionResult.choose(
-        mention, _dedupe_targets(statement_candidates)
-    )
+    result = TexMentionResolution.choose(mention, _dedupe_targets(statement_candidates))
     if result is not None:
         return result
 
@@ -197,7 +195,7 @@ def _resolve_aux_number_labels(
         statement_equation_candidates.extend(
             targets.by_equation_label.get(label_key, [])
         )
-    result = ReferenceResolutionResult.choose(
+    result = TexMentionResolution.choose(
         mention, _dedupe_targets(statement_equation_candidates)
     )
     if result is not None:
@@ -207,16 +205,14 @@ def _resolve_aux_number_labels(
     for label_key in aux_label_keys:
         for target in targets.equation_by_label.get(label_key, []):
             equation_candidates.append(target)
-    result = ReferenceResolutionResult.choose(
-        mention, _dedupe_targets(equation_candidates)
-    )
+    result = TexMentionResolution.choose(mention, _dedupe_targets(equation_candidates))
     if result is not None:
         return result
 
     label_candidates: list[TexReferenceTarget] = []
     for label_key in aux_label_keys:
         label_candidates.extend(targets.label_objects_by_label.get(label_key, []))
-    return ReferenceResolutionResult.choose(mention, _dedupe_targets(label_candidates))
+    return TexMentionResolution.choose(mention, _dedupe_targets(label_candidates))
 
 
 def resolve_reference_mention(
@@ -224,23 +220,23 @@ def resolve_reference_mention(
     targets: ReferenceTargetIndex,
     *,
     policy: ReferenceResolutionPolicy | None = None,
-) -> ReferenceResolutionResult:
+) -> TexMentionResolution:
     """Resolve one mention without mutating the target index or mention payload."""
     effective_policy = policy if policy is not None else ReferenceResolutionPolicy()
 
     if mention.metadata.get("unsupported_dynamic_label") is True:
-        return ReferenceResolutionResult.unlinked(
+        return TexMentionResolution.unlinked(
             mention, reason="unsupported_dynamic_label"
         )
     if mention.metadata.get("unsupported_reference_wrapper") is True:
-        return ReferenceResolutionResult.unlinked(
+        return TexMentionResolution.unlinked(
             mention, reason="unsupported_reference_wrapper"
         )
 
     if mention.kind == "semantic":
         return _resolve_semantic(mention, targets)
     if mention.kind != "absolute":
-        return ReferenceResolutionResult.unlinked(mention, reason="not_found")
+        return TexMentionResolution.unlinked(mention, reason="not_found")
 
     command_label_key = normalize_source_label_key(mention.label)
     is_command_ref = bool(mention.command and command_label_key)
@@ -252,7 +248,7 @@ def resolve_reference_mention(
             targets.by_equation_label.get(command_label_key, []),
             targets.equation_by_label.get(command_label_key, []),
         ):
-            result = ReferenceResolutionResult.choose(mention, candidates)
+            result = TexMentionResolution.choose(mention, candidates)
             if result is not None:
                 return result
 
@@ -262,7 +258,7 @@ def resolve_reference_mention(
         if non_math is not None:
             return non_math
 
-        result = ReferenceResolutionResult.choose(
+        result = TexMentionResolution.choose(
             mention, targets.label_objects_by_label.get(command_label_key, [])
         )
         if result is not None:
@@ -271,7 +267,7 @@ def resolve_reference_mention(
         if mention.command == "eqref":
             aux_display_number = targets.aux_label_to_number.get(command_label_key)
             if aux_display_number:
-                return ReferenceResolutionResult.linked(
+                return TexMentionResolution.linked(
                     mention,
                     _aux_equation_target(
                         targets, command_label_key, aux_display_number
@@ -284,7 +280,7 @@ def resolve_reference_mention(
             if not effective_policy.aux_compile_available
             else "not_found"
         )
-        return ReferenceResolutionResult.unlinked(mention, reason=reason)
+        return TexMentionResolution.unlinked(mention, reason=reason)
 
     parsed_type = mention.ref_type
     parsed_label_key = normalize_reference_label_canonical(mention.locator)
@@ -302,7 +298,7 @@ def resolve_reference_mention(
             targets.by_type_label_suffix.get((parsed_type, parsed_label_key), []),
         )
         for candidates in typed_candidate_sets:
-            result = ReferenceResolutionResult.choose(mention, candidates)
+            result = TexMentionResolution.choose(mention, candidates)
             if result is not None:
                 return result
 
@@ -316,7 +312,7 @@ def resolve_reference_mention(
                 targets.by_equation_number.get(eq_label, []),
                 targets.equation_by_number.get(eq_label, []),
             ):
-                result = ReferenceResolutionResult.choose(mention, candidates)
+                result = TexMentionResolution.choose(mention, candidates)
                 if result is not None:
                     return result
 
@@ -328,9 +324,9 @@ def resolve_reference_mention(
                 if result is not None:
                     return result
 
-            return ReferenceResolutionResult.unlinked(mention, reason="not_found")
+            return TexMentionResolution.unlinked(mention, reason="not_found")
 
-    return ReferenceResolutionResult.unlinked(mention, reason="not_found")
+    return TexMentionResolution.unlinked(mention, reason="not_found")
 
 
 __all__ = [

@@ -23,8 +23,8 @@ _NON_MANUSCRIPT_ROOT_TOKENS = (
 )
 
 
-def is_generated_tex_source(path: str | PurePath) -> bool:
-    """Return whether *path* is a clearly generated editor/backup source.
+def has_editor_artifact_name(path: str | PurePath) -> bool:
+    """Return whether *path* has a recognized editor temporary or backup name.
 
     The policy intentionally recognizes only unambiguous filenames.  More
     general names such as ``draft.tex`` or ``old.tex`` may be legitimate roots
@@ -45,4 +45,4 @@ def root_filename_score(path: str | PurePath) -> int:
     return score
 
 
-__all__ = ["is_generated_tex_source", "root_filename_score"]
+__all__ = ["has_editor_artifact_name", "root_filename_score"]

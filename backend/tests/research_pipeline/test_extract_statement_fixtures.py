@@ -143,7 +143,7 @@ def test_stage02_writer_emits_complete_compatible_payload(
 
     monkeypatch.setattr(research_module, "compile_aux_source", deterministic_compile)
 
-    actual = research_module.process_paper(paper_id, tmp_path)
+    actual = research_module.extract_and_publish_gold(paper_id, tmp_path)
     expected = json.loads((fixture_root / "expected.json").read_text(encoding="utf-8"))
 
     assert actual == expected, _first_structural_diff(actual, expected)

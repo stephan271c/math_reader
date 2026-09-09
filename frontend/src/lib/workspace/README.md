@@ -65,8 +65,8 @@ Use `useWorkspaceStateStore` for persisted project preferences. Consumers that
 receive untrusted or stale document state should use the exported normalization and
 filter helpers rather than manipulating the persisted shape directly.
 
-Use `createThreadWorkspacePayloadFromViewerState` to capture PDF state for a
-thread, `threadWorkspaceReadToProjectWorkspace` to adapt a backend thread snapshot
+Use `buildWorkspacePayload` to build shared PDF state for thread capture and
+project persistence, `threadWorkspaceReadToProjectWorkspace` to adapt a backend thread snapshot
 for viewer hydration, and `sameVisibleWorkspaceScope` before committing work that
 crosses an asynchronous boundary.
 

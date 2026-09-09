@@ -338,7 +338,7 @@ def _build_statement_pipeline_config(
         thinking_enabled=settings.llm_thinking_enabled,
         concurrency=settings.app_extraction_concurrency,
         delay_seconds=settings.app_extraction_delay_seconds,
-        delay_after_request=settings.app_extraction_delay_after_request,
+        success_cooldown_seconds=settings.app_extraction_success_cooldown_seconds,
     )
     return statement_config
 
@@ -673,7 +673,7 @@ async def _process_document_rag(
             settings=settings,
             embedding_runtime=embedding_runtime,
         )
-        await rag_service.run_rag_chunking(
+        await rag_service.index_document(
             config=app_rag_chunking_config(settings),
             fence=fence,
             correlation=task_correlation,

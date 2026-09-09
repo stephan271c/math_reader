@@ -1134,7 +1134,7 @@ async def test_agent_checkpoints_only_effective_project_retrieval_arguments(
         return [], {"sources": []}
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.retrieve_project_context_impl",
+        "app.chat.agent.tool.registration.search_project_impl",
         retrieve_context,
     )
 
@@ -1151,7 +1151,7 @@ async def test_agent_checkpoints_only_effective_project_retrieval_arguments(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "args": {
                             "query": "descent",
                             "scope": "project",
@@ -1298,8 +1298,8 @@ async def test_agent_binds_only_public_and_custom_tools(session_factory) -> None
     assert "invalid_tool" not in bound_tool_names
     assert {
         "list_project_documents",
-        "retrieve_project_context",
-        "statement_search",
+        "search_project",
+        "search_statements",
         "read_source",
         "custom_lookup",
     } <= bound_tool_names
@@ -1339,7 +1339,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "args": {"query": "theorem statement", "scope": "project"},
                         "id": "call-retrieve",
                         "type": "tool_call",
@@ -1402,7 +1402,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
         for message in tool_messages
     ] == [
         ("read_source", "error", "call-invalid-read"),
-        ("retrieve_project_context", "success", "call-retrieve"),
+        ("search_project", "success", "call-retrieve"),
         ("read_source", "success", "call-read-first"),
         ("read_source", "success", "call-read-continuation"),
     ]
@@ -1446,7 +1446,7 @@ async def test_agent_uses_selection_prompt_context_and_persists_messages(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "args": {"query": "theorem statement", "scope": "project"},
                         "id": "call-retrieve",
                         "type": "tool_call",

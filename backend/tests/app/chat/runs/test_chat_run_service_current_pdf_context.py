@@ -20,7 +20,7 @@ from app.chat.runs.current_pdf import (
 )
 from app.chat.runs.mentioned_statements import mentioned_statements_for_current_pdf
 from app.chat.runs.turn_context import should_include_checkpoint_reading_position
-from app.chat.exceptions import ChatCurrentPageInvalidError
+from app.chat.exceptions import ChatCurrentDocumentInvalidError
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.projects.snapshots import ProjectDocumentSnapshot
 from app.statement_index.types import MentionedStatementSnapshot
@@ -211,13 +211,18 @@ async def test_foreign_active_document_is_rejected_at_workspace_admission() -> N
         page_by_document_id={},
     )
 
-    with pytest.raises(ChatCurrentPageInvalidError):
+    with pytest.raises(ChatCurrentDocumentInvalidError) as exc_info:
         await resolve_current_pdf_for_workspace(
             session=cast(Any, None),
             workspace_state=workspace,
             document_loader=cast(Any, loader),
         )
 
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.code == "chat_current_document_invalid"
+    assert exc_info.value.message == (
+        "Current PDF document is not linked to the thread project."
+    )
     assert loader.list_calls == 0
     assert loader.lookup_calls == 1
 

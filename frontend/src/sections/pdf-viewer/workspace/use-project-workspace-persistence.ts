@@ -2,13 +2,13 @@ import { useEffect } from "react";
 
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ViewerState } from "@/lib/pdf/viewer-state";
-import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
+import { buildWorkspacePayload } from "@/lib/workspace/thread-state";
 import { useWorkspaceStateStore } from "@/lib/workspace/state-store";
 import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-viewer-document-identity";
 
 interface UseProjectWorkspacePersistenceOptions {
   currentPageByDocument: Readonly<Record<string, number>>;
-  isWorkspaceHydrated: boolean;
+  isWorkspaceRestored: boolean;
   projectDocuments: ProjectDocumentSummaryRead[];
   projectId: string;
   viewerIdentity: Pick<
@@ -20,7 +20,7 @@ interface UseProjectWorkspacePersistenceOptions {
 
 export function useProjectWorkspacePersistence({
   currentPageByDocument,
-  isWorkspaceHydrated,
+  isWorkspaceRestored,
   projectDocuments,
   projectId,
   viewerIdentity,
@@ -32,13 +32,13 @@ export function useProjectWorkspacePersistence({
   );
 
   useEffect(() => {
-    if (!projectId || !isWorkspaceHydrated) {
+    if (!projectId || !isWorkspaceRestored) {
       return;
     }
 
     syncProjectWorkspacePreferences(
       projectId,
-      createThreadWorkspacePayloadFromViewerState({
+      buildWorkspacePayload({
         currentPageByDocument,
         projectDocuments,
         viewerIdentity,
@@ -48,7 +48,7 @@ export function useProjectWorkspacePersistence({
   }, [
     activeDocumentId,
     currentPageByDocument,
-    isWorkspaceHydrated,
+    isWorkspaceRestored,
     openDocumentIds,
     projectDocuments,
     projectId,

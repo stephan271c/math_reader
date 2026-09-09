@@ -231,7 +231,7 @@ def _match_equation_label_to_bboxes(
     label: str,
     bbox_index: DocumentBboxIndex,
     anchor_global_index: int | None,
-    near_window: int,
+    block_radius: int,
     global_fallback: bool,
     excluded_positions: set[int] | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
@@ -255,7 +255,7 @@ def _match_equation_label_to_bboxes(
             near_positions = [
                 pos
                 for pos in usable_positions
-                if abs(pos - anchor_global_index) <= near_window
+                if abs(pos - anchor_global_index) <= block_radius
             ]
             if near_positions:
                 selected_positions = near_positions
@@ -667,7 +667,7 @@ def _geometry_for_known_owner(
     context: ResolutionContext,
     excluded_positions: set[int],
     owner_anchor_index: int | None,
-    near_window: int,
+    block_radius: int,
     equation_body: str | None = None,
 ) -> tuple[str, list[dict[str, Any]], int]:
     bbox_index = context.bbox_index
@@ -693,7 +693,7 @@ def _geometry_for_known_owner(
                 else bbox_index["blocks"][position]["page_index"] in owner_pages
                 if owner_pages
                 else owner_anchor_index is not None
-                and abs(position - owner_anchor_index) <= near_window
+                and abs(position - owner_anchor_index) <= block_radius
             )
         ]
         if positions:
@@ -741,7 +741,7 @@ def _geometry_for_known_owner(
                     if owner_pages
                     else owner_anchor_index is not None
                     and abs(block["global_block_index"] - owner_anchor_index)
-                    <= near_window
+                    <= block_radius
                 )
             ]
         )
@@ -800,7 +800,7 @@ def _structural_bbox_fallback(
     source_anchor_indices: Sequence[int],
     excluded_positions: set[int],
     global_fallback: bool,
-    near_window: int,
+    block_radius: int,
 ) -> tuple[str, list[dict[str, Any]], int, bool]:
     bbox_index = context.bbox_index
     if bbox_index is None:
@@ -816,7 +816,7 @@ def _structural_bbox_fallback(
             for position in lookup.get(label, [])
             if position not in excluded_positions
             and any(
-                abs(position - anchor) <= near_window
+                abs(position - anchor) <= block_radius
                 for anchor in source_anchor_indices
             )
         ]
@@ -919,7 +919,7 @@ def _link_equation_reference(
     statement: InternalReferenceResolverStatementPayload,
     context: ResolutionContext,
     stats: ResolutionStats,
-    bbox_near_window: int,
+    bbox_block_radius: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
     allow_statement_links: bool,
@@ -1127,7 +1127,7 @@ def _link_equation_reference(
                 context=context,
                 excluded_positions=excluded_positions,
                 owner_anchor_index=owner_anchor_index,
-                near_window=bbox_near_window,
+                block_radius=bbox_block_radius,
                 equation_body=(
                     str(target_identity.get("content_excerpt") or "")
                     if target_identity is not None
@@ -1142,7 +1142,7 @@ def _link_equation_reference(
                     source_anchor_indices=source_anchor_indices,
                     excluded_positions=excluded_positions,
                     global_fallback=bbox_global_fallback,
-                    near_window=bbox_near_window,
+                    block_radius=bbox_block_radius,
                 )
             )
 

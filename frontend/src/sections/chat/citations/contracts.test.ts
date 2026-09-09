@@ -79,7 +79,7 @@ test("read-file ingress accepts one exact-range source and rejects mismatched ra
     document_title: "Notes",
     show_document_label: false,
     requested_offset: 20,
-    requested_limit: 10,
+    effective_limit: 10,
     start_line: 20,
     end_line: 29,
     total_lines: 40,

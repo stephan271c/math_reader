@@ -435,7 +435,7 @@ def _edge_token_candidates(
 
     output: list[OcrLocationCandidate] = []
     seen: set[tuple[int, int]] = set()
-    source_count = len(source.tokens)
+    source_token_count = len(source.tokens)
     if kind == "statement":
         minimum_ratio = policy.location_min_length_ratio
         maximum_ratio = policy.location_max_length_ratio
@@ -443,23 +443,23 @@ def _edge_token_candidates(
         minimum_ratio = policy.proof_min_length_ratio
         maximum_ratio = policy.proof_max_length_ratio
     for count in policy.edge_ngram_sizes:
-        if source_count < count:
+        if source_token_count < count:
             continue
         prefix = source.tokens[:count]
         suffix = source.tokens[-count:]
         prefix_matches = window.find_sequence_matches(prefix)
         suffix_matches = window.find_sequence_matches(suffix)
         suffix_ends = tuple(suffix_end for _, suffix_end in suffix_matches)
-        minimum_count = minimum_ratio * 0.9 * source_count
-        maximum_count = maximum_ratio * 1.1 * source_count
+        minimum_count = minimum_ratio * 0.9 * source_token_count
+        maximum_count = maximum_ratio * 1.1 * source_token_count
         for prefix_start, _ in prefix_matches:
             minimum_end = max(prefix_start + 1, ceil(prefix_start + minimum_count))
             maximum_end = floor(prefix_start + maximum_count)
             suffix_start = bisect_left(suffix_ends, minimum_end)
             suffix_stop = bisect_right(suffix_ends, maximum_end)
             for suffix_end in suffix_ends[suffix_start:suffix_stop]:
-                candidate_count = suffix_end - prefix_start
-                length_ratio = candidate_count / source_count
+                candidate_token_count = suffix_end - prefix_start
+                length_ratio = candidate_token_count / source_token_count
                 if not (minimum_ratio * 0.9 <= length_ratio <= maximum_ratio * 1.1):
                     continue
                 raw_span = window.raw_span_for_absolute_strict(prefix_start, suffix_end)
@@ -476,7 +476,7 @@ def _edge_token_candidates(
                         end=raw_span[1],
                         method=(
                             "exact_tokens"
-                            if candidate_count == source_count
+                            if candidate_token_count == source_token_count
                             else "edge_tokens"
                         ),
                     )

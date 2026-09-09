@@ -75,7 +75,7 @@ enrichment does not discard structural TeX facts.
 - Use `materialize_source_archive()` or `select_source_graph()` directly only
   when the caller specifically owns the following extraction stages.
 
-`app.ingestion.tex_source.load_document_tex_result()` is the production adapter
+`app.ingestion.tex_source.extract_document_tex()` is the production adapter
 for persisted arXiv source. Downstream reconciliation consumes
 `TexExtractionResult` and the rendered projection rather than reparsing source.
 

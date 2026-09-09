@@ -57,7 +57,7 @@ fails, unscheduled or unfinished work is stopped and the callback exception esca
 
 ## Usage
 
-Use `get_client` followed by `generate_text` for protocol-neutral extraction. Production
+Use `build_client_config` followed by `generate_text` for protocol-neutral extraction. Production
 extraction and research runners import `load_prompt_file` and `run_llm_jobs` directly
 from `jobs`. Use `normalize_llm_payload` when admitting a generic serialized
 completion envelope and the functions in `usage` only at provider/accounting adapter

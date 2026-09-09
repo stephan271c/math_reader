@@ -6,7 +6,7 @@ from research_pipeline.s06_analysis.statement_verifier.engine import (
     verify_paper,
 )
 from research_pipeline.s06_analysis.statement_verifier.types import (
-    ParseabilityError,
+    VerifierInputError,
     ThresholdConfig,
 )
 from research_pipeline.s06_analysis.statement_verifier.io import (
@@ -279,7 +279,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                         encoding="utf-8",
                     )
 
-                    with self.assertRaises(ParseabilityError) as ctx:
+                    with self.assertRaises(VerifierInputError) as ctx:
                         load_gold_paper(path)
 
                     self.assertIn(expected_path, ctx.exception.errors[0]["error"])
@@ -290,7 +290,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
             path = Path(tmpdir) / "statements.json"
             path.write_text("[]", encoding="utf-8")
 
-            with self.assertRaises(ParseabilityError) as ctx:
+            with self.assertRaises(VerifierInputError) as ctx:
                 load_gold_paper(path)
 
             self.assertIn(
@@ -303,7 +303,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
             path = Path(tmpdir) / "statements.json"
             path.write_text("{}", encoding="utf-8")
 
-            with self.assertRaises(ParseabilityError) as ctx:
+            with self.assertRaises(VerifierInputError) as ctx:
                 load_gold_paper(path)
 
             self.assertIn(
@@ -322,7 +322,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
                     path = Path(tmpdir) / "statements.json"
                     path.write_text(json.dumps(payload), encoding="utf-8")
 
-                    with self.assertRaises(ParseabilityError) as ctx:
+                    with self.assertRaises(VerifierInputError) as ctx:
                         load_gold_paper(path)
 
                     self.assertIn(
@@ -339,7 +339,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
 
             self.assertEqual(gold_paper.statements, ())
 
-    def test_non_list_response_fails_fast_with_parseability_error(self) -> None:
+    def test_non_list_response_fails_fast_with_verifier_input_error(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             paper_id = "9999.00011"
@@ -358,7 +358,7 @@ class IoSchemaTests(VerifyGoldSetTestCase):
             )
             self._write_llm_part(llm_output_dir, paper_id, 1, "```json\\n[]\\n```")
 
-            with self.assertRaises(ParseabilityError) as ctx:
+            with self.assertRaises(VerifierInputError) as ctx:
                 verify_paper(
                     paper_id=paper_id,
                     statements_path=statements_path,

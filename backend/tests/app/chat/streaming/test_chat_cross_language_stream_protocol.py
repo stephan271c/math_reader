@@ -47,7 +47,7 @@ def _success_contract_chunks() -> list[StreamChunk]:
         ),
         ToolInputAvailableChunk(
             toolCallId="tool-1",
-            toolName="statement_search",
+            toolName="search_statements",
             input={"summary": "Search statements"},
             title="Search statements",
         ),
@@ -183,7 +183,7 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
         TextEndChunk(id="text-assistant-statement-annotations-preface"),
         ToolInputAvailableChunk(
             toolCallId="tool-rag",
-            toolName="retrieve_project_context",
+            toolName="search_project",
             input={"summary": "Retrieve context"},
             title="Retrieve context",
             providerMetadata={"mathReader": {"partId": "tool-part-2"}},

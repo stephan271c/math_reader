@@ -55,7 +55,7 @@ class VerifyGoldSetTestCase(unittest.TestCase):
             content_raw=text,
             content_norm=norm,
             tokens=tokenize_norm(norm),
-            norm_len=len(norm),
+            normalized_char_count=len(norm),
             label=None,
             line_number=None,
         )
@@ -68,7 +68,7 @@ class VerifyGoldSetTestCase(unittest.TestCase):
             statement_raw=text,
             statement_norm=norm,
             tokens=tokenize_norm(norm),
-            norm_len=len(norm),
+            normalized_char_count=len(norm),
             part_file="part_001.json",
             part_number=1,
             index_in_part=idx,
@@ -108,6 +108,7 @@ class VerifyGoldSetTestCase(unittest.TestCase):
             match_quality=match_quality,
             coverage_metrics=coverage_metrics,
             recovered_out_of_window=False,
+            reference_candidate=best_same_type_candidate,
             best_same_type_candidate=best_same_type_candidate,
             best_cross_type_candidate=None,
         )

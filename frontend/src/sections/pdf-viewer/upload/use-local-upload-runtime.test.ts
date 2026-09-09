@@ -199,7 +199,7 @@ function renderLocalUploadRuntimeFlowHarness({
     identity,
     localUploadRowState: (viewerDocumentId: string) =>
       uploadDrafts.localUploadListStateByTempId[viewerDocumentId],
-    openLocalDocument: (file: File) => uploadActions.openLocalDocument(file),
+    importLocalDocument: (file: File) => uploadActions.importLocalDocument(file),
     projectDocumentIds: (_nextApiUrl: string, nextProjectId: string) =>
       projectDocumentIds(queryClient, nextProjectId),
     projectDocumentsInvalidated: (_nextApiUrl: string, nextProjectId: string) =>
@@ -285,7 +285,7 @@ test("local upload runtime keeps ensured project identity through public upload 
       async () => {
         let openPromise!: Promise<void>;
         await act(async () => {
-          openPromise = harness.openLocalDocument(file);
+          openPromise = harness.importLocalDocument(file);
           await Promise.resolve();
           assert.equal(harness.ensureProjectCalls.length, 1);
           harness.resolveEnsureProject({
@@ -415,7 +415,7 @@ test("local upload runtime accepts the exact target route before selection settl
       async () => {
         let openPromise!: Promise<void>;
         await act(async () => {
-          openPromise = harness.openLocalDocument(file);
+          openPromise = harness.importLocalDocument(file);
           await Promise.resolve();
         });
         assert.equal(harness.ensureProjectCalls.length, 1);
@@ -452,7 +452,7 @@ test("local upload runtime accepts the exact target route before selection settl
   }
 });
 
-test("local upload owner remains active after Strict Mode layout replay", async () => {
+test("local document import coordinator remains active after Strict Mode layout replay", async () => {
   const apiUrl = "http://api.test";
   const file = new File(["pdf"], "Strict Replay.pdf", {
     type: "application/pdf",
@@ -474,7 +474,7 @@ test("local upload owner remains active after Strict Mode layout replay", async 
       },
       async () => {
         await act(async () => {
-          await harness.openLocalDocument(file);
+          await harness.importLocalDocument(file);
         });
       },
     );
@@ -490,7 +490,7 @@ test("local upload owner remains active after Strict Mode layout replay", async 
   }
 });
 
-test("project replacement invalidates a deferred local open instead of re-remembering it", async () => {
+test("project replacement invalidates a deferred local import instead of re-remembering it", async () => {
   const apiUrl = "http://api.test";
   const file = new File(["pdf"], "Deferred Project.pdf", {
     type: "application/pdf",
@@ -510,7 +510,7 @@ test("project replacement invalidates a deferred local open instead of re-rememb
       async () => {
         let openPromise!: Promise<void>;
         await act(async () => {
-          openPromise = harness.openLocalDocument(file);
+          openPromise = harness.importLocalDocument(file);
           await Promise.resolve();
         });
         assert.equal(harness.ensureProjectCalls.length, 1);

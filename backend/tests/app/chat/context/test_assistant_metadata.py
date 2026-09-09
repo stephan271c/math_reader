@@ -97,7 +97,7 @@ def _tool_parts() -> list[dict[str, object]]:
             "Listing documents",
         ),
         (
-            "tool-retrieve_project_context",
+            "tool-search_project",
             {"query": "theorem"},
             [_retrieve_output()],
             "Retrieving context",
@@ -109,19 +109,19 @@ def _tool_parts() -> list[dict[str, object]]:
             "Reading PDF text",
         ),
         (
-            "tool-statement_search",
+            "tool-search_statements",
             {"query": "Theorem 1"},
             _statement_output(),
             "Using statement search",
         ),
         (
-            "tool-external_source_search",
+            "tool-search_external_sources",
             {"query": "compactness"},
             {},
             "Searching references",
         ),
         (
-            "tool-arxiv_search",
+            "tool-search_arxiv",
             {"query": "compactness"},
             {},
             "Searching arXiv",
@@ -251,7 +251,7 @@ def test_assistant_metadata_storage_round_trips_only_message_level_fields() -> N
 def test_completed_tool_storage_rejects_broad_payload_fields(raw_field: str) -> None:
     part: dict[str, object] = {
         "id": "tool-part-1",
-        "type": "tool-retrieve_project_context",
+        "type": "tool-search_project",
         "tool_call_id": "retrieve-1",
         "state": "completed",
         "title": "Retrieving context",
@@ -273,7 +273,7 @@ def test_current_completed_tool_storage_requires_input_summary() -> None:
                 "parts": [
                     {
                         "id": "tool-part-1",
-                        "type": "tool-retrieve_project_context",
+                        "type": "tool-search_project",
                         "tool_call_id": "retrieve-1",
                         "state": "completed",
                         "title": "Retrieving context",

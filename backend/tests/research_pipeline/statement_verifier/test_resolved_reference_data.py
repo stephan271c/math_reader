@@ -14,7 +14,7 @@ from research_pipeline.s06_analysis.statement_verifier.types import (
 )
 
 
-class ResolvedReferenceDataTests(unittest.TestCase):
+class ResolvedReferenceIndexTests(unittest.TestCase):
     def _candidate(
         self,
         *,
@@ -28,7 +28,7 @@ class ResolvedReferenceDataTests(unittest.TestCase):
             statement_raw="Simple theorem.",
             statement_norm="simple theorem",
             tokens=frozenset({"simple", "theorem"}),
-            norm_len=len("simple theorem"),
+            normalized_char_count=len("simple theorem"),
             part_file=part_file,
             part_number=1,
             index_in_part=index_in_part,

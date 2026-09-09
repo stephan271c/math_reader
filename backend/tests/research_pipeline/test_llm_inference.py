@@ -50,7 +50,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                 },
             ),
             patch(
-                "research_pipeline.s04_llm_inference.run_llm_inference.get_client",
+                "research_pipeline.s04_llm_inference.run_llm_inference.build_client_config",
                 return_value=object(),
             ) as client_factory,
             patch(
@@ -64,7 +64,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     prompt_file=prompt_file,
                     model=model,
                     delay=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                     concurrency=1,
                     skip_existing=skip_existing,
                     api_key="key",
@@ -377,7 +377,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
 
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_inference.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_inference.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -391,7 +391,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                         prompt_file=prompt_file,
                         model="GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         api_key="key",
                     )
@@ -415,7 +415,7 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     prompt_file=prompt_file,
                     model="GLM-5",
                     delay=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                     concurrency=1,
                     dry_run=True,
                 )

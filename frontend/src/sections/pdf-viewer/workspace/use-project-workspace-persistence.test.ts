@@ -59,18 +59,18 @@ function viewerState(
 
 function PersistenceHarness({
   currentPageByDocument,
-  isWorkspaceHydrated,
+  isWorkspaceRestored,
   projectId,
   viewerState,
 }: {
   currentPageByDocument: Record<string, number>;
-  isWorkspaceHydrated: boolean;
+  isWorkspaceRestored: boolean;
   projectId: string;
   viewerState: ViewerState;
 }) {
   useProjectWorkspacePersistence({
     currentPageByDocument,
-    isWorkspaceHydrated,
+    isWorkspaceRestored,
     projectDocuments: [documentFixture("doc-a"), documentFixture("doc-b")],
     projectId,
     viewerIdentity: createViewerIdentityTestResolver({
@@ -95,7 +95,7 @@ test("project preference sync is suppressed until the viewer workspace is hydrat
   render(
     createElement(PersistenceHarness, {
       currentPageByDocument: {},
-      isWorkspaceHydrated: false,
+      isWorkspaceRestored: false,
       projectId: PROJECT_A_ID,
       viewerState: viewerState([], null),
     }),
@@ -115,7 +115,7 @@ test("project preference persists the current backend viewer workspace", async (
   render(
     createElement(PersistenceHarness, {
       currentPageByDocument: { "local-preview": 12, "doc-a": 5 },
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       projectId: PROJECT_A_ID,
       viewerState: state,
     }),
@@ -136,7 +136,7 @@ test("project replacement persists each matching viewer workspace", async (t) =>
   const view = render(
     createElement(PersistenceHarness, {
       currentPageByDocument: { "doc-a": 2 },
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       projectId: PROJECT_A_ID,
       viewerState: stateA,
     }),
@@ -151,7 +151,7 @@ test("project replacement persists each matching viewer workspace", async (t) =>
   view.rerender(
     createElement(PersistenceHarness, {
       currentPageByDocument: { "doc-b": 8 },
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       projectId: PROJECT_B_ID,
       viewerState: stateB,
     }),

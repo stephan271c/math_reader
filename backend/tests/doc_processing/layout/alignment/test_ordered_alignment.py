@@ -98,7 +98,7 @@ def test_complete_alignments_and_evidence_match_bounded_reference() -> None:
             (pair.source_index, pair.candidate_index, pair.kind) for pair in pairs
         ) == tuple(step[:3] for step in expected if step[2] in {"exact", "small_typo"})
         evidence = ordered_alignment.ordered_alignment_evidence(source, candidate)
-        assert evidence.matched_ordered_source_tokens == sum(
+        assert evidence.exact_token_count == sum(
             step[2] == "exact" for step in expected
         )
         assert evidence.substitutions == sum(
@@ -167,7 +167,7 @@ def test_ordered_alignment_tolerates_inserted_markdown_math_asymmetrically() -> 
         r"the map $f : X \to Y$ is continuous",
     )
 
-    assert evidence.matched_ordered_source_tokens == 4
+    assert evidence.exact_token_count == 4
     assert evidence.source_coverage == 1.0
     assert evidence.unexplained_candidate_tokens > 0
 
@@ -195,7 +195,7 @@ def test_reversal_and_single_word_subset_are_not_perfect() -> None:
     singleton = ordered_alignment_for_text("we prove the result", "the", mode="prefix")
 
     assert not reversal.exact
-    assert reversal.matched_ordered_source_tokens < reversal.source_token_count
+    assert reversal.exact_token_count < reversal.source_token_count
     assert singleton.source_coverage < 1.0
 
 
@@ -218,7 +218,7 @@ def test_compact_alignment_reports_boundary_and_minus_semantics() -> None:
     "overrides",
     [
         {"source_token_count": -1},
-        {"matched_ordered_source_tokens": 4},
+        {"exact_token_count": 4},
         {"candidate_token_count": 1, "substitutions": 2},
         {"mode": "unknown"},
         {"compact_equivalent": "yes"},
@@ -235,7 +235,7 @@ def test_ordered_alignment_evidence_rejects_contradictory_counts(
 ) -> None:
     fields: dict[str, object] = {
         "source_token_count": 3,
-        "matched_ordered_source_tokens": 2,
+        "exact_token_count": 2,
         "candidate_token_count": 3,
         "substitutions": 1,
         "mode": "full",
@@ -251,7 +251,7 @@ def test_ordered_alignment_evidence_rejects_contradictory_counts(
 def test_ordered_alignment_evidence_derives_exact_consequences() -> None:
     evidence = OrderedAlignmentEvidence(
         source_token_count=4,
-        matched_ordered_source_tokens=2,
+        exact_token_count=2,
         candidate_token_count=5,
         substitutions=1,
         mode="full",
@@ -264,7 +264,7 @@ def test_ordered_alignment_evidence_derives_exact_consequences() -> None:
     assert evidence.missing_source_tokens == 1
     assert evidence.candidate_precision == 0.6
     assert evidence.unexplained_candidate_tokens == 2
-    assert evidence.span_length_difference == 1
+    assert evidence.token_count_delta == 1
     assert evidence.edit_cost == 5
     assert not evidence.exact
     assert evidence.evidence_class == "ordered_approximate"

@@ -291,7 +291,7 @@ def _representative_v1_document() -> dict[str, object]:
         "parts": [
             {
                 "id": "tool-part-1",
-                "type": "tool-statement_search",
+                "type": "tool-search_statements",
                 "tool_call_id": "call-1",
                 "title": "Using statement search",
                 "input": {"summary": "Query: theorem"},
@@ -621,7 +621,7 @@ def test_complete_rag_provenance_survives_full_history_chain(
         "snippet": "Useful source text",
     }
     artifact = RagSourcesArtifact.from_artifact(
-        {"sources": [source]}, tool_name="retrieve_project_context"
+        {"sources": [source]}, tool_name="search_project"
     )
     document = assistant_message_parts(
         message_id=ASSISTANT_MESSAGE_ID,
@@ -886,7 +886,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
                         "document_title": "Topology",
                         "show_document_label": False,
                         "requested_offset": 1,
-                        "requested_limit": 1,
+                        "effective_limit": 1,
                         "start_line": 1,
                         "end_line": 1,
                         "total_lines": 1,

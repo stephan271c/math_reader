@@ -55,7 +55,7 @@ class ArxivImportService:
         )
         self.sources = ArxivDocumentSourceRepository(session)
 
-    async def create_record(
+    async def import_document(
         self,
         *,
         project_id: UUID,

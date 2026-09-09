@@ -14,7 +14,7 @@ from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
     ExternalSourcePublicationRaceError,
-    PreparedExternalSourceDocument,
+    EmbeddedExternalSourceDocument,
     external_source_publication_expectation,
 )
 from app.external_sources.models import (
@@ -270,7 +270,7 @@ async def test_stored_projection_migration_owns_only_chunks_and_fences_exact_sna
         for index, chunk in enumerate(chunks)
     )
     migrated_vectors = tuple((2.0,) * 1024 for _chunk in migrated_chunks)
-    prepared = PreparedExternalSourceDocument(
+    prepared = EmbeddedExternalSourceDocument(
         document=migrated_document,
         chunks=migrated_chunks,
         embeddings=migrated_vectors,

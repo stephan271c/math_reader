@@ -7,7 +7,7 @@ import pytest
 
 from doc_processing.llm_io.payloads import (
     ProviderJsonProvenance,
-    extract_json_from_text,
+    recover_json_text,
     normalize_llm_payload,
     parse_provider_completion_json,
 )
@@ -194,16 +194,16 @@ class PayloadNormalizationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "raw_completion"):
             normalize_llm_payload(completion)
 
-    def test_extract_json_from_text_handles_invalid_escapes(self) -> None:
+    def test_recover_json_text_handles_invalid_escapes(self) -> None:
         raw = r'[{"type":"Definition","statement":"\alpha + \beta"}]'
-        extracted = extract_json_from_text(raw)
+        extracted = recover_json_text(raw)
         self.assertIsNotNone(extracted)
         parsed = json.loads(extracted)
         self.assertEqual(parsed[0]["type"], "Definition")
         self.assertIn("alpha", parsed[0]["statement"])
 
-    def test_extract_json_from_text_returns_none_for_malformed(self) -> None:
-        extracted = extract_json_from_text("not json at all")
+    def test_recover_json_text_returns_none_for_malformed(self) -> None:
+        extracted = recover_json_text("not json at all")
         self.assertIsNone(extracted)
 
 

@@ -191,7 +191,7 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
     async def context_tools():
         return [
             {
-                "name": "external_source_search",
+                "name": "search_external_sources",
                 "description": tool_description,
                 "input_schema": {"type": "object"},
             }

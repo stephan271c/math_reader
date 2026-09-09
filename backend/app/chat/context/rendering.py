@@ -87,7 +87,7 @@ def render_project_documents_context(
     lines = [
         _render_project_documents_opening_line(
             total_count=context["total_count"],
-            rendered_count=context["rendered_count"],
+            included_count=context["included_count"],
             truncated=context["truncated"],
         ),
     ]
@@ -97,7 +97,7 @@ def render_project_documents_context(
         lines.append(
             _render_project_documents_truncation_line(
                 total_count=context["total_count"],
-                rendered_count=context["rendered_count"],
+                included_count=context["included_count"],
             )
         )
     lines.append("</project_documents>")
@@ -124,9 +124,9 @@ def render_project_document_item_line(
 def project_documents_context_rendered_length(
     *,
     total_count: int,
-    rendered_count: int,
+    included_count: int,
     truncated: bool,
-    item_lines_length: int,
+    item_chars: int,
 ) -> int:
     """Return exact manifest length from incrementally accumulated item lines."""
 
@@ -134,19 +134,19 @@ def project_documents_context_rendered_length(
         len(
             _render_project_documents_opening_line(
                 total_count=total_count,
-                rendered_count=rendered_count,
+                included_count=included_count,
                 truncated=truncated,
             )
         )
-        + item_lines_length
+        + item_chars
         + len("</project_documents>")
     )
-    line_count = rendered_count + 2
+    line_count = included_count + 2
     if truncated:
         lines_length += len(
             _render_project_documents_truncation_line(
                 total_count=total_count,
-                rendered_count=rendered_count,
+                included_count=included_count,
             )
         )
         line_count += 1
@@ -156,12 +156,12 @@ def project_documents_context_rendered_length(
 def _render_project_documents_opening_line(
     *,
     total_count: int,
-    rendered_count: int,
+    included_count: int,
     truncated: bool,
 ) -> str:
     return (
         f'<project_documents count="{total_count}" '
-        f'rendered="{rendered_count}" '
+        f'rendered="{included_count}" '
         f'truncated="{"true" if truncated else "false"}">'
     )
 
@@ -169,9 +169,9 @@ def _render_project_documents_opening_line(
 def _render_project_documents_truncation_line(
     *,
     total_count: int,
-    rendered_count: int,
+    included_count: int,
 ) -> str:
-    omitted = max(total_count - rendered_count, 0)
+    omitted = max(total_count - included_count, 0)
     return f"... {omitted} more documents omitted from initial context."
 
 

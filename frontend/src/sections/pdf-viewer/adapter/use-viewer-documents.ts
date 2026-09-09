@@ -30,7 +30,7 @@ export function useViewerDocuments({
     handleDocumentOpened,
     handleDocumentPageChange,
     restoreDocumentPage,
-    seedDocumentCurrentPage,
+    reconcileDocumentPage,
     seedDocumentPageRestore,
   } = usePageRestoreWorkaround({
     isDocumentOpen: isAdapterDocumentOpen,
@@ -69,7 +69,7 @@ export function useViewerDocuments({
     removeClosedViewerDocument,
     resetViewerDocuments: resetViewerRuntimeState,
     restoreDocumentPage,
-    seedDocumentCurrentPage,
+    reconcileDocumentPage,
     seedDocumentPageRestore,
     setAdapterActiveDocument: store.setActiveDocument,
     syncAdapterManagerSnapshot: store.syncManagerSnapshot,

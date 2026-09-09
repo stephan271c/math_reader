@@ -6,7 +6,7 @@ from research_pipeline.s06_analysis.statement_verifier.engine import (
     verify_paper,
 )
 from research_pipeline.s06_analysis.statement_verifier.types import (
-    ParseabilityError,
+    VerifierInputError,
     ThresholdConfig,
 )
 from research_pipeline.s06_analysis.statement_verifier.match import (
@@ -256,7 +256,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
             )
             # No llm_output files created.
 
-            with self.assertRaises(ParseabilityError) as ctx:
+            with self.assertRaises(VerifierInputError) as ctx:
                 verify_paper(
                     paper_id=paper_id,
                     statements_path=statements_path,
@@ -269,6 +269,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
             self.assertIn(
                 "Missing llm_output directory", ctx.exception.errors[0]["error"]
             )
+            self.assertEqual(str(ctx.exception), "Found 1 verifier input issue(s)")
 
     def test_processed_dir_accepts_bucket_or_root_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -334,7 +335,7 @@ class EngineReportTests(VerifyGoldSetTestCase):
                 llm_output_dir, paper_id, 2, [{"type": "theorem", "statement": text}]
             )
 
-            with self.assertRaises(ParseabilityError):
+            with self.assertRaises(VerifierInputError):
                 verify_paper(
                     paper_id=paper_id,
                     statements_path=statements_path,

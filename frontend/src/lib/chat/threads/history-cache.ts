@@ -54,16 +54,16 @@ export type CanonicalChatHistoryPage = Readonly<{
   nextCursor: string | null;
 }>;
 
-export class CanonicalHistoryRevisionGapError extends Error {
+export class CanonicalHistoryConsistencyError extends Error {
   constructor(message: string) {
     super(message);
-    this.name = "CanonicalHistoryRevisionGapError";
+    this.name = "CanonicalHistoryConsistencyError";
   }
 }
 
 function assertUniqueMessageIds(messages: readonly PdfChatMessage[]): void {
   if (new Set(messages.map((message) => message.id)).size !== messages.length) {
-    throw new CanonicalHistoryRevisionGapError(
+    throw new CanonicalHistoryConsistencyError(
       "Canonical chat history contains duplicate message IDs.",
     );
   }
@@ -91,7 +91,7 @@ export function newestCanonicalHistory(
       ? current
       : incoming;
   if (newest.canonicalRevision < requiredCanonicalRevision) {
-    throw new CanonicalHistoryRevisionGapError(
+    throw new CanonicalHistoryConsistencyError(
       `Canonical chat history revision ${newest.canonicalRevision} is below required revision ${requiredCanonicalRevision}.`,
     );
   }
@@ -105,18 +105,18 @@ export function prependCanonicalHistoryPage(
   requestedCursor: string,
 ): CanonicalChatHistory {
   if (requestedCursor !== current.olderCursor) {
-    throw new CanonicalHistoryRevisionGapError(
+    throw new CanonicalHistoryConsistencyError(
       "Canonical older-page response is out of order.",
     );
   }
   if (page.canonicalRevision !== current.canonicalRevision) {
-    throw new CanonicalHistoryRevisionGapError(
+    throw new CanonicalHistoryConsistencyError(
       "Canonical older-page response belongs to a different revision.",
     );
   }
   const currentIds = new Set(current.messages.map((message) => message.id));
   if (page.messages.some((message) => currentIds.has(message.id))) {
-    throw new CanonicalHistoryRevisionGapError(
+    throw new CanonicalHistoryConsistencyError(
       "Canonical older-page response overlaps the loaded history.",
     );
   }

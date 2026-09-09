@@ -58,7 +58,7 @@ def _resolve_equation_case(
         [statement],
         bbox_index=bbox_index,
         link_equation_bboxes=True,
-        bbox_near_window=5,
+        bbox_block_radius=5,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -534,7 +534,7 @@ def test_global_bbox_fallback_when_near_misses(
         source_file=str(source_path),
     )
 
-    result = resolve_directory(input_dir, bbox_near_window=1)
+    result = resolve_directory(input_dir, bbox_block_radius=1)
     match = result["statements"][0]["references"][0]["equation_link"][
         "equation_bbox_matches"
     ][0]

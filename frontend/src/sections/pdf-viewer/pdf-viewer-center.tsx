@@ -17,7 +17,7 @@ import { OpenDocumentTabs } from "./open-document-tabs";
 export function PdfViewerCenter() {
   const { activeProjectId: projectId } = useWorkspaceScope();
   const { currentPageByDocument, viewerState } = usePdfViewerDocument();
-  const { openLocalDocument } = usePdfViewerUpload();
+  const { importLocalDocument } = usePdfViewerUpload();
   const hydrationFailure = usePdfWorkspaceHydrationFailure();
   const hasOpenDocuments = viewerState.openDocumentIds.length > 0;
   const viewerInteractionDisabled =
@@ -28,7 +28,7 @@ export function PdfViewerCenter() {
     e.stopPropagation();
     const file = e.dataTransfer.files[0];
     if (!file) return;
-    void openLocalDocument(file);
+    void importLocalDocument(file);
   };
 
   const handleDragOver = (e: React.DragEvent) => {

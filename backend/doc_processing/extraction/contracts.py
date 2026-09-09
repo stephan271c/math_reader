@@ -20,7 +20,7 @@ _DEFAULT_MODEL = "GLM-5"
 _DEFAULT_CHUNK_LIMIT = 30_000
 _DEFAULT_CONCURRENCY = 3
 _DEFAULT_DELAY_SECONDS = 15.0
-_DEFAULT_DELAY_AFTER_REQUEST = 5.0
+_DEFAULT_SUCCESS_COOLDOWN_SECONDS = 5.0
 DEFAULT_EXTRACTION_PROMPT_FILE = (
     Path(__file__).resolve().parents[1] / "prompts" / "extract_statements.md"
 )
@@ -126,13 +126,13 @@ class ExtractionConfig:
     prompt_file: Path = DEFAULT_EXTRACTION_PROMPT_FILE
     concurrency: int = _DEFAULT_CONCURRENCY
     delay_seconds: float = _DEFAULT_DELAY_SECONDS
-    delay_after_request: float = _DEFAULT_DELAY_AFTER_REQUEST
+    success_cooldown_seconds: float = _DEFAULT_SUCCESS_COOLDOWN_SECONDS
 
 
 @dataclass(slots=True)
 class EnrichmentConfig:
     link_equation_bboxes: bool = True
-    bbox_near_window: int = 40
+    bbox_block_radius: int = 40
     bbox_global_fallback: bool = True
     bbox_anchor_topk: int = 3
     highlight_window_topk: int = 1

@@ -145,8 +145,7 @@ async def test_discovery_preserves_non_generation_membership_without_capability(
         "embedding-model",
     ]
     assert [
-        (item.model.remote_model_id, item.api_protocol)
-        for item in prepared.capabilities
+        (item.model.remote_model_id, item.api_protocol) for item in prepared.admissions
     ] == [("chat-model", "chat_completions")]
     assert prepared.unsupported_model_ids == {"embedding-model"}
 
@@ -176,12 +175,12 @@ async def test_discovery_preserves_marker_filtered_model_as_unsupported_membersh
     )
 
     assert prepared.membership == (DiscoveredModel(remote_model_id, "Prompt Guard"),)
-    assert prepared.capabilities == ()
+    assert prepared.admissions == ()
     assert prepared.unsupported_model_ids == {remote_model_id}
 
 
 def test_discovery_overlay_round_trips_provisional_protocol_authority() -> None:
-    prepared = (
+    admissions = (
         DiscoveredModelAdmission(
             model=DiscoveredModel("sparse-model", "sparse-model"),
             capabilities=build_model_capabilities(
@@ -196,8 +195,8 @@ def test_discovery_overlay_round_trips_provisional_protocol_authority() -> None:
     )
 
     observation = DiscoveryObservation(
-        membership=tuple(admission.model for admission in prepared),
-        capabilities=prepared,
+        membership=tuple(admission.model for admission in admissions),
+        admissions=admissions,
     )
     encoded = encode_discovery_overlay(observation)
 
@@ -219,7 +218,7 @@ def test_discovery_overlay_round_trips_explicit_unsupported_membership() -> None
     )
     observation = DiscoveryObservation(
         membership=(supported, unsupported),
-        capabilities=(admission,),
+        admissions=(admission,),
         unsupported_model_ids=frozenset({"embedding-model"}),
         refreshed_at=datetime(2026, 9, 2, 12, 30, tzinfo=timezone.utc),
     )
@@ -263,8 +262,8 @@ async def test_sparse_zai_discovery_is_prepared_as_provisional_chat_without_prob
         (DiscoveredModel("glm-new", "glm-new"),),
     )
 
-    assert prepared.capabilities[0].api_protocol == "chat_completions"
-    assert prepared.capabilities[0].api_protocol_is_provisional is True
+    assert prepared.admissions[0].api_protocol == "chat_completions"
+    assert prepared.admissions[0].api_protocol_is_provisional is True
 
 
 @pytest.mark.asyncio
@@ -290,7 +289,7 @@ async def test_explicitly_unsupported_discovery_stays_membership_only_without_pr
     assert prepared.membership == (
         DiscoveredModel("unsupported-model", "Unsupported model"),
     )
-    assert prepared.capabilities == ()
+    assert prepared.admissions == ()
     assert prepared.unsupported_model_ids == {"unsupported-model"}
 
 
@@ -345,7 +344,7 @@ async def test_saved_explicit_unsupported_precedes_live_enrichment(
     model = DiscoveredModel("unsupported-model", "Unsupported model")
     observation = DiscoveryObservation(
         membership=(model,),
-        capabilities=(),
+        admissions=(),
         unsupported_model_ids=frozenset({model.remote_model_id}),
     )
 
@@ -452,8 +451,8 @@ async def test_explicit_responses_discovery_fact_is_not_replaced_by_fallback(
         ),
     )
 
-    assert prepared.capabilities[0].api_protocol == "responses"
-    assert prepared.capabilities[0].api_protocol_is_provisional is False
+    assert prepared.admissions[0].api_protocol == "responses"
+    assert prepared.admissions[0].api_protocol_is_provisional is False
 
 
 @pytest.mark.asyncio
@@ -484,7 +483,7 @@ async def test_discovery_resolver_unions_published_responses_with_bundled_chat(
         ),
     )
 
-    capabilities = prepared.capabilities[0].capabilities
+    capabilities = prepared.admissions[0].capabilities
     assert capabilities.preferred_protocol == "responses"
     assert capabilities.supported_protocols == ("chat_completions", "responses")
     assert [source.kind for source in capabilities.sources] == ["remote", "litellm"]
@@ -512,7 +511,7 @@ async def test_discovery_resolver_prefers_policy_and_retains_bundled_support(
         (DiscoveredModel("policy-mixed-model", "Policy mixed model"),),
     )
 
-    capabilities = prepared.capabilities[0].capabilities
+    capabilities = prepared.admissions[0].capabilities
     assert capabilities.preferred_protocol == "chat_completions"
     assert capabilities.supported_protocols == ("chat_completions", "responses")
     assert [source.kind for source in capabilities.sources] == [

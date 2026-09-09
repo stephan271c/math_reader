@@ -61,7 +61,7 @@ export function buildToolPresentation(
   const currentDocumentId =
     message.metadata?.citation_context?.current_pdf_document_id ?? null;
 
-  if (part.type === "tool-retrieve_project_context") {
+  if (part.type === "tool-search_project") {
     const sources = ragSourcesForCall(message.parts, part.toolCallId);
     if (!sources) return null;
     return {
@@ -93,7 +93,7 @@ export function buildToolPresentation(
     };
   }
 
-  if (part.type === "tool-statement_search") {
+  if (part.type === "tool-search_statements") {
     const sourceParts = message.parts.filter(
       (
         candidate,
@@ -123,8 +123,8 @@ export function buildToolPresentation(
   }
 
   if (
-    part.type === "tool-external_source_search" ||
-    part.type === "tool-arxiv_search"
+    part.type === "tool-search_external_sources" ||
+    part.type === "tool-search_arxiv"
   ) {
     const resultPart = message.parts.find(
       (candidate) =>

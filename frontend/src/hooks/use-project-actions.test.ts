@@ -861,10 +861,10 @@ test("upload auto-project provisioning returns before explicit selection", async
   });
 
   try {
-    await waitFor(() => assert.ok(harness.getUploadProjectId));
+    await waitFor(() => assert.ok(harness.ensureUploadProjectId));
     let uploadProjectId!: Promise<string | null>;
     act(() => {
-      uploadProjectId = harness.getUploadProjectId(file);
+      uploadProjectId = harness.ensureUploadProjectId(file);
     });
     await waitFor(() => {
       assert.equal(harness.controls.isCreatingProject, true);

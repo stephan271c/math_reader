@@ -10,7 +10,7 @@ from doc_processing.arxiv import (
     ArxivDownloadLimitError,
     ArxivRedirectError,
     ArxivSourceStatus,
-    ArxivTransportError,
+    ArxivUpstreamError,
     normalize_arxiv_identifier,
 )
 from research_pipeline.s01_ingest import download_arxiv_papers
@@ -181,7 +181,7 @@ async def test_metadata_redirect_pins_version_and_atom_must_agree() -> None:
             _Response(200, payload=_atom(3)),
         ]
     )
-    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+    with pytest.raises(ArxivUpstreamError, match="metadata_identity_mismatch"):
         await ResearchArxivClient(conflicting).resolve_metadata(
             normalize_arxiv_identifier("2012.34567")
         )
@@ -297,7 +297,7 @@ async def test_excessive_redirects_are_bounded() -> None:
 async def test_non_retryable_request_exception_is_normalized_once() -> None:
     session = _Session([requests.exceptions.InvalidURL("bad")])
 
-    with pytest.raises(ArxivTransportError):
+    with pytest.raises(ArxivUpstreamError):
         await ResearchArxivClient(session).request(
             normalize_arxiv_identifier("2012.34567v2"),
             ArtifactKind.pdf,

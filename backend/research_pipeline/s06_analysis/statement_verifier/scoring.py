@@ -20,10 +20,10 @@ def score_candidate(
     return score_statements(
         gold.content_norm,
         candidate.statement_norm,
-        gold_tokens=gold.tokens,
-        pred_tokens=candidate.tokens,
-        gold_len=gold.norm_len,
-        pred_len=candidate.norm_len,
+        source_tokens=gold.tokens,
+        candidate_tokens=candidate.tokens,
+        source_chars=gold.normalized_char_count,
+        candidate_chars=candidate.normalized_char_count,
         composite_weights=composite_weights,
     )
 
@@ -38,10 +38,10 @@ def score_candidate_quick(
     return score_statements(
         gold.content_norm,
         candidate.statement_norm,
-        gold_tokens=gold.tokens,
-        pred_tokens=candidate.tokens,
-        gold_len=gold.norm_len,
-        pred_len=candidate.norm_len,
+        source_tokens=gold.tokens,
+        candidate_tokens=candidate.tokens,
+        source_chars=gold.normalized_char_count,
+        candidate_chars=candidate.normalized_char_count,
         include_partial=False,
         composite_weights=composite_weights,
     )

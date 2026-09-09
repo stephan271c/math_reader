@@ -253,7 +253,7 @@ def _read_artifact(**overrides: object) -> dict[str, object]:
         "documentId": "doc-1",
         "title": "Doc One",
         "requestedOffset": 20,
-        "requestedLimit": 10,
+        "effectiveLimit": 10,
         "totalLines": 30,
         "startLine": 20,
         "endLine": 29,
@@ -302,7 +302,7 @@ def _rag_message(
 ) -> ToolMessage:
     return ToolMessage(
         content=json.dumps(_retrieval_output() if output is None else output),
-        name="retrieve_project_context",
+        name="search_project",
         tool_call_id="call-rag",
         artifact=artifact,
     )
@@ -311,7 +311,7 @@ def _rag_message(
 def _statement_message(artifact: object) -> ToolMessage:
     return ToolMessage(
         content=json.dumps(_statement_output()),
-        name="statement_search",
+        name="search_statements",
         tool_call_id="call-statement",
         artifact=artifact,
     )
@@ -421,14 +421,14 @@ def test_reference_model_content_and_durable_artifact_remain_separate() -> None:
         ]
     }
     message = _reference_message(
-        tool_name="external_source_search", content=content, artifact=artifact
+        tool_name="search_external_sources", content=content, artifact=artifact
     )
     assert "canonical_url" not in message.content
     assert "upstream_source_key" not in message.content
     assert "score" not in message.content
 
     result = tool_output_result(message)
-    chunks = tool_data_chunks("call-external_source_search", result)
+    chunks = tool_data_chunks("call-search_external_sources", result)
 
     assert len(chunks) == 1
     assert chunks[0].type == "data-external-source-tool-result"
@@ -529,7 +529,7 @@ def test_live_local_artifact_cannot_omit_citation_locator(
     with pytest.raises(ChatStreamArtifactContractError, match="missing.*locator"):
         tool_output_result(
             _reference_message(
-                tool_name="external_source_search",
+                tool_name="search_external_sources",
                 content=content,
                 artifact=artifact,
             )
@@ -557,7 +557,7 @@ def test_live_external_source_artifact_rejects_missing_or_blank_display_markdown
     with pytest.raises(ChatStreamArtifactContractError, match="display_markdown"):
         tool_output_result(
             _reference_message(
-                tool_name="external_source_search",
+                tool_name="search_external_sources",
                 content={
                     "sources": [
                         {
@@ -658,7 +658,7 @@ def test_arxiv_read_artifact_survives_stream_persistence_exactly() -> None:
     assert entry["display_markdown"] == exact_text
 
 
-def test_statement_search_data_part_persists_compact_artifact() -> None:
+def test_search_statements_data_part_persists_compact_artifact() -> None:
     artifact = _statement_artifact()
     output_result = tool_output_result(_statement_message(artifact))
 
@@ -668,9 +668,9 @@ def test_statement_search_data_part_persists_compact_artifact() -> None:
     state.append_reasoning_delta("before tool")
     state.start_tool_call(
         tool_call_id="call-statement",
-        tool_name="statement_search",
+        tool_name="search_statements",
         tool_input=canonicalize_pdf_chat_tool_input(
-            tool_name="statement_search",
+            tool_name="search_statements",
             tool_input={
                 "query": "lemma",
                 "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -697,7 +697,7 @@ def test_statement_search_data_part_persists_compact_artifact() -> None:
     persisted = _dump_parts(committed.persisted_ui_parts)
     assert [part["type"] for part in persisted] == [
         "reasoning",
-        "tool-statement_search",
+        "tool-search_statements",
         "data-statement-search-source",
         "reasoning",
         "text",
@@ -745,9 +745,9 @@ def test_rag_sources_data_part_persists_complete_live_provenance() -> None:
     state = AssistantStreamState()
     state.start_tool_call(
         tool_call_id="call-rag",
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input=canonicalize_pdf_chat_tool_input(
-            tool_name="retrieve_project_context",
+            tool_name="search_project",
             tool_input={"query": "context", "scope": "project"},
         ),
         title="Retrieving context",
@@ -765,7 +765,7 @@ def test_rag_sources_data_part_persists_complete_live_provenance() -> None:
     assert chunks[0].id != "call-rag"
     assert _dump_parts(committed.persisted_ui_parts) == [
         {
-            "type": "tool-retrieve_project_context",
+            "type": "tool-search_project",
             "toolCallId": "call-rag",
             "title": "Retrieving context",
             "state": "output-available",
@@ -819,9 +819,9 @@ def test_rag_companion_targets_survive_stream_persistence_without_merging() -> N
     state = AssistantStreamState()
     state.start_tool_call(
         tool_call_id="call-rag",
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input=canonicalize_pdf_chat_tool_input(
-            tool_name="retrieve_project_context",
+            tool_name="search_project",
             tool_input={"query": "context", "scope": "project"},
         ),
         title="Retrieving context",
@@ -989,7 +989,7 @@ def test_display_projections_bound_labels_but_keep_source_markdown() -> None:
     statement_result = tool_output_result(
         ToolMessage(
             content=json.dumps(statement_output),
-            name="statement_search",
+            name="search_statements",
             tool_call_id="call-statement-bounded",
             artifact=_statement_artifact(
                 title="t" * 300,
@@ -1070,7 +1070,7 @@ def test_display_projection_bounds_count_non_bmp_code_points() -> None:
         tool_output_result(
             ToolMessage(
                 content=json.dumps(statement_output),
-                name="statement_search",
+                name="search_statements",
                 tool_call_id="call-statement-unicode",
                 artifact=_statement_artifact(title=exact_title, name=exact_title),
             )
@@ -1096,7 +1096,7 @@ def test_display_projection_bounds_count_non_bmp_code_points() -> None:
                 artifact=_read_artifact(
                     title=exact_title,
                     requestedOffset=1,
-                    requestedLimit=1,
+                    effectiveLimit=1,
                     totalLines=1,
                     startLine=1,
                     endLine=1,
@@ -1292,7 +1292,7 @@ def test_known_tool_error_output_with_malformed_artifact_has_no_data_chunks() ->
     output_result = tool_output_result(
         ToolMessage(
             content="private provider error",
-            name="statement_search",
+            name="search_statements",
             tool_call_id="call-error",
             status="error",
             artifact={"target": "not-an-object"},
@@ -1308,18 +1308,18 @@ def test_non_dict_known_tool_message_artifact_raises() -> None:
         tool_output_result(
             ToolMessage(
                 content="ok",
-                name="statement_search",
+                name="search_statements",
                 tool_call_id="call-bad-artifact",
                 artifact=["bad"],
             )
         )
 
 
-def test_statement_search_no_match_returns_empty_envelopes() -> None:
+def test_search_statements_no_match_returns_empty_envelopes() -> None:
     output_result = tool_output_result(
         ToolMessage(
             content=json.dumps({"matches": []}),
-            name="statement_search",
+            name="search_statements",
             tool_call_id="call-no-match",
             artifact={"sources": []},
         )
@@ -1340,7 +1340,7 @@ def test_statement_search_no_match_returns_empty_envelopes() -> None:
             ToolOutputResult(
                 status="success",
                 output=[],
-                tool_name="retrieve_project_context",
+                tool_name="search_project",
                 artifact=None,
             ),
             "parsed RAG",
@@ -1351,7 +1351,7 @@ def test_statement_search_no_match_returns_empty_envelopes() -> None:
             ToolOutputResult(
                 status="success",
                 output=[],
-                tool_name="retrieve_project_context",
+                tool_name="search_project",
                 artifact={"sources": []},
             ),
             "parsed RAG",
@@ -1362,7 +1362,7 @@ def test_statement_search_no_match_returns_empty_envelopes() -> None:
             ToolOutputResult(
                 status="success",
                 output={"name": "Lemma 4.4"},
-                tool_name="statement_search",
+                tool_name="search_statements",
                 artifact=None,
             ),
             "parsed statement-search",
@@ -1373,7 +1373,7 @@ def test_statement_search_no_match_returns_empty_envelopes() -> None:
             ToolOutputResult(
                 status="success",
                 output={"name": "Lemma 4.4"},
-                tool_name="statement_search",
+                tool_name="search_statements",
                 artifact=_statement_artifact(),
             ),
             "parsed statement-search",

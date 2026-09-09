@@ -29,7 +29,7 @@ function retrievalMessage(
     },
     parts: [
       {
-        type: "tool-retrieve_project_context",
+        type: "tool-search_project",
         toolCallId: "call-1",
         state: "output-available",
         input: { summary: "Query: local categories" },
@@ -141,7 +141,7 @@ test("unified project read selects its artifact among external results", () => {
           document_title: "Other Notes",
           show_document_label: true,
           requested_offset: 9,
-          requested_limit: 20,
+          effective_limit: 20,
           start_line: 9,
           end_line: 12,
           total_lines: 12,
@@ -182,7 +182,7 @@ test("read projection builds one exact-range navigation target", () => {
           document_title: "Notes",
           show_document_label: false,
           requested_offset: 1,
-          requested_limit: 5,
+          effective_limit: 5,
           start_line: 1,
           end_line: 5,
           total_lines: 10,
@@ -218,7 +218,7 @@ test("statement projection retains its preview and hydratable target", () => {
     role: "assistant",
     parts: [
       {
-        type: "tool-statement_search",
+        type: "tool-search_statements",
         toolCallId: "statement-1",
         state: "output-available",
         input: { summary: "Query: theorem 4.5" },
@@ -348,7 +348,7 @@ test("unified external read selects its historical artifact among project result
           document_title: "Other Notes",
           show_document_label: true,
           requested_offset: 1,
-          requested_limit: 20,
+          effective_limit: 20,
           start_line: 1,
           end_line: 1,
           total_lines: 1,

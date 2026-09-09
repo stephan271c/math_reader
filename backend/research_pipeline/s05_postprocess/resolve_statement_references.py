@@ -26,7 +26,7 @@ def resolve_directory(
     print_unresolved: bool = False,
     *,
     link_equation_bboxes: bool = True,
-    bbox_near_window: int = 40,
+    bbox_block_radius: int = 40,
     bbox_global_fallback: bool = True,
     bbox_anchor_topk: int = 3,
 ) -> dict:
@@ -40,7 +40,7 @@ def resolve_directory(
         input_dir,
         print_unresolved=print_unresolved,
         link_equation_bboxes=link_equation_bboxes,
-        bbox_near_window=bbox_near_window,
+        bbox_block_radius=bbox_block_radius,
         bbox_global_fallback=bbox_global_fallback,
         bbox_anchor_topk=bbox_anchor_topk,
     )
@@ -89,10 +89,10 @@ def parse_args() -> argparse.Namespace:
         help="Disable equation linking via bbox artifacts.",
     )
     parser.add_argument(
-        "--bbox-near-window",
+        "--bbox-block-radius",
         type=int,
         default=40,
-        help="Near-search window in global bbox block distance (default: 40).",
+        help="Bounding-box search radius in OCR blocks (default: 40).",
     )
     parser.add_argument(
         "--no-bbox-global-fallback",
@@ -126,7 +126,7 @@ def main() -> int:
             input_dir,
             print_unresolved=args.print_unresolved,
             link_equation_bboxes=args.link_equation_bboxes,
-            bbox_near_window=max(1, args.bbox_near_window),
+            bbox_block_radius=max(1, args.bbox_block_radius),
             bbox_global_fallback=not args.no_bbox_global_fallback,
             bbox_anchor_topk=max(1, args.bbox_anchor_topk),
         )

@@ -39,7 +39,7 @@ export function ProjectDocumentsContent({
     viewerIdentity,
     viewerState,
   } = usePdfViewerDocument();
-  const { localUploadRowStateByViewerId, openLocalDocument, retryUpload } =
+  const { localUploadRowStateByViewerId, importLocalDocument, retryUpload } =
     usePdfViewerUpload();
   const extractionSettings = useExtractionSettings();
   const pendingArxivImports = usePendingArxivImports(projectId);
@@ -99,7 +99,7 @@ export function ProjectDocumentsContent({
       >
         <DocumentUpload
           onFileSelected={(file) => {
-            void openLocalDocument(file);
+            void importLocalDocument(file);
           }}
         />
         <ImportArxivDocument

@@ -217,7 +217,7 @@ export class AnnotationAutosaveCoordinator {
   private readonly hydratedSessions = new Map<string, string>();
   private readonly viewerReadyIds = new Set<string>();
   private readonly hydrationAttempts = new Map<string, HydrationAttempt>();
-  private readonly hydrationSuppression = new Set<string>();
+  private readonly applyingSnapshotIds = new Set<string>();
   private readonly mutationGenerations = new Map<string, number>();
   private readonly conflictReplayIds = new Set<string>();
   private readonly autosaveSettlements = new Map<string, Promise<void>>();
@@ -262,7 +262,7 @@ export class AnnotationAutosaveCoordinator {
       void this.hydrateDocument(viewerDocumentId);
       return;
     }
-    if (this.hydrationSuppression.has(viewerDocumentId)) return;
+    if (this.applyingSnapshotIds.has(viewerDocumentId)) return;
     const custom = event.annotation?.custom ?? event.annotation?.object?.custom;
     if (custom?.transient) return;
     this.mutationGenerations.set(
@@ -408,7 +408,7 @@ export class AnnotationAutosaveCoordinator {
       this.documentStates.delete(viewerDocumentId);
       this.hydratedSessions.delete(viewerDocumentId);
       this.viewerReadyIds.delete(viewerDocumentId);
-      this.hydrationSuppression.delete(viewerDocumentId);
+      this.applyingSnapshotIds.delete(viewerDocumentId);
       this.mutationGenerations.delete(viewerDocumentId);
       this.conflictReplayIds.delete(viewerDocumentId);
       this.lastSaveErrors.delete(viewerDocumentId);
@@ -440,7 +440,7 @@ export class AnnotationAutosaveCoordinator {
     this.hydrationAttempts.clear();
     this.hydratedSessions.clear();
     this.viewerReadyIds.clear();
-    this.hydrationSuppression.clear();
+    this.applyingSnapshotIds.clear();
     this.mutationGenerations.clear();
     this.conflictReplayIds.clear();
     this.autosaveSettlements.clear();
@@ -537,11 +537,11 @@ export class AnnotationAutosaveCoordinator {
             canonical.snapshot,
           )
         : canonical.snapshot;
-      this.hydrationSuppression.add(viewerDocumentId);
+      this.applyingSnapshotIds.add(viewerDocumentId);
       try {
         await handle.applySnapshot(viewerDocumentId, snapshot);
       } finally {
-        this.hydrationSuppression.delete(viewerDocumentId);
+        this.applyingSnapshotIds.delete(viewerDocumentId);
       }
       if (!this.hydrationIsCurrent(viewerDocumentId, attempt)) return;
       this.annotationCache.set(backendDocumentId, canonical);
@@ -779,11 +779,11 @@ export class AnnotationAutosaveCoordinator {
         localSnapshot,
         result.value.snapshot,
       );
-      this.hydrationSuppression.add(viewerDocumentId);
+      this.applyingSnapshotIds.add(viewerDocumentId);
       try {
         await handle.applySnapshot(viewerDocumentId, mergedSnapshot);
       } finally {
-        this.hydrationSuppression.delete(viewerDocumentId);
+        this.applyingSnapshotIds.delete(viewerDocumentId);
       }
       if (!this.attemptIsCurrent(viewerDocumentId, attempt)) return "stale";
       this.annotationCache.set(attempt.backendDocumentId, {

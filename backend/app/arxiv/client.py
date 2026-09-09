@@ -30,7 +30,7 @@ from doc_processing.arxiv import (
     ArxivRedirectError,
     ArxivIdentifier,
     ArxivSourceFetch,
-    ArxivTransportError,
+    ArxivUpstreamError,
     ResolvedArxivMetadata,
 )
 from doc_processing.arxiv.acquisition import (
@@ -220,7 +220,7 @@ class ArxivClient:
                 max_bytes=self.settings.arxiv_metadata_max_bytes,
             )
             if result.status_code != 200 or result.payload is None:
-                raise ArxivTransportError(f"metadata_http_{result.status_code}")
+                raise ArxivUpstreamError(f"metadata_http_{result.status_code}")
             return parse_metadata(
                 result.payload,
                 requested_identifier=result.request_identifier,
@@ -229,7 +229,7 @@ class ArxivClient:
             raise ArxivDownloadTooLargeError() from exc
         except ArxivRedirectError as exc:
             raise ArxivMetadataError(details={"reason": "unsafe_redirect"}) from exc
-        except ArxivTransportError as exc:
+        except ArxivUpstreamError as exc:
             reason = str(exc)
             if reason in {"metadata_http_404", "metadata_identity_mismatch"}:
                 raise ArxivDocumentNotFoundError(
@@ -266,7 +266,7 @@ class ArxivClient:
                     details={"arxiv_id": requested_identifier.requested_id}
                 )
             if result.status_code != 200 or result.payload is None:
-                raise ArxivTransportError(f"abstract_http_{result.status_code}")
+                raise ArxivUpstreamError(f"abstract_http_{result.status_code}")
             return parse_abstract_metadata(
                 result.payload,
                 requested_identifier=result.request_identifier,
@@ -277,7 +277,7 @@ class ArxivClient:
             raise ArxivDownloadTooLargeError() from exc
         except ArxivRedirectError as exc:
             raise ArxivMetadataError(details={"reason": "unsafe_redirect"}) from exc
-        except ArxivTransportError as exc:
+        except ArxivUpstreamError as exc:
             if str(exc) == "metadata_identity_mismatch":
                 raise ArxivDocumentNotFoundError(
                     details={"arxiv_id": requested_identifier.requested_id}
@@ -302,7 +302,7 @@ class ArxivClient:
             raise ArxivPdfUnavailableError(
                 details={"reason": "unsafe_redirect"}
             ) from exc
-        except ArxivTransportError as exc:
+        except ArxivUpstreamError as exc:
             raise ArxivPdfUnavailableError(
                 details={
                     "arxiv_id": exact_identifier.requested_id,
@@ -339,7 +339,7 @@ class ArxivClient:
             return ArxivSourceFetch.unavailable("source_download_too_large")
         except ArxivRedirectError:
             return ArxivSourceFetch.unavailable("source_redirect_rejected")
-        except ArxivTransportError:
+        except ArxivUpstreamError:
             return ArxivSourceFetch.transient("source_request_failed")
         if result.status_code in {403, 404}:
             return ArxivSourceFetch.unavailable(f"source_http_{result.status_code}")
@@ -493,9 +493,9 @@ class ArxivClient:
                 raise
             except _RETRYABLE_EXCEPTIONS as exc:
                 if attempt == max_attempts - 1:
-                    raise ArxivTransportError("request_failed") from exc
+                    raise ArxivUpstreamError("request_failed") from exc
             except httpx.HTTPError as exc:
-                raise ArxivTransportError("request_failed") from exc
+                raise ArxivUpstreamError("request_failed") from exc
             await asyncio.sleep(_RETRY_DELAY_SECONDS)
         raise AssertionError("bounded arXiv request loop did not terminate")
 

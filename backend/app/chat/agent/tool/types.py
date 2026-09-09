@@ -75,7 +75,7 @@ class ReadFileSourceArtifact(TypedDict):
     documentId: str
     title: str
     requestedOffset: int
-    requestedLimit: int
+    effectiveLimit: int
     totalLines: int
     startLine: int
     endLine: int

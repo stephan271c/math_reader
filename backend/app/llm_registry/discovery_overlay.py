@@ -45,7 +45,7 @@ class DiscoveryObservation:
     """One complete membership observation plus sparse capability enrichment."""
 
     membership: tuple[DiscoveredModel, ...]
-    capabilities: tuple[DiscoveredModelAdmission, ...]
+    admissions: tuple[DiscoveredModelAdmission, ...]
     unsupported_model_ids: frozenset[str] = frozenset()
     refreshed_at: datetime | None = None
 
@@ -55,23 +55,23 @@ class DiscoveryObservation:
             member_ids
         ):
             raise ValueError("discovery membership is invalid")
-        capability_ids = tuple(
-            admission.model.remote_model_id for admission in self.capabilities
+        admission_ids = tuple(
+            admission.model.remote_model_id for admission in self.admissions
         )
-        if len(set(capability_ids)) != len(capability_ids) or not set(
-            capability_ids
+        if len(set(admission_ids)) != len(admission_ids) or not set(
+            admission_ids
         ).issubset(member_ids):
-            raise ValueError("discovery capabilities are invalid")
+            raise ValueError("discovery admissions are invalid")
         if not self.unsupported_model_ids.issubset(
             member_ids
-        ) or self.unsupported_model_ids.intersection(capability_ids):
+        ) or self.unsupported_model_ids.intersection(admission_ids):
             raise ValueError("unsupported discovery identities are invalid")
         if self.refreshed_at is not None and self.refreshed_at.utcoffset() is None:
             raise ValueError("discovery refresh time must include a timezone")
 
 
 def encode_discovery_overlay(observation: DiscoveryObservation) -> dict[str, object]:
-    """Encode complete membership and sparse capabilities independently."""
+    """Encode complete membership and sparse model admissions independently."""
 
     encoded: dict[str, object] = {
         "schema_version": _SCHEMA_VERSION,
@@ -82,12 +82,12 @@ def encode_discovery_overlay(observation: DiscoveryObservation) -> dict[str, obj
             }
             for model in observation.membership
         ],
-        "capabilities": [
+        "admissions": [
             {
                 "remote_model_id": admission.model.remote_model_id,
                 "capabilities": encode_model_capabilities(admission.capabilities),
             }
-            for admission in observation.capabilities
+            for admission in observation.admissions
         ],
         "unsupported_model_ids": sorted(observation.unsupported_model_ids),
     }
@@ -110,7 +110,7 @@ def decode_discovery_observation(value: object) -> DiscoveryObservation | None:
     required_fields = {
         "schema_version",
         "membership",
-        "capabilities",
+        "admissions",
         "unsupported_model_ids",
     }
     optional_fields = {
@@ -121,8 +121,8 @@ def decode_discovery_observation(value: object) -> DiscoveryObservation | None:
     ):
         raise ConflictError("Stored model discovery observation is invalid.")
     membership = _decode_membership(raw["membership"])
-    capabilities = _decode_capabilities(
-        raw["capabilities"],
+    admissions = _decode_admissions(
+        raw["admissions"],
         member_by_id={model.remote_model_id: model for model in membership},
     )
     unsupported_model_ids = _decode_unsupported_model_ids(
@@ -135,7 +135,7 @@ def decode_discovery_observation(value: object) -> DiscoveryObservation | None:
     try:
         return DiscoveryObservation(
             membership,
-            capabilities,
+            admissions,
             unsupported_model_ids,
             refreshed_at,
         )
@@ -199,22 +199,22 @@ def _decode_refreshed_at(value: object) -> datetime:
     return refreshed_at.astimezone(timezone.utc)
 
 
-def _decode_capabilities(
+def _decode_admissions(
     value: object, *, member_by_id: Mapping[str, DiscoveredModel]
 ) -> tuple[DiscoveredModelAdmission, ...]:
     if not isinstance(value, list) or len(value) > _MAX_DISCOVERED_MODELS:
         raise ConflictError("Stored model discovery observation is invalid.")
     decoded: list[DiscoveredModelAdmission] = []
     seen: set[str] = set()
-    for raw_capabilities in value:
-        if not isinstance(raw_capabilities, Mapping) or set(raw_capabilities) != {
+    for raw_admission in value:
+        if not isinstance(raw_admission, Mapping) or set(raw_admission) != {
             "remote_model_id",
             "capabilities",
         }:
             raise ConflictError("Stored model discovery observation is invalid.")
         try:
-            remote_model_id = admit_remote_model_id(raw_capabilities["remote_model_id"])
-            capabilities = decode_model_capabilities(raw_capabilities["capabilities"])
+            remote_model_id = admit_remote_model_id(raw_admission["remote_model_id"])
+            capabilities = decode_model_capabilities(raw_admission["capabilities"])
             model = member_by_id[remote_model_id]
         except (KeyError, ValueError):
             raise ConflictError(

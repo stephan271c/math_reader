@@ -177,7 +177,7 @@ async def test_retry_document_ocr_pending_loser_does_not_publish_again(
         session_factory,
         pdf_bytes,
     )
-    original_prepare = DocumentIngestService.mark_ocr_pending_for_retry
+    original_prepare = DocumentIngestService.admit_ocr_work
     ready = 0
     ready_lock = asyncio.Lock()
     release = asyncio.Event()
@@ -196,7 +196,7 @@ async def test_retry_document_ocr_pending_loser_does_not_publish_again(
 
     monkeypatch.setattr(
         DocumentIngestService,
-        "mark_ocr_pending_for_retry",
+        "admit_ocr_work",
         gated_prepare,
     )
 

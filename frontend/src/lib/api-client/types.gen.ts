@@ -83,7 +83,7 @@ export type ArxivDocumentImportRequest = {
     extraction_config?: ExtractionPipelineConfig | null;
 };
 
-export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-retrieve_project_context' | 'tool-read_source' | 'tool-statement_search' | 'tool-external_source_search' | 'tool-arxiv_search' | 'tool-unavailable';
+export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-search_project' | 'tool-read_source' | 'tool-search_statements' | 'tool-search_external_sources' | 'tool-search_arxiv' | 'tool-unavailable';
 
 /**
  * CatalogRead
@@ -1825,6 +1825,10 @@ export type PublicReadFileDisplayData = {
      */
     document_title: string;
     /**
+     * Effective Limit
+     */
+    effective_limit: number;
+    /**
      * End Line
      */
     end_line: number;
@@ -1832,10 +1836,6 @@ export type PublicReadFileDisplayData = {
      * Preview
      */
     preview: string;
-    /**
-     * Requested Limit
-     */
-    requested_limit: number;
     /**
      * Requested Offset
      */

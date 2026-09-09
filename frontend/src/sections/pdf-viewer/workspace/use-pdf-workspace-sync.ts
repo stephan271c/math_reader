@@ -35,7 +35,7 @@ interface UsePdfWorkspaceSyncOptions {
     signal?: AbortSignal,
   ) => Promise<void>;
   projectDocuments: ProjectDocumentSummaryRead[];
-  projectDocumentsReadyForWorkspaceSync: boolean;
+  projectDocumentListReady: boolean;
   scope: VisibleWorkspaceScope;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (input: {
@@ -49,7 +49,7 @@ interface UsePdfWorkspaceSyncOptions {
 }
 
 export type PdfWorkspaceSyncState = Readonly<{
-  hydratedScope: VisibleWorkspaceScope | null;
+  restoredWorkspaceScope: VisibleWorkspaceScope | null;
   hydrationFailure: PdfWorkspaceHydrationFailureView | null;
 }>;
 
@@ -57,7 +57,7 @@ export function usePdfWorkspaceHydrationDesiredState({
   apiUrl,
   hasDocumentIdsQuery,
   projectDocuments,
-  projectDocumentsReadyForWorkspaceSync,
+  projectDocumentListReady,
   scope,
   selectedDocumentIds,
   threadWorkspace,
@@ -67,7 +67,7 @@ export function usePdfWorkspaceHydrationDesiredState({
   | "apiUrl"
   | "hasDocumentIdsQuery"
   | "projectDocuments"
-  | "projectDocumentsReadyForWorkspaceSync"
+  | "projectDocumentListReady"
   | "scope"
   | "selectedDocumentIds"
   | "threadWorkspace"
@@ -89,8 +89,7 @@ export function usePdfWorkspaceHydrationDesiredState({
     ? threadWorkspaceReadToProjectWorkspace(selectedThreadWorkspace)
     : persistedWorkspace;
   const baseDocumentsLoaded =
-    projectDocumentsReadyForWorkspaceSync &&
-    (!hasSelectedThread || threadWorkspaceLoaded);
+    projectDocumentListReady && (!hasSelectedThread || threadWorkspaceLoaded);
   const requiredSummaries = useRequiredProjectDocumentSummaries({
     apiUrl,
     enabled: baseDocumentsLoaded,
@@ -136,7 +135,7 @@ export function usePdfWorkspaceSync({
   hasDocumentIdsQuery,
   openDocument,
   projectDocuments,
-  projectDocumentsReadyForWorkspaceSync,
+  projectDocumentListReady,
   scope,
   selectedDocumentIds,
   setSelectedDocumentIds,
@@ -151,7 +150,7 @@ export function usePdfWorkspaceSync({
       apiUrl,
       hasDocumentIdsQuery,
       projectDocuments,
-      projectDocumentsReadyForWorkspaceSync,
+      projectDocumentListReady,
       scope,
       selectedDocumentIds,
       threadWorkspace,
@@ -187,7 +186,7 @@ export function usePdfWorkspaceSync({
     viewerIdentity,
   });
   const { retryFailedTarget, status: hydrationStatus } = hydration;
-  const isWorkspaceHydrated = Boolean(
+  const isWorkspaceRestored = Boolean(
     hydrationDesiredState.kind === "target" &&
     hydrationStatus.status === "hydrated" &&
     hydrationStatus.targetKey === hydrationDesiredState.targetKey,
@@ -195,8 +194,7 @@ export function usePdfWorkspaceSync({
 
   useProjectWorkspacePersistence({
     currentPageByDocument,
-    isWorkspaceHydrated:
-      isWorkspaceHydrated && projectDocumentsReadyForWorkspaceSync,
+    isWorkspaceRestored: isWorkspaceRestored && projectDocumentListReady,
     projectDocuments,
     projectId,
     viewerIdentity,
@@ -204,16 +202,16 @@ export function usePdfWorkspaceSync({
   });
 
   useSelectedDocumentIdsSync({
-    isWorkspaceHydrated: isWorkspaceHydrated && threadId === null,
+    isWorkspaceRestored: isWorkspaceRestored && threadId === null,
     selectedDocumentIds,
     setSelectedDocumentIds: setSelectedDocumentIdsForVisibleScope,
     viewerIdentity,
     viewerState,
   });
 
-  const hydratedScope =
-    isWorkspaceHydrated &&
-    projectDocumentsReadyForWorkspaceSync &&
+  const restoredWorkspaceScope =
+    isWorkspaceRestored &&
+    projectDocumentListReady &&
     hydrationDesiredState.kind === "target"
       ? hydrationDesiredState.scope
       : null;
@@ -231,11 +229,11 @@ export function usePdfWorkspaceSync({
           }
         : null);
     return {
-      hydratedScope,
+      restoredWorkspaceScope,
       hydrationFailure,
     };
   }, [
-    hydratedScope,
+    restoredWorkspaceScope,
     hydrationDesiredState,
     hydrationStatus,
     retryFailedTarget,

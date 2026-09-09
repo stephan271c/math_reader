@@ -35,7 +35,7 @@ async def test_agent_can_correct_semantically_invalid_retrieval_arguments(
         return list(tools)
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.retrieve_project_context_impl",
+        "app.chat.agent.tool.registration.search_project_impl",
         retrieve_context,
     )
     monkeypatch.setattr(
@@ -65,7 +65,7 @@ async def test_agent_can_correct_semantically_invalid_retrieval_arguments(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "args": {"query": "Gysin map", "scope": "document"},
                         "id": "call-invalid-retrieve",
                         "type": "tool_call",
@@ -76,7 +76,7 @@ async def test_agent_can_correct_semantically_invalid_retrieval_arguments(
                 content="",
                 tool_calls=[
                     {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "args": {
                             "query": "Gysin map",
                             "scope": "document",
@@ -108,8 +108,8 @@ async def test_agent_can_correct_semantically_invalid_retrieval_arguments(
         message for message in result["messages"] if isinstance(message, ToolMessage)
     ]
     assert [(message.name, message.status) for message in tool_messages] == [
-        ("retrieve_project_context", "error"),
-        ("retrieve_project_context", "success"),
+        ("search_project", "error"),
+        ("search_project", "success"),
     ]
     assert result["messages"][-1].content == (
         "Recovered after correcting the tool arguments."
@@ -266,13 +266,13 @@ async def test_agent_guides_recovery_when_document_text_is_unavailable(
 async def test_agent_lists_only_authorized_tools_for_unknown_name(monkeypatch) -> None:
     authorized_names = {
         "list_project_documents",
-        "retrieve_project_context",
-        "statement_search",
+        "search_project",
+        "search_statements",
         "read_source",
     }
     unauthorized_names = {
-        "external_source_search",
-        "arxiv_search",
+        "search_external_sources",
+        "search_arxiv",
     }
 
     async def authorize_tools(tools, **_kwargs):

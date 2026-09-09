@@ -31,7 +31,7 @@ from .types import (
     ReferenceSignatureCount,
     ReferenceStatementDiff,
     ReferenceSummary,
-    ResolvedReferenceData,
+    ResolvedReferenceIndex,
 )
 
 _METRIC_KEYS = (
@@ -49,7 +49,7 @@ _METRIC_KEYS = (
 
 
 @dataclass(frozen=True, slots=True)
-class GoldReferencePayload:
+class GoldReferenceEvidence:
     """Gold reference evidence split into mention signatures and link targets."""
 
     mention_signatures: list[ReferenceSignature]
@@ -110,10 +110,10 @@ def _link_signature_id(category: str, key: str) -> str:
     return f"{category}|{key}"
 
 
-def _gold_reference_payload(
+def _gold_reference_evidence(
     gold_paper: GoldPaper,
     ref: dict[str, Any],
-) -> GoldReferencePayload:
+) -> GoldReferenceEvidence:
     """Translate one gold reference annotation into comparable signatures."""
     kind = _normalize_kind(ref.get("kind"))
     target_collection = str(ref.get("target_collection") or "").strip().lower()
@@ -139,12 +139,12 @@ def _gold_reference_payload(
                 link_entries = [
                     (_link_signature_id("equation", f"display:{display_number}"), kind)
                 ]
-                return GoldReferencePayload(mention_signatures, link_entries, 0, 0)
+                return GoldReferenceEvidence(mention_signatures, link_entries, 0, 0)
             if latex_label:
                 mention_signatures = [
                     ReferenceSignature.target_equation_label(latex_label, kind=kind)
                 ]
-                return GoldReferencePayload(
+                return GoldReferenceEvidence(
                     mention_signatures,
                     [],
                     0,
@@ -157,7 +157,7 @@ def _gold_reference_payload(
                 ReferenceSignature.target_equation_display(label, kind=kind)
                 for label in display_labels
             ]
-            return GoldReferencePayload(
+            return GoldReferenceEvidence(
                 mention_signatures,
                 [],
                 0,
@@ -170,14 +170,14 @@ def _gold_reference_payload(
                 ReferenceSignature.target_equation_label(label, kind=kind)
                 for label in command_labels
             ]
-            return GoldReferencePayload(
+            return GoldReferenceEvidence(
                 mention_signatures,
                 [],
                 0,
                 len(mention_signatures),
             )
 
-        return GoldReferencePayload([], [], 1, 1)
+        return GoldReferenceEvidence([], [], 1, 1)
 
     if target_collection == "statements" and isinstance(ref.get("target_index"), int):
         statement_sig = None
@@ -197,7 +197,7 @@ def _gold_reference_payload(
                 )
         mention_signatures = [statement_sig] if statement_sig is not None else []
         link_entries = [(_link_signature_id("statement", str(target_index)), kind)]
-        return GoldReferencePayload(
+        return GoldReferenceEvidence(
             mention_signatures,
             link_entries,
             0 if mention_signatures else 1,
@@ -205,7 +205,7 @@ def _gold_reference_payload(
         )
 
     mention_signature = ReferenceSignature.raw_presence_from_payload(ref, kind=kind)
-    return GoldReferencePayload([mention_signature], [], 0, 1)
+    return GoldReferenceEvidence([mention_signature], [], 0, 1)
 
 
 def _extract_statement_indices(ref: dict[str, Any]) -> list[int]:
@@ -230,7 +230,7 @@ def _extract_statement_indices(ref: dict[str, Any]) -> list[int]:
 def _predicted_reference_payload(
     ref: dict[str, Any],
     global_index_by_resolved: dict[int, int],
-    llm_candidate_to_gold_target: dict[int, int],
+    gold_offset_by_candidate: dict[int, int],
 ) -> tuple[list[ReferenceSignature], list[tuple[str, str]]]:
     """Translate one resolved predicted reference into comparable signatures."""
     kind = _normalize_kind(ref.get("kind"))
@@ -274,7 +274,7 @@ def _predicted_reference_payload(
             candidate_global = global_index_by_resolved.get(resolved_index)
             if candidate_global is None:
                 continue
-            gold_target = llm_candidate_to_gold_target.get(candidate_global)
+            gold_target = gold_offset_by_candidate.get(candidate_global)
             if gold_target is None:
                 continue
             link_entries.append(
@@ -423,12 +423,9 @@ def _validate_match_contracts(
                 f"Match gold_index out of range: {match.gold_index} "
                 f"(valid range: 1..{gold_total})"
             )
-        if (
-            match.result in ("matched", "covered")
-            and match.best_same_type_candidate is None
-        ):
+        if match.result in ("matched", "covered") and match.reference_candidate is None:
             raise ValueError(
-                "Matched or covered result requires best_same_type_candidate "
+                "Matched or covered result requires reference_candidate "
                 f"for gold_index={match.gold_index}"
             )
 
@@ -436,7 +433,7 @@ def _validate_match_contracts(
 def analyze_references(
     gold_paper: GoldPaper,
     matches: list[MatchResult],
-    resolved_data: ResolvedReferenceData | None,
+    resolved_data: ResolvedReferenceIndex | None,
     unavailable_reason: str | None,
     include_diagnostics: bool,
 ) -> tuple[ReferenceAnalysisReport, dict[int, ReferenceStatementDiff]]:
@@ -457,16 +454,16 @@ def analyze_references(
     candidate_global_to_statement = resolved_data.candidate_global_to_statement
     global_index_by_resolved = resolved_data.global_index_by_resolved
 
-    gold_to_llm_candidate: dict[int, int] = {}
-    llm_candidate_to_gold_target: dict[int, int] = {}
+    candidate_by_gold_number: dict[int, int] = {}
+    gold_offset_by_candidate: dict[int, int] = {}
     for match in matches:
-        candidate = match.best_same_type_candidate
+        candidate = match.reference_candidate
         if match.result not in ("matched", "covered") or candidate is None:
             continue
-        gold_to_llm_candidate[match.gold_index] = candidate.global_index
+        candidate_by_gold_number[match.gold_index] = candidate.global_index
         # Resolved statement indices are predicted-output indices; convert them
         # back to zero-based gold statement targets through accepted matches.
-        llm_candidate_to_gold_target[candidate.global_index] = match.gold_index - 1
+        gold_offset_by_candidate[candidate.global_index] = match.gold_index - 1
 
     per_statement: dict[int, ReferenceStatementDiff] = {}
     by_kind_total: dict[str, dict[str, int]] = defaultdict(_empty_metrics)
@@ -486,7 +483,7 @@ def analyze_references(
         gold_link_unavailable: Counter[str] = Counter()
 
         for ref in gold_statement.references:
-            payload = _gold_reference_payload(gold_paper, ref)
+            payload = _gold_reference_evidence(gold_paper, ref)
             gold_mention_signatures.extend(payload.mention_signatures)
             gold_link_entries.extend(payload.link_entries)
             kind = _normalize_kind(ref.get("kind"))
@@ -505,7 +502,7 @@ def analyze_references(
         if match.result not in ("matched", "covered"):
             reason = "source_statement_unmatched"
         else:
-            matched_candidate_global = gold_to_llm_candidate.get(match.gold_index)
+            matched_candidate_global = candidate_by_gold_number.get(match.gold_index)
             resolved_statement = (
                 candidate_global_to_statement.get(matched_candidate_global)
                 if matched_candidate_global is not None
@@ -522,7 +519,7 @@ def analyze_references(
                         mention_signatures, link_entries = _predicted_reference_payload(
                             ref,
                             global_index_by_resolved,
-                            llm_candidate_to_gold_target,
+                            gold_offset_by_candidate,
                         )
                         predicted_mention_signatures.extend(mention_signatures)
                         predicted_link_entries.extend(link_entries)

@@ -9,7 +9,7 @@ from app.external_sources.wikipedia_zim import (
     KiwixWikipediaSnapshotProvider,
     LibzimWikipediaArchive,
     WikipediaArticleDescriptor,
-    WikipediaNonArticleEntry,
+    WikipediaArticleAdmissionError,
     WikipediaZimImportError,
 )
 from app.core.config import Settings
@@ -100,7 +100,7 @@ def test_worker_reader_enumerates_only_stable_article_identities(
         ("Zeta_widget_(fixture)", "Zeta widget"),
     ]
     assert reader.get_article("Zeta_widget_(fixture)").html == "<p>A zeta widget.</p>"
-    with pytest.raises(WikipediaNonArticleEntry, match="not HTML"):
+    with pytest.raises(WikipediaArticleAdmissionError, match="not HTML"):
         reader.get_article("Not_html")
 
 

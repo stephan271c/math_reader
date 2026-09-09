@@ -38,7 +38,7 @@ class LiteLLMClientConfig:
         return None
 
 
-def get_client(
+def build_client_config(
     *,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -136,5 +136,5 @@ def _is_zai_route(provider: str, base_url: str | None) -> bool:
 
 __all__ = [
     "LiteLLMClientConfig",
-    "get_client",
+    "build_client_config",
 ]

@@ -61,7 +61,7 @@ def test_live_resolver_builds_one_canonical_statement_index(
         [_resolver_statement(index=4), _resolver_statement(index=9)],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -191,7 +191,7 @@ def test_resolve_references_projects_raw_extraction_shape_at_entrypoint() -> Non
         raw_statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -247,7 +247,7 @@ def test_resolve_references_keeps_structured_refs_and_projects_shared_fields() -
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -303,7 +303,7 @@ def test_resolve_references_uses_non_dense_statement_identity() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -367,7 +367,7 @@ def test_resolve_references_preserves_assumption_primary_for_range() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -446,7 +446,7 @@ def test_resolve_references_preserves_assumption_primary_after_equation_link(
         statements,
         bbox_index=None,
         link_equation_bboxes=True,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -489,7 +489,7 @@ def test_duplicate_resolution_exposes_bounded_diagnostic_schema() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -565,7 +565,7 @@ def test_visible_author_label_namespace_wins_over_near_generated_number() -> Non
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -615,7 +615,7 @@ def test_remapped_target_identity_resolves_without_reusing_stale_target() -> Non
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -670,7 +670,7 @@ def test_remapped_target_candidates_do_not_collapse_from_shared_ocr_span() -> No
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -706,7 +706,7 @@ def test_generated_number_is_an_explicit_fallback_namespace() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -740,7 +740,7 @@ def test_self_candidate_is_removed_before_non_self_duplicate_choice() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -772,7 +772,7 @@ def test_author_self_only_does_not_fall_through_to_generated_number() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -807,7 +807,7 @@ def test_shared_ocr_span_does_not_make_distinct_row_a_semantic_self() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -857,7 +857,7 @@ def test_shared_ocr_span_does_not_erase_remapped_target_identity() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -895,7 +895,7 @@ def test_same_span_candidates_remain_distinct_semantic_identities() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -944,7 +944,7 @@ def test_structured_statement_and_proof_restatement_collapse_before_locality() -
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -989,7 +989,7 @@ def test_proof_like_statement_text_does_not_collapse_named_candidates() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1030,7 +1030,7 @@ def test_identical_text_at_distinct_locations_does_not_prove_equivalence() -> No
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1071,7 +1071,7 @@ def test_synthetic_mention_coordinates_do_not_drive_locality() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1109,7 +1109,7 @@ def test_explicit_following_direction_controls_duplicate_choice() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1151,7 +1151,7 @@ def test_explicit_previous_direction_can_choose_farther_preceding_duplicate() ->
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1207,7 +1207,7 @@ def test_duplicate_statement_graph_is_independent_of_ocr_location(
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1253,7 +1253,7 @@ def test_external_citation_locator_never_creates_same_document_edge() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -1279,7 +1279,7 @@ def test_resolve_references_counts_list_only_resolved_indices_as_resolved() -> N
         [statement, _resolver_statement(index=2), _resolver_statement(index=4)],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )

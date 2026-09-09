@@ -157,7 +157,7 @@ async def _reset_database() -> None:
                     discovery_overlay_json=encode_discovery_overlay(
                         DiscoveryObservation(
                             membership=(model,),
-                            capabilities=(
+                            admissions=(
                                 DiscoveredModelAdmission(
                                     model=model,
                                     capabilities=build_model_capabilities(

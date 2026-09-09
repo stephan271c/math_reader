@@ -85,7 +85,7 @@ async def retry_document_ocr(
         settings=request.app.state.settings,
     )
     ingest = DocumentIngestService(session)
-    admission = await ingest.mark_ocr_pending_for_retry(document_id)
+    admission = await ingest.admit_ocr_work(document_id)
     document = admission.document
     if admission.should_enqueue:
         await session.commit()

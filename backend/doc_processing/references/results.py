@@ -46,8 +46,8 @@ class UnresolvedReferenceRecord:
 
 
 @dataclass(slots=True, frozen=True)
-class ReferenceResolutionResult:
-    """In-memory result returned by resolver entry points before summary rendering."""
+class DocumentReferenceResolution:
+    """Document-wide resolved statements, unresolved references, and statistics."""
 
     stats: ResolutionStats
     unresolved: list[UnresolvedReferenceRecord]

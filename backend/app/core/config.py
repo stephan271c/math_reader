@@ -70,7 +70,7 @@ class Settings(BaseSettings):
     app_extraction_chunk_max_chars: int = Field(default=30_000, ge=1)
     app_extraction_concurrency: int = Field(default=1, ge=1)
     app_extraction_delay_seconds: float = Field(default=0.0, ge=0.0)
-    app_extraction_delay_after_request: float = Field(default=0.0, ge=0.0)
+    app_extraction_success_cooldown_seconds: float = Field(default=0.0, ge=0.0)
     pdf_upload_max_bytes: int = Field(default=50 * 1024 * 1024, ge=1)
     arxiv_user_agent: str = "MathReader/0.1 (arXiv document import)"
     arxiv_connect_timeout_seconds: float = Field(default=10.0, gt=0.0)

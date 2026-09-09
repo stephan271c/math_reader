@@ -92,11 +92,11 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
 
 type AssistantToolPartType = Literal[
     "tool-list_project_documents",
-    "tool-retrieve_project_context",
+    "tool-search_project",
     "tool-read_source",
-    "tool-statement_search",
-    "tool-external_source_search",
-    "tool-arxiv_search",
+    "tool-search_statements",
+    "tool-search_external_sources",
+    "tool-search_arxiv",
     "tool-unavailable",
 ]
 

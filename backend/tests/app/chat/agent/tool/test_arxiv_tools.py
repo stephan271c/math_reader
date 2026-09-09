@@ -21,7 +21,7 @@ from app.arxiv.research import (
     ArxivResponseTooLargeError,
     ArxivReadWindow,
 )
-from app.chat.agent.tool.arxiv import arxiv_read_impl, arxiv_search_impl
+from app.chat.agent.tool.arxiv import arxiv_read_impl, search_arxiv_impl
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.core.config import get_settings
@@ -106,7 +106,7 @@ def _tool_call(tool_name: str) -> dict[str, object]:
         store=None,
     )
     args: dict[str, object] = {"runtime": runtime}
-    if tool_name == "arxiv_search":
+    if tool_name == "search_arxiv":
         args["query"] = "derived categories"
     else:
         args["source"] = "arxiv"
@@ -119,9 +119,9 @@ def _tool_call(tool_name: str) -> dict[str, object]:
     }
 
 
-async def test_arxiv_search_content_and_artifact_have_deliberate_shapes() -> None:
+async def test_search_arxiv_content_and_artifact_have_deliberate_shapes() -> None:
     service = _Service()
-    content, artifact = await arxiv_search_impl(
+    content, artifact = await search_arxiv_impl(
         service=service,  # type: ignore[arg-type]
         query="adjunction",
         authors=("Fixture Author",),
@@ -246,27 +246,27 @@ async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> No
     ("tool_name", "error", "guidance"),
     (
         (
-            "arxiv_search",
+            "search_arxiv",
             ArxivResearchRateLimitedError(60),
             "rate limited",
         ),
         (
-            "arxiv_search",
+            "search_arxiv",
             ArxivMetadataUnavailableError("secret metadata URL"),
             "metadata is temporarily unavailable",
         ),
         (
-            "arxiv_search",
+            "search_arxiv",
             ArxivMetadataResponseError("secret upstream body"),
             "metadata is temporarily unavailable",
         ),
         (
-            "arxiv_search",
+            "search_arxiv",
             ArxivResearchServiceError("secret transport details"),
             "temporarily unavailable",
         ),
         (
-            "arxiv_search",
+            "search_arxiv",
             ArxivResponseTooLargeError("secret response limit"),
             "safe size limit",
         ),

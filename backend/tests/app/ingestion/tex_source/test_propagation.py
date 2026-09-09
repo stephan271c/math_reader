@@ -14,7 +14,7 @@ from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
 from app.ingestion.statement_observability import StatementPipelineTelemetryAdapter
 from app.ingestion.statements import StatementExtractionService
-from app.ingestion.tex_source import load_document_tex_result
+from app.ingestion.tex_source import extract_document_tex
 from tests.app.observability.recording import diagnostic_events
 from app.statement_index.models import (
     DocumentStatement,
@@ -259,11 +259,10 @@ async def test_supported_persisted_source_hydration_uses_canonical_archive_bytes
     )
 
     assert (
-        await load_document_tex_result(session_factory, document_id=document_id)
-        == expected
+        await extract_document_tex(session_factory, document_id=document_id) == expected
     )
     assert (
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_timeout_seconds=8.0,
@@ -271,7 +270,7 @@ async def test_supported_persisted_source_hydration_uses_canonical_archive_bytes
         == expected
     )
     assert (
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_timeout_seconds=8.0,
@@ -279,7 +278,7 @@ async def test_supported_persisted_source_hydration_uses_canonical_archive_bytes
         == expected
     )
     assert (
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -288,7 +287,7 @@ async def test_supported_persisted_source_hydration_uses_canonical_archive_bytes
         == expected
     )
     assert (
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             aux_compilation_enabled=False,
@@ -353,7 +352,7 @@ async def test_statement_service_keeps_tex_intermediates_transient(
         pipeline_results.append(result)
         return result
 
-    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    monkeypatch.setattr("app.ingestion.statements.extract_document_tex", fake_load)
     monkeypatch.setattr(
         "app.ingestion.statements.run_statement_pipeline_async",
         fake_pipeline,
@@ -508,7 +507,7 @@ async def test_app_ingestion_keeps_aux_rendered_exact_match_in_final_payload(
     async def fake_load(*args, **kwargs):
         return tex_result
 
-    monkeypatch.setattr("app.ingestion.statements.load_document_tex_result", fake_load)
+    monkeypatch.setattr("app.ingestion.statements.extract_document_tex", fake_load)
     extracted_statements = [
         {
             "type": "Theorem",

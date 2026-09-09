@@ -181,7 +181,7 @@ def test_stale_recovery_preserves_active_jobs_and_cleans_abandoned_state(
     ):
         os.utime(path, (old, old))
 
-    removed = spool.recover_stale_jobs(
+    removed = spool.prune_stale_jobs(
         stale_after_seconds=100,
         now=2_000,
         active_job_ids={active.job_id},

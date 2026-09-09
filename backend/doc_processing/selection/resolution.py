@@ -200,7 +200,7 @@ class SelectionResolutionDebugMetrics:
     raw_edge_policy: RawEdgePolicyResult
     partial_line_outcome: PartialLineOutcome = "not_applicable"
     partial_line_ambiguous: bool = False
-    partial_line_genuinely_partial_width: bool = False
+    selection_clips_line_width: bool = False
     alignment_context_envelope_kinds: tuple[str, ...] = ()
     inpainting: InpaintingGapEvidence = InpaintingGapEvidence()
 
@@ -438,7 +438,7 @@ class _PartialLineDecision:
     line: AlignmentLineReadModel | None = None
     fragment: AlignmentFragmentReadModel | None = None
     ambiguous: bool = False
-    genuinely_partial_width: bool = False
+    clips_line_width: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -455,7 +455,7 @@ class _ResolvedSelectionParts:
     partial_line_expansion_count: int
     partial_line_outcome: PartialLineOutcome
     partial_line_ambiguous: bool
-    partial_line_genuinely_partial_width: bool
+    clips_line_width: bool
     alignment_context_envelope_kinds: tuple[str, ...]
     markdown_inpainting_applied: bool
     inpainting_accepted_gap_count: int
@@ -486,7 +486,7 @@ class _PartsAccumulator:
         self.partial_line_expansion_count = 0
         self.partial_line_outcome: PartialLineOutcome = "not_applicable"
         self.partial_line_ambiguous = False
-        self.partial_line_genuinely_partial_width = False
+        self.clips_line_width = False
         self.alignment_context_envelope_kinds: list[str] = []
         self.markdown_inpainting_applied = False
         self.inpainting_accepted_gap_count = 0
@@ -604,9 +604,7 @@ class _PartsAccumulator:
             partial_line_expansion_count=self.partial_line_expansion_count,
             partial_line_outcome=self.partial_line_outcome,
             partial_line_ambiguous=self.partial_line_ambiguous,
-            partial_line_genuinely_partial_width=(
-                self.partial_line_genuinely_partial_width
-            ),
+            clips_line_width=(self.clips_line_width),
             alignment_context_envelope_kinds=tuple(
                 self.alignment_context_envelope_kinds
             ),
@@ -623,11 +621,11 @@ def _join_selection_parts(parts: list[str]) -> str:
 
 def _join_deduplicated_selection_parts(parts: list[_SelectionTextPart]) -> str:
     assembled = ""
-    previous_right_context_token_count = 0
+    trailing_context_tokens = 0
     for part in parts:
         current = part.text.strip()
         overlap_token_budget = max(
-            previous_right_context_token_count,
+            trailing_context_tokens,
             part.left_context_token_count,
         )
         if assembled and overlap_token_budget:
@@ -637,13 +635,13 @@ def _join_deduplicated_selection_parts(parts: list[_SelectionTextPart]) -> str:
                 maximum_overlap_tokens=overlap_token_budget,
             )
         if not current:
-            previous_right_context_token_count = max(
-                previous_right_context_token_count,
+            trailing_context_tokens = max(
+                trailing_context_tokens,
                 part.right_context_token_count,
             )
             continue
         assembled = _join_selection_parts([assembled, current])
-        previous_right_context_token_count = part.right_context_token_count
+        trailing_context_tokens = part.right_context_token_count
     return assembled
 
 
@@ -966,9 +964,7 @@ def _resolve_selection_parts(
     )
     accumulator.partial_line_outcome = partial_decision.outcome
     accumulator.partial_line_ambiguous = partial_decision.ambiguous
-    accumulator.partial_line_genuinely_partial_width = (
-        partial_decision.genuinely_partial_width
-    )
+    accumulator.clips_line_width = partial_decision.clips_line_width
     if (
         partial_decision.outcome == "smallest_mapped_fragment"
         and partial_decision.line is not None
@@ -1037,7 +1033,7 @@ def _partial_line_decision(
         return current
     return replace(
         current,
-        genuinely_partial_width=_is_genuinely_partial_width(
+        clips_line_width=_selection_clips_line_width(
             current.line,
             page_rects,
         ),
@@ -1095,7 +1091,7 @@ def _current_partial_line_decision(
     )
 
 
-def _is_genuinely_partial_width(
+def _selection_clips_line_width(
     line: AlignmentLineReadModel,
     page_rects: Mapping[int, tuple[_SelectionRect, ...]],
 ) -> bool:
@@ -1455,9 +1451,7 @@ def _with_cleared_mapped_metadata(
         partial_line_expansion_count=parts.partial_line_expansion_count,
         partial_line_outcome=parts.partial_line_outcome,
         partial_line_ambiguous=parts.partial_line_ambiguous,
-        partial_line_genuinely_partial_width=(
-            parts.partial_line_genuinely_partial_width
-        ),
+        clips_line_width=parts.clips_line_width,
         alignment_context_envelope_kinds=parts.alignment_context_envelope_kinds,
         markdown_inpainting_applied=parts.markdown_inpainting_applied,
         inpainting_accepted_gap_count=parts.inpainting_accepted_gap_count,
@@ -1510,9 +1504,7 @@ def _build_resolution_debug_metrics(
         raw_edge_policy=raw_edge_policy,
         partial_line_outcome=resolved_parts.partial_line_outcome,
         partial_line_ambiguous=resolved_parts.partial_line_ambiguous,
-        partial_line_genuinely_partial_width=(
-            resolved_parts.partial_line_genuinely_partial_width
-        ),
+        selection_clips_line_width=(resolved_parts.clips_line_width),
         alignment_context_envelope_kinds=(
             resolved_parts.alignment_context_envelope_kinds
         ),

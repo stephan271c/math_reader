@@ -493,6 +493,7 @@ class MatchingTests(VerifyGoldSetTestCase):
             match_quality="none",
             coverage_metrics=None,
             recovered_out_of_window=False,
+            reference_candidate=None,
             best_same_type_candidate=None,
             best_cross_type_candidate=None,
         )

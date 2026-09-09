@@ -83,9 +83,9 @@ class DocumentStatementNotFoundError(NotFoundError):
     message = "Statement not found."
 
 
-class DocumentSelectionUnresolvableError(UnprocessableEntityError):
-    code = "document_selection_unresolvable"
-    message = "Document selection could not be resolved."
+class DocumentSelectionGeometryInvalidError(UnprocessableEntityError):
+    code = "document_selection_geometry_invalid"
+    message = "Document selection geometry is invalid."
 
 
 class DocumentSelectionInvariantError(ValueError):

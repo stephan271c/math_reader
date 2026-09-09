@@ -11,7 +11,7 @@ from .contracts import (
     ArtifactKind,
     ArxivDownloadLimitError,
     ArxivRedirectError,
-    ArxivTransportError,
+    ArxivUpstreamError,
     ResolvedArxivMetadata,
 )
 from .identifier import ArxivIdentifier, normalize_arxiv_identifier
@@ -140,7 +140,7 @@ def parse_metadata(
     for entry in root.findall(f"{{{_ATOM_NAMESPACE}}}entry"):
         try:
             entry_identifier = parse_atom_entry_identifier(entry)
-        except ArxivTransportError:
+        except ArxivUpstreamError:
             continue
         if entry_identifier.base_id != requested_identifier.base_id:
             continue
@@ -179,7 +179,7 @@ def parse_metadata(
         matches.append((exact_identifier, entry))
 
     if len(matches) != 1:
-        raise ArxivTransportError("metadata_identity_mismatch")
+        raise ArxivUpstreamError("metadata_identity_mismatch")
     exact_identifier, entry = matches[0]
     title = _normalized(entry.findtext(f"{{{_ATOM_NAMESPACE}}}title"))
     license_element = entry.find(f"{{{_ARXIV_NAMESPACE}}}license")
@@ -197,7 +197,7 @@ def parse_atom_xml(payload: bytes) -> ET.Element:
     try:
         return ET.fromstring(payload)
     except (ET.ParseError, ValueError) as exc:
-        raise ArxivTransportError("metadata_malformed") from exc
+        raise ArxivUpstreamError("metadata_malformed") from exc
 
 
 def parse_atom_entry_identifier(entry: ET.Element) -> ArxivIdentifier:
@@ -207,7 +207,7 @@ def parse_atom_entry_identifier(entry: ET.Element) -> ArxivIdentifier:
     try:
         return normalize_arxiv_identifier(entry_id or "")
     except ValueError as exc:
-        raise ArxivTransportError("metadata_identity_mismatch") from exc
+        raise ArxivUpstreamError("metadata_identity_mismatch") from exc
 
 
 class _AbstractMetadataParser(HTMLParser):
@@ -251,7 +251,7 @@ def _unique_abstract_value(
     values = {_normalized(value) for value in parser.values[key]}
     values.discard(None)
     if len(values) > 1 or (required and not values):
-        raise ArxivTransportError("metadata_malformed")
+        raise ArxivUpstreamError("metadata_malformed")
     return next(iter(values), None)
 
 
@@ -265,7 +265,7 @@ def parse_abstract_metadata(
     try:
         document = payload.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise ArxivTransportError("metadata_malformed") from exc
+        raise ArxivUpstreamError("metadata_malformed") from exc
     parser = _AbstractMetadataParser()
     parser.feed(document)
 
@@ -283,7 +283,7 @@ def parse_abstract_metadata(
         citation = normalize_arxiv_identifier(citation_id or "")
         canonical = normalize_arxiv_identifier(canonical_url or "")
     except ValueError as exc:
-        raise ArxivTransportError("metadata_identity_mismatch") from exc
+        raise ArxivUpstreamError("metadata_identity_mismatch") from exc
     if (
         exact_identifier.requested_version is None
         or exact_identifier.base_id != requested_identifier.base_id
@@ -294,7 +294,7 @@ def parse_abstract_metadata(
         or requested_identifier.requested_version
         not in {None, exact_identifier.requested_version}
     ):
-        raise ArxivTransportError("metadata_identity_mismatch")
+        raise ArxivUpstreamError("metadata_identity_mismatch")
     return ResolvedArxivMetadata(exact_identifier, title, license_uri)
 
 

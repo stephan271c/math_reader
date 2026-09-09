@@ -37,7 +37,7 @@ from doc_processing.latex_utils.references.normalization import (
 )
 
 from .contracts import TexCompilationArtifacts
-from .source_file_policy import is_generated_tex_source, root_filename_score
+from .source_file_policy import has_editor_artifact_name, root_filename_score
 from .source_graph import reconcile_recorder_input_runs
 
 
@@ -121,8 +121,8 @@ class AuxProcessRunner(Protocol):
     ) -> AuxProcessOutcome: ...
 
 
-class AuxOutputError(ValueError):
-    """AUX output was malformed or exceeded a parser limit."""
+class TexCompilationContractError(ValueError):
+    """TeX inputs, AUX output, or recorder output violate compilation contracts."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,9 +161,11 @@ def _rank_compile_targets(
     for candidate in source_root.rglob("*.tex"):
         candidate_count += 1
         if candidate_count > limits.max_tex_candidates:
-            raise AuxOutputError("TeX candidates exceed the file-count limit")
+            raise TexCompilationContractError(
+                "TeX candidates exceed the file-count limit"
+            )
         relative = candidate.relative_to(source_root)
-        if is_generated_tex_source(relative):
+        if has_editor_artifact_name(relative):
             continue
         try:
             if candidate.is_symlink() or not candidate.is_file():
@@ -174,7 +176,9 @@ def _rank_compile_targets(
                 continue
             total_bytes += size
             if total_bytes > limits.max_tex_total_bytes:
-                raise AuxOutputError("TeX candidates exceed the total-byte limit")
+                raise TexCompilationContractError(
+                    "TeX candidates exceed the total-byte limit"
+                )
             text = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
@@ -462,28 +466,40 @@ def _bounded_aux_paths(
         file_names.sort()
         for name in directory_names:
             if (directory / name).is_symlink():
-                raise AuxOutputError("AUX output contains a symbolic-link directory")
+                raise TexCompilationContractError(
+                    "AUX output contains a symbolic-link directory"
+                )
         for name in file_names:
             if not name.casefold().endswith(".aux"):
                 continue
             aux_file = directory / name
             relative = aux_file.relative_to(workspace)
             if len(relative.parts) > limits.max_aux_path_depth:
-                raise AuxOutputError("AUX output exceeds the path-depth limit")
+                raise TexCompilationContractError(
+                    "AUX output exceeds the path-depth limit"
+                )
             if aux_file.is_symlink():
-                raise AuxOutputError("AUX output contains a symbolic link")
+                raise TexCompilationContractError("AUX output contains a symbolic link")
             resolved = aux_file.resolve()
             if not resolved.is_relative_to(resolved_workspace):
-                raise AuxOutputError("AUX output escaped the private workspace")
+                raise TexCompilationContractError(
+                    "AUX output escaped the private workspace"
+                )
             size = aux_file.stat().st_size
             file_count += 1
             total_bytes += size
             if file_count > limits.max_aux_files:
-                raise AuxOutputError("AUX output exceeds the file-count limit")
+                raise TexCompilationContractError(
+                    "AUX output exceeds the file-count limit"
+                )
             if size > limits.max_aux_file_bytes:
-                raise AuxOutputError("AUX output exceeds the per-file byte limit")
+                raise TexCompilationContractError(
+                    "AUX output exceeds the per-file byte limit"
+                )
             if total_bytes > limits.max_aux_total_bytes:
-                raise AuxOutputError("AUX output exceeds the total-byte limit")
+                raise TexCompilationContractError(
+                    "AUX output exceeds the total-byte limit"
+                )
             yield aux_file
 
 
@@ -491,7 +507,9 @@ def _read_brace_group(text: str, start: int) -> tuple[str, int]:
     """Read one balanced TeX group without interpreting its nested contents."""
 
     if start >= len(text) or text[start] != "{":
-        raise AuxOutputError("AUX output contains a malformed mapping directive")
+        raise TexCompilationContractError(
+            "AUX output contains a malformed mapping directive"
+        )
     depth = 1
     cursor = start + 1
     while cursor < len(text):
@@ -506,7 +524,9 @@ def _read_brace_group(text: str, start: int) -> tuple[str, int]:
             if depth == 0:
                 return text[start + 1 : cursor], cursor + 1
         cursor += 1
-    raise AuxOutputError("AUX output contains a malformed mapping directive")
+    raise TexCompilationContractError(
+        "AUX output contains a malformed mapping directive"
+    )
 
 
 def _skip_whitespace(text: str, cursor: int) -> int:
@@ -528,7 +548,9 @@ def _parse_mapping_directives(text: str) -> Iterator[tuple[str, str, str]]:
         if leading.startswith("{"):
             leading, _ = _read_brace_group(leading, 0)
         elif kind == "newlabel":
-            raise AuxOutputError("AUX output contains a malformed mapping directive")
+            raise TexCompilationContractError(
+                "AUX output contains a malformed mapping directive"
+            )
         yield kind, key, leading
 
 
@@ -547,7 +569,9 @@ def _parse_aux_files(
 
     def check_mapping_limit() -> None:
         if len(label_values) + len(bibliography_values) > limits.max_recovered_mappings:
-            raise AuxOutputError("AUX output exceeds the mapping-count limit")
+            raise TexCompilationContractError(
+                "AUX output exceeds the mapping-count limit"
+            )
 
     for aux_file in _bounded_aux_paths(workspace, limits):
         relative = aux_file.relative_to(workspace).as_posix()
@@ -556,19 +580,27 @@ def _parse_aux_files(
         with aux_file.open("rb") as handle:
             payload = handle.read(limits.max_aux_file_bytes + 1)
         if len(payload) > limits.max_aux_file_bytes:
-            raise AuxOutputError("AUX output exceeds the per-file byte limit")
+            raise TexCompilationContractError(
+                "AUX output exceeds the per-file byte limit"
+            )
         text = payload.decode("utf-8", errors="replace")
         for kind, raw_key, raw_value in _parse_mapping_directives(text):
             key = raw_key if kind == "newlabel" else raw_key.strip()
             value = raw_value.strip()
             if len(key) > 256 or len(value) > 128:
-                raise AuxOutputError("AUX output contains an oversized mapping")
+                raise TexCompilationContractError(
+                    "AUX output contains an oversized mapping"
+                )
             if not key:
-                raise AuxOutputError("AUX output contains an invalid mapping")
+                raise TexCompilationContractError(
+                    "AUX output contains an invalid mapping"
+                )
             if kind == "newlabel":
                 label = normalize_source_label_key(key)
                 if label is None:
-                    raise AuxOutputError("AUX output contains an invalid label mapping")
+                    raise TexCompilationContractError(
+                        "AUX output contains an invalid label mapping"
+                    )
                 if not value:
                     continue
                 if label not in label_values:
@@ -576,7 +608,9 @@ def _parse_aux_files(
                     check_mapping_limit()
                 label_values[label].add(value)
             elif not value:
-                raise AuxOutputError("AUX output contains an invalid mapping")
+                raise TexCompilationContractError(
+                    "AUX output contains an invalid mapping"
+                )
             else:
                 if key not in bibliography_values:
                     bibliography_values[key] = set()
@@ -639,19 +673,19 @@ def _recorder_evidence(
         return _RecorderTrace(unusable=True)
     try:
         if recorder_path.is_symlink() or not recorder_path.is_file():
-            raise AuxOutputError("recorder output is not a regular file")
+            raise TexCompilationContractError("recorder output is not a regular file")
         size = recorder_path.stat().st_size
         if size > limits.max_recorder_file_bytes:
             return _RecorderTrace(unusable=True)
         payload = recorder_path.read_bytes()
     except OSError as exc:
-        raise AuxOutputError("recorder output could not be read") from exc
+        raise TexCompilationContractError("recorder output could not be read") from exc
     if payload and not payload.endswith((b"\n", b"\r")):
-        raise AuxOutputError("recorder output is truncated")
+        raise TexCompilationContractError("recorder output is truncated")
     try:
         text = payload.decode("utf-8", errors="strict")
     except UnicodeDecodeError as exc:
-        raise AuxOutputError("recorder output is malformed") from exc
+        raise TexCompilationContractError("recorder output is malformed") from exc
 
     resolved_workspace = source_workspace.resolve()
     logical_workspace = (
@@ -670,22 +704,26 @@ def _recorder_evidence(
         if len(line_bytes) > limits.max_recorder_line_bytes:
             return _RecorderTrace(unusable=True)
         if any(ord(character) < 32 and character != "\t" for character in raw_line):
-            raise AuxOutputError("recorder output contains control characters")
+            raise TexCompilationContractError(
+                "recorder output contains control characters"
+            )
         if raw_line.startswith("PWD "):
             raw_pwd = raw_line[4:].strip()
             if not raw_pwd or len(raw_pwd) > limits.max_recorder_path_length:
-                raise AuxOutputError("recorder PWD is malformed")
+                raise TexCompilationContractError("recorder PWD is malformed")
             pwd_path = Path(raw_pwd)
             if not pwd_path.is_absolute() or ".." in pwd_path.parts:
-                raise AuxOutputError("recorder PWD is unsafe")
+                raise TexCompilationContractError("recorder PWD is unsafe")
             recorder_pwd = Path(os.path.normpath(raw_pwd))
             if recorder_pwd != logical_cwd:
-                raise AuxOutputError("recorder PWD disagrees with the compiler attempt")
+                raise TexCompilationContractError(
+                    "recorder PWD disagrees with the compiler attempt"
+                )
             continue
         if not raw_line.startswith("INPUT"):
             continue
         if not raw_line.startswith("INPUT "):
-            raise AuxOutputError("recorder input event is malformed")
+            raise TexCompilationContractError("recorder input event is malformed")
         event_count += 1
         if event_count > limits.max_recorder_events:
             return _RecorderTrace(unusable=True)
@@ -693,7 +731,7 @@ def _recorder_evidence(
         if len(raw_path) > limits.max_recorder_path_length:
             return _RecorderTrace(unusable=True)
         if not raw_path or "\x00" in raw_path:
-            raise AuxOutputError("recorder input path is malformed")
+            raise TexCompilationContractError("recorder input path is malformed")
         input_path = Path(raw_path)
         logical_candidate = (
             input_path if input_path.is_absolute() else recorder_pwd / input_path
@@ -703,7 +741,9 @@ def _recorder_evidence(
             relative = logical_resolved.relative_to(logical_workspace)
             resolved = (resolved_workspace / relative).resolve()
         except OSError as exc:
-            raise AuxOutputError("recorder input path could not be resolved") from exc
+            raise TexCompilationContractError(
+                "recorder input path could not be resolved"
+            ) from exc
         except ValueError:
             resolved = logical_resolved
         if not resolved.is_relative_to(resolved_workspace):
@@ -716,7 +756,9 @@ def _recorder_evidence(
                 part.casefold() in _SYSTEM_TEX_PATH_MARKERS for part in resolved.parts
             ):
                 continue
-            raise AuxOutputError("recorder input escaped the copied source workspace")
+            raise TexCompilationContractError(
+                "recorder input escaped the copied source workspace"
+            )
         relative = resolved.relative_to(resolved_workspace)
         # TeX records every input it opens, including generated ``.aux``/``.toc``
         # files and local binary assets.  Those are neither source-graph nodes nor
@@ -728,10 +770,14 @@ def _recorder_evidence(
             continue
         relative_text = relative.as_posix()
         if relative_text not in source_snapshot:
-            raise AuxOutputError("recorder input was not present in the copied source")
+            raise TexCompilationContractError(
+                "recorder input was not present in the copied source"
+            )
         archive_path = source_workspace / relative
         if archive_path.is_symlink() or not archive_path.is_file():
-            raise AuxOutputError("recorder input is not a regular archive file")
+            raise TexCompilationContractError(
+                "recorder input is not a regular archive file"
+            )
         if not input_runs or input_runs[-1] != relative_text:
             input_runs.append(relative_text)
         # Keep the exact spelling observed by the compiler private.  SyncTeX
@@ -749,7 +795,9 @@ def _recorder_evidence(
         tuple(input_runs),
     )
     if not inputs or compile_target not in inputs:
-        raise AuxOutputError("recorder output contains no usable root-bound trace")
+        raise TexCompilationContractError(
+            "recorder output contains no usable root-bound trace"
+        )
     return _RecorderTrace(
         inputs=tuple(inputs),
         query_spellings=tuple(
@@ -787,7 +835,7 @@ def compile_aux(
 
 __all__ = [
     "AuxCompilationLimits",
-    "AuxOutputError",
+    "TexCompilationContractError",
     "AuxProcessOutcome",
     "AuxProcessRunner",
     "compile_aux",

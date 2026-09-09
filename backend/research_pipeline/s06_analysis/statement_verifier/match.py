@@ -291,6 +291,7 @@ def _match_one_statement(
         match_quality=quality,
         coverage_metrics=build_coverage_metrics(best_for_report, cfg),
         recovered_out_of_window=recovered,
+        reference_candidate=scored_to_candidate_report(matched),
         best_same_type_candidate=scored_to_candidate_report(best_for_report),
         best_cross_type_candidate=scored_to_candidate_report(best_cross_forward)
         if include_diagnostics
@@ -336,9 +337,9 @@ def compare_paper(
         )
         if (
             entry.result in ("matched", "covered")
-            and entry.best_same_type_candidate is not None
+            and entry.reference_candidate is not None
         ):
-            used.add(entry.best_same_type_candidate.global_index)
+            used.add(entry.reference_candidate.global_index)
             cursor = new_cursor
         results.append(entry)
 

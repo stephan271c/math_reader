@@ -15,7 +15,7 @@ import {
 import { isApiErrorCode } from "@/lib/api/errors";
 import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys, queryKeys } from "@/lib/query-keys";
-import { upsertDocumentInProjectDocuments } from "@/sections/pdf-viewer/upload/use-upload-document";
+import { upsertDocumentFirst } from "@/sections/pdf-viewer/upload/use-upload-document";
 
 export interface ImportArxivDocumentMutationVariables {
   apiUrl: string;
@@ -90,7 +90,7 @@ export function useImportArxivDocument(
       );
       queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
         projectDocumentsKey,
-        (current) => upsertDocumentInProjectDocuments(current, document),
+        (current) => upsertDocumentFirst(current, document),
       );
       void queryClient.invalidateQueries({
         exact: true,

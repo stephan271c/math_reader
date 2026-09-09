@@ -54,33 +54,33 @@ def project_documents_context_from_snapshots(
         )
     ]
 
-    rendered_items: list[ProjectDocumentContextItem] = []
-    rendered_item_lines_length = 0
+    included_items: list[ProjectDocumentContextItem] = []
+    item_chars = 0
     truncated = len(items) > MAX_PROJECT_DOCUMENT_ENTRIES
     for index, item in enumerate(
         items[:MAX_PROJECT_DOCUMENT_ENTRIES],
         start=1,
     ):
-        item_line_length = len(render_project_document_item_line(index, item))
-        candidate_item_lines_length = rendered_item_lines_length + item_line_length
+        line_chars = len(render_project_document_item_line(index, item))
+        candidate_chars = item_chars + line_chars
         candidate_truncated = truncated or index < len(items)
         rendered_length = project_documents_context_rendered_length(
             total_count=len(items),
-            rendered_count=index,
+            included_count=index,
             truncated=candidate_truncated,
-            item_lines_length=candidate_item_lines_length,
+            item_chars=candidate_chars,
         )
-        if rendered_length > MAX_PROJECT_DOCUMENT_CONTEXT_CHARS and rendered_items:
+        if rendered_length > MAX_PROJECT_DOCUMENT_CONTEXT_CHARS and included_items:
             truncated = True
             break
-        rendered_items.append(item)
-        rendered_item_lines_length = candidate_item_lines_length
+        included_items.append(item)
+        item_chars = candidate_chars
 
     return {
         "total_count": len(items),
-        "rendered_count": len(rendered_items),
-        "truncated": truncated or len(rendered_items) < len(items),
-        "items": rendered_items,
+        "included_count": len(included_items),
+        "truncated": truncated or len(included_items) < len(items),
+        "items": included_items,
     }
 
 

@@ -139,15 +139,15 @@ async def test_failed_new_membership_rolls_back_document_and_artifact(
         assert await session.get(DocumentArtifact, document_id) is None
 
 
-async def test_mark_ocr_pending_for_retry_requires_existing_document(
+async def test_admit_ocr_work_requires_existing_document(
     session_factory,
 ) -> None:
     async with session_factory() as session:
         with pytest.raises(DocumentNotFoundError):
-            await _ingest(session, session_factory).mark_ocr_pending_for_retry(uuid4())
+            await _ingest(session, session_factory).admit_ocr_work(uuid4())
 
 
-async def test_mark_ocr_pending_for_retry_requires_source_pdf(
+async def test_admit_ocr_work_requires_source_pdf(
     session_factory,
     app_factory,
 ) -> None:
@@ -159,13 +159,11 @@ async def test_mark_ocr_pending_for_retry_requires_source_pdf(
 
     async with session_factory() as session:
         with pytest.raises(DocumentPdfNotFoundError):
-            await _ingest(session, session_factory).mark_ocr_pending_for_retry(
-                document_id
-            )
+            await _ingest(session, session_factory).admit_ocr_work(document_id)
 
 
 @pytest.mark.parametrize("line_index_state", ["current", "absent", "partial"])
-async def test_mark_ocr_pending_for_retry_updates_failed_document(
+async def test_admit_ocr_work_updates_failed_document(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -201,9 +199,9 @@ async def test_mark_ocr_pending_for_retry_updates_failed_document(
         else:
             assert artifact.pdf_line_index_json is not None
             assert artifact.pdf_line_index_version is None
-        preparation = await _ingest(
-            session, session_factory
-        ).mark_ocr_pending_for_retry(document_id)
+        preparation = await _ingest(session, session_factory).admit_ocr_work(
+            document_id
+        )
         await session.commit()
 
     assert preparation.should_enqueue is True
@@ -214,7 +212,7 @@ async def test_mark_ocr_pending_for_retry_updates_failed_document(
     assert stored.status == DocumentStatus.ocr_pending
 
 
-async def test_mark_ocr_pending_for_retry_starts_uploaded_document(
+async def test_admit_ocr_work_starts_uploaded_document(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -223,9 +221,9 @@ async def test_mark_ocr_pending_for_retry_starts_uploaded_document(
     await app_factory.add_artifact(document_id, source_pdf=pdf_bytes)
 
     async with session_factory() as session:
-        preparation = await _ingest(
-            session, session_factory
-        ).mark_ocr_pending_for_retry(document_id)
+        preparation = await _ingest(session, session_factory).admit_ocr_work(
+            document_id
+        )
         await session.commit()
 
     assert preparation.should_enqueue is True
@@ -243,7 +241,7 @@ async def test_mark_ocr_pending_for_retry_starts_uploaded_document(
     ],
 )
 @pytest.mark.parametrize("line_index_state", ["absent", "older_complete"])
-async def test_mark_ocr_pending_for_retry_repairs_legacy_settled_document(
+async def test_admit_ocr_work_repairs_legacy_settled_document(
     session_factory,
     app_factory,
     status: DocumentStatus,
@@ -266,16 +264,16 @@ async def test_mark_ocr_pending_for_retry_repairs_legacy_settled_document(
             await session.commit()
 
     async with session_factory() as session:
-        preparation = await _ingest(
-            session, session_factory
-        ).mark_ocr_pending_for_retry(document_id)
+        preparation = await _ingest(session, session_factory).admit_ocr_work(
+            document_id
+        )
         await session.commit()
 
     assert preparation.should_enqueue is True
     assert preparation.document.status == DocumentStatus.ocr_pending
 
 
-async def test_mark_ocr_pending_for_retry_returns_pending_without_second_enqueue(
+async def test_admit_ocr_work_returns_pending_without_second_enqueue(
     session_factory,
     app_factory,
 ) -> None:
@@ -284,15 +282,15 @@ async def test_mark_ocr_pending_for_retry_returns_pending_without_second_enqueue
     await _store_migration_shaped_absent_line_index(session_factory, document_id)
 
     async with session_factory() as session:
-        preparation = await _ingest(
-            session, session_factory
-        ).mark_ocr_pending_for_retry(document_id)
+        preparation = await _ingest(session, session_factory).admit_ocr_work(
+            document_id
+        )
 
     assert preparation.should_enqueue is False
     assert preparation.document.status == DocumentStatus.ocr_pending
 
 
-async def test_mark_ocr_pending_for_retry_rejects_nonretryable_status(
+async def test_admit_ocr_work_rejects_nonretryable_status(
     session_factory,
     app_factory,
     pdf_bytes: bytes,
@@ -307,9 +305,7 @@ async def test_mark_ocr_pending_for_retry_rejects_nonretryable_status(
 
     async with session_factory() as session:
         with pytest.raises(DocumentOcrRetryNotAllowedError):
-            await _ingest(session, session_factory).mark_ocr_pending_for_retry(
-                document_id
-            )
+            await _ingest(session, session_factory).admit_ocr_work(document_id)
 
 
 @pytest.mark.parametrize(
@@ -320,7 +316,7 @@ async def test_mark_ocr_pending_for_retry_rejects_nonretryable_status(
         DocumentStatus.indexing_pending,
     ],
 )
-async def test_mark_ocr_pending_for_retry_rejects_legacy_absence_in_ineligible_status(
+async def test_admit_ocr_work_rejects_legacy_absence_in_ineligible_status(
     session_factory,
     app_factory,
     status: DocumentStatus,
@@ -331,9 +327,7 @@ async def test_mark_ocr_pending_for_retry_rejects_legacy_absence_in_ineligible_s
 
     async with session_factory() as session:
         with pytest.raises(DocumentOcrRetryNotAllowedError):
-            await _ingest(session, session_factory).mark_ocr_pending_for_retry(
-                document_id
-            )
+            await _ingest(session, session_factory).admit_ocr_work(document_id)
 
 
 async def test_record_ocr_enqueue_failure_marks_document_failed(

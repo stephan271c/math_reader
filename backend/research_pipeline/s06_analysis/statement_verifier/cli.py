@@ -8,7 +8,7 @@ from ...workspace import DEFAULT_DATA_ROOT
 
 from .engine import verify_paper
 from .io import find_all_statements_files, find_statements_file
-from .types import ParseabilityError, ThresholdConfig
+from .types import VerifierInputError, ThresholdConfig
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -187,13 +187,12 @@ def main() -> int:
                     **common_kwargs,
                 )
             )
-        except ParseabilityError as exc:
+        except VerifierInputError as exc:
             first = exc.errors[0]
             print(
-                "Error: found unparseable llm_output file(s). "
-                "Current pipelines write normalized extraction payloads directly, "
-                "so these files likely came from an older run or were edited manually. "
-                "Re-run extraction with the current LiteLLM pipeline before verify.\n"
+                "Error: verifier inputs are missing or invalid. "
+                "Check the reported input path and details, then correct the "
+                "input or selected directory before running verification again.\n"
                 f"First issue: {first['file']} -> {first['error']}"
             )
             return 1

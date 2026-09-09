@@ -57,31 +57,35 @@ def _format_weight(value: float) -> str:
 
 
 def similarity_ratios(
-    gold_norm: str, pred_norm: str, include_partial: bool
+    normalized_source: str, normalized_candidate: str, include_partial: bool
 ) -> tuple[float, float, float]:
     """Compute the three similarity ratios without retaining input strings."""
-    token_set_ratio = float(fuzz.token_set_ratio(gold_norm, pred_norm))
-    token_ratio = float(fuzz.token_ratio(gold_norm, pred_norm))
+    token_set_ratio = float(
+        fuzz.token_set_ratio(normalized_source, normalized_candidate)
+    )
+    token_ratio = float(fuzz.token_ratio(normalized_source, normalized_candidate))
     partial_ratio = (
-        float(fuzz.partial_ratio(gold_norm, pred_norm)) if include_partial else 0.0
+        float(fuzz.partial_ratio(normalized_source, normalized_candidate))
+        if include_partial
+        else 0.0
     )
     return token_set_ratio, token_ratio, partial_ratio
 
 
 @lru_cache(maxsize=500_000)
 def _similarity_scores(
-    gold_norm: str, pred_norm: str, include_partial: bool
+    normalized_source: str, normalized_candidate: str, include_partial: bool
 ) -> tuple[float, float, float]:
-    return similarity_ratios(gold_norm, pred_norm, include_partial)
+    return similarity_ratios(normalized_source, normalized_candidate, include_partial)
 
 
 def score_statements(
-    gold_norm: str,
-    pred_norm: str,
-    gold_tokens: frozenset[str] | None = None,
-    pred_tokens: frozenset[str] | None = None,
-    gold_len: int | None = None,
-    pred_len: int | None = None,
+    normalized_source: str,
+    normalized_candidate: str,
+    source_tokens: frozenset[str] | None = None,
+    candidate_tokens: frozenset[str] | None = None,
+    source_chars: int | None = None,
+    candidate_chars: int | None = None,
     *,
     include_partial: bool = True,
     composite_weights: CompositeWeights | None = None,
@@ -89,25 +93,31 @@ def score_statements(
     """Score normalized statements with recall/precision diagnostics."""
 
     weights = composite_weights or DEFAULT_COMPOSITE_WEIGHTS
-    if not gold_norm and not pred_norm:
+    if not normalized_source and not normalized_candidate:
         return MatchScores.perfect()
 
     token_set_ratio, token_ratio, partial_ratio = _similarity_scores(
-        gold_norm, pred_norm, include_partial
+        normalized_source, normalized_candidate, include_partial
     )
 
-    if gold_len is None:
-        gold_len = len(gold_norm)
-    if pred_len is None:
-        pred_len = len(pred_norm)
-    len_ratio = (pred_len / gold_len) if gold_len else 0.0
+    if source_chars is None:
+        source_chars = len(normalized_source)
+    if candidate_chars is None:
+        candidate_chars = len(normalized_candidate)
+    len_ratio = (candidate_chars / source_chars) if source_chars else 0.0
 
-    if gold_tokens is None:
-        gold_tokens = frozenset(gold_norm.split()) if gold_norm else frozenset()
-    if pred_tokens is None:
-        pred_tokens = frozenset(pred_norm.split()) if pred_norm else frozenset()
+    if source_tokens is None:
+        source_tokens = (
+            frozenset(normalized_source.split()) if normalized_source else frozenset()
+        )
+    if candidate_tokens is None:
+        candidate_tokens = (
+            frozenset(normalized_candidate.split())
+            if normalized_candidate
+            else frozenset()
+        )
 
-    overlap = len(gold_tokens & pred_tokens)
+    overlap = len(source_tokens & candidate_tokens)
 
     return MatchScores(
         token_set_ratio=token_set_ratio,
@@ -115,8 +125,8 @@ def score_statements(
         partial_ratio=partial_ratio,
         composite=weights.composite(token_set_ratio, token_ratio, partial_ratio),
         len_ratio=len_ratio,
-        token_recall=(overlap / len(gold_tokens)) if gold_tokens else 1.0,
-        token_precision=(overlap / len(pred_tokens)) if pred_tokens else 1.0,
+        token_recall=(overlap / len(source_tokens)) if source_tokens else 1.0,
+        token_precision=(overlap / len(candidate_tokens)) if candidate_tokens else 1.0,
     )
 
 

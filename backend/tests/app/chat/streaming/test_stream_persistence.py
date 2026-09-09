@@ -466,7 +466,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
                                 },
                                 {
                                     "id": "call-2",
-                                    "name": "statement_search",
+                                    "name": "search_statements",
                                     "args": {
                                         "query": "Theorem 1.1",
                                         "document_id": str(uuid4()),
@@ -514,7 +514,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         output_result=ToolOutputResult(
             status="success",
             output=AssistantStatementSearchResult(matches=()),
-            tool_name="statement_search",
+            tool_name="search_statements",
         ),
         data_chunks=(),
     )

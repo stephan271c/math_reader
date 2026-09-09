@@ -32,7 +32,7 @@ from app.external_sources.display_markdown import (
     render_external_source_display_markdown,
 )
 from app.external_sources.indexing import (
-    ExternalSourceDocumentPreparation,
+    ExternalSourceEmbeddingInput,
     ExternalSourceEmbeddingDiagnostics,
     ExternalSourcePipelineMigration,
     ExternalSourcePipelineRevisions,
@@ -41,7 +41,7 @@ from app.external_sources.indexing import (
     ExternalSourcePreparationLimit,
     ExternalSourcePublicationExpectation,
     ExternalSourcePublicationRaceError,
-    PreparedExternalSourceDocument,
+    EmbeddedExternalSourceDocument,
     external_source_document_is_fresh,
     external_source_preparation_group_admission,
     external_source_publication_expectation,
@@ -101,7 +101,7 @@ class StoredDependencySnapshotIncompatible(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class _StoredCandidate:
-    preparation: ExternalSourceDocumentPreparation
+    preparation: ExternalSourceEmbeddingInput
     expectation: ExternalSourcePublicationExpectation
     observed_stale_generation: int | None = None
 
@@ -380,7 +380,7 @@ async def _read_dependency_candidate(
             expected_dimensions=settings.pgvector_dimensions,
         )
         return _StoredCandidate(
-            preparation=ExternalSourceDocumentPreparation(
+            preparation=ExternalSourceEmbeddingInput(
                 document=document,
                 chunks=chunks,
                 content_hash=record.content_hash,
@@ -452,7 +452,7 @@ async def _read_migration_candidate(
             previous_revisions=prior,
         )
         return _StoredCandidate(
-            preparation=ExternalSourceDocumentPreparation(
+            preparation=ExternalSourceEmbeddingInput(
                 document=document,
                 chunks=chunks,
                 content_hash=record.content_hash,
@@ -535,7 +535,7 @@ async def publish_stored_projection_migration(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     source: ExternalSource,
-    prepared: PreparedExternalSourceDocument,
+    prepared: EmbeddedExternalSourceDocument,
     expectation: ExternalSourcePublicationExpectation,
     lease_token: UUID,
     preference_version: int,
@@ -572,7 +572,7 @@ async def publish_stored_dependency_repair(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     source: ExternalSource,
-    prepared: PreparedExternalSourceDocument,
+    prepared: EmbeddedExternalSourceDocument,
     expectation: ExternalSourcePublicationExpectation,
     lease_token: UUID,
     preference_version: int,

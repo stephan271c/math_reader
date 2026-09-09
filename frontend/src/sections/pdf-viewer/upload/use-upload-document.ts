@@ -17,7 +17,7 @@ import type { UploadDocumentMutationVariables } from "./local-upload-types";
 export const LOCAL_UPLOAD_MUTATION_GC_TIME_MS =
   typeof window === "undefined" ? 100 : 10 * 60 * 1000;
 
-export function upsertDocumentInProjectDocuments(
+export function upsertDocumentFirst(
   documents: ProjectDocumentSummaryRead[] | undefined,
   document: ProjectDocumentSummaryRead,
 ): ProjectDocumentSummaryRead[] {
@@ -60,7 +60,7 @@ export function useUploadDocument(options: {
       );
       queryClient.setQueryData<ProjectDocumentSummaryRead[]>(
         projectDocumentsKey,
-        (current) => upsertDocumentInProjectDocuments(current, document),
+        (current) => upsertDocumentFirst(current, document),
       );
       void queryClient.invalidateQueries({
         exact: true,

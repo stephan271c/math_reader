@@ -13,9 +13,9 @@ from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.indexing import (
-    ExternalSourceDocumentPreparation,
+    ExternalSourceEmbeddingInput,
     ExternalSourcePreparationGroupBounds,
-    PreparedExternalSourceDocument,
+    EmbeddedExternalSourceDocument,
     ExternalSourcePipelineRevisions,
     ExternalSourcePublicationExpectation,
     ExternalSourceStoredInput,
@@ -263,7 +263,7 @@ async def test_prepare_documents_batches_missing_vectors_and_isolates_oversized(
     [second_base] = build_external_source_chunks(second)
     [third_base] = build_external_source_chunks(third)
     preparations = (
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=first,
             chunks=(
                 replace(first_base, chunk_key="first-new", model_text="first-new"),
@@ -272,7 +272,7 @@ async def test_prepare_documents_batches_missing_vectors_and_isolates_oversized(
             index_fingerprint="test-index",
             reusable_embeddings=(None, (1.0, 1.0, 1.0)),
         ),
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=second,
             chunks=(
                 replace(
@@ -287,7 +287,7 @@ async def test_prepare_documents_batches_missing_vectors_and_isolates_oversized(
             ),
             index_fingerprint="test-index",
         ),
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=third,
             chunks=(third_base,),
             index_fingerprint="test-index",
@@ -338,7 +338,7 @@ async def test_prepare_documents_with_complete_reuse_skips_runtime() -> None:
 
     result = await prepare_external_source_documents(
         (
-            ExternalSourceDocumentPreparation(
+            ExternalSourceEmbeddingInput(
                 document=document,
                 chunks=chunks,
                 index_fingerprint="test-index",
@@ -376,15 +376,15 @@ def test_preparation_group_admission_splits_deterministically_at_each_bound(
         )
         [chunk] = build_external_source_chunks(document)
         preparations.append(
-            ExternalSourceDocumentPreparation(
+            ExternalSourceEmbeddingInput(
                 document=document,
                 chunks=(replace(chunk, model_text=f"new{index}"),),
                 index_fingerprint="test-index",
             )
         )
 
-    groups: list[tuple[ExternalSourceDocumentPreparation, ...]] = []
-    current: tuple[ExternalSourceDocumentPreparation, ...] = ()
+    groups: list[tuple[ExternalSourceEmbeddingInput, ...]] = []
+    current: tuple[ExternalSourceEmbeddingInput, ...] = ()
     for preparation in preparations:
         admission = external_source_preparation_group_admission(
             current,
@@ -426,18 +426,18 @@ def test_preparation_group_isolates_over_target_document_between_neighbors() -> 
         replace(large_chunk, chunk_key="large-1", model_text="also-oversized"),
     )
     preparations = (
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=before,
             chunks=(replace(before_chunk, model_text="ok"),),
             index_fingerprint="test-index",
         ),
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=large,
             chunks=large_chunks,
             index_fingerprint="test-index",
             retained_stored_vector_count=1,
         ),
-        ExternalSourceDocumentPreparation(
+        ExternalSourceEmbeddingInput(
             document=after,
             chunks=(replace(after_chunk, model_text="ok"),),
             index_fingerprint="test-index",
@@ -481,7 +481,7 @@ def test_preparation_group_resources_account_for_all_retained_vector_sets() -> N
         replace(chunk, chunk_key="reused", model_text="reused"),
         replace(chunk, chunk_key="missing", model_text="missing"),
     )
-    preparation = ExternalSourceDocumentPreparation(
+    preparation = ExternalSourceEmbeddingInput(
         document=document,
         chunks=chunks,
         index_fingerprint="test-index",
@@ -541,7 +541,7 @@ async def test_prepared_publication_loads_complete_document_graph_once(
         assert existing is not None
         expectation = external_source_publication_expectation(existing)
     assert expectation.stored_vector_count == len(chunks)
-    prepared = PreparedExternalSourceDocument(
+    prepared = EmbeddedExternalSourceDocument(
         document=document,
         chunks=chunks,
         embeddings=vectors,

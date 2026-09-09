@@ -82,11 +82,11 @@ function SyncHarness({
   initialViewerState = viewerStateWithCapturedThreadWorkspace(),
   hasDocumentIdsQuery = false,
   onHydrationFailureView,
-  onHydratedScope,
+  onRestoredWorkspaceScope,
   onOpenDocument,
   onViewerState,
   projectDocuments = [documentFixture("backend-doc")],
-  projectDocumentsReadyForWorkspaceSync = true,
+  projectDocumentListReady = true,
   scope = THREAD_SCOPE,
   selectedDocumentIds = [],
   setSelectedDocumentIds = () => undefined,
@@ -104,14 +104,14 @@ function SyncHarness({
   onHydrationFailureView?: (
     failure: PdfWorkspaceHydrationFailureView | null,
   ) => void;
-  onHydratedScope?: (scope: VisibleWorkspaceScope | null) => void;
+  onRestoredWorkspaceScope?: (scope: VisibleWorkspaceScope | null) => void;
   onOpenDocument: (
     documentId: string,
     options?: { autoActivate?: boolean; initialPageNumber?: number },
   ) => unknown;
   onViewerState?: (viewerState: ViewerState) => void;
   projectDocuments?: ProjectDocumentSummaryRead[];
-  projectDocumentsReadyForWorkspaceSync?: boolean;
+  projectDocumentListReady?: boolean;
   scope?: VisibleWorkspaceScope;
   selectedDocumentIds?: string[];
   setSelectedDocumentIds?: (input: {
@@ -142,7 +142,7 @@ function SyncHarness({
     onViewerState?.(viewerStateForSync);
   }, [onViewerState, viewerStateForSync]);
 
-  const { hydratedScope, hydrationFailure } = usePdfWorkspaceSync({
+  const { restoredWorkspaceScope, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: (documentId) => {
       const nextState = {
         ...viewerStateRef.current,
@@ -194,7 +194,7 @@ function SyncHarness({
       }
     },
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     scope,
     selectedDocumentIds,
     setSelectedDocumentIds,
@@ -207,8 +207,8 @@ function SyncHarness({
     onHydrationFailureView?.(hydrationFailure);
   }, [hydrationFailure, onHydrationFailureView]);
   useEffect(() => {
-    onHydratedScope?.(hydratedScope);
-  }, [hydratedScope, onHydratedScope]);
+    onRestoredWorkspaceScope?.(restoredWorkspaceScope);
+  }, [restoredWorkspaceScope, onRestoredWorkspaceScope]);
 
   return hydrationFailure
     ? createElement(PdfWorkspaceHydrationFailureSurface, {
@@ -232,7 +232,7 @@ type HydrationDesiredStateHarnessProps = {
     failure: PdfWorkspaceHydrationFailureView | null,
   ) => void;
   projectDocuments: ProjectDocumentSummaryRead[];
-  projectDocumentsReadyForWorkspaceSync?: boolean;
+  projectDocumentListReady?: boolean;
   scope?: VisibleWorkspaceScope;
   selectedDocumentIds?: string[];
   threadWorkspace?: ChatThreadWorkspaceStateForApi | null;
@@ -244,7 +244,7 @@ function HydrationDesiredStateProbe({
   onDesiredState,
   onSummaryLookupFailure,
   projectDocuments,
-  projectDocumentsReadyForWorkspaceSync = true,
+  projectDocumentListReady = true,
   scope = PROJECT_SCOPE,
   selectedDocumentIds = [],
   threadWorkspace = null,
@@ -255,7 +255,7 @@ function HydrationDesiredStateProbe({
       apiUrl: API_URL,
       hasDocumentIdsQuery,
       projectDocuments,
-      projectDocumentsReadyForWorkspaceSync,
+      projectDocumentListReady,
       scope,
       selectedDocumentIds,
       threadWorkspace,

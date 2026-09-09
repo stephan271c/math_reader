@@ -416,7 +416,7 @@ def test_statement_owned_equation_target_is_retained_and_wins_semantically() -> 
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=5,
+        bbox_block_radius=5,
         bbox_global_fallback=True,
         bbox_anchor_topk=2,
     ).graph.publish()
@@ -455,7 +455,7 @@ def test_ownerless_tex_equation_target_survives_without_theorem_edge() -> None:
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=5,
+        bbox_block_radius=5,
         bbox_global_fallback=True,
         bbox_anchor_topk=2,
     ).graph.publish()

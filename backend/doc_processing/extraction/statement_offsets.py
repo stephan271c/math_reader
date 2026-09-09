@@ -141,7 +141,7 @@ class StatementRecoveryCandidate:
         )
 
     @property
-    def is_prefix_fallback(self) -> bool:
+    def has_partial_boundary(self) -> bool:
         return self.method in {"bounded_one_sided", "weak_interval"}
 
     @property

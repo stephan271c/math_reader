@@ -183,7 +183,7 @@ def finalize(args: argparse.Namespace) -> int:
 
     adjudicated: list[dict[str, Any]] = []
     unresolved: list[dict[str, Any]] = []
-    remaining_after_two_adjudicators = 0
+    adjudicator_disagreement_count = 0
     for key in sorted(queue):
         left = first[key]
         right = second[key]
@@ -193,12 +193,12 @@ def finalize(args: argparse.Namespace) -> int:
             rationale = left.get("rationale") or right.get("rationale")
             resolution = "two-adjudicator resolution"
         elif key in manual:
-            remaining_after_two_adjudicators += 1
+            adjudicator_disagreement_count += 1
             grade = int(manual[key]["grade"])
             rationale = manual[key].get("rationale")
             resolution = "manual evidence review"
         else:
-            remaining_after_two_adjudicators += 1
+            adjudicator_disagreement_count += 1
             unresolved.append(
                 {
                     **queue[key],
@@ -237,7 +237,7 @@ def finalize(args: argparse.Namespace) -> int:
         "prior_pool": existing_payload.get("agreement"),
         "bm25_candidate_delta": {
             **resolved_payload["agreement"],
-            "remaining_after_two_adjudicators": remaining_after_two_adjudicators,
+            "adjudicator_disagreement_count": adjudicator_disagreement_count,
             "remaining_after_manual_review": len(unresolved),
         },
         "candidate_count": len(all_judgments),

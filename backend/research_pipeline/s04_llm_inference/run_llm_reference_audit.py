@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
@@ -50,7 +50,7 @@ DEFAULT_MODEL = "GLM-5"
 DEFAULT_SOURCE_MODEL = "GLM-5"  # where to read the parts jsons
 DEFAULT_PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "extract_refs.md"
 DEFAULT_DELAY_SECONDS = 15.0
-DEFAULT_DELAY_AFTER_REQUEST = 5.0
+DEFAULT_SUCCESS_COOLDOWN_SECONDS = 5.0
 DEFAULT_CONCURRENCY = 1
 DEFAULT_BATCH_CHAR_LIMIT = 20000
 
@@ -190,16 +190,16 @@ class StatementBatchJob:
     part_file: str
     paper_id: str
     statement_jobs: list[StatementJob]
-    batched_request: bool
+    uses_batch_schema: bool
 
     @classmethod
     def from_jobs(
-        cls, statement_jobs: list[StatementJob], *, batched_request: bool
+        cls, statement_jobs: list[StatementJob], *, uses_batch_schema: bool
     ) -> StatementBatchJob:
         if not statement_jobs:
             raise ValueError("statement_jobs must not be empty")
         copied_jobs = list(statement_jobs)
-        if not batched_request and len(copied_jobs) != 1:
+        if not uses_batch_schema and len(copied_jobs) != 1:
             raise ValueError(
                 "non-batched StatementBatchJob requires exactly one statement job"
             )
@@ -227,7 +227,7 @@ class StatementBatchJob:
             part_file=first_job.part_file,
             paper_id=first_job.paper_id,
             statement_jobs=copied_jobs,
-            batched_request=batched_request,
+            uses_batch_schema=uses_batch_schema,
         )
 
     @property
@@ -241,7 +241,7 @@ class StatementBatchJob:
     @property
     def request_payload(self) -> dict[str, Any]:
         """Return either a single-statement payload or a batched payload wrapper."""
-        if not self.batched_request:
+        if not self.uses_batch_schema:
             return self.statement_jobs[0].request_payload
         return {"statements": [job.request_payload for job in self.statement_jobs]}
 
@@ -426,7 +426,7 @@ def build_statement_batch_jobs(
 
     if batch_char_limit is None:
         return [
-            StatementBatchJob.from_jobs([job], batched_request=False)
+            StatementBatchJob.from_jobs([job], uses_batch_schema=False)
             for job in statement_jobs
         ]
 
@@ -440,7 +440,7 @@ def build_statement_batch_jobs(
 
         candidate_jobs = [*current_batch, statement_job]
         candidate_batch = StatementBatchJob.from_jobs(
-            candidate_jobs, batched_request=True
+            candidate_jobs, uses_batch_schema=True
         )
         # Character count is a provider-agnostic guardrail for prompt size; an
         # oversized single statement still runs alone so the audit can report it.
@@ -449,13 +449,13 @@ def build_statement_batch_jobs(
             continue
 
         batch_jobs.append(
-            StatementBatchJob.from_jobs(current_batch, batched_request=True)
+            StatementBatchJob.from_jobs(current_batch, uses_batch_schema=True)
         )
         current_batch = [statement_job]
 
     if current_batch:
         batch_jobs.append(
-            StatementBatchJob.from_jobs(current_batch, batched_request=True)
+            StatementBatchJob.from_jobs(current_batch, uses_batch_schema=True)
         )
 
     return batch_jobs
@@ -621,16 +621,16 @@ async def _process_statement_batch_job_body(
         else fallback_raw_response_chars
     )
 
-    token_info = ""
+    request_summary = ""
     if isinstance(usage, dict):
         prompt_tokens = usage.get("prompt_tokens", "?")
         completion_tokens = usage.get("completion_tokens", "?")
-        token_info = f" (prompt: {prompt_tokens}, completion: {completion_tokens}, {elapsed:.1f}s)"
+        request_summary = f" (prompt: {prompt_tokens}, completion: {completion_tokens}, {elapsed:.1f}s)"
     else:
-        token_info = f" ({elapsed:.1f}s)"
+        request_summary = f" ({elapsed:.1f}s)"
 
     batched_results: dict[int, dict[str, Any]] | None = None
-    if parse_error is None and batch_job.batched_request:
+    if parse_error is None and batch_job.uses_batch_schema:
         assert parsed_response is not None
         batched_results, parse_error = batch_job.parse_response_items(parsed_response)
 
@@ -639,7 +639,7 @@ async def _process_statement_batch_job_body(
             "  -> Parsed: %s statements=%s%s",
             batch_job.part_file,
             statement_indices,
-            token_info,
+            request_summary,
         )
     else:
         logger.warning(
@@ -647,7 +647,7 @@ async def _process_statement_batch_job_body(
             batch_job.part_file,
             statement_indices,
             parse_error,
-            token_info,
+            request_summary,
         )
 
     if parse_error is not None:
@@ -666,7 +666,7 @@ async def _process_statement_batch_job_body(
             for statement_job in batch_job.statement_jobs
         ]
 
-    if batch_job.batched_request:
+    if batch_job.uses_batch_schema:
         assert batched_results is not None
         results: list[dict[str, Any]] = []
         for statement_job in batch_job.statement_jobs:
@@ -759,7 +759,7 @@ async def process_files_async(
     source_model: str = DEFAULT_SOURCE_MODEL,
     output_model: str | None = None,
     delay: float = DEFAULT_DELAY_SECONDS,
-    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
+    success_cooldown_seconds: float = DEFAULT_SUCCESS_COOLDOWN_SECONDS,
     concurrency: int = DEFAULT_CONCURRENCY,
     batch_char_limit: int | None = DEFAULT_BATCH_CHAR_LIMIT,
     dry_run: bool = False,
@@ -974,7 +974,7 @@ async def process_files_async(
     if not api_key:
         raise ValueError("A LiteLLM API key is required for reference audit requests.")
     required_api_key: str = api_key
-    client = get_client(
+    client = build_client_config(
         api_key=required_api_key,
         retries_after_initial=settings.llm_retries_after_initial,
     )
@@ -996,7 +996,7 @@ async def process_files_async(
         run_batch_job,
         concurrency=concurrency,
         delay_between_starts=delay,
-        delay_after_success=delay_after_request,
+        success_cooldown_seconds=success_cooldown_seconds,
         stop_requested=is_shutdown_requested,
     )
 
@@ -1115,10 +1115,10 @@ Examples:
         help=f"Delay between starting requests in seconds (default: {DEFAULT_DELAY_SECONDS})",
     )
     parser.add_argument(
-        "--delay-after-request",
+        "--success-cooldown-seconds",
         type=float,
-        default=DEFAULT_DELAY_AFTER_REQUEST,
-        help=f"Delay after a request finishes before starting next (default: {DEFAULT_DELAY_AFTER_REQUEST})",
+        default=DEFAULT_SUCCESS_COOLDOWN_SECONDS,
+        help=f"Cooldown in seconds after a successful request while holding the worker slot (default: {DEFAULT_SUCCESS_COOLDOWN_SECONDS})",
     )
     parser.add_argument(
         "--batch-char-limit",
@@ -1184,7 +1184,7 @@ Examples:
                 source_model=args.source_model,
                 output_model=output_model,
                 delay=args.delay,
-                delay_after_request=args.delay_after_request,
+                success_cooldown_seconds=args.success_cooldown_seconds,
                 concurrency=args.concurrency,
                 batch_char_limit=args.batch_char_limit,
                 dry_run=args.dry_run,

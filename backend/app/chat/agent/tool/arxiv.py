@@ -95,7 +95,7 @@ def arxiv_tool_error_message(
     if isinstance(error, ArxivResearchContractError):
         return (
             "The arXiv request is invalid. Copy source='arxiv' and reference "
-            "from arxiv_search. Correct search filters or choose a valid "
+            "from search_arxiv. Correct search filters or choose a valid "
             "one-based offset; restart at 1."
         )
     return (
@@ -104,7 +104,7 @@ def arxiv_tool_error_message(
     )
 
 
-async def arxiv_search_impl(
+async def search_arxiv_impl(
     *,
     service: ArxivResearchService,
     query: str,
@@ -221,5 +221,5 @@ __all__ = [
     "ArxivSearchModelResult",
     "arxiv_tool_error_message",
     "arxiv_read_impl",
-    "arxiv_search_impl",
+    "search_arxiv_impl",
 ]

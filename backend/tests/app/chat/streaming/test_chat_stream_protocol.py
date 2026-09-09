@@ -90,7 +90,7 @@ def test_read_file_stream_projects_one_public_exact_range_source() -> None:
                 "document_title": "Paper",
                 "show_document_label": False,
                 "requested_offset": 20,
-                "requested_limit": 10,
+                "effective_limit": 10,
                 "start_line": 20,
                 "end_line": 29,
                 "total_lines": 40,
@@ -198,7 +198,7 @@ def test_rag_sources_chunk_serializes_compact_application_schema() -> None:
     }
 
 
-def test_statement_search_source_chunk_serializes_compact_schema() -> None:
+def test_search_statements_source_chunk_serializes_compact_schema() -> None:
     chunk = DataStatementSearchSourceChunk(
         id="call-statement",
         data=_statement_source_payload(),
@@ -408,7 +408,7 @@ def test_rag_source_rejects_invalid_preferred_target(
         RagCitationSource.model_validate(payload)
 
 
-def test_statement_search_source_rejects_statement_index_coercion() -> None:
+def test_search_statements_source_rejects_statement_index_coercion() -> None:
     with pytest.raises(ValidationError):
         DataStatementSearchSourceChunk.model_validate(
             {

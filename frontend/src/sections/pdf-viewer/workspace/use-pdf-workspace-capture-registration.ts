@@ -5,7 +5,7 @@ import { useLayoutEffect } from "react";
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import {
   createThreadWorkspaceCapture,
-  createThreadWorkspacePayloadFromViewerState,
+  buildWorkspacePayload,
 } from "@/lib/workspace/thread-state";
 import {
   sameVisibleWorkspaceScope,
@@ -20,9 +20,9 @@ import type { ViewerDocumentIdentityResolver } from "@/sections/pdf-viewer/pdf-v
 
 interface UsePdfWorkspaceCaptureRegistrationOptions {
   getViewerSnapshot: () => PdfViewerRuntimeSnapshot;
-  hydratedScope: VisibleWorkspaceScope | null;
+  restoredWorkspaceScope: VisibleWorkspaceScope | null;
   projectDocuments: ProjectDocumentSummaryRead[];
-  projectDocumentsReadyForWorkspaceSync: boolean;
+  projectDocumentListReady: boolean;
   readiness?: WorkspaceCaptureReadiness;
   scope: VisibleWorkspaceScope;
   viewerIdentity: ViewerDocumentIdentityResolver;
@@ -30,9 +30,9 @@ interface UsePdfWorkspaceCaptureRegistrationOptions {
 
 export function usePdfWorkspaceCaptureRegistration({
   getViewerSnapshot,
-  hydratedScope,
+  restoredWorkspaceScope,
   projectDocuments,
-  projectDocumentsReadyForWorkspaceSync,
+  projectDocumentListReady,
   readiness = "ready",
   scope,
   viewerIdentity,
@@ -42,10 +42,10 @@ export function usePdfWorkspaceCaptureRegistration({
   useLayoutEffect(() => {
     if (
       !scope.projectId ||
-      !projectDocumentsReadyForWorkspaceSync ||
+      !projectDocumentListReady ||
       readiness !== "ready" ||
-      hydratedScope === null ||
-      !sameVisibleWorkspaceScope(hydratedScope, scope)
+      restoredWorkspaceScope === null ||
+      !sameVisibleWorkspaceScope(restoredWorkspaceScope, scope)
     ) {
       return registerWorkspaceCapture({
         captureWorkspace: null,
@@ -57,7 +57,7 @@ export function usePdfWorkspaceCaptureRegistration({
       const viewerSnapshot = getViewerSnapshot();
       return createThreadWorkspaceCapture({
         scope,
-        payload: createThreadWorkspacePayloadFromViewerState({
+        payload: buildWorkspacePayload({
           currentPageByDocument: viewerSnapshot.currentPageByDocument,
           projectDocuments,
           viewerIdentity,
@@ -71,9 +71,9 @@ export function usePdfWorkspaceCaptureRegistration({
     });
   }, [
     getViewerSnapshot,
-    hydratedScope,
+    restoredWorkspaceScope,
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     readiness,
     registerWorkspaceCapture,
     scope,

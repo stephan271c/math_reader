@@ -142,11 +142,11 @@
       "AssistantToolPartType": {
         "enum": [
           "tool-list_project_documents",
-          "tool-retrieve_project_context",
+          "tool-search_project",
           "tool-read_source",
-          "tool-statement_search",
-          "tool-external_source_search",
-          "tool-arxiv_search",
+          "tool-search_statements",
+          "tool-search_external_sources",
+          "tool-search_arxiv",
           "tool-unavailable"
         ],
         "type": "string"
@@ -3331,6 +3331,11 @@
             "title": "Document Title",
             "type": "string"
           },
+          "effective_limit": {
+            "minimum": 1.0,
+            "title": "Effective Limit",
+            "type": "integer"
+          },
           "end_line": {
             "minimum": 1.0,
             "title": "End Line",
@@ -3340,11 +3345,6 @@
             "maxLength": 800,
             "title": "Preview",
             "type": "string"
-          },
-          "requested_limit": {
-            "minimum": 1.0,
-            "title": "Requested Limit",
-            "type": "integer"
           },
           "requested_offset": {
             "minimum": 1.0,
@@ -3385,7 +3385,7 @@
           "document_title",
           "show_document_label",
           "requested_offset",
-          "requested_limit",
+          "effective_limit",
           "start_line",
           "end_line",
           "total_lines",
@@ -6224,7 +6224,7 @@
     },
     "/api/v1/documents/{document_id}/ocr/retry": {
       "post": {
-        "description": "Atomically admit one failed OCR retry or legacy repair and dispatch it.\n\nThe pending state is committed before dispatch because OCR workers read\nartifacts through a separate session; dispatch failures are recorded on the\ndocument and translated to a service-unavailable API error. A concurrent\ncaller that observes the committed pending state does not publish twice.",
+        "description": "Atomically admit initial OCR, a failed retry, or legacy repair and dispatch it.\n\nThe pending state is committed before dispatch because OCR workers read\nartifacts through a separate session; dispatch failures are recorded on the\ndocument and translated to a service-unavailable API error. A concurrent\ncaller that observes the committed pending state does not publish twice.",
         "operationId": "retryDocumentOcr",
         "parameters": [
           {

@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from doc_processing.llm_io.telemetry import LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.text_generation import (
     TextGenerationResponseError,
@@ -331,7 +331,7 @@ async def _run_llm_extraction(
             for chunk in chunks
         ]
 
-    client = get_client(
+    client = build_client_config(
         api_key=config.api_key,
         base_url=config.base_url,
         custom_llm_provider=config.custom_llm_provider,
@@ -363,7 +363,7 @@ async def _run_llm_extraction(
             ),
             concurrency=config.concurrency,
             delay_between_starts=config.delay_seconds,
-            delay_after_success=config.delay_after_request,
+            success_cooldown_seconds=config.success_cooldown_seconds,
             required_on_result=(
                 report_chunk_progress if progress_callback is not None else None
             ),

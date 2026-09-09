@@ -84,7 +84,7 @@ class EvaluationPaper:
 def _selected_legacy_candidate(match: MatchResult) -> int | None:
     if match.result not in {"matched", "covered"}:
         return None
-    candidate = match.best_same_type_candidate
+    candidate = match.reference_candidate
     return candidate.global_index if candidate else None
 
 
@@ -673,8 +673,8 @@ def build_side_by_side_evaluation(
                             if v1_match.best_candidate
                             else []
                         ),
-                        "consumed_by_gold_index": (
-                            v1_match.best_candidate.consumed_by_gold_index
+                        "other_assignment_gold_index": (
+                            v1_match.best_candidate.other_assignment_gold_index
                             if v1_match.best_candidate
                             else None
                         ),

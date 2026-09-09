@@ -34,14 +34,14 @@ def _candidate() -> CandidateReport:
     [
         pytest.param(
             {"result": "matched", "match_quality": "exact"},
-            "requires best_same_type_candidate",
+            "requires reference_candidate",
             id="matched-needs-candidate",
         ),
         pytest.param(
             {
                 "result": "covered",
                 "match_quality": "covered",
-                "best_same_type_candidate": _candidate(),
+                "reference_candidate": _candidate(),
             },
             "requires coverage_metrics",
             id="covered-needs-coverage",
@@ -67,6 +67,7 @@ def test_match_result_rejects_invalid_domain_combinations(
         "match_quality": "none",
         "coverage_metrics": None,
         "recovered_out_of_window": False,
+        "reference_candidate": None,
         "best_same_type_candidate": None,
         "best_cross_type_candidate": None,
         **overrides,

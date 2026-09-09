@@ -8,7 +8,7 @@ import {
   type ViewerState,
 } from "@/lib/pdf/viewer-state";
 import { createViewerIdentityTestResolver } from "@/sections/pdf-viewer/test-utils";
-import { createThreadWorkspacePayloadFromViewerState } from "@/lib/workspace/thread-state";
+import { buildWorkspacePayload } from "@/lib/workspace/thread-state";
 
 function documentFixture(
   id: string,
@@ -51,7 +51,7 @@ test("workspace preferences persist only backend project documents", () => {
   const localUploadBackendDocumentIds = {
     "temp-1": "doc-1",
   };
-  const preferences = createThreadWorkspacePayloadFromViewerState({
+  const preferences = buildWorkspacePayload({
     currentPageByDocument: {
       "temp-1": 6,
       "doc-2": 9,
@@ -83,7 +83,7 @@ test("workspace preferences persist only backend project documents", () => {
     },
   };
   assert.deepEqual(
-    createThreadWorkspacePayloadFromViewerState({
+    buildWorkspacePayload({
       currentPageByDocument: { "doc-2": 9 },
       projectDocuments: [
         documentFixture("doc-1", "One.pdf"),
@@ -115,7 +115,7 @@ test("workspace preferences fall back active document when resolved active is in
       }),
     },
   };
-  const preferences = createThreadWorkspacePayloadFromViewerState({
+  const preferences = buildWorkspacePayload({
     currentPageByDocument: {},
     projectDocuments: [documentFixture("doc-1", "One.pdf")],
     viewerIdentity: createViewerIdentityTestResolver({

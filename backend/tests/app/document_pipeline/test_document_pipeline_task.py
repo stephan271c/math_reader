@@ -1203,7 +1203,7 @@ async def test_run_document_rag_task_uses_task_scoped_session_factory(
             captured["service_factory"] = session_factory_arg
             self.session_factory = session_factory_arg
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             document_id = fence.document_id
             captured["document_id"] = document_id
             captured["config_type"] = type(config).__name__
@@ -1514,7 +1514,7 @@ async def test_process_document_rag_task_marks_indexing_pending_before_delegatin
             del settings, embedding_runtime
             self.session_factory = session_factory_arg
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             document_id = fence.document_id
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
@@ -1600,7 +1600,7 @@ async def test_active_rag_run_resumes_only_for_broker_redelivery(
         def __init__(self, *args, **kwargs) -> None:
             del args, kwargs
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             nonlocal calls
             del config, fence, correlation
             calls += 1
@@ -1633,7 +1633,7 @@ async def test_process_document_rag_task_marks_failed_on_exception(
         def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
             del session_factory_arg, settings, embedding_runtime
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             raise RuntimeError("index failed")
 
     monkeypatch.setattr(
@@ -1697,7 +1697,7 @@ async def test_checkpoint_mismatch_discards_plan_chunks_and_progress(
         def __init__(self, *args, **kwargs) -> None:
             del args, kwargs
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             del config, fence, correlation
             raise RAGIndexingCheckpointMismatchError("incompatible checkpoint")
 
@@ -1756,7 +1756,7 @@ async def test_stale_rag_completion_does_not_overwrite_newer_document_status(
             del settings, embedding_runtime
             self.session_factory = session_factory_arg
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             document_id = fence.document_id
             async with self.session_factory() as session:
                 document = await session.get(Document, document_id)
@@ -1797,7 +1797,7 @@ async def test_process_document_rag_task_noops_when_document_was_deleted(
         def __init__(self, session_factory_arg, *, settings, embedding_runtime) -> None:
             del session_factory_arg, settings, embedding_runtime
 
-        async def run_rag_chunking(self, *, config, fence, correlation):
+        async def index_document(self, *, config, fence, correlation):
             captured["document_id"] = fence.document_id
 
     monkeypatch.setattr(

@@ -61,7 +61,7 @@ type ScopeSnapshot = {
   projectDocumentIds: string[];
   projectDocumentsFailed: boolean;
   projectDocumentsRetry: (() => boolean) | null;
-  projectDocumentsReadyForWorkspaceSync: boolean;
+  projectDocumentListReady: boolean;
   projectIds: string[];
   projectsLoaded: boolean;
   requestedProjectId: string;
@@ -220,8 +220,7 @@ function ScopeProbe({
       projectDocumentIds: scope.projectDocuments.map((document) => document.id),
       projectDocumentsFailed: scope.projectDocumentsFailure !== null,
       projectDocumentsRetry: scope.projectDocumentsFailure?.retry ?? null,
-      projectDocumentsReadyForWorkspaceSync:
-        scope.projectDocumentsReadyForWorkspaceSync,
+      projectDocumentListReady: scope.projectDocumentListReady,
       projectIds: scope.projects.map((project) => project.id),
       projectsLoaded: scope.projectsLoaded,
       requestedProjectId: scope.requestedProjectId,
@@ -328,8 +327,7 @@ function PdfWorkspaceScopeProbe({
       onOpenDocument(document.id);
     },
     projectDocuments: scope.projectDocuments,
-    projectDocumentsReadyForWorkspaceSync:
-      scope.projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady: scope.projectDocumentListReady,
     scope: visibleScope,
     selectedDocumentIds: scope.documentIds,
     setSelectedDocumentIds: () => undefined,
@@ -407,8 +405,7 @@ function DeferredPdfDocumentRouteSyncProbe({
     hasDocumentIdsQuery: scope.hasDocumentIdsQuery,
     openDocument: async () => undefined,
     projectDocuments: scope.projectDocuments,
-    projectDocumentsReadyForWorkspaceSync:
-      scope.projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady: scope.projectDocumentListReady,
     scope: visibleScope,
     selectedDocumentIds: scope.documentIds,
     setSelectedDocumentIds,

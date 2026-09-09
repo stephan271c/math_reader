@@ -75,19 +75,19 @@ async def search_project_documents(
         "first_prefix": f"{terms[0]}:*" if terms else "",
         "limit": limit + 1,
     }
-    after = ""
+    cursor_filter = ""
     if cursor:
         params.update(_decode_cursor(cursor, project_id=project_id, query=query))
-        after = "WHERE (rank > :after_rank OR (rank = :after_rank AND (created_at, id) < (:after_created, :after_id)))"
+        cursor_filter = "WHERE (rank > :after_rank OR (rank = :after_rank AND (created_at, id) < (:after_created, :after_id)))"
     # Punctuation-only input yields no lexical matches; an actually empty query
     # shows recent documents. Exact filename lookup retains punctuation/version.
     if query.strip() and not terms:
         return [], None
-    candidate = ""
-    rank = "0"
-    matched = ""
+    candidates_cte = ""
+    rank_sql = "0"
+    match_filter = ""
     if terms:
-        candidate = f"""candidates AS (
+        candidates_cte = f"""candidates AS (
             SELECT d.id FROM documents d WHERE {_IDENTITY_VECTOR} @@ to_tsquery('simple', :first_prefix)
             UNION
             SELECT m.document_id FROM document_search_metadata m WHERE {_METADATA_VECTOR} @@ to_tsquery('simple', :first_prefix)
@@ -96,26 +96,26 @@ async def search_project_documents(
             UNION
             SELECT document_id FROM arxiv_document_sources WHERE lower(arxiv_id) = :raw
         ),"""
-        rank = """CASE WHEN trim(regexp_replace(lower(d.title), '[^[:alnum:]]+', ' ', 'g')) = :normalized
+        rank_sql = """CASE WHEN trim(regexp_replace(lower(d.title), '[^[:alnum:]]+', ' ', 'g')) = :normalized
             OR trim(regexp_replace(lower(coalesce(m.extracted_title, '')), '[^[:alnum:]]+', ' ', 'g')) = :normalized THEN 0
             WHEN to_tsvector('simple', regexp_replace(lower(d.title || ' ' || coalesce(m.extracted_title, '')), '[^[:alnum:]]+', ' ', 'g')) @@ to_tsquery('simple', :prefix) THEN 1 ELSE 2 END"""
-        matched = f"""AND d.id IN (SELECT id FROM candidates)
+        match_filter = f"""AND d.id IN (SELECT id FROM candidates)
             AND (({_IDENTITY_VECTOR} || coalesce({_METADATA_VECTOR}, ''::tsvector)) @@ to_tsquery('simple', :prefix)
               OR lower(d.original_filename COLLATE "default") IN (:raw, :raw || '.pdf') OR lower(s.arxiv_id) = :raw)"""
-    statement = text(f"""WITH {candidate} ranked AS (
+    statement = text(f"""WITH {candidates_cte} ranked AS (
         SELECT d.id, d.title, d.status, d.processing_progress_json, d.rag_indexing_state,
             d.statement_extraction_task_id, d.statement_extraction_lease_expires_at,
             state.status AS metadata_task_status, state.lease_expires_at AS metadata_lease_expires_at,
             d.original_filename, s.arxiv_id,
-            p.created_at, {rank} AS rank
+            p.created_at, {rank_sql} AS rank
         FROM documents d
         JOIN project_documents p ON p.document_id = d.id
         LEFT JOIN document_artifacts a ON a.document_id = d.id
         LEFT JOIN document_search_metadata state ON state.document_id = d.id AND state.source_generation_id = d.pipeline_generation_id AND state.source_revision = a.ocr_revision
         LEFT JOIN document_search_metadata m ON {_CURRENT} AND m.status = 'succeeded'
         LEFT JOIN arxiv_document_sources s ON s.document_id = d.id
-        WHERE p.project_id = :project_id {matched}
-    ) SELECT * FROM ranked {after} ORDER BY rank, created_at DESC, id DESC LIMIT :limit""")
+        WHERE p.project_id = :project_id {match_filter}
+    ) SELECT * FROM ranked {cursor_filter} ORDER BY rank, created_at DESC, id DESC LIMIT :limit""")
     records = list((await session.execute(statement, params)).mappings())
     page = records[:limit]
     next_cursor = None

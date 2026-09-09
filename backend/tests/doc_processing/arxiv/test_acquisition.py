@@ -9,7 +9,7 @@ from doc_processing.arxiv import (
     ArtifactKind,
     ArxivDownloadLimitError,
     ArxivRedirectError,
-    ArxivTransportError,
+    ArxivUpstreamError,
     normalize_arxiv_identifier,
 )
 from doc_processing.arxiv.acquisition import (
@@ -112,7 +112,7 @@ def test_metadata_entry_id_is_authoritative_over_matching_link() -> None:
         )
     )
 
-    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+    with pytest.raises(ArxivUpstreamError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
             requested_identifier=normalize_arxiv_identifier("2012.34567"),
@@ -138,7 +138,7 @@ def test_metadata_rejects_contradictory_same_entry_identity(
         )
     )
 
-    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+    with pytest.raises(ArxivUpstreamError, match="metadata_identity_mismatch"):
         parse_metadata(
             payload,
             requested_identifier=normalize_arxiv_identifier("2012.34567"),
@@ -204,7 +204,7 @@ def test_abstract_metadata_rejects_conflicting_identity(replacement: bytes) -> N
         replacement,
     )
 
-    with pytest.raises(ArxivTransportError, match="metadata_identity_mismatch"):
+    with pytest.raises(ArxivUpstreamError, match="metadata_identity_mismatch"):
         parse_abstract_metadata(
             payload,
             requested_identifier=normalize_arxiv_identifier("2012.40088v1"),

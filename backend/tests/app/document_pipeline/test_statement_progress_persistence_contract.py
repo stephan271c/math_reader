@@ -120,7 +120,7 @@ async def test_statement_progress_persistence_failure_is_best_effort(
                 api_key="test-key",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             )
         ),
     )
@@ -213,7 +213,7 @@ async def test_statement_resume_after_paid_parts_recreates_only_cheap_tail(
             api_key="test-key",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         )
     )
 

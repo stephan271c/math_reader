@@ -107,7 +107,7 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
             statement_raw="The theorem statement.",
             statement_norm="the theorem statement",
             tokens=frozenset({"the", "theorem", "statement"}),
-            norm_len=21,
+            normalized_char_count=21,
             part_file="paper_part_001.json",
             part_number=1,
             index_in_part=1,
@@ -119,7 +119,7 @@ def test_union_reference_verifier_uses_resolved_programmatic_references() -> Non
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )

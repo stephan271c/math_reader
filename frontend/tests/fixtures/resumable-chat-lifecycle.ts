@@ -176,7 +176,7 @@ function canonicalAssistant(
     parts: [
       {
         id: `${run.assistantId}:tool:0`,
-        type: "tool-retrieve_project_context",
+        type: "tool-search_project",
         toolCallId: `tool-${run.streamId}`,
         state: "output-available",
         input: { summary: "Query: lifecycle documents" },
@@ -555,7 +555,7 @@ export async function setupResumableChatLifecycleMocks(
       event({
         type: "tool-input-available",
         toolCallId: `tool-${run.streamId}`,
-        toolName: "retrieve_project_context",
+        toolName: "search_project",
         input: { summary: "Query: lifecycle documents" },
         title: "Lifecycle documents",
       }),

@@ -12,7 +12,7 @@ import pytest
 
 from doc_processing.tex_source import (
     AuxCompilationLimits,
-    AuxOutputError,
+    TexCompilationContractError,
     AuxProcessOutcome,
     TexCompilationArtifacts,
     compile_aux,
@@ -859,13 +859,13 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
     file_workspace.mkdir()
     (file_workspace / "a.aux").write_bytes(b"")
     (file_workspace / "b.aux").write_bytes(b"")
-    with pytest.raises(AuxOutputError, match="file-count"):
+    with pytest.raises(TexCompilationContractError, match="file-count"):
         _parse_aux_files(file_workspace, AuxCompilationLimits(max_aux_files=1))
 
     per_file_workspace = tmp_path / "per-file"
     per_file_workspace.mkdir()
     (per_file_workspace / "a.aux").write_bytes(b"1234")
-    with pytest.raises(AuxOutputError, match="per-file"):
+    with pytest.raises(TexCompilationContractError, match="per-file"):
         _parse_aux_files(
             per_file_workspace,
             AuxCompilationLimits(max_aux_file_bytes=3),
@@ -875,7 +875,7 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
     total_workspace.mkdir()
     (total_workspace / "a.aux").write_bytes(b"12")
     (total_workspace / "b.aux").write_bytes(b"34")
-    with pytest.raises(AuxOutputError, match="total-byte"):
+    with pytest.raises(TexCompilationContractError, match="total-byte"):
         _parse_aux_files(
             total_workspace,
             AuxCompilationLimits(max_aux_total_bytes=3),
@@ -886,7 +886,7 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
     (mapping_workspace / "a.aux").write_bytes(
         b"\\newlabel{a}{{1}{1}}\n\\bibcite{b}{2}\n"
     )
-    with pytest.raises(AuxOutputError, match="mapping-count"):
+    with pytest.raises(TexCompilationContractError, match="mapping-count"):
         _parse_aux_files(
             mapping_workspace,
             AuxCompilationLimits(max_recovered_mappings=1),
@@ -896,7 +896,7 @@ def test_aux_parser_limits_are_cumulative_and_fail_closed(tmp_path: Path) -> Non
     deep = depth_workspace / "a" / "b"
     deep.mkdir(parents=True)
     (deep / "a.aux").write_bytes(b"")
-    with pytest.raises(AuxOutputError, match="path-depth"):
+    with pytest.raises(TexCompilationContractError, match="path-depth"):
         _parse_aux_files(
             depth_workspace,
             AuxCompilationLimits(max_aux_path_depth=1),
@@ -930,7 +930,7 @@ def test_empty_number_recovery_does_not_weaken_invalid_mapping_failures(
     workspace.mkdir()
     (workspace / "main.aux").write_bytes(payload)
 
-    with pytest.raises(AuxOutputError):
+    with pytest.raises(TexCompilationContractError):
         _parse_aux_files(workspace, AuxCompilationLimits())
 
 

@@ -437,12 +437,12 @@ class DocumentPipelineStateService:
             DocumentArtifact.document_id == document_id,
             DocumentArtifact.source_pdf.is_not(None),
         )
-        legacy_pdf_line_index_is_fully_absent = exists().where(
+        line_index_absent = exists().where(
             DocumentArtifact.document_id == document_id,
             DocumentArtifact.pdf_line_index_json.is_(None),
             DocumentArtifact.pdf_line_index_version.is_(None),
         )
-        complete_older_pdf_line_index = exists().where(
+        line_index_outdated = exists().where(
             DocumentArtifact.document_id == document_id,
             DocumentArtifact.pdf_line_index_json.is_not(None),
             DocumentArtifact.pdf_line_index_version.is_not(None),
@@ -459,8 +459,8 @@ class DocumentPipelineStateService:
                     and_(
                         Document.status.in_(_PRE_PDF_LINE_INDEX_OCR_REPAIR_STATUSES),
                         or_(
-                            legacy_pdf_line_index_is_fully_absent,
-                            complete_older_pdf_line_index,
+                            line_index_absent,
+                            line_index_outdated,
                         ),
                     ),
                 ),

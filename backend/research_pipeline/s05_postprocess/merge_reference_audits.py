@@ -84,8 +84,8 @@ def _text_for_statement(statement: dict[str, Any]) -> str:
 
 
 @dataclass(frozen=True)
-class InternalRefMatch:
-    """Comparable internal reference surface used by the GLM validation policy."""
+class ParsedInternalReference:
+    """Parsed internal reference shape whose support is checked separately."""
 
     category: str
     labels: tuple[str, ...]
@@ -101,7 +101,7 @@ class InternalRefMatch:
 
 def _classify_internal_ref(
     ref: dict[str, Any], *, order_index: int, source_index: int
-) -> InternalRefMatch | None:
+) -> ParsedInternalReference | None:
     citation = ref.get("citation")
     if isinstance(citation, str) and citation.strip():
         return None
@@ -113,7 +113,7 @@ def _classify_internal_ref(
         normalize_reference_label_fn=normalize_reference_label_canonical,
     )
     if parsed_type and parsed_label:
-        return InternalRefMatch(
+        return ParsedInternalReference(
             category="statement",
             labels=(parsed_label,),
             ref_type=parsed_type,
@@ -128,7 +128,7 @@ def _classify_internal_ref(
         )
     )
     if equation_labels:
-        return InternalRefMatch(
+        return ParsedInternalReference(
             category="equation",
             labels=equation_labels,
             ref_type=None,
@@ -140,7 +140,7 @@ def _classify_internal_ref(
     return None
 
 
-def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
+def _surface_internal_refs(statement: dict[str, Any]) -> list[ParsedInternalReference]:
     """Extract the statement/proof surface forms that GLM internal refs must match."""
     text = _text_for_statement(statement)
     if not text:
@@ -152,7 +152,7 @@ def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
         textual_absolute_mode="guarded",
     )
     refs = extract_references_from_text(text, reference_policy=policy)
-    matches: list[InternalRefMatch] = []
+    matches: list[ParsedInternalReference] = []
     for idx, ref in enumerate(refs):
         if ref.get("_textual_grouped") and isinstance(ref.get("_parsed_type"), str):
             parsed_type = normalize_type(ref.get("_parsed_type"))
@@ -164,7 +164,7 @@ def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
                     if not normalized_label:
                         continue
                     matches.append(
-                        InternalRefMatch(
+                        ParsedInternalReference(
                             category="statement",
                             labels=(normalized_label,),
                             ref_type=parsed_type,
@@ -181,7 +181,7 @@ def _surface_internal_refs(statement: dict[str, Any]) -> list[InternalRefMatch]:
 
 
 def _exact_surface_supported(
-    candidate: InternalRefMatch, surface_refs: list[InternalRefMatch]
+    candidate: ParsedInternalReference, surface_refs: list[ParsedInternalReference]
 ) -> bool:
     if candidate.category == "statement":
         return any(
@@ -221,7 +221,7 @@ def _shared_char_prefix_len(left: str, right: str) -> int:
 
 
 def _candidate_score(
-    failed_ref: InternalRefMatch, candidate: InternalRefMatch
+    failed_ref: ParsedInternalReference, candidate: ParsedInternalReference
 ) -> tuple[int, int, int, int]:
     failed_label = failed_ref.label_text
     candidate_label = candidate.label_text
@@ -233,15 +233,15 @@ def _candidate_score(
     )
 
 
-def _pick_best_prompt2_candidate(
-    failed_ref: InternalRefMatch,
-    candidates: list[InternalRefMatch],
-) -> InternalRefMatch | None:
+def _pick_repair_candidate(
+    failed_ref: ParsedInternalReference,
+    candidates: list[ParsedInternalReference],
+) -> ParsedInternalReference | None:
     """Return a unique nearby audit candidate, leaving ties unresolved."""
     if not candidates:
         return None
 
-    best_candidate: InternalRefMatch | None = None
+    best_candidate: ParsedInternalReference | None = None
     best_score: tuple[int, int, int, int] | None = None
     tie = False
 
@@ -259,18 +259,19 @@ def _pick_best_prompt2_candidate(
     return best_candidate
 
 
-def merge_validated_internal_refs(
+def repair_internal_references(
     statement: dict[str, Any],
     audited_references: list[dict[str, Any]] | None,
     *,
     audit_model: str,
     audit_status: str,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Validate GLM internal refs against text and use audit refs only as repairs.
+    """Check internal refs against text and attempt repairs using audit refs.
 
     This policy intentionally keeps GLM citation refs untouched. Internal
-    statement/equation refs are accepted only when their normalized target is
-    supported by text extracted from the statement/proof surface.
+    statement/equation refs are supported when their normalized target appears
+    in text extracted from the statement/proof surface. Unsupported refs remain
+    when no unique repair is available and are counted as invalid_kept.
     """
     original_refs = statement.get("references")
     merged_refs = (
@@ -279,43 +280,43 @@ def merge_validated_internal_refs(
         else []
     )
     surface_refs = _surface_internal_refs(statement)
-    prompt2_available = isinstance(audited_references, list)
+    audit_available = isinstance(audited_references, list)
 
-    prompt2_internal_refs: list[InternalRefMatch] = []
-    if prompt2_available:
+    repair_candidates: list[ParsedInternalReference] = []
+    if audit_available:
         for idx, ref in enumerate(audited_references or []):
             if not isinstance(ref, dict):
                 continue
             match = _classify_internal_ref(
-                ref, order_index=len(prompt2_internal_refs), source_index=idx
+                ref, order_index=len(repair_candidates), source_index=idx
             )
             if match is None:
                 continue
             if _exact_surface_supported(match, surface_refs):
-                prompt2_internal_refs.append(match)
+                repair_candidates.append(match)
 
     actions: list[dict[str, Any]] = []
     checked = 0
     valid_exact = 0
     replaced = 0
     invalid_kept = 0
-    glm_internal_order = 0
+    source_ref_order = 0
 
     for idx, ref in enumerate(merged_refs):
         match = _classify_internal_ref(
-            ref, order_index=glm_internal_order, source_index=idx
+            ref, order_index=source_ref_order, source_index=idx
         )
         if match is None:
             continue
-        glm_internal_order += 1
+        source_ref_order += 1
         checked += 1
 
         base_action = {
-            "glm_index": idx,
-            "glm_ref": dict(ref),
+            "source_ref_index": idx,
+            "source_ref": dict(ref),
             "parsed_category": match.category,
             "parsed_label": match.label_text,
-            "prompt2_available": prompt2_available,
+            "audit_available": audit_available,
         }
         if match.ref_type:
             base_action["parsed_type"] = match.ref_type
@@ -327,20 +328,20 @@ def merge_validated_internal_refs(
 
         candidates = [
             candidate
-            for candidate in prompt2_internal_refs
+            for candidate in repair_candidates
             if candidate.category == match.category
             and (match.category != "statement" or candidate.ref_type == match.ref_type)
         ]
-        replacement = _pick_best_prompt2_candidate(match, candidates)
+        replacement = _pick_repair_candidate(match, candidates)
         if replacement is not None:
             merged_refs[idx] = dict(replacement.ref)
             replaced += 1
             actions.append(
                 {
                     **base_action,
-                    "action": "replaced_with_prompt2",
-                    "failure_reason": "glm_internal_ref_not_surface_supported",
-                    "replacement_prompt2_index": replacement.source_index,
+                    "action": "replaced_with_audit",
+                    "failure_reason": "source_internal_ref_not_surface_supported",
+                    "replacement_audit_index": replacement.source_index,
                     "replacement_ref": dict(replacement.ref),
                 }
             )
@@ -348,9 +349,9 @@ def merge_validated_internal_refs(
 
         invalid_kept += 1
         failure_reason = (
-            "glm_internal_ref_not_surface_supported_prompt2_unavailable"
-            if not prompt2_available
-            else "glm_internal_ref_not_surface_supported_no_unique_prompt2_candidate"
+            "source_internal_ref_not_surface_supported_audit_unavailable"
+            if not audit_available
+            else "source_internal_ref_not_surface_supported_no_unique_repair_candidate"
         )
         actions.append(
             {
@@ -366,11 +367,11 @@ def merge_validated_internal_refs(
         "merge_policy": "glm_validate_internal",
         "internal_refs_checked": checked,
         "internal_refs_valid_exact": valid_exact,
-        "internal_refs_replaced_from_prompt2": replaced,
+        "internal_refs_replaced_from_audit": replaced,
         "internal_refs_invalid_kept": invalid_kept,
         "internal_ref_actions": actions,
     }
-    if prompt2_available:
+    if audit_available:
         metadata["audit_reference_count"] = len(audited_references or [])
 
     return merged_refs, metadata
@@ -589,7 +590,7 @@ def merge_part_file(
                     "citation_extras": citation_extras,
                 }
         elif merge_policy == "glm_validate_internal":
-            merged_refs, merge_metadata = merge_validated_internal_refs(
+            merged_refs, merge_metadata = repair_internal_references(
                 statement_copy,
                 audited_refs if isinstance(audited_refs, list) else None,
                 audit_model=audit_model,

@@ -138,7 +138,9 @@ class ExternalSourcePipelineMigration:
 
 
 @dataclass(frozen=True, slots=True)
-class PreparedExternalSourceDocument:
+class EmbeddedExternalSourceDocument:
+    """A document with a complete vector for every search chunk."""
+
     document: ParsedExternalSourceDocument
     chunks: tuple[ExternalSourceSearchChunk, ...]
     embeddings: tuple[tuple[float, ...], ...]
@@ -149,8 +151,8 @@ class PreparedExternalSourceDocument:
 
 
 @dataclass(frozen=True, slots=True)
-class ExternalSourceDocumentPreparation:
-    """One document's complete, content-addressed embedding preparation input."""
+class ExternalSourceEmbeddingInput:
+    """A document's embedding input, optionally including partial reusable vectors."""
 
     document: ParsedExternalSourceDocument
     chunks: tuple[ExternalSourceSearchChunk, ...]
@@ -172,7 +174,7 @@ class ExternalSourceEmbeddingDiagnostics:
 
 @dataclass(frozen=True, slots=True)
 class ExternalSourcePreparationBatchResult:
-    documents: tuple[PreparedExternalSourceDocument, ...]
+    documents: tuple[EmbeddedExternalSourceDocument, ...]
     diagnostics: ExternalSourceEmbeddingDiagnostics
 
 
@@ -357,10 +359,10 @@ async def prepare_external_source_document(
     content_hash: str | None = None,
     reusable_embeddings: tuple[tuple[float, ...] | None, ...] | None = None,
     between_batches: Callable[[], Awaitable[None]] | None = None,
-) -> PreparedExternalSourceDocument:
+) -> EmbeddedExternalSourceDocument:
     result = await prepare_external_source_documents(
         (
-            ExternalSourceDocumentPreparation(
+            ExternalSourceEmbeddingInput(
                 document=document,
                 chunks=chunks,
                 content_hash=content_hash,
@@ -376,7 +378,7 @@ async def prepare_external_source_document(
 
 
 async def prepare_external_source_documents(
-    preparations: tuple[ExternalSourceDocumentPreparation, ...],
+    preparations: tuple[ExternalSourceEmbeddingInput, ...],
     *,
     embedding_runtime: EmbeddingRuntime,
     settings: Settings,
@@ -472,7 +474,7 @@ async def prepare_external_source_documents(
     if any(vector is None for vectors in document_vectors for vector in vectors):
         raise RuntimeError("External-source embedding preparation remained incomplete.")
     prepared_documents = tuple(
-        PreparedExternalSourceDocument(
+        EmbeddedExternalSourceDocument(
             document=preparation.document,
             chunks=preparation.chunks,
             embeddings=tuple(
@@ -503,7 +505,7 @@ async def prepare_external_source_documents(
 
 
 def external_source_preparation_group_resources(
-    preparations: tuple[ExternalSourceDocumentPreparation, ...],
+    preparations: tuple[ExternalSourceEmbeddingInput, ...],
     *,
     vector_dimensions: int,
 ) -> ExternalSourcePreparationGroupResources:
@@ -560,8 +562,8 @@ def external_source_preparation_group_resources(
 
 
 def external_source_preparation_group_admission(
-    current: tuple[ExternalSourceDocumentPreparation, ...],
-    candidate: ExternalSourceDocumentPreparation,
+    current: tuple[ExternalSourceEmbeddingInput, ...],
+    candidate: ExternalSourceEmbeddingInput,
     *,
     bounds: ExternalSourcePreparationGroupBounds,
     vector_dimensions: int,
@@ -631,7 +633,7 @@ def external_source_index_state_is_fresh(
 
 async def publish_prepared_external_source_document(
     session_factory: async_sessionmaker[AsyncSession],
-    prepared: PreparedExternalSourceDocument,
+    prepared: EmbeddedExternalSourceDocument,
     *,
     source: str,
     lease_token: UUID,
@@ -789,7 +791,7 @@ __all__ = [
     "EXTERNAL_SOURCE_MODEL_RENDERER_VERSION",
     "EXTERNAL_SOURCE_PIPELINE_ENVELOPE_VERSION",
     "ExternalSourceIndexState",
-    "ExternalSourceDocumentPreparation",
+    "ExternalSourceEmbeddingInput",
     "ExternalSourceEmbeddingDiagnostics",
     "ExternalSourcePreparationBatchResult",
     "ExternalSourcePreparationGroupAdmission",
@@ -801,7 +803,7 @@ __all__ = [
     "ExternalSourceStoredInput",
     "ExternalSourcePipelineMigration",
     "ExternalSourcePipelineRevisions",
-    "PreparedExternalSourceDocument",
+    "EmbeddedExternalSourceDocument",
     "external_source_document_is_fresh",
     "external_source_content_hash",
     "external_source_index_fingerprint",

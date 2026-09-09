@@ -26,7 +26,7 @@ from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     StatementPipelineTelemetryAdapter,
 )
-from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
+from app.ingestion.tex_source import OptionalTexSourceFailure, extract_document_tex
 from app.ingestion.tex_observability import (
     record_tex_pipeline_failure,
     record_tex_resolution_outcomes,
@@ -115,14 +115,14 @@ class StatementExtractionService:
                 document_id=document_id,
             ),
         )
-        optional_tex_failure = False
+        tex_failed = False
         try:
             execution_options = (
                 {}
                 if self.tex_execution_backend is None
                 else {"execution_backend": self.tex_execution_backend}
             )
-            tex_result = await load_document_tex_result(
+            tex_result = await extract_document_tex(
                 self.session_factory,
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
@@ -153,7 +153,7 @@ class StatementExtractionService:
                     level="warning",
                 )
             tex_result = None
-            optional_tex_failure = True
+            tex_failed = True
         except Exception as exc:
             if diagnostics_enabled:
                 await record_tex_pipeline_failure(
@@ -167,7 +167,7 @@ class StatementExtractionService:
                     level="warning",
                 )
             raise
-        if diagnostics_enabled and not optional_tex_failure:
+        if diagnostics_enabled and not tex_failed:
             await record_tex_source_outcomes(
                 stage_recorder,
                 tex_result=tex_result,
@@ -281,20 +281,20 @@ class StatementExtractionService:
         expected_task_id: str | None,
     ) -> int:
         async with self.session_factory() as session:
-            app_resolved_statements = AppResolvedStatements.from_pipeline_payload(
+            resolved_statements = AppResolvedStatements.from_pipeline_payload(
                 result.resolved_statements
             )
-            app_resolved_statements = project_publishable_statements(
-                app_resolved_statements
+            publishable_statements = project_publishable_statements(
+                resolved_statements
             ).statements
             await DocumentPipelineStateService(session).store_statement_success(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
-                app_resolved_statements=app_resolved_statements,
+                app_resolved_statements=publishable_statements,
                 ocr_markdown=ocr_markdown,
                 expected_ocr_revision=expected_ocr_revision,
                 expected_task_id=expected_task_id,
                 actual_protocols=result.actual_protocols,
             )
             await session.commit()
-            return len(app_resolved_statements.statement_rows())
+            return len(publishable_statements.statement_rows())

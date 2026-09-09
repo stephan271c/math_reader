@@ -7,7 +7,7 @@ import { logApiError } from "@/lib/frontend-logger";
 import { mutationKeys } from "@/lib/query-keys";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import type { LocalUploadDraftStore } from "./local-upload-draft-store";
-import type { LocalUploadOpenOperationOwner } from "./local-upload-open-operation-owner";
+import type { LocalDocumentImportCoordinator } from "./local-document-import-coordinator";
 import { isUploadDocumentMutationVariables } from "./local-upload-types";
 import { useUploadDocument } from "./use-upload-document";
 import { uploadErrorMessage } from "./upload-document-messages";
@@ -26,8 +26,8 @@ interface UseLocalUploadActionsOptions {
   apiUrl: string;
   extractionSettings: ExtractionPipelineSettings;
   localUploadDraftStore: LocalUploadDraftStore;
-  localUploadOpenOperationOwner: LocalUploadOpenOperationOwner;
-  getUploadProjectId: (file: File) => Promise<string | null>;
+  localDocumentImportCoordinator: LocalDocumentImportCoordinator;
+  ensureUploadProjectId: (file: File) => Promise<string | null>;
   projectId: string;
   selectProject: (projectId: string) => Promise<void>;
 }
@@ -69,9 +69,9 @@ export function useLocalUploadActions({
   adapter,
   apiUrl,
   extractionSettings,
-  getUploadProjectId,
+  ensureUploadProjectId,
   localUploadDraftStore,
-  localUploadOpenOperationOwner,
+  localDocumentImportCoordinator,
   projectId,
   selectProject,
 }: UseLocalUploadActionsOptions) {
@@ -137,18 +137,18 @@ export function useLocalUploadActions({
     [localUploadDraftStore, queryClient, uploadDocumentMutation],
   );
 
-  const openLocalDocument = useCallback(
+  const importLocalDocument = useCallback(
     async (file: File): Promise<void> => {
       if (!isPdfFile(file)) {
         toast.error("Only PDF files are supported.");
         return;
       }
 
-      await localUploadOpenOperationOwner.open(
+      await localDocumentImportCoordinator.importDocument(
         { file, projectId },
         {
           createTempId: () => crypto.randomUUID(),
-          getUploadProjectId,
+          ensureUploadProjectId,
           hasPreview: adapter.hasPreview,
           openPreview: adapter.openPreview,
           readCurrentScope: () => currentScopeRef.current,
@@ -187,9 +187,9 @@ export function useLocalUploadActions({
     [
       adapter,
       currentScopeRef,
-      getUploadProjectId,
+      ensureUploadProjectId,
       localUploadDraftStore,
-      localUploadOpenOperationOwner,
+      localDocumentImportCoordinator,
       projectId,
       selectProject,
       uploadLocalDocument,
@@ -211,5 +211,5 @@ export function useLocalUploadActions({
     [localUploadDraftStore, uploadLocalDocument],
   );
 
-  return { openLocalDocument, retryUpload };
+  return { importLocalDocument, retryUpload };
 }

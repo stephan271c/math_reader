@@ -98,11 +98,11 @@ class ChatRunQuiescenceError(ServiceUnavailableError):
     message = "Chat execution could not be stopped safely. Please try again."
 
 
-class ChatCurrentPageInvalidError(UnprocessableEntityError):
-    """Raised when current-page context cannot be tied to a valid project document."""
+class ChatCurrentDocumentInvalidError(UnprocessableEntityError):
+    """Raised when the current PDF document is not linked to the thread project."""
 
-    code = "chat_current_page_invalid"
-    message = "Current PDF page is invalid."
+    code = "chat_current_document_invalid"
+    message = "Current PDF document is not linked to the thread project."
 
 
 class ChatWorkspaceStateInvalidError(UnprocessableEntityError):

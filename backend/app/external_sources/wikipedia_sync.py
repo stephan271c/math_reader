@@ -59,7 +59,7 @@ from app.external_sources.wikipedia_sample import LocalWikipediaSampleProvider
 from app.external_sources.wikipedia_zim import (
     KiwixWikipediaSnapshotProvider,
     PreparedWikipediaSnapshot,
-    WikipediaNonArticleEntry,
+    WikipediaArticleAdmissionError,
     WikipediaSnapshotProvider,
 )
 from app.rag.embeddings import EmbeddingRuntime
@@ -212,7 +212,7 @@ class WikipediaExternalSourceSynchronizer:
                 article = await _run_archive_call(
                     snapshot.reader.get_article, descriptor.path
                 )
-            except WikipediaNonArticleEntry:
+            except WikipediaArticleAdmissionError:
                 continue
             try:
                 document = wikipedia_article_to_document(
@@ -220,7 +220,7 @@ class WikipediaExternalSourceSynchronizer:
                     article.title,
                     article.html,
                 )
-            except WikipediaNonArticleEntry:
+            except WikipediaArticleAdmissionError:
                 continue
             sections = tuple(
                 (section.key, section.title) for section in document.sections
@@ -241,14 +241,14 @@ class WikipediaExternalSourceSynchronizer:
                 article = await _run_archive_call(
                     snapshot.reader.get_article, source_key
                 )
-            except WikipediaNonArticleEntry:
+            except WikipediaArticleAdmissionError:
                 continue
             try:
                 document = wikipedia_article_to_document(
                     article.path, article.title, article.html
                 )
                 document = resolve_document_links(document, reference_catalog)
-            except WikipediaNonArticleEntry:
+            except WikipediaArticleAdmissionError:
                 continue
             content_hash = external_source_content_hash(
                 article.html,
@@ -484,7 +484,9 @@ def wikipedia_article_to_document(
 ) -> ParsedExternalSourceDocument:
     converted = html_to_markdown(html)
     if not converted.markdown:
-        raise WikipediaNonArticleEntry("Wikipedia article has no readable content.")
+        raise WikipediaArticleAdmissionError(
+            "Wikipedia article has no readable content."
+        )
     sections: list[ExternalSourceSection] = []
     headings = list(_HEADING_RE.finditer(converted.markdown))
     boundaries: list[tuple[int, int, int, str]] = []

@@ -240,7 +240,7 @@ def test_resolver_preserves_validated_resolver_statement_fields(
         statements,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )

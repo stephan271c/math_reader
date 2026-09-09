@@ -670,7 +670,7 @@ def build_launch_plan(
         "STATEMENT_TASK_TIME_LIMIT_SECONDS": "18300",
         "APP_EXTRACTION_CONCURRENCY": "2",
         "APP_EXTRACTION_DELAY_SECONDS": "15",
-        "APP_EXTRACTION_DELAY_AFTER_REQUEST": "5",
+        "APP_EXTRACTION_SUCCESS_COOLDOWN_SECONDS": "5",
     }
     configured_worker_names = {name.upper() for name in environment}
     for name, value in worker_defaults.items():

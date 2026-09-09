@@ -35,7 +35,7 @@ from .contracts import (
 )
 from .aux_compiler import (
     AuxCompilationLimits,
-    AuxOutputError,
+    TexCompilationContractError,
     AuxProcessOutcome,
     compile_aux,
 )
@@ -60,7 +60,7 @@ __all__ = [
     "ArchiveMaterializationResult",
     "AuxCompilationLimits",
     "AuxCompiler",
-    "AuxOutputError",
+    "TexCompilationContractError",
     "AuxProcessOutcome",
     "MAX_COMPILED_PAGE_HINTS",
     "MAX_COMPILED_PAGE_INDEX",

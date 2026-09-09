@@ -42,7 +42,7 @@ data/<bucket>/<paper>/<paper>_source.tar.gz
     -> eligibility checks and atomic replacement of statements.json
 ```
 
-`process_paper()` uses a best-effort AUX compiler by default and a selected
+`extract_and_publish_gold()` uses a best-effort AUX compiler by default and a selected
 `ReferencePolicy`. Extraction statuses `unavailable` and `invalid` do not produce
 a payload. Every available candidate is staged, but only a compiler-guided result
 with an exact selected-attempt recorder trace, trusted occurrence order,
@@ -77,7 +77,7 @@ uv run python -m research_pipeline.s02_tex_extract.verify_extracted_statements \
   --all --data-dir ../data
 ```
 
-Programmatic orchestration should normally call `process_paper()` or
+Programmatic orchestration should normally call `extract_and_publish_gold()` or
 `process_all_papers()`. Consumers that already hold a `TexExtractionResult` can use
 `legacy_payload_from_result()` for the same persisted projection.
 

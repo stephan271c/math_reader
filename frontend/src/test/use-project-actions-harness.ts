@@ -45,7 +45,7 @@ type NuqsAdapterProps = Omit<
   children?: ReactNode;
 };
 
-type GetUploadProjectId = (file: File) => Promise<string | null>;
+type EnsureUploadProjectId = (file: File) => Promise<string | null>;
 
 const OptionalChildrenNuqsTestingAdapter =
   NuqsTestingAdapter as ComponentType<NuqsAdapterProps>;
@@ -139,20 +139,20 @@ function SecondaryProjectActionsProbe({
 }
 
 function UploadRuntimeProjectProbe({
-  onGetUploadProjectId,
+  onEnsureUploadProjectId,
 }: {
-  onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
+  onEnsureUploadProjectId: (ensureUploadProjectId: EnsureUploadProjectId) => void;
 }) {
   const { ensureProjectByName } = useProjectActions();
   const { activeProjectId } = useWorkspaceScope();
-  const getUploadProjectId = useUploadTargetProject({
+  const ensureUploadProjectId = useUploadTargetProject({
     ensureProjectByName,
     projectId: activeProjectId,
   });
 
   useEffect(() => {
-    onGetUploadProjectId(getUploadProjectId);
-  }, [getUploadProjectId, onGetUploadProjectId]);
+    onEnsureUploadProjectId(ensureUploadProjectId);
+  }, [ensureUploadProjectId, onEnsureUploadProjectId]);
   return null;
 }
 
@@ -180,7 +180,7 @@ export function renderProjectActionsHarness(
   installWorkspaceQueryFixture(queryClient, initialWorkspaceData(initialProps));
   let controls: ProjectActions | null = null;
   let secondaryControls: ProjectActions | null = null;
-  let getUploadProjectId: GetUploadProjectId | null = null;
+  let ensureUploadProjectId: EnsureUploadProjectId | null = null;
   let latestNavigation: ReturnType<typeof useWorkspaceNavigation> | null = null;
   let latestPresentation: NavigationPresentation | null = null;
   let latestRouteState: ReturnType<typeof useWorkspaceRouteState> | null = null;
@@ -191,10 +191,10 @@ export function renderProjectActionsHarness(
   const observeSecondaryControls = (nextControls: ProjectActions) => {
     secondaryControls = nextControls;
   };
-  const observeGetUploadProjectId = (
-    nextGetUploadProjectId: GetUploadProjectId,
+  const observeEnsureUploadProjectId = (
+    nextEnsureUploadProjectId: EnsureUploadProjectId,
   ) => {
-    getUploadProjectId = nextGetUploadProjectId;
+    ensureUploadProjectId = nextEnsureUploadProjectId;
   };
   const observeNavigation = (
     navigation: ReturnType<typeof useWorkspaceNavigation>,
@@ -266,7 +266,7 @@ export function renderProjectActionsHarness(
                     onControls: observeSecondaryControls,
                   }),
                   createElement(UploadRuntimeProjectProbe, {
-                    onGetUploadProjectId: observeGetUploadProjectId,
+                    onEnsureUploadProjectId: observeEnsureUploadProjectId,
                   }),
                 ),
               ),
@@ -304,9 +304,9 @@ export function renderProjectActionsHarness(
       assert.ok(secondaryControls);
       return secondaryControls;
     },
-    get getUploadProjectId() {
-      assert.ok(getUploadProjectId);
-      return getUploadProjectId;
+    get ensureUploadProjectId() {
+      assert.ok(ensureUploadProjectId);
+      return ensureUploadProjectId;
     },
     rerenderActions: (props: ProjectActionHarnessProps) => {
       installWorkspaceQueryFixture(queryClient, initialWorkspaceData(props));

@@ -20,8 +20,8 @@ document identity live in neighboring subsystems.
 - `use-local-upload-actions.ts` and `use-upload-target-project.ts`: validate the
   selected file, resolve or create its target project, open the preview, start
   uploads, and retry failed synchronization.
-- `local-upload-open-operation-owner.ts`: owns asynchronous open attempts and
-  prevents work from an obsolete project scope from committing.
+- `local-document-import-coordinator.ts`: coordinates asynchronous import
+  attempts and prevents work from an obsolete project scope from committing.
 - `local-upload-draft-store.ts` and `use-local-upload-drafts.ts`: retain the
   browser `File`, target project, request ownership, and eventual backend ID for
   each open temporary viewer document.
@@ -33,11 +33,13 @@ document identity live in neighboring subsystems.
 
 ## How it works
 
-1. `openLocalDocument(file)` rejects non-PDF input and resolves a target project.
+1. `importLocalDocument(file)` rejects non-PDF input and resolves a target project.
    With no active project, the runtime creates or finds one from the filename
    and selects it.
 2. The adapter opens the file under a generated temporary viewer ID. Only a
    preview that is still open is recorded as a draft and sent to the backend.
+   Successful import calls resolve once upload starts; completion is tracked
+   separately by the upload mutation.
 3. TanStack Query owns the upload attempt. The project document cache is updated
    and revalidated on success; the draft records the returned backend document
    ID only when the preview and request still own the result.
@@ -53,7 +55,7 @@ File -> local preview (temporary ID) -> backend upload -> backend ID mapping
 ## Usage
 
 `PdfViewerProvider` mounts `PdfViewerUploadRuntime`. Application UI should use
-`usePdfViewerUpload()` from `pdf-viewer-upload-context.tsx` to open a file,
+`usePdfViewerUpload()` from `pdf-viewer-upload-context.tsx` to import a file,
 retry an upload, or render local-upload row state. The upload runtime's private
 context exists for the adjacent identity runtime; the lower-level stores,
 owners, and hooks are implementation details and test seams.
@@ -68,7 +70,7 @@ shared project-document query cache.
 - Drafts are in-memory capabilities keyed by the temporary viewer document ID;
   they are not persisted. Closing the preview, leaving the project, or
   unmounting the runtime releases the retained browser files.
-- An open attempt may commit only while its exact project scope remains
+- An import attempt may commit only while its exact project scope remains
   current. Disposed or superseded asynchronous work becomes inert.
 - At most one upload mutation for a temporary ID is started at a time. Each
   attempt receives a request ID, and stale results cannot replace a newer

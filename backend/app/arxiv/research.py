@@ -304,7 +304,7 @@ class ArxivResearchService:
             base_id = normalize_arxiv_identifier(reference).base_id
         except InvalidArxivIdentifierError as exc:
             raise ArxivResearchContractError(
-                "Use an arXiv identifier from arxiv_search with source='arxiv'."
+                "Use an arXiv identifier from search_arxiv with source='arxiv'."
             ) from exc
         if type(offset) is not int or offset < 1:
             raise ArxivReadPositionError(
@@ -339,10 +339,12 @@ class ArxivResearchService:
                 f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}"
             )
         read_at = self._utc_now()
-        snapshot = await self._load_snapshot(exact_id, read_at=read_at)
+        snapshot = await self._load_and_touch_snapshot(exact_id, read_at=read_at)
         if snapshot is None:
             async with self._read_locks.hold(exact_id):
-                snapshot = await self._load_snapshot(exact_id, read_at=read_at)
+                snapshot = await self._load_and_touch_snapshot(
+                    exact_id, read_at=read_at
+                )
                 if snapshot is None:
                     draft = await self._acquire_snapshot(exact_id)
                     snapshot = await self._publish_snapshot(draft, read_at=read_at)
@@ -367,7 +369,7 @@ class ArxivResearchService:
             next_offset=window.next_offset,
         )
 
-    async def _load_snapshot(
+    async def _load_and_touch_snapshot(
         self,
         exact_id: str,
         *,

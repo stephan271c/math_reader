@@ -326,7 +326,7 @@ export function seedCompletedDisclosureHistory(
       parts: [
         {
           id: `${MESSAGE_ASSISTANT_ID}:tool:0`,
-          type: "tool-retrieve_project_context",
+          type: "tool-search_project",
           toolCallId: "tool-completed-history",
           state: "output-available",
           input: { summary: "Query: seeded documents" },

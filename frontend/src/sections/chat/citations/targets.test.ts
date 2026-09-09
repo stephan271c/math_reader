@@ -65,7 +65,7 @@ test("read results expose one dedicated exact-range citation target", () => {
         document_title: "Alpha Notes",
         show_document_label: false,
         requested_offset: 20,
-        requested_limit: 10,
+        effective_limit: 10,
         start_line: 20,
         end_line: 29,
         total_lines: 40,

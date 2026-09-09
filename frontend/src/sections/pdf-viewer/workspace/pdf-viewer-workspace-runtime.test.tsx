@@ -65,7 +65,7 @@ const SCOPE_B: VisibleWorkspaceScope = {
 };
 const UPLOAD_FACADE: PdfViewerUploadContextValue = {
   localUploadRowStateByViewerId: {},
-  openLocalDocument: async () => undefined,
+  importLocalDocument: async () => undefined,
   retryUpload: () => undefined,
 };
 

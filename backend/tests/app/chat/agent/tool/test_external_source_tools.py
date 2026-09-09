@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.agent.tool.external_sources import (
     external_source_read_impl,
-    external_source_search_impl,
+    search_external_sources_impl,
 )
 from app.chat.agent.tool.types import external_source_artifact_entry
 from app.core.config import Settings
@@ -39,7 +39,7 @@ from app.external_sources.retrieval import (
 )
 from app.external_sources.service import (
     ExternalSourceDiagnosticContext,
-    ExternalSourceHandleError,
+    ExternalSourceInputError,
     ExternalSourceNotFoundError,
     _search_items,
     encode_article_id,
@@ -147,7 +147,7 @@ async def test_search_propagates_missing_chunk_invariant_as_fatal(
         with pytest.raises(
             ExternalSourceRetrievalInvariantError, match="missing indexed"
         ):
-            await external_source_search_impl(
+            await search_external_sources_impl(
                 session_factory=_unit_session_factory,  # type: ignore[arg-type]
                 query="synthetic query",
                 sources=("nlab", "stacks"),
@@ -207,7 +207,7 @@ async def test_search_isolates_declared_unavailability_with_minimal_status(
     )
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        content, artifact = await external_source_search_impl(
+        content, artifact = await search_external_sources_impl(
             session_factory=_unit_session_factory,  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab", "stacks"),
@@ -271,13 +271,13 @@ async def test_local_search_refs_are_unique_across_tool_calls_and_match_artifact
     )
     allocator = ExternalSourceCitationRefAllocator()
 
-    first_content, first_artifact = await external_source_search_impl(
+    first_content, first_artifact = await search_external_sources_impl(
         session_factory=_unit_session_factory,  # type: ignore[arg-type]
         query="sheaf",
         sources=("nlab",),
         source_ref_allocator=allocator,
     )
-    second_content, second_artifact = await external_source_search_impl(
+    second_content, second_artifact = await search_external_sources_impl(
         session_factory=_unit_session_factory,  # type: ignore[arg-type]
         query="descent",
         sources=("stacks",),
@@ -326,7 +326,7 @@ async def test_search_keeps_non_transient_embedding_os_failures_fatal(
     )
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(failure_type) as exc_info:
-            await external_source_search_impl(
+            await search_external_sources_impl(
                 session_factory=_unit_session_factory,  # type: ignore[arg-type]
                 query="synthetic query",
                 sources=("nlab", "stacks"),
@@ -361,7 +361,7 @@ async def test_search_diagnostics_follow_implicit_exception_context(
         lambda _session: True,
     )
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        content, _artifact = await external_source_search_impl(
+        content, _artifact = await search_external_sources_impl(
             session_factory=_unit_session_factory,  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab",),
@@ -383,7 +383,7 @@ async def test_missing_read_reference_is_recoverable_without_error_log(
     reference: str,
 ) -> None:
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        with pytest.raises(ExternalSourceHandleError):
+        with pytest.raises(ExternalSourceInputError):
             await external_source_read_impl(
                 session_factory=object(),  # type: ignore[arg-type]
                 source="nlab",
@@ -471,7 +471,7 @@ async def test_search_omits_transitionally_stale_reference_projection(
     )
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        content, _artifact = await external_source_search_impl(
+        content, _artifact = await search_external_sources_impl(
             session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
             query="synthetic query",
             sources=("nlab",),
@@ -563,7 +563,7 @@ def test_artifact_handles_remain_internal_canonical_identifiers() -> None:
     assert wikipedia_article_id == "wikipedia:Fixture_Group_%28mathematics%29"
 
 
-async def test_external_source_search_serializes_direct_read_reference(
+async def test_search_external_sources_serializes_direct_read_reference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     stacks = _result(source=ExternalSource.STACKS, public_key="Z0HT")
@@ -627,7 +627,7 @@ async def test_external_source_search_serializes_direct_read_reference(
         "app.chat.agent.tool.external_sources.search_external_sources",
         fake_search_external_sources,
     )
-    content, artifact = await external_source_search_impl(
+    content, artifact = await search_external_sources_impl(
         session_factory=object(),  # type: ignore[arg-type]
         query="descent",
         sources=("stacks", "nlab"),

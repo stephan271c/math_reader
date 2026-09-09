@@ -30,7 +30,7 @@ from doc_processing.extraction.normalization import (
     as_normalized_extraction_payload,
     normalize_extraction_completion,
 )
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
 
@@ -55,7 +55,7 @@ from .shutdown import is_shutdown_requested
 DEFAULT_MODEL = "GLM-5"
 DEFAULT_PROMPT_FILE = DEFAULT_EXTRACTION_PROMPT_FILE
 DEFAULT_DELAY_SECONDS = 15.0
-DEFAULT_DELAY_AFTER_REQUEST = 5.0
+DEFAULT_SUCCESS_COOLDOWN_SECONDS = 5.0
 DEFAULT_CONCURRENCY = 3
 
 logger = logging.getLogger(__name__)
@@ -102,14 +102,14 @@ async def _process_single_file_body(
 
     # Log useful summary
     usage = normalized_output.get("usage")
-    token_info = ""
+    request_summary = ""
     if isinstance(usage, dict):
         pt = usage.get("prompt_tokens", "?")
         ct = usage.get("completion_tokens", "?")
-        token_info = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
+        request_summary = f" (prompt: {pt}, completion: {ct}, {elapsed:.1f}s)"
     else:
-        token_info = f" ({elapsed:.1f}s)"
-    logger.info("  -> SAVED: %s%s", output_path, token_info)
+        request_summary = f" ({elapsed:.1f}s)"
+    logger.info("  -> SAVED: %s%s", output_path, request_summary)
 
     return True, None
 
@@ -119,7 +119,7 @@ async def process_files_async(
     prompt_file: Path,
     model: str = DEFAULT_MODEL,
     delay: float = DEFAULT_DELAY_SECONDS,
-    delay_after_request: float = DEFAULT_DELAY_AFTER_REQUEST,
+    success_cooldown_seconds: float = DEFAULT_SUCCESS_COOLDOWN_SECONDS,
     concurrency: int = DEFAULT_CONCURRENCY,
     dry_run: bool = False,
     skip_existing: bool = True,
@@ -206,7 +206,7 @@ async def process_files_async(
         return 0, skipped, 0
 
     # Initialize client
-    client = get_client(
+    client = build_client_config(
         api_key=api_key,
         base_url=base_url,
         retries_after_initial=settings.llm_retries_after_initial,
@@ -237,7 +237,7 @@ async def process_files_async(
         run_file_job,
         concurrency=concurrency,
         delay_between_starts=delay,
-        delay_after_success=delay_after_request,
+        success_cooldown_seconds=success_cooldown_seconds,
         stop_requested=is_shutdown_requested,
     )
 
@@ -326,10 +326,10 @@ Examples:
         help=f"Delay between starting requests in seconds (default: {DEFAULT_DELAY_SECONDS})",
     )
     parser.add_argument(
-        "--delay-after-request",
+        "--success-cooldown-seconds",
         type=float,
-        default=DEFAULT_DELAY_AFTER_REQUEST,
-        help=f"Delay after a request finishes before starting next (default: {DEFAULT_DELAY_AFTER_REQUEST})",
+        default=DEFAULT_SUCCESS_COOLDOWN_SECONDS,
+        help=f"Cooldown in seconds after a successful request while holding the worker slot (default: {DEFAULT_SUCCESS_COOLDOWN_SECONDS})",
     )
     parser.add_argument(
         "--dry-run",
@@ -385,7 +385,7 @@ Examples:
                 prompt_file=args.prompt,
                 model=args.model,
                 delay=args.delay,
-                delay_after_request=args.delay_after_request,
+                success_cooldown_seconds=args.success_cooldown_seconds,
                 dry_run=args.dry_run,
                 skip_existing=not args.force,
                 api_key=args.api_key,

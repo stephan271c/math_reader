@@ -625,7 +625,7 @@ class HostToolSpool:
             raise HostToolSpoolError("refusing to clean an unsafe job root")
         shutil.rmtree(job_root)
 
-    def recover_stale_jobs(
+    def prune_stale_jobs(
         self,
         *,
         stale_after_seconds: float,
@@ -650,7 +650,7 @@ class HostToolSpool:
                 continue
             if selected_now - child.stat().st_mtime < stale_after_seconds:
                 if is_job:
-                    self._recover_nested_result_staging(
+                    self._prune_stale_result_staging(
                         child,
                         stale_after_seconds=stale_after_seconds,
                         now=selected_now,
@@ -661,7 +661,7 @@ class HostToolSpool:
         return tuple(sorted(removed))
 
     @staticmethod
-    def _recover_nested_result_staging(
+    def _prune_stale_result_staging(
         job_root: Path,
         *,
         stale_after_seconds: float,

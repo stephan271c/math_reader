@@ -172,7 +172,7 @@ async def _run_one_chunk_output_attempt_scenario(
             return None
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -186,7 +186,7 @@ async def _run_one_chunk_output_attempt_scenario(
             api_key="key",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Extract statements.",
         checkpointed_payloads={},
@@ -301,7 +301,7 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
         raise AssertionError("off statement extraction started diagnostic timing")
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -320,7 +320,7 @@ async def test_llm_extraction_without_observer_skips_per_chunk_observability(
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={},
@@ -364,7 +364,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -388,7 +388,7 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={"chunk_001": cached_payload},
@@ -449,7 +449,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -475,7 +475,7 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
             model="test-model",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={"chunk_001": cached_payload},
@@ -659,7 +659,7 @@ async def test_valid_rejected_provider_message_has_two_stage_telemetry(
                 api_protocol=api_protocol,
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -701,7 +701,7 @@ async def test_unsupported_responses_sdk_object_is_only_usage_failure(
                 api_protocol="responses",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -800,7 +800,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -824,7 +824,7 @@ async def test_llm_extraction_chunk_events_share_usage_llm_call_metadata(
             model="test-model",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={},
@@ -872,7 +872,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -891,7 +891,7 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={},
@@ -935,7 +935,7 @@ async def test_output_attempt_telemetry_failure_does_not_mask_contract_failure(
         return {"choices": [{"message": {"content": "not-json"}}]}
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -950,7 +950,7 @@ async def test_output_attempt_telemetry_failure_does_not_mask_contract_failure(
                 api_key="key",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -1010,7 +1010,7 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
             active_progress_callbacks -= 1
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1030,7 +1030,7 @@ async def test_llm_extraction_serializes_concurrent_per_chunk_progress(
                 base_url="https://example.test",
                 concurrency=2,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Test extraction prompt.",
             checkpointed_payloads={},
@@ -1065,7 +1065,7 @@ async def test_llm_extraction_reports_each_large_job_completion(
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1090,7 +1090,7 @@ async def test_llm_extraction_reports_each_large_job_completion(
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Test extraction prompt.",
         checkpointed_payloads={},
@@ -1119,7 +1119,7 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
         raise RuntimeError("progress backend unavailable")
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1135,7 +1135,7 @@ async def test_llm_extraction_per_chunk_progress_failure_aborts_extraction(
                 base_url="https://example.test",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Test extraction prompt.",
             checkpointed_payloads={},
@@ -1177,7 +1177,7 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
         *,
         concurrency,
         delay_between_starts=0,
-        delay_after_success=0,
+        success_cooldown_seconds=0,
         stop_requested=None,
         stop_error="Shutdown requested",
         required_on_result=None,
@@ -1207,7 +1207,7 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
         return [first_result, second_result]
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1227,7 +1227,7 @@ async def test_llm_extraction_terminal_progress_failure_blocks_waiting_callbacks
                 base_url="https://example.test",
                 concurrency=2,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Test extraction prompt.",
             checkpointed_payloads={},
@@ -1255,7 +1255,7 @@ async def test_llm_extraction_checkpointd_progress_failure_aborts_extraction(
         raise RuntimeError("progress backend unavailable")
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: pytest.fail("cached chunks should not construct a client"),
     )
 
@@ -1267,7 +1267,7 @@ async def test_llm_extraction_checkpointd_progress_failure_aborts_extraction(
                 base_url="https://example.test",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Test extraction prompt.",
             checkpointed_payloads={

@@ -15,7 +15,7 @@ import {
 import type { LocalUploadListStateByTempId } from "@/sections/pdf-viewer/upload/local-upload-types";
 import type { LocalUploadAdapterPort } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import { LocalUploadDraftStore } from "@/sections/pdf-viewer/upload/local-upload-draft-store";
-import { LocalUploadOpenOperationOwner } from "@/sections/pdf-viewer/upload/local-upload-open-operation-owner";
+import { LocalDocumentImportCoordinator } from "@/sections/pdf-viewer/upload/local-document-import-coordinator";
 import { useLocalUploadActions } from "@/sections/pdf-viewer/upload/use-local-upload-actions";
 import {
   deriveLocalUploadListStateByTempId,
@@ -143,7 +143,7 @@ export function previewIdByFileName(
 }
 
 export function renderLocalUploadActionsHarness(options: {
-  getUploadProjectId?: (file: File) => Promise<string | null>;
+  ensureUploadProjectId?: (file: File) => Promise<string | null>;
   initialApiUrl?: string;
   initialProjectId: string;
   initialViewerReady?: boolean;
@@ -163,11 +163,11 @@ export function renderLocalUploadActionsHarness(options: {
   let viewerReady = options.initialViewerReady !== false;
   let controls!: ReturnType<typeof useLocalUploadActions>;
   const controlsFacade: ReturnType<typeof useLocalUploadActions> = {
-    openLocalDocument: (file) => controls.openLocalDocument(file),
+    importLocalDocument: (file) => controls.importLocalDocument(file),
     retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
   };
   const localUploadDraftStore = new LocalUploadDraftStore();
-  const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
+  const localDocumentImportCoordinator = new LocalDocumentImportCoordinator();
   localUploadDraftStore.reconcileScope(currentProjectId);
   const getLocalUploadListState = (): LocalUploadListStateByTempId =>
     deriveLocalUploadListStateByTempId({
@@ -203,11 +203,11 @@ export function renderLocalUploadActionsHarness(options: {
       adapter: localUploadAdapter,
       apiUrl: currentApiUrl,
       extractionSettings,
-      getUploadProjectId:
-        options.getUploadProjectId ??
+      ensureUploadProjectId:
+        options.ensureUploadProjectId ??
         (async () => currentProjectId || "project-1"),
       localUploadDraftStore,
-      localUploadOpenOperationOwner,
+      localDocumentImportCoordinator,
       projectId: currentProjectId,
       selectProject: async (targetProjectId) => {
         // Model navigation publication as a separate async boundary so every
@@ -247,7 +247,7 @@ export function renderLocalUploadActionsHarness(options: {
     },
     controls: controlsFacade,
     disposeDraftStore: () => {
-      localUploadOpenOperationOwner.dispose();
+      localDocumentImportCoordinator.dispose();
       localUploadDraftStore.dispose();
     },
     forgetLocalUploadDraft: localUploadDraftStore.forget,
@@ -298,7 +298,7 @@ export function renderRetryUploadHarness(options: {
     isProjectDocumentsQueryInvalidated(queryClient, projectId);
   const extractionSettings: ExtractionPipelineSettings = {};
   const localUploadDraftStore = new LocalUploadDraftStore();
-  const localUploadOpenOperationOwner = new LocalUploadOpenOperationOwner();
+  const localDocumentImportCoordinator = new LocalDocumentImportCoordinator();
   const draftProjectId = options.draftProjectId ?? "project-1";
   localUploadDraftStore.reconcileScope(draftProjectId);
   if (retryDraftFile !== null) {
@@ -322,7 +322,7 @@ export function renderRetryUploadHarness(options: {
         };
   let controls!: ReturnType<typeof useLocalUploadActions>;
   const controlsFacade: ReturnType<typeof useLocalUploadActions> = {
-    openLocalDocument: (file) => controls.openLocalDocument(file),
+    importLocalDocument: (file) => controls.importLocalDocument(file),
     retryUpload: (viewerDocumentId) => controls.retryUpload(viewerDocumentId),
   };
   const localUploadAdapter: LocalUploadAdapterPort = {
@@ -351,9 +351,9 @@ export function renderRetryUploadHarness(options: {
       adapter: localUploadAdapter,
       apiUrl,
       extractionSettings,
-      getUploadProjectId: async () => draftProjectId,
+      ensureUploadProjectId: async () => draftProjectId,
       localUploadDraftStore,
-      localUploadOpenOperationOwner,
+      localDocumentImportCoordinator,
       projectId: draftProjectId,
       selectProject: async () => {},
     });

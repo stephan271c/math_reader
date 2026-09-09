@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import Settings
 from app.chat.agent.tool.external_sources import (
     external_source_read_impl,
-    external_source_search_impl,
+    search_external_sources_impl,
 )
 from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import (
@@ -521,7 +521,7 @@ The quasaric frobnicator argument proves the assertion uniquely.
             chunks,
         )
 
-    searched, search_artifact = await external_source_search_impl(
+    searched, search_artifact = await search_external_sources_impl(
         session_factory=postgres_session_factory,
         query="quasaric frobnicator",
         sources=("stacks",),

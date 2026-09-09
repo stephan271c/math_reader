@@ -117,13 +117,13 @@ class AssistantNoToolInput(AssistantPayload):
     pass
 
 
-class AssistantRetrieveProjectContextInput(AssistantPayload):
+class AssistantSearchProjectInput(AssistantPayload):
     query: StrictStr
     scope: RetrievalTarget
     document_id: StrictStr | None = None
 
     @model_validator(mode="after")
-    def normalize_document_id(self) -> AssistantRetrieveProjectContextInput:
+    def normalize_document_id(self) -> AssistantSearchProjectInput:
         if self.scope == "project" and self.document_id is not None:
             return self.model_copy(update={"document_id": None})
         if self.scope == "document" and self.document_id is not None:
@@ -151,12 +151,12 @@ class AssistantReadSourceInput(AssistantPayload):
     )
 
 
-class AssistantStatementSearchInput(AssistantPayload):
+class AssistantSearchStatementsInput(AssistantPayload):
     query: StrictStr
     document_id: CanonicalDocumentId
 
 
-class AssistantExternalSourceSearchInput(AssistantPayload):
+class AssistantSearchExternalSourcesInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1)]
     sources: tuple[ExternalSourceSearchSourceName, ...] = Field(
         default=(),
@@ -181,7 +181,7 @@ class AssistantExternalSourceSearchInput(AssistantPayload):
         return value
 
 
-class AssistantArxivSearchInput(AssistantPayload):
+class AssistantSearchArxivInput(AssistantPayload):
     query: Annotated[StrictStr, Field(min_length=1, max_length=512)]
     authors: tuple[Annotated[StrictStr, Field(min_length=1, max_length=160)], ...] = (
         Field(default=(), max_length=8)
@@ -193,7 +193,7 @@ class AssistantArxivSearchInput(AssistantPayload):
     submitted_until: date | None = None
 
     @model_validator(mode="after")
-    def require_ordered_date_range(self) -> AssistantArxivSearchInput:
+    def require_ordered_date_range(self) -> AssistantSearchArxivInput:
         if (
             self.submitted_from is not None
             and self.submitted_until is not None
@@ -205,19 +205,19 @@ class AssistantArxivSearchInput(AssistantPayload):
 
 type AssistantToolInput = (
     AssistantNoToolInput
-    | AssistantRetrieveProjectContextInput
+    | AssistantSearchProjectInput
     | AssistantReadSourceInput
-    | AssistantStatementSearchInput
-    | AssistantExternalSourceSearchInput
-    | AssistantArxivSearchInput
+    | AssistantSearchStatementsInput
+    | AssistantSearchExternalSourcesInput
+    | AssistantSearchArxivInput
 )
 PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
     "list_project_documents": AssistantNoToolInput,
-    "retrieve_project_context": AssistantRetrieveProjectContextInput,
+    "search_project": AssistantSearchProjectInput,
     "read_source": AssistantReadSourceInput,
-    "statement_search": AssistantStatementSearchInput,
-    "external_source_search": AssistantExternalSourceSearchInput,
-    "arxiv_search": AssistantArxivSearchInput,
+    "search_statements": AssistantSearchStatementsInput,
+    "search_external_sources": AssistantSearchExternalSourcesInput,
+    "search_arxiv": AssistantSearchArxivInput,
 }
 
 
@@ -237,16 +237,16 @@ def compact_tool_input_summary(
 
     if isinstance(tool_input, AssistantNoToolInput):
         text = "All project documents"
-    elif isinstance(tool_input, AssistantRetrieveProjectContextInput):
+    elif isinstance(tool_input, AssistantSearchProjectInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantReadSourceInput):
         text = (
             f"{tool_input.reference} ({tool_input.source}), starting at line "
             f"{tool_input.offset}, up to {tool_input.limit} lines"
         )
-    elif isinstance(tool_input, AssistantStatementSearchInput):
+    elif isinstance(tool_input, AssistantSearchStatementsInput):
         text = f"Query: {tool_input.query}"
-    elif isinstance(tool_input, AssistantExternalSourceSearchInput):
+    elif isinstance(tool_input, AssistantSearchExternalSourcesInput):
         source_text = (
             ", ".join(tool_input.sources)
             if tool_input.sources
@@ -260,10 +260,10 @@ def compact_tool_input_summary(
         if isinstance(
             tool_input,
             (
-                AssistantRetrieveProjectContextInput,
-                AssistantStatementSearchInput,
-                AssistantExternalSourceSearchInput,
-                AssistantArxivSearchInput,
+                AssistantSearchProjectInput,
+                AssistantSearchStatementsInput,
+                AssistantSearchExternalSourcesInput,
+                AssistantSearchArxivInput,
             ),
         )
         else " ".join(text.split())
@@ -760,7 +760,7 @@ class AssistantReadFileArtifact(AssistantPayload):
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
     requested_offset: PositiveStrictInt = Field(alias="requestedOffset")
-    requested_limit: PositiveStrictInt = Field(alias="requestedLimit")
+    effective_limit: PositiveStrictInt = Field(alias="effectiveLimit")
     total_lines: PositiveStrictInt = Field(alias="totalLines")
     start_line: PositiveStrictInt = Field(alias="startLine")
     end_line: PositiveStrictInt = Field(alias="endLine")
@@ -799,7 +799,7 @@ class AssistantReadFileDisplayData(AssistantPayload):
     ]
     show_document_label: StrictBool
     requested_offset: PositiveStrictInt
-    requested_limit: PositiveStrictInt
+    effective_limit: PositiveStrictInt
     start_line: PositiveStrictInt
     end_line: PositiveStrictInt
     total_lines: PositiveStrictInt

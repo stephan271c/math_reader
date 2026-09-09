@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.external_sources import (
     external_source_read_impl,
-    external_source_search_impl,
+    search_external_sources_impl,
 )
 from app.db import models as _db_models  # noqa: F401 - registers ORM relationships
 from app.external_sources.catalog import stored_reference_catalog
@@ -42,7 +42,7 @@ from app.external_sources.retrieval import (
     _project_bm25_result,
 )
 from app.external_sources.service import (
-    ExternalSourceHandleError,
+    ExternalSourceInputError,
     ExternalSourceNotFoundError,
     encode_article_id,
 )
@@ -211,7 +211,7 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
     assert backward["next_offset"] == 3
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
-        with pytest.raises(ExternalSourceHandleError, match="4 lines total"):
+        with pytest.raises(ExternalSourceInputError, match="4 lines total"):
             await external_source_read_impl(
                 session_factory=session_factory,
                 source=document.source,
@@ -280,7 +280,7 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
         stored.content_hash = "c" * 64
         await session.commit()
 
-    with pytest.raises(ExternalSourceHandleError, match="1 lines total"):
+    with pytest.raises(ExternalSourceInputError, match="1 lines total"):
         await external_source_read_impl(
             session_factory=session_factory,
             source=source,
@@ -1021,7 +1021,7 @@ async def test_resolved_section_link_becomes_article_line_reference(
         "app.external_sources.retrieval._is_postgresql_session",
         lambda _session: True,
     )
-    searched, _ = await external_source_search_impl(
+    searched, _ = await search_external_sources_impl(
         session_factory=session_factory,
         query="reference",
         sources=("nlab",),
@@ -1091,7 +1091,7 @@ Complete statement conclusion.
         "app.external_sources.retrieval._is_postgresql_session",
         lambda _session: True,
     )
-    searched, search_artifact = await external_source_search_impl(
+    searched, search_artifact = await search_external_sources_impl(
         session_factory=session_factory,
         query="Complete statement",
         sources=("stacks",),
@@ -1184,7 +1184,7 @@ The second statement is independent of the first.
     for section in parsed.sections:
         if section.tag is None:
             continue
-        searched, artifact = await external_source_search_impl(
+        searched, artifact = await search_external_sources_impl(
             session_factory=session_factory,
             query=section.tag,
             sources=("stacks",),
@@ -1273,7 +1273,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         lambda _session: True,
     )
     allocator = ExternalSourceCitationRefAllocator()
-    content, artifact = await external_source_search_impl(
+    content, artifact = await search_external_sources_impl(
         session_factory=session_factory,
         query="fixture operation key",
         sources=("wikipedia",),

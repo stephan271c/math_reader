@@ -250,7 +250,7 @@ test("workspace scope exposes project, document, and selected-thread load state"
     assert.equal(snapshot.requestedProjectId, "project-1");
     assert.equal(snapshot.loading, false);
     assert.deepEqual(snapshot.projectDocumentIds, ["doc-active"]);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.equal(snapshot.projectDocumentListReady, true);
     assert.deepEqual(snapshot.documentIds, ["doc-active"]);
     assert.equal(snapshot.hasDocumentIdsQuery, true);
     assert.equal(snapshot.threadId, null);

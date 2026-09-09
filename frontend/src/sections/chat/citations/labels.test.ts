@@ -47,7 +47,7 @@ test("source row labels use numeric chunk suffixes without leading zeroes", () =
   assert.equal(sourceRowTargetLabel(targets[1], 10), "9");
 });
 
-test("source row labels fall back to target label and index", () => {
+test("source row labels fall back to target label and display number", () => {
   const targets = [
     chunkCitationTarget({
       documentId: "doc-1",

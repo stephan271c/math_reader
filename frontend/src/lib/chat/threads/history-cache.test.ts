@@ -4,7 +4,7 @@ import test from "node:test";
 import type { PdfChatMessage } from "@/lib/chat/types";
 import {
   canonicalHistoryFromPage,
-  CanonicalHistoryRevisionGapError,
+  CanonicalHistoryConsistencyError,
   newestCanonicalHistory,
   prependCanonicalHistoryPage,
 } from "./history-cache";
@@ -63,7 +63,7 @@ test("older pages prepend without changing a newer canonical suffix", () => {
         },
         "older-2",
       ),
-    CanonicalHistoryRevisionGapError,
+    CanonicalHistoryConsistencyError,
   );
 });
 
@@ -87,6 +87,6 @@ test("cold-page normalization and newest selection reject regressions", () => {
   assert.equal(newestCanonicalHistory(newer, cold), newer);
   assert.throws(
     () => newestCanonicalHistory(cold, cold, 3),
-    CanonicalHistoryRevisionGapError,
+    CanonicalHistoryConsistencyError,
   );
 });

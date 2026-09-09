@@ -104,7 +104,7 @@ async def capture_host_tool_runtime(settings: Settings) -> HostToolRuntime:
     if settings.host_tool_execution_mode == "direct":
         return None
     try:
-        HostToolSpool(settings.host_tool_spool_root).recover_stale_jobs(
+        HostToolSpool(settings.host_tool_spool_root).prune_stale_jobs(
             stale_after_seconds=DEFAULT_STALE_AFTER_SECONDS
         )
     except (OSError, HostToolSpoolError):

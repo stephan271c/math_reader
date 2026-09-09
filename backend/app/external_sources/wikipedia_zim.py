@@ -23,7 +23,7 @@ class WikipediaZimImportError(RuntimeError):
     """A verified worker snapshot could not be enumerated safely."""
 
 
-class WikipediaNonArticleEntry(WikipediaZimImportError):
+class WikipediaArticleAdmissionError(WikipediaZimImportError):
     """An enumerated ZIM entry is not an admitted HTML article."""
 
 
@@ -112,7 +112,7 @@ class LibzimWikipediaArchive:
                         uses_legacy_namespaces=self._uses_legacy_namespaces,
                     )
                     title = _required_title(entry.title)
-                except WikipediaNonArticleEntry:
+                except WikipediaArticleAdmissionError:
                     continue
                 try:
                     item = entry.get_item()
@@ -137,28 +137,28 @@ class LibzimWikipediaArchive:
             try:
                 entry = self._archive.get_entry_by_path(lookup_path)
                 if entry.is_redirect:
-                    raise WikipediaNonArticleEntry(
+                    raise WikipediaArticleAdmissionError(
                         f"Wikipedia entry is a redirect: {admitted_path}"
                     )
                 item = entry.get_item()
-            except WikipediaNonArticleEntry:
+            except WikipediaArticleAdmissionError:
                 raise
             except (KeyError, RuntimeError) as exc:
                 raise WikipediaZimImportError(
                     f"Wikipedia article is unavailable: {admitted_path}"
                 ) from exc
             if item.mimetype != "text/html":
-                raise WikipediaNonArticleEntry(
+                raise WikipediaArticleAdmissionError(
                     f"Wikipedia entry is not HTML: {admitted_path}"
                 )
             if item.size > self._max_article_bytes:
-                raise WikipediaNonArticleEntry(
+                raise WikipediaArticleAdmissionError(
                     f"Wikipedia article exceeds the admitted byte bound: {admitted_path}"
                 )
             try:
                 html = bytes(item.content).decode("utf-8")
             except UnicodeDecodeError as exc:
-                raise WikipediaNonArticleEntry(
+                raise WikipediaArticleAdmissionError(
                     f"Wikipedia article is not UTF-8: {admitted_path}"
                 ) from exc
             return WikipediaArticle(
@@ -264,13 +264,15 @@ def _required_article_path(
     try:
         return required_wikipedia_article_path(value)
     except ValueError as exc:
-        raise WikipediaNonArticleEntry("Wikipedia article path is invalid.") from exc
+        raise WikipediaArticleAdmissionError(
+            "Wikipedia article path is invalid."
+        ) from exc
 
 
 def _required_title(value: Any) -> str:
     normalized = " ".join(str(value or "").split())
     if not normalized:
-        raise WikipediaNonArticleEntry("Wikipedia article title is missing.")
+        raise WikipediaArticleAdmissionError("Wikipedia article title is missing.")
     return normalized
 
 
@@ -292,7 +294,7 @@ __all__ = [
     "WikipediaArchiveReader",
     "WikipediaArticle",
     "WikipediaArticleDescriptor",
-    "WikipediaNonArticleEntry",
+    "WikipediaArticleAdmissionError",
     "WikipediaSnapshotProvider",
     "WikipediaZimImportError",
 ]

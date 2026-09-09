@@ -26,7 +26,7 @@ export function PdfViewerWorkspaceRuntime({
     hasDocumentIdsQuery,
     projectDocuments,
     projectDocumentsFailure,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     selectedThreadWorkspace,
     threadId,
   } = useWorkspaceScope();
@@ -38,7 +38,7 @@ export function PdfViewerWorkspaceRuntime({
     () => ({ projectId, threadId: threadId ?? null }),
     [projectId, threadId],
   );
-  const { hydratedScope, hydrationFailure } = usePdfWorkspaceSync({
+  const { restoredWorkspaceScope, hydrationFailure } = usePdfWorkspaceSync({
     activateDocument: documentFacade.activateDocument,
     apiUrl,
     currentPageByDocument: documentFacade.currentPageByDocument,
@@ -46,7 +46,7 @@ export function PdfViewerWorkspaceRuntime({
     hasDocumentIdsQuery,
     openDocument: documentFacade.openDocumentForHydration,
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     scope: visibleScope,
     selectedDocumentIds,
     setSelectedDocumentIds: setRouteDocumentIds,
@@ -58,16 +58,16 @@ export function PdfViewerWorkspaceRuntime({
   const workspaceReadiness =
     projectDocumentsFailure || hydrationFailure
       ? "failed"
-      : hydratedScope &&
-          sameVisibleWorkspaceScope(hydratedScope, visibleScope) &&
-          projectDocumentsReadyForWorkspaceSync
+      : restoredWorkspaceScope &&
+          sameVisibleWorkspaceScope(restoredWorkspaceScope, visibleScope) &&
+          projectDocumentListReady
         ? "ready"
         : "pending";
   usePdfWorkspaceCaptureRegistration({
     getViewerSnapshot: documentFacade.getViewerSnapshot,
-    hydratedScope,
+    restoredWorkspaceScope,
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     readiness: workspaceReadiness,
     scope: visibleScope,
     viewerIdentity,

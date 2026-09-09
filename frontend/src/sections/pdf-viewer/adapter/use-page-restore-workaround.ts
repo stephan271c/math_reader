@@ -84,7 +84,7 @@ export function usePageRestoreWorkaround({
     {},
   );
 
-  const getPageRestoreRecord = useCallback((documentId: string) => {
+  const ensurePageRestoreRecord = useCallback((documentId: string) => {
     let record = pageRestoreByDocumentRef.current[documentId];
     if (!record) {
       record = createPageRestoreRecord();
@@ -252,7 +252,7 @@ export function usePageRestoreWorkaround({
       if (!isValidWorkspacePageNumber(pageNumber)) {
         return;
       }
-      const record = getPageRestoreRecord(documentId);
+      const record = ensurePageRestoreRecord(documentId);
       if (record.pendingRestore?.pageNumber === pageNumber) {
         schedulePendingRestore(documentId);
         return;
@@ -266,7 +266,7 @@ export function usePageRestoreWorkaround({
       };
       schedulePendingRestore(documentId);
     },
-    [getPageRestoreRecord, schedulePendingRestore, settleSupersededRestore],
+    [ensurePageRestoreRecord, schedulePendingRestore, settleSupersededRestore],
   );
 
   const restoreDocumentPage = useCallback(
@@ -279,7 +279,7 @@ export function usePageRestoreWorkaround({
           new Error("PDF viewer scroll capability is unavailable."),
         );
       }
-      const record = getPageRestoreRecord(documentId);
+      const record = ensurePageRestoreRecord(documentId);
       const existingRestore = record.pendingRestore;
       if (
         existingRestore?.pageNumber === pageNumber &&
@@ -302,7 +302,7 @@ export function usePageRestoreWorkaround({
       return confirmation.promise;
     },
     [
-      getPageRestoreRecord,
+      ensurePageRestoreRecord,
       schedulePendingRestore,
       scrollRef,
       settleSupersededRestore,
@@ -312,9 +312,9 @@ export function usePageRestoreWorkaround({
   const handleDocumentOpened = useCallback(
     (documentId: string) => {
       // A repeated open event does not imply that an established layout became unready.
-      getPageRestoreRecord(documentId);
+      ensurePageRestoreRecord(documentId);
     },
-    [getPageRestoreRecord],
+    [ensurePageRestoreRecord],
   );
 
   const handleDocumentLayoutReady = useCallback(
@@ -323,7 +323,7 @@ export function usePageRestoreWorkaround({
       if (!existingRecord && !isDocumentOpen(documentId)) {
         return;
       }
-      const record = existingRecord ?? getPageRestoreRecord(documentId);
+      const record = existingRecord ?? ensurePageRestoreRecord(documentId);
       markLayoutReady(record);
       const pendingRestore = record.pendingRestore;
       if (pendingRestore) {
@@ -335,7 +335,7 @@ export function usePageRestoreWorkaround({
       setDocumentCurrentPage(documentId, pageNumber);
     },
     [
-      getPageRestoreRecord,
+      ensurePageRestoreRecord,
       isDocumentOpen,
       restorePendingDocumentPage,
       setDocumentCurrentPage,
@@ -348,7 +348,7 @@ export function usePageRestoreWorkaround({
       if (!existingRecord && !isDocumentOpen(documentId)) {
         return;
       }
-      const record = existingRecord ?? getPageRestoreRecord(documentId);
+      const record = existingRecord ?? ensurePageRestoreRecord(documentId);
       const pendingRestore = record.pendingRestore;
       if (pendingRestore) {
         if (pendingRestore.pageNumber === pageNumber) {
@@ -373,7 +373,7 @@ export function usePageRestoreWorkaround({
     [
       confirmPendingRestore,
       confirmPendingRestoreBeforeLayout,
-      getPageRestoreRecord,
+      ensurePageRestoreRecord,
       isDocumentOpen,
       restorePendingDocumentPage,
       schedulePendingRestore,
@@ -381,7 +381,7 @@ export function usePageRestoreWorkaround({
     ],
   );
 
-  const seedDocumentCurrentPage = useCallback(
+  const reconcileDocumentPage = useCallback(
     (documentId: string | null | undefined) => {
       if (!documentId) {
         return;
@@ -433,7 +433,7 @@ export function usePageRestoreWorkaround({
     handleDocumentOpened,
     handleDocumentPageChange,
     restoreDocumentPage,
-    seedDocumentCurrentPage,
+    reconcileDocumentPage,
     seedDocumentPageRestore,
   };
 }

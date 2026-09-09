@@ -89,7 +89,7 @@ const compactPublicParts = [
     title: "Listing documents",
   },
   {
-    type: "tool-retrieve_project_context",
+    type: "tool-search_project",
     toolCallId: "retrieve-output",
     state: "output-available",
     input: { summary: "Query: compactness" },
@@ -162,7 +162,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
   assert.deepEqual(withoutStablePartIdentity(adapted), [
     ...compactPublicParts.slice(0, 3),
     {
-      type: "tool-retrieve_project_context",
+      type: "tool-search_project",
       toolCallId: "retrieve-output",
       state: "output-available",
       input: { summary: "Query: compactness" },
@@ -425,7 +425,7 @@ test("pending public tool parts require a bounded display summary", () => {
   assert.throws(() =>
     adaptPublicUiParts([
       {
-        type: "tool-statement_search",
+        type: "tool-search_statements",
         toolCallId: "bad-input",
         state: "input-available",
         input: { query: "raw query" },
@@ -440,7 +440,7 @@ test("completed public tool parts require their real display summary", () => {
     assert.throws(() =>
       adaptPublicUiParts([
         {
-          type: "tool-statement_search",
+          type: "tool-search_statements",
           toolCallId: `missing-${state}`,
           state,
           ...(state === "output-error" ? { errorText: "Safe error" } : {}),
@@ -467,7 +467,7 @@ test("completed request summaries and bounded result data survive history decode
         document_title: "Notes",
         show_document_label: false,
         requested_offset: 20,
-        requested_limit: 10,
+        effective_limit: 10,
         start_line: 20,
         end_line: 29,
         total_lines: 30,
@@ -510,7 +510,7 @@ test("completed request summaries and bounded result data survive history decode
         document_title: "Notes",
         show_document_label: false,
         requested_offset: 20,
-        requested_limit: 10,
+        effective_limit: 10,
         start_line: 20,
         end_line: 29,
         total_lines: 30,
@@ -582,7 +582,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
         document_title: title,
         show_document_label: false,
         requested_offset: 1,
-        requested_limit: 1,
+        effective_limit: 1,
         start_line: 1,
         end_line: 1,
         total_lines: 1,

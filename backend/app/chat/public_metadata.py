@@ -218,7 +218,7 @@ class PublicReadFileDisplayData(_PublicMetadataModel):
     document_title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     show_document_label: bool
     requested_offset: PositiveInt
-    requested_limit: PositiveInt
+    effective_limit: PositiveInt
     start_line: PositiveInt
     end_line: PositiveInt
     total_lines: PositiveInt
@@ -757,7 +757,7 @@ def project_public_read_file_data(
         "document_title": value.document_title,
         "show_document_label": value.show_document_label,
         "requested_offset": value.requested_offset,
-        "requested_limit": value.requested_limit,
+        "effective_limit": value.effective_limit,
         "start_line": value.start_line,
         "end_line": value.end_line,
         "total_lines": value.total_lines,

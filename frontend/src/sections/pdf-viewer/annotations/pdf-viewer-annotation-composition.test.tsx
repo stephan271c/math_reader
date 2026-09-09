@@ -206,7 +206,7 @@ test("adapter annotation events and Close flush reach the coordinator network bo
   const initialSearchParams = `projectId=${PROJECT_ID}`;
   const uploadFacade: PdfViewerUploadContextValue = {
     localUploadRowStateByViewerId: {},
-    openLocalDocument: async () => undefined,
+    importLocalDocument: async () => undefined,
     retryUpload: () => undefined,
   };
   const view = render(

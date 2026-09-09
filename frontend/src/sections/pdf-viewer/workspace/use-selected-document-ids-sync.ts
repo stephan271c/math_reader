@@ -17,13 +17,13 @@ function appendUniqueDocumentId(documentIds: string[], documentId: string) {
 }
 
 export function useSelectedDocumentIdsSync({
-  isWorkspaceHydrated,
+  isWorkspaceRestored,
   selectedDocumentIds,
   setSelectedDocumentIds,
   viewerIdentity,
   viewerState,
 }: {
-  isWorkspaceHydrated: boolean;
+  isWorkspaceRestored: boolean;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
   viewerIdentity: Pick<
@@ -35,7 +35,7 @@ export function useSelectedDocumentIdsSync({
   const { openDocumentIds } = viewerState;
 
   useEffect(() => {
-    if (!isWorkspaceHydrated) {
+    if (!isWorkspaceRestored) {
       return;
     }
 
@@ -52,7 +52,7 @@ export function useSelectedDocumentIdsSync({
     }
     setSelectedDocumentIds(resolvedIds);
   }, [
-    isWorkspaceHydrated,
+    isWorkspaceRestored,
     openDocumentIds,
     selectedDocumentIds,
     setSelectedDocumentIds,

@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 
 from research_pipeline.s02_tex_extract.verify_extracted_statements import (
-    verify_paper,
+    compare_extraction_counts,
 )
 
 
-def test_verify_paper_uses_discovered_statement_environments(tmp_path) -> None:
+def test_compare_extraction_counts_uses_discovered_statement_environments(
+    tmp_path,
+) -> None:
     data_dir = tmp_path / "data"
     paper_dir = data_dir / "1-100" / "paper-1"
     source_dir = paper_dir / "paper-1_source"
@@ -32,7 +34,9 @@ def test_verify_paper_uses_discovered_statement_environments(tmp_path) -> None:
         encoding="utf-8",
     )
 
-    result = verify_paper("paper-1", data_dir, verbose=False, paper_dir=paper_dir)
+    result = compare_extraction_counts(
+        "paper-1", data_dir, verbose=False, paper_dir=paper_dir
+    )
 
     assert result["status"] == "ok"
     assert result["raw_counts"] == {"theorem": 1}

@@ -344,7 +344,7 @@ def test_page_fragment_builder_reuses_accepted_exact_ownership_occurrences(
 
     monkeypatch.setattr(
         fragment_span_builder,
-        "_find_strict_ocr_block_span_near_cursor",
+        "_find_block_span_forward_first",
         unexpected_search,
     )
     actual = build_text_page_fragment_spans(

@@ -15,7 +15,7 @@ from typing import Any
 from uuid import uuid4
 
 from .telemetry import LlmUsageMetrics, LlmUsageObserver, LlmUsageTelemetry
-from .client_config import LiteLLMClientConfig, get_client
+from .client_config import LiteLLMClientConfig, build_client_config
 from .api_protocol import ApiProtocol
 from .protocol_correction import (
     ProviderProtocolMismatchError,
@@ -233,6 +233,6 @@ def _duration_ms(start: float) -> int:
 __all__ = [
     "LiteLLMClientConfig",
     "LlmUsageObserverContractError",
-    "get_client",
+    "build_client_config",
     "send_llm_request",
 ]

@@ -321,7 +321,7 @@ async def test_responses_selection_reaches_queue_worker_and_responses_endpoint(
             "app_extraction_llm_api_key": None,
             "app_extraction_concurrency": 1,
             "app_extraction_delay_seconds": 0,
-            "app_extraction_delay_after_request": 0,
+            "app_extraction_success_cooldown_seconds": 0,
         }
     )
     async with session_factory() as session:
@@ -952,7 +952,7 @@ async def test_output_contract_failure_is_resumable_with_fresh_missing_chunk_bud
         update={
             "app_extraction_concurrency": 1,
             "app_extraction_delay_seconds": 0,
-            "app_extraction_delay_after_request": 0,
+            "app_extraction_success_cooldown_seconds": 0,
         }
     )
 

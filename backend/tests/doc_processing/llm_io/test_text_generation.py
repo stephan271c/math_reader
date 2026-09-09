@@ -11,7 +11,7 @@ from openai import APITimeoutError, BadRequestError, RateLimitError
 import pytest
 
 from doc_processing.llm_io.telemetry import LlmUsageTelemetry
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.text_generation import (
     TextGenerationResponseError,
     TextGenerationResult,
@@ -162,7 +162,7 @@ async def test_chat_protocol_mismatch_runs_one_independent_alternate_leg(
         fake_responses,
     )
 
-    client = get_client(api_key="key", api_protocol="chat_completions")
+    client = build_client_config(api_key="key", api_protocol="chat_completions")
     result = await generate_text(
         client,
         "content",
@@ -210,11 +210,11 @@ async def test_later_generation_reuses_protocol_but_fresh_client_starts_configur
         "doc_processing.llm_io.text_generation._send_responses_request",
         fake_responses,
     )
-    client = get_client(api_key="key", api_protocol="chat_completions")
+    client = build_client_config(api_key="key", api_protocol="chat_completions")
     first = await generate_text(client, "first", "system", "test-model")
     second = await generate_text(client, "second", "system", "test-model")
     fresh = await generate_text(
-        get_client(api_key="key", api_protocol="chat_completions"),
+        build_client_config(api_key="key", api_protocol="chat_completions"),
         "fresh run",
         "system",
         "test-model",
@@ -261,7 +261,7 @@ async def test_second_protocol_mismatch_surfaces_without_third_leg(
 
     with pytest.raises(RuntimeError, match="alternate endpoint"):
         await generate_text(
-            get_client(api_key="key", api_protocol="chat_completions"),
+            build_client_config(api_key="key", api_protocol="chat_completions"),
             "content",
             "system",
             "test-model",
@@ -294,7 +294,7 @@ async def test_protocol_alternate_cancellation_propagates_without_mutating_clien
         fake_responses,
     )
 
-    client = get_client(api_key="key", api_protocol="chat_completions")
+    client = build_client_config(api_key="key", api_protocol="chat_completions")
     with pytest.raises(asyncio.CancelledError):
         await generate_text(
             client,
@@ -338,7 +338,7 @@ async def test_opencode_muse_responses_generation_uses_sdk_retries_only_on_respo
         )
         observer = _UsageObserver()
         result = await generate_text(
-            get_client(
+            build_client_config(
                 api_key="test-key",
                 base_url="https://custom-gateway.example/api/v1",
                 custom_llm_provider="custom_openai",
@@ -398,7 +398,7 @@ async def test_chat_generation_never_constructs_responses_adapter(
     )
 
     result = await generate_text(
-        get_client(api_key="key", api_protocol="chat_completions"),
+        build_client_config(api_key="key", api_protocol="chat_completions"),
         "content",
         "system",
         "chat-model",
@@ -443,7 +443,7 @@ async def test_opencode_chat_generation_posts_only_to_chat_completions(
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         monkeypatch.setattr(litellm, "aclient_session", client)
         result = await generate_text(
-            get_client(
+            build_client_config(
                 api_key="test-key",
                 base_url="https://custom-gateway.example/api/v1",
                 custom_llm_provider="custom_openai",
@@ -579,7 +579,7 @@ async def test_responses_rejected_ai_message_records_one_success_with_usage(
 
     with pytest.raises(TextGenerationResponseError, match=message):
         await generate_text(
-            get_client(
+            build_client_config(
                 api_key="key",
                 base_url="https://responses.example/v1",
                 adapter_family="openai_compatible",
@@ -617,7 +617,7 @@ async def test_responses_unsupported_sdk_result_records_one_failure(
 
     with pytest.raises(TypeError, match="unsupported message object"):
         await generate_text(
-            get_client(
+            build_client_config(
                 api_key="key",
                 base_url="https://responses.example/v1",
                 adapter_family="openai_compatible",
@@ -652,7 +652,7 @@ async def test_responses_terminal_transport_error_records_one_failure(
 
     with pytest.raises(APITimeoutError):
         await generate_text(
-            get_client(
+            build_client_config(
                 api_key="key",
                 base_url="https://responses.example/v1",
                 adapter_family="openai_compatible",
@@ -703,7 +703,7 @@ async def test_responses_transient_failure_has_no_application_retry_or_switch(
     observer = _UsageObserver()
     with pytest.raises(type(retryable_error)):
         await generate_text(
-            get_client(
+            build_client_config(
                 api_key="key",
                 base_url="https://responses.example/v1",
                 adapter_family="openai_compatible",

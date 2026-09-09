@@ -12,14 +12,14 @@ from pydantic import ConfigDict, StrictStr
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.assistant_payloads import (
-    AssistantArxivSearchInput,
+    AssistantSearchArxivInput,
     AssistantNoToolInput,
     AssistantReadSourceInput,
     SourceName,
     ReadSourceLimit,
-    AssistantExternalSourceSearchInput,
-    AssistantRetrieveProjectContextInput,
-    AssistantStatementSearchInput,
+    AssistantSearchExternalSourcesInput,
+    AssistantSearchProjectInput,
+    AssistantSearchStatementsInput,
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     PositiveStrictInt,
@@ -29,7 +29,7 @@ from app.chat.assistant_payloads import (
 from app.arxiv.research import ArxivResearchService
 from app.chat.agent.tool.arxiv import (
     arxiv_read_impl,
-    arxiv_search_impl,
+    search_arxiv_impl,
     arxiv_tool_error_message,
 )
 from app.arxiv.research import ArxivResearchServiceError
@@ -49,16 +49,16 @@ from app.chat.agent.tool.read_file import (
 )
 from app.chat.agent.tool.external_sources import (
     external_source_read_impl,
-    external_source_search_impl,
+    search_external_sources_impl,
 )
 from app.external_sources.errors import (
-    ExternalSourceHandleError,
+    ExternalSourceInputError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
 )
 from app.external_sources.service import ExternalSourceDiagnosticContext
-from app.chat.agent.tool.retrieval import retrieve_project_context_impl
-from app.chat.agent.tool.statement_search import statement_search_impl
+from app.chat.agent.tool.search_project import search_project_impl
+from app.chat.agent.tool.search_statements import search_statements_impl
 from app.chat.agent.tool.runtime import PdfChatToolRuntime
 from app.chat.agent.tool.types import (
     ProjectDocumentsSourceArtifact,
@@ -77,7 +77,7 @@ from doc_processing.arxiv.research import ArxivResearchContractError
 
 EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE = (
     "Source reference was not found. Copy the matching source/reference pair "
-    "from external_source_search, including any suggested offset, then retry."
+    "from search_external_sources, including any suggested offset, then retry."
 )
 EXTERNAL_SOURCE_UNAVAILABLE_ERROR_MESSAGE = (
     "This external source is temporarily unavailable. Retry later or explain "
@@ -90,12 +90,12 @@ class _ListProjectDocumentsRuntimeInput(AssistantNoToolInput):
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _RetrieveProjectContextRuntimeInput(AssistantRetrieveProjectContextInput):
+class _SearchProjectRuntimeInput(AssistantSearchProjectInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _StatementSearchRuntimeInput(AssistantStatementSearchInput):
+class _SearchStatementsRuntimeInput(AssistantSearchStatementsInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -105,12 +105,12 @@ class _ReadSourceRuntimeInput(AssistantReadSourceInput):
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ExternalSourceSearchRuntimeInput(AssistantExternalSourceSearchInput):
+class _SearchExternalSourcesRuntimeInput(AssistantSearchExternalSourcesInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
 
-class _ArxivSearchRuntimeInput(AssistantArxivSearchInput):
+class _SearchArxivRuntimeInput(AssistantSearchArxivInput):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     runtime: ToolRuntime[PdfChatModelCallContext]
 
@@ -167,10 +167,10 @@ def build_pdf_chat_tools(
         return json.dumps(model_result), artifact
 
     @tool(
-        args_schema=_RetrieveProjectContextRuntimeInput,
+        args_schema=_SearchProjectRuntimeInput,
         response_format="content_and_artifact",
     )
-    async def retrieve_project_context(
+    async def search_project(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         scope: RetrievalTarget,
@@ -195,7 +195,7 @@ def build_pdf_chat_tools(
             scope,
             document_id,
         )
-        model_result, artifact = await retrieve_project_context_impl(
+        model_result, artifact = await search_project_impl(
             session_factory=tool_runtime.session_factory,
             settings=settings,
             embedding_runtime=embedding_runtime,
@@ -206,10 +206,10 @@ def build_pdf_chat_tools(
         return json.dumps(model_result), artifact
 
     @tool(
-        args_schema=_StatementSearchRuntimeInput,
+        args_schema=_SearchStatementsRuntimeInput,
         response_format="content_and_artifact",
     )
-    async def statement_search(
+    async def search_statements(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         document_id: StrictStr,
@@ -226,7 +226,7 @@ def build_pdf_chat_tools(
             runtime,
             session_factory=session_factory,
         )
-        model_result, artifact = await statement_search_impl(
+        model_result, artifact = await search_statements_impl(
             session_factory=tool_runtime.session_factory,
             project_id=tool_runtime.project_id,
             query=query,
@@ -304,7 +304,7 @@ def build_pdf_chat_tools(
                 diagnostic_context=_external_source_diagnostic_context(tool_runtime),
                 source_ref_allocator=tool_runtime.external_source_citation_refs,
             )
-        except ExternalSourceHandleError as exc:
+        except ExternalSourceInputError as exc:
             raise ModelToolInputError(str(exc)) from exc
         except ExternalSourceNotFoundError as exc:
             raise ModelToolInputError(EXTERNAL_SOURCE_REFERENCE_ERROR_MESSAGE) from exc
@@ -315,14 +315,14 @@ def build_pdf_chat_tools(
         return json.dumps(content), external_artifact
 
     @tool(
-        args_schema=_ExternalSourceSearchRuntimeInput,
+        args_schema=_SearchExternalSourcesRuntimeInput,
         response_format="content_and_artifact",
         description=local_external_source_tool_description(
-            "external_source_search",
+            "search_external_sources",
             ("nlab", "stacks", "wikipedia"),
         ),
     )
-    async def external_source_search(
+    async def search_external_sources(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         sources: tuple[ExternalSourceSearchSourceName, ...] = (),
@@ -333,7 +333,7 @@ def build_pdf_chat_tools(
             runtime,
             session_factory=session_factory,
         )
-        model_result, artifact = await external_source_search_impl(
+        model_result, artifact = await search_external_sources_impl(
             session_factory=tool_runtime.session_factory,
             query=query,
             sources=sources,
@@ -344,8 +344,8 @@ def build_pdf_chat_tools(
         )
         return json.dumps(model_result), artifact
 
-    @tool(args_schema=_ArxivSearchRuntimeInput, response_format="content_and_artifact")
-    async def arxiv_search(
+    @tool(args_schema=_SearchArxivRuntimeInput, response_format="content_and_artifact")
+    async def search_arxiv(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
         authors: tuple[StrictStr, ...] = (),
@@ -366,7 +366,7 @@ def build_pdf_chat_tools(
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
         try:
-            content, artifact = await arxiv_search_impl(
+            content, artifact = await search_arxiv_impl(
                 service=arxiv_research_service,
                 query=query,
                 authors=authors,
@@ -382,11 +382,11 @@ def build_pdf_chat_tools(
 
     return [
         list_project_documents,
-        retrieve_project_context,
-        statement_search,
+        search_project,
+        search_statements,
         read_source,
-        external_source_search,
-        arxiv_search,
+        search_external_sources,
+        search_arxiv,
     ]
 
 

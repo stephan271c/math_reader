@@ -21,7 +21,7 @@ from . import aux_compiler as _aux_compiler_module
 from .aux_compiler import (
     _HISTORICAL_ENGINES,
     AuxCompilationLimits,
-    AuxOutputError,
+    TexCompilationContractError,
     AuxProcessOutcome,
     AuxProcessRunner,
     _RecorderTrace,
@@ -175,7 +175,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             return self
         try:
             targets = _rank_compile_targets(selected_root, self._aux_limits)
-        except AuxOutputError:
+        except TexCompilationContractError:
             self.compilation_artifacts = TexCompilationArtifacts(
                 warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
             )
@@ -274,7 +274,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             previous_fingerprints = _aux_compiler_module._aux_file_fingerprints(
                 self._source_workspace, self._aux_limits
             )
-        except (OSError, AuxOutputError):
+        except (OSError, TexCompilationContractError):
             previous_fingerprints = {}
             warn("latex_compile_failed")
         retained_aux_paths = frozenset(previous_fingerprints)
@@ -326,7 +326,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                     current_fingerprints = _aux_compiler_module._aux_file_fingerprints(
                         self._source_workspace, self._aux_limits
                     )
-                except (OSError, AuxOutputError):
+                except (OSError, TexCompilationContractError):
                     current_fingerprints = previous_fingerprints
                     warn("latex_compile_failed")
                 changed_aux_files = {
@@ -365,7 +365,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                                 compile_target=target_key,
                                 limits=self._aux_limits,
                             )
-                        except AuxOutputError:
+                        except TexCompilationContractError:
                             recorder = _RecorderTrace(unusable=True)
                     if recorder.unusable:
                         warn("latex_trace_unusable")
@@ -375,7 +375,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                         self._aux_limits,
                         included_paths=frozenset(changed_aux_files),
                     )
-                except (OSError, AuxOutputError):
+                except (OSError, TexCompilationContractError):
                     warn("latex_compile_failed")
                     if successful and recorder.inputs:
                         return result(
@@ -408,7 +408,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                 self._aux_limits,
                 included_paths=retained_aux_paths,
             )
-        except (OSError, AuxOutputError):
+        except (OSError, TexCompilationContractError):
             warn("latex_compile_failed")
             return result()
         if ambiguous:
@@ -781,7 +781,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                 limits=self._aux_limits,
                 recorded_source_root=recorded_source_root,
             )
-        except AuxOutputError:
+        except TexCompilationContractError:
             recorder = _RecorderTrace(unusable=True)
         return recorder
 

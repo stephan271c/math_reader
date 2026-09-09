@@ -86,7 +86,7 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
                     content_raw="Theorem statement.",
                     content_norm="theorem statement",
                     tokens=frozenset({"theorem", "statement"}),
-                    norm_len=len("theorem statement"),
+                    normalized_char_count=len("theorem statement"),
                     label=None,
                     line_number=1,
                     references=(),
@@ -147,6 +147,7 @@ class ReferenceAwareVerifierTests(unittest.TestCase):
             match_quality=match_quality,  # type: ignore[arg-type]
             coverage_metrics=coverage_metrics,
             recovered_out_of_window=False,
+            reference_candidate=best_same_type_candidate,
             best_same_type_candidate=best_same_type_candidate,
             best_cross_type_candidate=None,
         )

@@ -348,12 +348,12 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
     }
     state = AssistantStreamState()
     admitted_input = canonicalize_pdf_chat_tool_input(
-        tool_name="retrieve_project_context", tool_input=tool_input
+        tool_name="search_project", tool_input=tool_input
     )
 
     assert state.start_tool_call(
         tool_call_id="call-1",
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input=admitted_input,
         title="Retrieving context",
     )
@@ -363,10 +363,10 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
         output_result=ToolOutputResult(
             status="success",
             output=(),
-            tool_name="retrieve_project_context",
+            tool_name="search_project",
             artifact=RagSourcesArtifact.from_artifact(
                 {"sources": []},
-                tool_name="retrieve_project_context",
+                tool_name="search_project",
             ),
         ),
         data_chunks=(),
@@ -375,7 +375,7 @@ def test_completed_assistant_owns_detached_provider_input_and_seals_state() -> N
     completed = state.completed()
 
     assert _dump_parts(completed.persisted_ui_parts)[0] == {
-        "type": "tool-retrieve_project_context",
+        "type": "tool-search_project",
         "toolCallId": "call-1",
         "state": "output-available",
         "input": {"summary": "Query: theorem"},
@@ -598,13 +598,13 @@ async def test_real_retrieval_projection_completes_statement_tool_update() -> No
     )
     message = ToolMessage(
         content=json.dumps([model_result]),
-        name="retrieve_project_context",
+        name="search_project",
         tool_call_id="call-retrieve",
         artifact=artifact,
     )
     state = _state_with_started_tool_call(
         tool_call_id="call-retrieve",
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input={"query": "theorem 7", "scope": "project"},
     )
 
@@ -623,7 +623,7 @@ async def test_real_retrieval_projection_completes_statement_tool_update() -> No
     ]
     assert state.tool_steps.is_completed("call-retrieve") is True
     assert [part.type for part in state.completed().persisted_ui_parts] == [
-        "tool-retrieve_project_context",
+        "tool-search_project",
         "data-rag-sources",
     ]
 
@@ -872,7 +872,7 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
             {"summary": "All project documents"},
         ),
         (
-            "retrieve_project_context",
+            "search_project",
             {
                 "query": "compactness theorem",
                 "scope": "document",
@@ -881,7 +881,7 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
             {"summary": "Query: compactness theorem"},
         ),
         (
-            "statement_search",
+            "search_statements",
             {
                 "query": "Theorem 4.5",
                 "document_id": "{e0a5a4a8-6f71-48c8-b91d-33ac8d004733}",
@@ -943,7 +943,7 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
     [
         (
             {
-                "name": "statement_search",
+                "name": "search_statements",
                 "args": {
                     "query": "Lemma 1",
                     "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -968,7 +968,7 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
                         ]
                     }
                 ),
-                name="statement_search",
+                name="search_statements",
                 tool_call_id="call-statement-binding",
                 artifact={
                     "sources": [
@@ -1034,7 +1034,7 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
                     "documentId": "doc-other",
                     "title": "Other",
                     "requestedOffset": 20,
-                    "requestedLimit": 10,
+                    "effectiveLimit": 10,
                     "totalLines": 30,
                     "startLine": 20,
                     "endLine": 29,
@@ -1119,9 +1119,9 @@ def test_stream_event_mapper_trusts_app_owned_sibling_projections(
     ("tool_name", "tool_input"),
     [
         ("list_project_documents", {"query": "wrong tool"}),
-        ("retrieve_project_context", {}),
-        ("statement_search", {"query": 7}),
-        ("retrieve_project_context", {"query": "theorem", "scope": "workspace"}),
+        ("search_project", {}),
+        ("search_statements", {"query": 7}),
+        ("search_project", {"query": "theorem", "scope": "workspace"}),
         ("read_source", {"source": "project", "reference": 7}),
         ("read_source", {"offset": 0}),
         ("read_source", {"limit": 0}),
@@ -1210,7 +1210,7 @@ def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content="Unknown tool. Use: read_source, statement_search.",
+                            content="Unknown tool. Use: read_source, search_statements.",
                             name=unknown_name,
                             tool_call_id="call-unknown",
                             status="error",
@@ -1279,7 +1279,7 @@ def test_stream_event_mapper_rejects_malformed_tool_input_contract(
 def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-rag",
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input={"query": "compactness", "scope": "project"},
     )
     state.tool_steps.complete_tool_call(
@@ -1287,7 +1287,7 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
         ToolOutputResult(
             status="success",
             output=(),
-            tool_name="retrieve_project_context",
+            tool_name="search_project",
         ),
     )
     mapper = StreamEventMapper(state)
@@ -1300,7 +1300,7 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
                     "messages": [
                         ToolMessage(
                             content='[{"chunk_id":"chunk_001","statements":[]}]',
-                            name="retrieve_project_context",
+                            name="search_project",
                             tool_call_id="call-rag",
                             artifact={"toolCallId": None, "sources": "bad"},
                         )
@@ -1316,7 +1316,7 @@ def test_stream_event_mapper_ignores_duplicate_before_strict_validation() -> Non
 async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-mixed",
-        tool_name="statement_search",
+        tool_name="search_statements",
         tool_input={
             "query": "Lemma 4.4",
             "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -1332,7 +1332,7 @@ async def test_step_events_mixed_artifact_raises_for_known_source_tool() -> None
                         "messages": [
                             ToolMessage(
                                 content='{"ok":true}',
-                                name="statement_search",
+                                name="search_statements",
                                 tool_call_id="call-mixed",
                                 artifact={"targets": [], "sources": []},
                             )
@@ -1373,11 +1373,11 @@ async def test_step_events_reject_empty_tool_input_name() -> None:
         ]
 
 
-async def test_step_events_stream_and_persist_statement_search_artifact() -> None:
+async def test_step_events_stream_and_persist_search_statements_artifact() -> None:
     provider_tool_call_id = "  tool-part-namespace-" + ("x" * 600) + "  "
     state = _state_with_started_tool_call(
         tool_call_id=provider_tool_call_id,
-        tool_name="statement_search",
+        tool_name="search_statements",
         tool_input={
             "query": "Lemma 4.4",
             "document_id": "e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -1433,7 +1433,7 @@ async def test_step_events_stream_and_persist_statement_search_artifact() -> Non
                                 '"references":[],"used_by":[],'
                                 '"source_ref":"doc-1:statement:4"}]}'
                             ),
-                            name="statement_search",
+                            name="search_statements",
                             tool_call_id=provider_tool_call_id,
                             artifact=artifact,
                         )

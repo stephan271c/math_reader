@@ -104,12 +104,12 @@ for (const acceptedPdf of [
     type: "application/octet-stream",
   },
 ] as const) {
-  test(`openLocalDocument admits ${acceptedPdf.label} into the upload operation`, async () => {
+  test(`importLocalDocument admits ${acceptedPdf.label} into the upload operation`, async () => {
     const uploadRequests: RecordedFetchRequest[] = [];
     let projectResolutionCalls = 0;
     const validationToastCount = pdfValidationToastCount();
     const harness = renderLocalUploadActionsHarness({
-      getUploadProjectId: async () => {
+      ensureUploadProjectId: async () => {
         projectResolutionCalls += 1;
         return "project-resolved";
       },
@@ -138,7 +138,7 @@ for (const acceptedPdf of [
         throw new Error(`Unexpected request: ${request.method} ${request.url}`);
       },
       async () => {
-        const openPromise = harness.controls.openLocalDocument(file);
+        const openPromise = harness.controls.importLocalDocument(file);
         assert.equal(projectResolutionCalls, 1);
         assert.equal(uploadRequests.length, 0);
 
@@ -176,13 +176,13 @@ for (const acceptedPdf of [
   });
 }
 
-test("openLocalDocument rejects direct non-PDF files before upload work", async () => {
+test("importLocalDocument rejects direct non-PDF files before upload work", async () => {
   let fetchCalls = 0;
   let projectResolutionCalls = 0;
   const toastCount = toast.getToasts().length;
   const validationToastCount = pdfValidationToastCount();
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => {
+    ensureUploadProjectId: async () => {
       projectResolutionCalls += 1;
       return "project-active";
     },
@@ -201,7 +201,7 @@ test("openLocalDocument rejects direct non-PDF files before upload work", async 
       throw new Error("fetch should not run");
     },
     async () => {
-      await harness.controls.openLocalDocument(file);
+      await harness.controls.importLocalDocument(file);
     },
   );
 
@@ -217,12 +217,12 @@ test("openLocalDocument rejects direct non-PDF files before upload work", async 
   assert.equal(lastToast().title, "Only PDF files are supported.");
 });
 
-test("openLocalDocument stops before preview when no upload project is available", async () => {
+test("importLocalDocument stops before preview when no upload project is available", async () => {
   let fetchCalls = 0;
   const toastCount = toast.getToasts().length;
-  const getUploadProjectId = createDeferred<string | null>();
+  const ensureUploadProjectId = createDeferred<string | null>();
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => getUploadProjectId.promise,
+    ensureUploadProjectId: async () => ensureUploadProjectId.promise,
     initialProjectId: "",
   });
   harness.seedProjectDocuments("project-unused");
@@ -236,7 +236,7 @@ test("openLocalDocument stops before preview when no upload project is available
       throw new Error("fetch should not run");
     },
     async () => {
-      const uploadPromise = harness.controls.openLocalDocument(file);
+      const uploadPromise = harness.controls.importLocalDocument(file);
 
       assert.equal(fetchCalls, 0);
       assertNoLocalUploadPreview(harness);
@@ -247,7 +247,7 @@ test("openLocalDocument stops before preview when no upload project is available
         false,
       );
 
-      getUploadProjectId.resolve(null);
+      ensureUploadProjectId.resolve(null);
       await uploadPromise;
     },
   );
@@ -259,7 +259,7 @@ test("openLocalDocument stops before preview when no upload project is available
   assert.equal(harness.projectDocumentsInvalidated("project-unused"), false);
 });
 
-test("openLocalDocument reports a current project-resolution failure", async (t) => {
+test("importLocalDocument reports a current project-resolution failure", async (t) => {
   const originalConsoleError = console.error;
   const toastCount = toast.getToasts().length;
   console.error = () => {};
@@ -268,7 +268,7 @@ test("openLocalDocument reports a current project-resolution failure", async (t)
   });
   let fetchCalls = 0;
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => {
+    ensureUploadProjectId: async () => {
       throw new Error("Project lookup failed.");
     },
     initialProjectId: "",
@@ -280,7 +280,7 @@ test("openLocalDocument reports a current project-resolution failure", async (t)
       throw new Error("fetch should not run");
     },
     async () => {
-      await harness.controls.openLocalDocument(
+      await harness.controls.importLocalDocument(
         new File(["pdf"], "Failure.pdf", { type: "application/pdf" }),
       );
     },
@@ -293,11 +293,11 @@ test("openLocalDocument reports a current project-resolution failure", async (t)
   assert.equal(lastToast().description, "Project lookup failed.");
 });
 
-test("openLocalDocument does not retain a file after its owner is disposed", async () => {
+test("importLocalDocument does not retain a file after its owner is disposed", async () => {
   const targetProject = createDeferred<string | null>();
   let fetchCalls = 0;
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () => targetProject.promise,
+    ensureUploadProjectId: async () => targetProject.promise,
     initialProjectId: "",
   });
   const file = new File(["pdf"], "Stale Upload.pdf", {
@@ -310,7 +310,7 @@ test("openLocalDocument does not retain a file after its owner is disposed", asy
       throw new Error("fetch should not run");
     },
     async () => {
-      const openPromise = harness.controls.openLocalDocument(file);
+      const openPromise = harness.controls.importLocalDocument(file);
       harness.disposeDraftStore();
       targetProject.resolve("project-created");
       await openPromise;
@@ -330,7 +330,7 @@ test("overlapping empty-project opens independently select the same target", asy
   const uploadResponses: Array<ReturnType<typeof createDeferred<Response>>> =
     [];
   const harness = renderLocalUploadActionsHarness({
-    getUploadProjectId: async () =>
+    ensureUploadProjectId: async () =>
       projectResolutions[projectResolutionCalls++]?.promise ?? null,
     initialProjectId: "",
   });
@@ -357,8 +357,8 @@ test("overlapping empty-project opens independently select the same target", asy
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     },
     async () => {
-      const firstOpen = harness.controls.openLocalDocument(firstFile);
-      const secondOpen = harness.controls.openLocalDocument(secondFile);
+      const firstOpen = harness.controls.importLocalDocument(firstFile);
+      const secondOpen = harness.controls.importLocalDocument(secondFile);
       assert.equal(projectResolutionCalls, 2);
 
       firstProject.resolve("project-created");
@@ -424,8 +424,8 @@ test("overlapping local uploads from one hook resolve out of order independently
     },
     async () => {
       await Promise.all([
-        harness.controls.openLocalDocument(firstFile),
-        harness.controls.openLocalDocument(secondFile),
+        harness.controls.importLocalDocument(firstFile),
+        harness.controls.importLocalDocument(secondFile),
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
@@ -495,8 +495,8 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
     },
     async () => {
       await Promise.all([
-        harness.controls.openLocalDocument(firstFile),
-        harness.controls.openLocalDocument(secondFile),
+        harness.controls.importLocalDocument(firstFile),
+        harness.controls.importLocalDocument(secondFile),
       ]);
       await waitFor(() => assert.equal(uploadResponses.length, 2));
 
@@ -537,7 +537,7 @@ test("overlapping local uploads still invalidate when one preview is stale", asy
   );
 });
 
-test("openLocalDocument leaves a retryable local upload error when backend sync fails", async (t) => {
+test("importLocalDocument leaves a retryable local upload error when backend sync fails", async (t) => {
   const originalConsoleError = console.error;
   const toastCount = toast.getToasts().length;
   console.error = () => {};
@@ -571,7 +571,7 @@ test("openLocalDocument leaves a retryable local upload error when backend sync 
       throw new Error(`Unexpected request: ${request.method} ${request.url}`);
     },
     async () => {
-      await harness.controls.openLocalDocument(file);
+      await harness.controls.importLocalDocument(file);
       await waitFor(() => {
         requirePreviewId(harness, "Failed Upload.pdf");
         assert.equal(toast.getToasts().length, toastCount + 1);
@@ -607,7 +607,7 @@ for (const previewFailure of [
     name: "viewer rejected preview",
   },
 ] as const) {
-  test(`openLocalDocument reports ${previewFailure.name} without upload side effects`, async () => {
+  test(`importLocalDocument reports ${previewFailure.name} without upload side effects`, async () => {
     let fetchCalls = 0;
     const toastCount = toast.getToasts().length;
     const harness = renderLocalUploadActionsHarness({
@@ -624,7 +624,7 @@ for (const previewFailure of [
         throw new Error("fetch should not run");
       },
       async () => {
-        await harness.controls.openLocalDocument(file);
+        await harness.controls.importLocalDocument(file);
       },
     );
 
@@ -638,7 +638,7 @@ for (const previewFailure of [
   });
 }
 
-test("openLocalDocument leaves no upload state when preview is no longer visible", async () => {
+test("importLocalDocument leaves no upload state when preview is no longer visible", async () => {
   let fetchCalls = 0;
   const toastCount = toast.getToasts().length;
   const harness = renderLocalUploadActionsHarness({
@@ -655,7 +655,7 @@ test("openLocalDocument leaves no upload state when preview is no longer visible
       throw new Error("fetch should not run");
     },
     async () => {
-      await harness.controls.openLocalDocument(file);
+      await harness.controls.importLocalDocument(file);
     },
   );
 

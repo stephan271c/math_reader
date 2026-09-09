@@ -103,11 +103,11 @@ function toPdfChatPart(
         },
       };
     case "tool-list_project_documents":
-    case "tool-retrieve_project_context":
+    case "tool-search_project":
     case "tool-read_source":
-    case "tool-statement_search":
-    case "tool-external_source_search":
-    case "tool-arxiv_search":
+    case "tool-search_statements":
+    case "tool-search_external_sources":
+    case "tool-search_arxiv":
     case "tool-unavailable":
       return compactToolPart(part);
     default:

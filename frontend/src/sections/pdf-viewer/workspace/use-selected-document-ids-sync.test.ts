@@ -32,20 +32,20 @@ function viewerStateWithOpenDocuments(documentIds: string[]): ViewerState {
 }
 
 function SyncHarness({
-  isWorkspaceHydrated,
+  isWorkspaceRestored,
   selectedDocumentIds,
   setSelectedDocumentIds,
   viewerState,
   localUploadBackendDocumentIds = {},
 }: {
-  isWorkspaceHydrated: boolean;
+  isWorkspaceRestored: boolean;
   localUploadBackendDocumentIds?: Record<string, string>;
   selectedDocumentIds: string[];
   setSelectedDocumentIds: (documentIds: string[]) => void;
   viewerState: ViewerState;
 }) {
   useSelectedDocumentIdsSync({
-    isWorkspaceHydrated,
+    isWorkspaceRestored,
     selectedDocumentIds,
     setSelectedDocumentIds,
     viewerIdentity: createViewerIdentityTestResolver({
@@ -67,7 +67,7 @@ test("selected document ID sync waits for workspace hydration", async () => {
 
   const view = render(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: false,
+      isWorkspaceRestored: false,
       selectedDocumentIds: [],
       setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
       viewerState,
@@ -79,7 +79,7 @@ test("selected document ID sync waits for workspace hydration", async () => {
 
   view.rerender(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       selectedDocumentIds: [],
       setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
       viewerState,
@@ -100,7 +100,7 @@ test("selected document ID sync skips equivalent route state writes", async () =
 
   render(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       selectedDocumentIds: ["document-a", "document-b"],
       setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
       viewerState,
@@ -134,7 +134,7 @@ test("selected document ID sync skips unresolved local preview IDs", async () =>
 
   render(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       selectedDocumentIds: [],
       setSelectedDocumentIds: (documentIds) => updates.push(documentIds),
       viewerState,
@@ -175,7 +175,7 @@ test("selected document ID sync uses backend IDs for synced local previews and d
 
   render(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       localUploadBackendDocumentIds: {
         "viewer-temp": "document-b",
       },
@@ -203,7 +203,7 @@ test("selected document ID sync emits the document snapshot captured by each ren
   };
   const view = render(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       selectedDocumentIds: [],
       setSelectedDocumentIds,
       viewerState: viewerStateWithOpenDocuments(["document-a"]),
@@ -213,7 +213,7 @@ test("selected document ID sync emits the document snapshot captured by each ren
 
   view.rerender(
     createElement(SyncHarness, {
-      isWorkspaceHydrated: true,
+      isWorkspaceRestored: true,
       selectedDocumentIds: [],
       setSelectedDocumentIds,
       viewerState: viewerStateWithOpenDocuments(["document-b"]),

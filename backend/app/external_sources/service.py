@@ -42,7 +42,7 @@ from app.external_sources.display_markdown import (
     render_external_source_display_markdown,
 )
 from app.external_sources.errors import (
-    ExternalSourceHandleError,
+    ExternalSourceInputError,
     ExternalSourceInvariantError,
     ExternalSourceNotFoundError,
     ExternalSourceUnavailableError,
@@ -260,7 +260,7 @@ async def fetch_external_source(
                 source_ref_allocator or ExternalSourceCitationRefAllocator()
             ),
         )
-    except (ExternalSourceHandleError, ExternalSourceNotFoundError):
+    except (ExternalSourceInputError, ExternalSourceNotFoundError):
         # Model-supplied exact-reference mistakes are expected tool feedback, not
         # an operational incident. The registered tool translates them safely.
         raise
@@ -298,23 +298,23 @@ async def _fetch_external_source(
     """Perform one exact read; the public wrapper owns error classification."""
 
     if type(limit) is not int or not 1 <= limit <= EXTERNAL_SOURCE_READ_MAX_LIMIT:
-        raise ExternalSourceHandleError(
+        raise ExternalSourceInputError(
             f"External-source limit must be between 1 and {EXTERNAL_SOURCE_READ_MAX_LIMIT}."
         )
 
     if type(offset) is not int or offset < 1:
-        raise ExternalSourceHandleError(
+        raise ExternalSourceInputError(
             "External-source offset must be a positive one-based line; restart at 1."
         )
     if not isinstance(reference, str) or not reference.strip():
-        raise ExternalSourceHandleError(
-            "Copy an exact source/reference pair from external_source_search."
+        raise ExternalSourceInputError(
+            "Copy an exact source/reference pair from search_external_sources."
         )
     try:
         source_value = ExternalSource(source)
     except ValueError as exc:
-        raise ExternalSourceHandleError(
-            "Copy the matching source/reference pair from external_source_search."
+        raise ExternalSourceInputError(
+            "Copy the matching source/reference pair from search_external_sources."
         ) from exc
     async with session_factory() as session:
         document_query = select(ExternalSourceDocument)
@@ -330,7 +330,7 @@ async def _fetch_external_source(
         if document is None:
             raise ExternalSourceNotFoundError(
                 "Article not found in the selected source. Copy the exact matching "
-                "source/reference pair from external_source_search and retry."
+                "source/reference pair from search_external_sources and retry."
             )
         if not document.markdown.strip():
             raise ExternalSourceUnavailableError(
@@ -438,9 +438,9 @@ async def _resolve_read_document(
         try:
             source_key = required_wikipedia_article_path(reference.replace(" ", "_"))
         except ValueError as exc:
-            raise ExternalSourceHandleError(
+            raise ExternalSourceInputError(
                 "Wikipedia reference must be a canonical article title; copy the "
-                "source/reference pair from external_source_search."
+                "source/reference pair from search_external_sources."
             ) from exc
         return await session.scalar(
             scoped.where(ExternalSourceDocument.source_key == source_key)
@@ -482,11 +482,11 @@ def encode_article_id(source: ExternalSource | str, source_key: str) -> str:
         try:
             source_key = required_wikipedia_article_path(source_key)
         except ValueError as exc:
-            raise ExternalSourceHandleError(
+            raise ExternalSourceInputError(
                 "External-source public identity is invalid."
             ) from exc
     elif not source_key.strip():
-        raise ExternalSourceHandleError("External-source public identity is invalid.")
+        raise ExternalSourceInputError("External-source public identity is invalid.")
     return f"{source_name}:{quote(source_key, safe='-._~')}"
 
 
@@ -910,7 +910,7 @@ def _read_markdown_lines(markdown: str, *, offset: int, limit: int) -> LineWindo
     lines = markdown.splitlines()
     total_lines = len(lines)
     if offset > total_lines:
-        raise ExternalSourceHandleError(
+        raise ExternalSourceInputError(
             f"External-source offset {offset} is beyond the article "
             f"({total_lines} lines total). Choose a one-based offset from 1 to "
             f"{total_lines}, or restart at 1."
@@ -1018,7 +1018,7 @@ def _exception_chain(exc: Exception) -> tuple[BaseException, ...]:
 __all__ = [
     "ExternalSourceFetchResponse",
     "ExternalSourceDiagnosticContext",
-    "ExternalSourceHandleError",
+    "ExternalSourceInputError",
     "ExternalSourceInvariantError",
     "ExternalSourceNotFoundError",
     "ExternalSourceSearchResponse",

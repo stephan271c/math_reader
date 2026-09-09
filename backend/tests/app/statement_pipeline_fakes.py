@@ -50,7 +50,7 @@ def deterministic_extraction_config(
         model=model,
         concurrency=1,
         delay_seconds=0,
-        delay_after_request=0,
+        success_cooldown_seconds=0,
     )
 
 

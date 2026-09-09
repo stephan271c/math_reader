@@ -30,11 +30,11 @@ NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 DurationMs = Annotated[StrictInt, Field(ge=0, le=604_800_000)]
 StoredToolPartType = Literal[
     "tool-list_project_documents",
-    "tool-retrieve_project_context",
+    "tool-search_project",
     "tool-read_source",
-    "tool-statement_search",
-    "tool-external_source_search",
-    "tool-arxiv_search",
+    "tool-search_statements",
+    "tool-search_external_sources",
+    "tool-search_arxiv",
     "tool-unavailable",
 ]
 StoredDocumentStatus = Literal[
@@ -162,7 +162,7 @@ class StoredReadFileDisplayData(StoredValue):
     document_title: Annotated[StrictStr, Field(max_length=160)]
     show_document_label: StrictBool
     requested_offset: PositiveInt
-    requested_limit: PositiveInt
+    effective_limit: PositiveInt
     start_line: PositiveInt
     end_line: PositiveInt
     total_lines: PositiveInt

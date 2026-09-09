@@ -11,7 +11,7 @@ from research_pipeline.llm_artifacts.model_paths import (
 from research_pipeline.s05_postprocess.merge_reference_audits import (
     merge_part_file,
     merge_statement_references,
-    merge_validated_internal_refs,
+    repair_internal_references,
 )
 
 
@@ -264,7 +264,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             [],
             audit_model="reference-audit-GLM-5-prompt2",
@@ -306,7 +306,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -314,13 +314,13 @@ class MergeReferenceAuditsTests(unittest.TestCase):
         )
 
         self.assertEqual(refs, [audited[1]])
-        self.assertEqual(metadata["internal_refs_replaced_from_prompt2"], 1)
+        self.assertEqual(metadata["internal_refs_replaced_from_audit"], 1)
         self.assertEqual(
             metadata["internal_ref_actions"][0]["action"],
-            "replaced_with_prompt2",
+            "replaced_with_audit",
         )
         self.assertEqual(
-            metadata["internal_ref_actions"][0]["replacement_prompt2_index"],
+            metadata["internal_ref_actions"][0]["replacement_audit_index"],
             1,
         )
 
@@ -352,7 +352,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, _metadata = merge_validated_internal_refs(
+        refs, _metadata = repair_internal_references(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -403,7 +403,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             },
         ]
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -430,7 +430,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             None,
             audit_model="reference-audit-GLM-5-prompt2",
@@ -439,10 +439,10 @@ class MergeReferenceAuditsTests(unittest.TestCase):
 
         self.assertEqual(refs, statement["references"])
         self.assertEqual(metadata["audit_status"], "missing_or_invalid")
-        self.assertFalse(metadata["internal_ref_actions"][0]["prompt2_available"])
+        self.assertFalse(metadata["internal_ref_actions"][0]["audit_available"])
         self.assertEqual(
             metadata["internal_ref_actions"][0]["failure_reason"],
-            "glm_internal_ref_not_surface_supported_prompt2_unavailable",
+            "source_internal_ref_not_surface_supported_audit_unavailable",
         )
 
     def test_glm_validate_internal_preserves_external_citation_refs(self) -> None:
@@ -459,7 +459,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             ],
         }
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             [],
             audit_model="reference-audit-GLM-5-prompt2",
@@ -491,7 +491,7 @@ class MergeReferenceAuditsTests(unittest.TestCase):
             }
         ]
 
-        refs, metadata = merge_validated_internal_refs(
+        refs, metadata = repair_internal_references(
             statement,
             audited,
             audit_model="reference-audit-GLM-5-prompt2",

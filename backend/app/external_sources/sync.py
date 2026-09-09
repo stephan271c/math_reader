@@ -38,7 +38,7 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
 )
 from app.external_sources.indexing import (
-    ExternalSourceDocumentPreparation,
+    ExternalSourceEmbeddingInput,
     ExternalSourceEmbeddingDiagnostics,
     ExternalSourcePublicationExpectation,
     ExternalSourcePipelineRevisions,
@@ -191,7 +191,7 @@ class _SyncMetrics:
 @dataclass(frozen=True, slots=True)
 class _DocumentPublicationCandidate:
     document: ParsedExternalSourceDocument
-    preparation: ExternalSourceDocumentPreparation | None
+    preparation: ExternalSourceEmbeddingInput | None
     expected_existing: ExternalSourcePublicationExpectation | None
     observed_stale_generation: int | None
 
@@ -1239,7 +1239,7 @@ class ExternalSourceSynchronizer:
         if force_rebuild or not fresh:
             return _DocumentPublicationCandidate(
                 document=document,
-                preparation=ExternalSourceDocumentPreparation(
+                preparation=ExternalSourceEmbeddingInput(
                     document=document,
                     chunks=chunks,
                     content_hash=input_revision,

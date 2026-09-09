@@ -134,7 +134,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         jobs = statement_jobs or [
             self._statement_job(source_part_path=Path("paper_part_001.json"))
         ]
-        batch_job = StatementBatchJob.from_jobs(jobs, batched_request=True)
+        batch_job = StatementBatchJob.from_jobs(jobs, uses_batch_schema=True)
         return validate_statement_batch_results(
             batch_job,
             batch_results,
@@ -205,7 +205,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             ValueError,
             "^statement_jobs must not be empty$",
         ):
-            StatementBatchJob.from_jobs([], batched_request=True)
+            StatementBatchJob.from_jobs([], uses_batch_schema=True)
 
     def test_statement_batch_job_rejects_multiple_non_batched_jobs(self) -> None:
         job_a = self._statement_job(statement_index=0)
@@ -215,7 +215,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             ValueError,
             "non-batched StatementBatchJob requires exactly one statement job",
         ):
-            StatementBatchJob.from_jobs([job_a, job_b], batched_request=False)
+            StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=False)
 
     def test_statement_batch_job_rejects_mixed_source_part_path(self) -> None:
         job_a = self._statement_job(statement_index=0)
@@ -225,7 +225,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "source_part_path"):
-            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+            StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=True)
 
     def test_statement_batch_job_rejects_mixed_output_path(self) -> None:
         job_a = self._statement_job(statement_index=0)
@@ -235,7 +235,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         )
 
         with self.assertRaisesRegex(ValueError, "output_path"):
-            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+            StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=True)
 
     def test_statement_batch_job_rejects_mixed_paper_id_or_part_file(self) -> None:
         job_a = self._statement_job(statement_index=0)
@@ -253,18 +253,18 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         for field_name, job_b in cases.items():
             with self.subTest(field_name=field_name):
                 with self.assertRaisesRegex(ValueError, field_name):
-                    StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+                    StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=True)
 
     def test_statement_batch_job_rejects_duplicate_statement_indices(self) -> None:
         job_a = self._statement_job(statement="First statement.", statement_index=0)
         job_b = self._statement_job(statement="Second statement.", statement_index=0)
 
         with self.assertRaisesRegex(ValueError, "duplicate statement_index"):
-            StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+            StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=True)
 
     def test_statement_batch_job_single_non_batched_payload(self) -> None:
         source_jobs = [self._statement_job(statement_index=2)]
-        batch_job = StatementBatchJob.from_jobs(source_jobs, batched_request=False)
+        batch_job = StatementBatchJob.from_jobs(source_jobs, uses_batch_schema=False)
 
         self.assertEqual(batch_job.request_payload, source_jobs[0].request_payload)
         source_jobs.append(self._statement_job(statement_index=3))
@@ -274,7 +274,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
         job_a = self._statement_job(statement_index=0)
         job_b = self._statement_job(statement_index=1)
 
-        batch_job = StatementBatchJob.from_jobs([job_a, job_b], batched_request=True)
+        batch_job = StatementBatchJob.from_jobs([job_a, job_b], uses_batch_schema=True)
 
         self.assertEqual(
             batch_job.request_payload,
@@ -360,7 +360,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     },
                 ),
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ) as client_factory,
                 patch(
@@ -378,7 +378,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=2,
                         batch_char_limit=None,
                         dry_run=False,
@@ -448,7 +448,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             send_mock = AsyncMock(return_value=completion)
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -464,7 +464,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         batch_char_limit=None,
                         dry_run=False,
@@ -485,7 +485,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     source_model="GLM-5",
                     output_model="reference-audit-GLM-5",
                     delay=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                     concurrency=1,
                     batch_char_limit=None,
                     dry_run=False,
@@ -514,7 +514,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     source_model="GLM-5",
                     output_model="reference-audit-GLM-5",
                     delay=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                     concurrency=1,
                     batch_char_limit=None,
                     dry_run=True,
@@ -526,7 +526,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             send_mock = AsyncMock(return_value=completion)
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -542,7 +542,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         batch_char_limit=None,
                         dry_run=False,
@@ -593,7 +593,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -609,7 +609,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         batch_char_limit=None,
                         api_key="key",
@@ -638,7 +638,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     source_model="GLM-5",
                     output_model="reference-audit-GLM-5",
                     delay=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                     concurrency=1,
                     batch_char_limit=None,
                     dry_run=True,
@@ -669,7 +669,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -685,7 +685,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         batch_char_limit=None,
                         api_key="key",
@@ -726,7 +726,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             source_model="GLM-5",
                             output_model="reference-audit-GLM-5",
                             delay=0,
-                            delay_after_request=0,
+                            success_cooldown_seconds=0,
                             concurrency=1,
                             batch_char_limit=None,
                             dry_run=True,
@@ -741,8 +741,8 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             self._write_single_statement_payload(part_file)
 
             with patch(
-                "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client"
-            ) as get_client_mock:
+                "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config"
+            ) as build_client_config_mock:
                 with self.assertRaisesRegex(
                     ValueError,
                     "A LiteLLM API key is required for reference audit requests.",
@@ -755,7 +755,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             source_model="GLM-5",
                             output_model="reference-audit-GLM-5",
                             delay=0,
-                            delay_after_request=0,
+                            success_cooldown_seconds=0,
                             concurrency=1,
                             batch_char_limit=None,
                             dry_run=False,
@@ -763,7 +763,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         )
                     )
 
-            get_client_mock.assert_not_called()
+            build_client_config_mock.assert_not_called()
 
     def test_parse_reference_response_rejects_malformed_completion_envelopes(
         self,
@@ -901,7 +901,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -917,7 +917,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                         source_model="GLM-5",
                         output_model="reference-audit-GLM-5",
                         delay=0,
-                        delay_after_request=0,
+                        success_cooldown_seconds=0,
                         concurrency=1,
                         batch_char_limit=700,
                         dry_run=False,
@@ -982,7 +982,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
 
             with (
                 patch(
-                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
+                    "research_pipeline.s04_llm_inference.run_llm_reference_audit.build_client_config",
                     return_value=object(),
                 ),
                 patch(
@@ -1002,7 +1002,7 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                             source_model="GLM-5",
                             output_model="reference-audit-GLM-5",
                             delay=0,
-                            delay_after_request=0,
+                            success_cooldown_seconds=0,
                             concurrency=1,
                             batch_char_limit=None,
                             dry_run=False,

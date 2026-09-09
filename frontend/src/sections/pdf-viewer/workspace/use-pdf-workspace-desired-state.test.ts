@@ -28,7 +28,7 @@ import {
 } from "./use-pdf-workspace-sync-test-support";
 
 test("matching thread workspace publishes its hydrated scope", async () => {
-  const hydratedScopes: Array<VisibleWorkspaceScope | null> = [];
+  const restoredWorkspaceScopes: Array<VisibleWorkspaceScope | null> = [];
 
   render(
     createElement(
@@ -38,14 +38,17 @@ test("matching thread workspace publishes its hydrated scope", async () => {
         QueryClientProvider,
         { client: createQueryClient() },
         createElement(SyncHarness, {
-          onHydratedScope: (scope) => hydratedScopes.push(scope),
+          onRestoredWorkspaceScope: (scope) =>
+            restoredWorkspaceScopes.push(scope),
           onOpenDocument: () => undefined,
         }),
       ),
     ),
   );
 
-  await waitFor(() => assert.deepEqual(hydratedScopes.at(-1), THREAD_SCOPE));
+  await waitFor(() =>
+    assert.deepEqual(restoredWorkspaceScopes.at(-1), THREAD_SCOPE),
+  );
 });
 
 test("sync publishes its captured scope only after hydration completes", async () => {
@@ -75,8 +78,8 @@ test("sync publishes its captured scope only after hydration completes", async (
             documents: {},
             openDocumentIds: [],
           },
-          onHydratedScope: (hydratedScope) => {
-            publishedScopes.push(hydratedScope);
+          onRestoredWorkspaceScope: (restoredWorkspaceScope) => {
+            publishedScopes.push(restoredWorkspaceScope);
           },
           onOpenDocument: async () => {
             openStarted = true;
@@ -328,7 +331,7 @@ test("a failed required-summary lookup exposes an exact retry", async (t) => {
 
 test("selected-thread hydration waits for project documents and thread workspace", async () => {
   const renderDesiredState = async (
-    projectDocumentsReadyForWorkspaceSync: boolean,
+    projectDocumentListReady: boolean,
     threadWorkspaceLoaded: boolean,
   ) => {
     let desiredState: PdfWorkspaceHydrationDesiredState | undefined;
@@ -338,7 +341,7 @@ test("selected-thread hydration waits for project documents and thread workspace
           desiredState = state;
         },
         projectDocuments: [documentFixture("backend-doc")],
-        projectDocumentsReadyForWorkspaceSync,
+        projectDocumentListReady,
         scope: THREAD_SCOPE,
         threadWorkspace: workspaceState(2),
         threadWorkspaceLoaded,

@@ -116,7 +116,7 @@ async def test_rag_indexing_records_bounded_stage_events(
     )
     caplog.set_level("INFO", logger="app.observability.diagnostics")
     caplog.set_level("INFO", logger="app.observability.metrics")
-    result = await service.run_rag_chunking(
+    result = await service.index_document(
         config=config,
         fence=fence,
     )
@@ -194,7 +194,7 @@ async def test_rag_embedding_diagnostics_exclude_model_identity(
         embed_texts=fake_embed_texts,
     )
 
-    await service.run_rag_chunking(
+    await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
@@ -227,7 +227,7 @@ async def test_standard_rag_observability_keeps_terminal_outcomes_without_detail
         diagnostic_detail=PipelineDiagnosticDetail.STANDARD,
     )
 
-    await service.run_rag_chunking(
+    await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
@@ -262,7 +262,7 @@ async def test_off_rag_observability_preserves_progress_cache_and_publication(
         embed_texts=fake_embed_texts,
         diagnostic_detail=PipelineDiagnosticDetail.OFF,
     )
-    await service.run_rag_chunking(
+    await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
@@ -427,7 +427,7 @@ async def test_rag_input_load_precondition_failures_record_stage_failure(
     )
 
     with pytest.raises(ValueError, match=expected_message):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )
@@ -479,7 +479,7 @@ async def test_rag_input_load_trusts_persisted_ocr_blocks_without_provider_repar
         embedding_model_name="test-embedding-model",
     )
 
-    result = await service.run_rag_chunking(
+    result = await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
@@ -518,7 +518,7 @@ async def test_rag_input_load_rejects_unopenable_source_pdf_before_chunking(
     )
 
     with pytest.raises(DocumentPdfLineIndexUnavailableError, match="retry OCR"):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )
@@ -603,7 +603,7 @@ async def test_rag_vector_write_missing_document_records_skipped_not_failed(
     )
 
     with pytest.raises(DocumentPipelineDocumentMissing):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )
@@ -653,7 +653,7 @@ async def test_rag_vector_write_stale_source_records_skipped_not_failed(
     )
 
     with pytest.raises(RAGIndexingSourceStaleError, match="older source snapshot"):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )
@@ -703,7 +703,7 @@ async def test_rag_vector_write_failure_records_stage_error(
     )
 
     with pytest.raises(RuntimeError, match="vector write failed"):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )

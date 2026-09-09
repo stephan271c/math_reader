@@ -7,7 +7,7 @@ import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { queryKeys } from "@/lib/query-keys";
 import type { PdfViewerRuntimeSnapshot } from "@/sections/pdf-viewer/adapter/pdf-viewer-runtime-store";
 import {
-  DocumentCloseBeforeRemovalError,
+  DocumentClosureUnconfirmedError,
   removeProjectDocumentWithCache,
   type RemoveProjectDocumentRequest,
 } from "./remove-project-document";
@@ -132,7 +132,7 @@ test("fulfilled close that leaves the viewer open blocks backend removal", async
       },
       request: requestFixture(),
     }),
-    DocumentCloseBeforeRemovalError,
+    DocumentClosureUnconfirmedError,
   );
 
   assert.deepEqual(events, ["close", "snapshot"]);
@@ -183,7 +183,7 @@ test("rejected close that leaves the viewer ID open blocks backend removal", asy
       },
       request: requestFixture(),
     }),
-    DocumentCloseBeforeRemovalError,
+    DocumentClosureUnconfirmedError,
   );
 
   assert.deepEqual(events, ["close", "snapshot"]);
@@ -209,7 +209,7 @@ test("snapshot failure blocks backend removal after the close attempt", async (t
       },
       request: requestFixture(),
     }),
-    DocumentCloseBeforeRemovalError,
+    DocumentClosureUnconfirmedError,
   );
 
   assert.deepEqual(events, ["close", "snapshot"]);
@@ -235,7 +235,7 @@ test("unusable snapshot blocks backend removal after the close attempt", async (
       },
       request: requestFixture(),
     }),
-    DocumentCloseBeforeRemovalError,
+    DocumentClosureUnconfirmedError,
   );
 
   assert.deepEqual(events, ["close", "snapshot"]);

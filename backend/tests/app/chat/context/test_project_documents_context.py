@@ -71,7 +71,7 @@ def test_project_document_context_sizing_formats_each_candidate_once(
     )
 
     assert formatted_indices == list(range(1, 501))
-    assert context["rendered_count"] == 500
+    assert context["included_count"] == 500
     assert context["truncated"] is True
 
 
@@ -113,9 +113,9 @@ def test_project_document_context_preserves_exact_fit_and_one_over(
         current_document_id=None,
     )
 
-    assert exact_fit["rendered_count"] == 2
+    assert exact_fit["included_count"] == 2
     assert exact_fit["truncated"] is False
-    assert one_over["rendered_count"] == 1
+    assert one_over["included_count"] == 1
     assert one_over["truncated"] is True
 
 
@@ -146,7 +146,7 @@ def test_project_document_context_keeps_oversized_first_item(
             "is_current": False,
         }
     ]
-    assert context["rendered_count"] == 1
+    assert context["included_count"] == 1
     assert context["truncated"] is True
 
 

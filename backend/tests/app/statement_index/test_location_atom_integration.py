@@ -17,7 +17,7 @@ from doc_processing.extraction.prepared_statement_search import (
     extraction_part_source_scope,
 )
 from doc_processing.extraction.statement_location import (
-    LocatedSpan,
+    SpanLocationEvidence,
     StatementLocationRequest,
     locate_statement_rows_joint,
 )
@@ -142,7 +142,7 @@ async def test_best_effort_atom_overflow_cannot_publish_without_accepted_range(
         )
         for index, fragment in enumerate(fragments)
     )
-    unlocated = LocatedSpan(source_span=None, document_span=None)
+    unlocated = SpanLocationEvidence(source_span=None, document_span=None)
     unlocated_validation = classify_statement_span_offsets(
         document_markdown=markdown,
         statement_text="Provider statement supported by many OCR islands.",

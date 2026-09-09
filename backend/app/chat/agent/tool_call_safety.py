@@ -499,10 +499,10 @@ def _coerce_tool_call(call: Any) -> dict[str, Any]:
 
 def _tool_call_signature(*, name: str, args: Any) -> str:
     try:
-        canonical_args = json.dumps(args, sort_keys=True, separators=(",", ":"))
+        args_signature = json.dumps(args, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
-        canonical_args = repr(args)
-    return f"{name}:{canonical_args}"
+        args_signature = repr(args)
+    return f"{name}:{args_signature}"
 
 
 def _thread_id() -> str:

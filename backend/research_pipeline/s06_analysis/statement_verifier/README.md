@@ -75,9 +75,9 @@ directly. These are research seams rather than a curated package-level API;
 - Gold statement indices are one-based. Candidate `global_index` values are
   zero-based, immutable within a report, and assigned after deterministic
   sorting by part number, filename, and response position.
-- A malformed candidate file makes a run non-comparable and raises
-  `ParseabilityError`; malformed individual response items are skipped and
-  retained as report warnings.
+- Missing output/model directories, malformed candidate files, or invalid gold
+  schemas make a run non-comparable and raise `VerifierInputError`; malformed
+  individual response items are skipped and retained as report warnings.
 - Modern policy settings may classify shared pair evidence but cannot change the
   production core's one-to-one assignment. Confirmed identities are a subset of
   selected identities, confirmation depends only on the `exact` and `full_body`

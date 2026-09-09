@@ -225,7 +225,7 @@ def test_resolve_from_alignment_index_expands_partial_line_to_markdown_fragment(
     assert result.text == fragment
     assert result.source_offsets == SelectionOffsets(start=0, end=len(fragment))
     assert result.resolution_method == "alignment"
-    assert result.debug_metrics.partial_line_genuinely_partial_width is True
+    assert result.debug_metrics.selection_clips_line_width is True
 
 
 def test_resolve_from_alignment_index_keeps_partial_raw_text_when_line_is_unmapped():
@@ -372,7 +372,7 @@ def test_resolve_from_alignment_index_chooses_smallest_explaining_fragment():
     assert result.debug_metrics.partial_line_expansion_count == 1
     assert result.debug_metrics.partial_line_outcome == "smallest_mapped_fragment"
     assert result.debug_metrics.partial_line_ambiguous is False
-    assert result.debug_metrics.partial_line_genuinely_partial_width is False
+    assert result.debug_metrics.selection_clips_line_width is False
     assert result.debug_metrics.fell_back_to_raw is False
 
 
@@ -402,7 +402,7 @@ def test_partial_width_prose_keeps_recall_first_mapped_fragment_with_local_conte
     assert result.text == candidate
     assert result.resolution_method == "alignment"
     assert result.debug_metrics.partial_line_outcome == "smallest_mapped_fragment"
-    assert result.debug_metrics.partial_line_genuinely_partial_width is True
+    assert result.debug_metrics.selection_clips_line_width is True
 
 
 def test_resolve_from_alignment_index_records_ambiguous_fragments_before_whole_line():

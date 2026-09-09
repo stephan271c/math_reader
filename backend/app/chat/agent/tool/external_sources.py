@@ -29,7 +29,7 @@ from app.rag.embeddings import EmbeddingRuntime
 _MAX_MODEL_REFERENCES_PER_RESULT = 25
 
 
-async def external_source_search_impl(
+async def search_external_sources_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     query: str,
@@ -127,4 +127,4 @@ def _search_group_model_source(
     )
 
 
-__all__ = ["external_source_read_impl", "external_source_search_impl"]
+__all__ = ["external_source_read_impl", "search_external_sources_impl"]

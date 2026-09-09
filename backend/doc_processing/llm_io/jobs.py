@@ -52,7 +52,7 @@ async def _run_llm_job(
     *,
     item: InputT,
     worker: Callable[[], Awaitable[ResultT]],
-    delay_after_success: float = 0,
+    success_cooldown_seconds: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
 ) -> LLMJobResult[InputT, ResultT]:
@@ -64,8 +64,8 @@ async def _run_llm_job(
     except Exception as exc:  # noqa: BLE001
         return LLMJobResult(item=item, value=None, error=str(exc), exception=exc)
 
-    if delay_after_success > 0:
-        await asyncio.sleep(delay_after_success)
+    if success_cooldown_seconds > 0:
+        await asyncio.sleep(success_cooldown_seconds)
 
     return LLMJobResult(item=item, value=value, error=None)
 
@@ -75,7 +75,7 @@ async def _run_llm_job_and_notify(
     item: InputT,
     worker: Callable[[], Awaitable[ResultT]],
     semaphore: asyncio.Semaphore,
-    delay_after_success: float = 0,
+    success_cooldown_seconds: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
     abort_event: asyncio.Event,
@@ -91,7 +91,7 @@ async def _run_llm_job_and_notify(
         result = await _run_llm_job(
             item=item,
             worker=worker,
-            delay_after_success=delay_after_success,
+            success_cooldown_seconds=success_cooldown_seconds,
             stop_requested=stop_requested,
             stop_error=stop_error,
         )
@@ -133,7 +133,7 @@ async def run_llm_jobs(
     *,
     concurrency: int,
     delay_between_starts: float = 0,
-    delay_after_success: float = 0,
+    success_cooldown_seconds: float = 0,
     stop_requested: Callable[[], bool] | None = None,
     stop_error: str = "Shutdown requested",
     required_on_result: Callable[
@@ -173,7 +173,7 @@ async def run_llm_jobs(
                         item, position, total
                     ),
                     semaphore=semaphore,
-                    delay_after_success=delay_after_success,
+                    success_cooldown_seconds=success_cooldown_seconds,
                     stop_requested=stop_requested,
                     stop_error=stop_error,
                     required_on_result=required_on_result,

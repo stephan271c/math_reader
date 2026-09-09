@@ -24,7 +24,7 @@ from app.documents.alignment.reader import (
 )
 from app.documents.alignment.sources import AlignmentReadSource
 from app.documents.enums import DocumentStatus
-from app.documents.exceptions import DocumentSelectionUnresolvableError
+from app.documents.exceptions import DocumentSelectionGeometryInvalidError
 from app.documents.models import Document, DocumentArtifact
 from app.documents.schemas import SelectionResolvePageRequest
 from app.documents.selection.resolution import SelectionResolutionService
@@ -356,7 +356,7 @@ async def test_resolve_with_alignment_rejects_empty_page_geometry(
     )
 
     async with session_factory() as session:
-        with pytest.raises(DocumentSelectionUnresolvableError) as exc_info:
+        with pytest.raises(DocumentSelectionGeometryInvalidError) as exc_info:
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[],
@@ -365,7 +365,7 @@ async def test_resolve_with_alignment_rejects_empty_page_geometry(
             )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.code == "document_selection_unresolvable"
+    assert exc_info.value.code == "document_selection_geometry_invalid"
     assert exc_info.value.details["reason"] == (
         "SelectionGeometry.pages must be a non-empty tuple"
     )
@@ -389,7 +389,7 @@ async def test_resolve_with_alignment_rejects_duplicate_page_geometry(
     )
 
     async with session_factory() as session:
-        with pytest.raises(DocumentSelectionUnresolvableError) as exc_info:
+        with pytest.raises(DocumentSelectionGeometryInvalidError) as exc_info:
             await SelectionResolutionService().resolve_with_alignment(
                 source=_selection_source(uuid4(), "Markdown."),
                 pages=[
@@ -407,7 +407,7 @@ async def test_resolve_with_alignment_rejects_duplicate_page_geometry(
             )
 
     assert exc_info.value.status_code == 422
-    assert exc_info.value.code == "document_selection_unresolvable"
+    assert exc_info.value.code == "document_selection_geometry_invalid"
     assert exc_info.value.details["reason"] == (
         "SelectionGeometry rejects duplicate page_index 0"
     )

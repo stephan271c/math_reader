@@ -108,7 +108,7 @@ def _gold_rows(payload: LegacyPayload) -> list[GoldStatement]:
                 content_raw=raw,
                 content_norm=normalized,
                 tokens=tokenize_norm(normalized),
-                norm_len=len(normalized),
+                normalized_char_count=len(normalized),
                 label=statement.get("label"),
                 line_number=statement.get("line_number"),
                 raw_statement_type=raw_type,

@@ -174,7 +174,7 @@ services:
       STATEMENT_TASK_TIME_LIMIT_SECONDS: "18300"
       APP_EXTRACTION_CONCURRENCY: "2"
       APP_EXTRACTION_DELAY_SECONDS: "15"
-      APP_EXTRACTION_DELAY_AFTER_REQUEST: "5"
+      APP_EXTRACTION_SUCCESS_COOLDOWN_SECONDS: "5"
       CELERY_WORKER_ROLE: document
       # Keep bind mounts outside HOME: Docker creates their parent directories
       # as root, preventing the host-mapped user from creating JIT caches there.

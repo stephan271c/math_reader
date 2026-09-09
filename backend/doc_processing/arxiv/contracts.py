@@ -166,8 +166,8 @@ class ArxivRedirectError(ArxivAcquisitionError):
     pass
 
 
-class ArxivTransportError(ArxivAcquisitionError):
-    pass
+class ArxivUpstreamError(ArxivAcquisitionError):
+    """An arXiv request failed or its response violated the expected contract."""
 
 
 __all__ = [
@@ -179,7 +179,7 @@ __all__ = [
     "ArxivSourceFetch",
     "ArxivSourceMagicType",
     "ArxivSourceStatus",
-    "ArxivTransportError",
+    "ArxivUpstreamError",
     "HttpResult",
     "ResolvedArxivMetadata",
 ]

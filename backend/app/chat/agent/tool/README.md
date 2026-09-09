@@ -9,13 +9,13 @@ agent orchestration remain in their existing packages.
 
 - `list_project_documents` lists project PDFs with their document IDs, display
   titles, `source: "project"`, and exact stored filename as `reference`.
-- `retrieve_project_context` finds evidence about a topic using semantic search.
+- `search_project` finds evidence about a topic using semantic search.
   Results carry source/reference and a suggested line offset when known.
-- `statement_search` finds named or numbered statements within a document, with
+- `search_statements` finds named or numbered statements within a document, with
   an optional canonical line offset for expansion.
-- `external_source_search` searches the enabled nLab, Stacks, and Wikipedia
+- `search_external_sources` searches the enabled nLab, Stacks, and Wikipedia
   corpora; results and linked articles supply source/reference and positions.
-- `arxiv_search` discovers papers using official bibliographic metadata.
+- `search_arxiv` discovers papers using official bibliographic metadata.
 - `read_source(source, reference, offset=1, limit=200)` reads a known resource or
   continues through it. These are its only model-visible arguments; runtime
   project and citation state remain hidden.

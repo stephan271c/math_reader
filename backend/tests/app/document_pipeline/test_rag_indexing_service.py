@@ -164,7 +164,7 @@ async def test_document_pipeline_service_stores_rag_chunks(
     service = _rag_service(session_factory)
     config = RAGChunkingConfig(max_chars=120, min_chunk_chars=20)
     fence = await _claim_fence(session_factory, document_id)
-    result = await service.run_rag_chunking(
+    result = await service.index_document(
         config=config,
         fence=fence,
     )
@@ -250,7 +250,7 @@ async def test_dynamic_alignment_input_cannot_publish_final_chunks(
     fence = await _claim_fence(session_factory, document_id)
 
     with pytest.raises(AlignmentUnavailableError):
-        await _rag_service(session_factory).run_rag_chunking(
+        await _rag_service(session_factory).index_document(
             config=RAGChunkingConfig(max_chars=120, min_chunk_chars=20),
             fence=fence,
         )
@@ -304,7 +304,7 @@ async def test_rag_chunking_allows_empty_statement_rows(
     monkeypatch.setattr("app.rag.indexing.run_rag_chunking", fake_run_rag_chunking)
     service = _rag_service(session_factory)
     fence = await _claim_fence(session_factory, document_id)
-    result = await service.run_rag_chunking(
+    result = await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )
@@ -364,7 +364,7 @@ async def test_result_document_mismatch_fails_before_checkpoint_or_final_write(
         RAGAuthorityInvariantError,
         match=rf"{other_document_id}.*{document_id}",
     ):
-        await service.run_rag_chunking(
+        await service.index_document(
             config=RAGChunkingConfig(max_chars=120),
             fence=fence,
         )
@@ -477,7 +477,7 @@ async def test_rag_indexing_releases_session_during_chunking_and_embedding(
         embed_texts=fake_embed_texts,
     )
     fence = await _claim_fence(session_factory, document_id)
-    result = await service.run_rag_chunking(
+    result = await service.index_document(
         config=RAGChunkingConfig(max_chars=120),
         fence=fence,
     )

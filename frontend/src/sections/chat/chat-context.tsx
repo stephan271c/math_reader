@@ -333,15 +333,15 @@ function ThresholdControls({
     queryFn: () =>
       getLlmModelContext(apiUrl, route.providerSlug, route.remoteModelId),
   });
-  const [draftThreshold, setDraftThreshold] = useState(
+  const [draftThresholdTokens, setDraftThresholdTokens] = useState(
     snapshot.effective_compaction_threshold_tokens,
   );
   const controlId = useId();
-  const savedThreshold =
+  const savedThresholdTokens =
     modelContextQuery.data?.status === "available"
       ? modelContextQuery.data.effective_compaction_threshold_tokens
       : snapshot.effective_compaction_threshold_tokens;
-  const contextLimit =
+  const contextLimitTokens =
     modelContextQuery.data?.status === "available"
       ? modelContextQuery.data.context_limit_tokens
       : snapshot.context_limit_tokens;
@@ -354,8 +354,8 @@ function ThresholdControls({
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- server state replaces a model-scoped draft after save/refetch.
-    setDraftThreshold(savedThreshold);
-  }, [savedThreshold]);
+    setDraftThresholdTokens(savedThresholdTokens);
+  }, [savedThresholdTokens]);
 
   const mutation = useMutation({
     mutationFn: (threshold: number | null) =>
@@ -390,8 +390,8 @@ function ThresholdControls({
       }
     },
     onError: () => {
-      setDraftThreshold(
-        savedThreshold ?? snapshot.effective_compaction_threshold_tokens,
+      setDraftThresholdTokens(
+        savedThresholdTokens ?? snapshot.effective_compaction_threshold_tokens,
       );
       toast.error("Unable to save the compaction threshold.", {
         description: `The ${modelLabel} threshold was restored.`,
@@ -403,19 +403,25 @@ function ThresholdControls({
     presentation.activity === "running" ||
     mutation.isPending ||
     modelContextQuery.isPending ||
-    contextLimit === null;
-  const maximum = contextLimit ?? snapshot.context_limit_tokens;
-  const normalizedDraft = Math.min(maximum, Math.max(1_000, draftThreshold));
-  const thresholdPercent = Math.round((normalizedDraft / maximum) * 100);
+    contextLimitTokens === null;
+  const maxThresholdTokens =
+    contextLimitTokens ?? snapshot.context_limit_tokens;
+  const clampedThresholdTokens = Math.min(
+    maxThresholdTokens,
+    Math.max(1_000, draftThresholdTokens),
+  );
+  const thresholdPercent = Math.round(
+    (clampedThresholdTokens / maxThresholdTokens) * 100,
+  );
 
-  const commit = (candidate = draftThreshold) => {
-    const normalizedCandidate = Math.min(
-      maximum,
-      Math.max(1_000, Math.round(candidate)),
+  const commit = (candidateTokens = draftThresholdTokens) => {
+    const clampedCandidateTokens = Math.min(
+      maxThresholdTokens,
+      Math.max(1_000, Math.round(candidateTokens)),
     );
-    if (disabled || normalizedCandidate === savedThreshold) return;
-    setDraftThreshold(normalizedCandidate);
-    mutation.mutate(normalizedCandidate);
+    if (disabled || clampedCandidateTokens === savedThresholdTokens) return;
+    setDraftThresholdTokens(clampedCandidateTokens);
+    mutation.mutate(clampedCandidateTokens);
   };
   const reset = () => {
     if (disabled || savedOverride === null) return;
@@ -430,8 +436,8 @@ function ThresholdControls({
             Compaction threshold
           </h3>
           <p className="text-sm text-muted-foreground">
-            {normalizedDraft.toLocaleString()} tokens ({thresholdPercent}%) ·{" "}
-            {savedOverride === null ? "Model default" : "Custom override"}
+            {clampedThresholdTokens.toLocaleString()} tokens ({thresholdPercent}
+            %) · {savedOverride === null ? "Model default" : "Custom override"}
           </p>
         </div>
         <Button
@@ -446,12 +452,12 @@ function ThresholdControls({
         </Button>
       </div>
 
-      {normalizedDraft > maximum * 0.9 ? (
+      {clampedThresholdTokens > maxThresholdTokens * 0.9 ? (
         <p className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
           Above 90%: leave enough room for the model response and tool results.
         </p>
       ) : null}
-      {normalizedDraft < snapshot.used_tokens ? (
+      {clampedThresholdTokens < snapshot.used_tokens ? (
         <p className="mb-3 rounded-md border border-border bg-muted p-2 text-sm">
           Current occupancy is above this threshold. Compaction will occur
           before the next model call; changing this setting does not rewrite
@@ -465,14 +471,14 @@ function ThresholdControls({
         </label>
         <input
           id={`${controlId}-slider`}
-          aria-valuetext={`${normalizedDraft.toLocaleString()} tokens`}
+          aria-valuetext={`${clampedThresholdTokens.toLocaleString()} tokens`}
           className="w-full accent-foreground"
           disabled={disabled}
-          max={maximum}
+          max={maxThresholdTokens}
           min={1_000}
           onBlur={(event) => commit(event.currentTarget.valueAsNumber)}
           onChange={(event) =>
-            setDraftThreshold(event.currentTarget.valueAsNumber)
+            setDraftThresholdTokens(event.currentTarget.valueAsNumber)
           }
           onKeyUp={(event) => {
             if (
@@ -484,7 +490,7 @@ function ThresholdControls({
           onPointerUp={(event) => commit(event.currentTarget.valueAsNumber)}
           step={1_000}
           type="range"
-          value={normalizedDraft}
+          value={clampedThresholdTokens}
         />
         {mutation.isPending ? (
           <p aria-live="polite" className="text-sm text-muted-foreground">

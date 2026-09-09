@@ -18,7 +18,7 @@ from app.statement_index.types import (
 )
 
 
-async def statement_search_impl(
+async def search_statements_impl(
     *,
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,

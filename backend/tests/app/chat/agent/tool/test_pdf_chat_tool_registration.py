@@ -173,7 +173,7 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "properties": {},
             "type": "object",
         },
-        "retrieve_project_context": {
+        "search_project": {
             "additionalProperties": False,
             "properties": {
                 "document_id": nullable_string | {"default": None},
@@ -186,7 +186,7 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "required": ["query", "scope"],
             "type": "object",
         },
-        "statement_search": {
+        "search_statements": {
             "additionalProperties": False,
             "properties": {
                 "document_id": {"type": "string"},
@@ -214,7 +214,7 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "required": ["source", "reference"],
             "type": "object",
         },
-        "external_source_search": {
+        "search_external_sources": {
             "additionalProperties": False,
             "properties": {
                 "query": {"minLength": 1, "type": "string"},
@@ -232,7 +232,7 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
             "required": ["query"],
             "type": "object",
         },
-        "arxiv_search": {
+        "search_arxiv": {
             "additionalProperties": False,
             "properties": {
                 "authors": {
@@ -318,14 +318,14 @@ def test_tool_descriptions_exclude_deleted_contract_vocabulary() -> None:
     ("tool_name", "valid_input"),
     [
         ("list_project_documents", {}),
-        ("retrieve_project_context", {"query": "q", "scope": "project"}),
+        ("search_project", {"query": "q", "scope": "project"}),
         (
-            "statement_search",
+            "search_statements",
             {"query": "Theorem 1", "document_id": "doc-1"},
         ),
         ("read_source", {"source": "project", "reference": "paper.pdf"}),
-        ("external_source_search", {"query": "q"}),
-        ("arxiv_search", {"query": "q"}),
+        ("search_external_sources", {"query": "q"}),
+        ("search_arxiv", {"query": "q"}),
     ],
 )
 def test_every_canonical_tool_input_rejects_unknown_properties(
@@ -341,7 +341,7 @@ def test_every_canonical_tool_input_rejects_unknown_properties(
 
 def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
-        tool_name="external_source_search",
+        tool_name="search_external_sources",
         tool_input={
             "query": "descent",
             "sources": ["stacks", "nlab"],
@@ -350,19 +350,19 @@ def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
     assert admitted.sources == ("stacks", "nlab")
 
     wikipedia = canonicalize_pdf_chat_tool_input(
-        tool_name="external_source_search",
+        tool_name="search_external_sources",
         tool_input={"query": "Fixture Author", "sources": ["wikipedia"]},
     )
     assert wikipedia.sources == ("wikipedia",)
 
     defaults = canonicalize_pdf_chat_tool_input(
-        tool_name="external_source_search",
+        tool_name="search_external_sources",
         tool_input={"query": "groups"},
     )
     assert defaults.sources == ()
     with pytest.raises(ValueError):
         canonicalize_pdf_chat_tool_input(
-            tool_name="external_source_search",
+            tool_name="search_external_sources",
             tool_input={"query": "descent", "limit_per_source": 6},
         )
 
@@ -449,7 +449,7 @@ async def test_registered_external_source_read_classifies_recoverable_errors(
             )
         )
     if isinstance(error, ExternalSourceNotFoundError):
-        assert "external_source_search" in str(exc_info.value)
+        assert "search_external_sources" in str(exc_info.value)
     assert "fabricated" not in str(exc_info.value)
     assert "private" not in str(exc_info.value)
 
@@ -460,13 +460,13 @@ async def test_registered_external_source_validation_uses_pydantic_boundary() ->
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
     )
-    search = next(tool for tool in tools if tool.name == "external_source_search")
+    search = next(tool for tool in tools if tool.name == "search_external_sources")
     fetch = next(tool for tool in tools if tool.name == "read_source")
 
     with pytest.raises(ValidationError):
         await search.ainvoke(
             _external_source_tool_call(
-                "external_source_search",
+                "search_external_sources",
                 query="   ",
                 sources=["nlab"],
             )
@@ -517,9 +517,9 @@ async def test_registered_project_read_unavailability_is_classified(
         )
 
 
-def test_arxiv_search_filters_and_read_source_bounds() -> None:
+def test_search_arxiv_filters_and_read_source_bounds() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
-        tool_name="arxiv_search",
+        tool_name="search_arxiv",
         tool_input={
             "query": "derived categories",
             "authors": ["Fixture Author"],
@@ -551,13 +551,13 @@ def test_arxiv_search_filters_and_read_source_bounds() -> None:
         )
 
 
-def test_statement_search_tool_requires_document_id(
+def test_search_statements_tool_requires_document_id(
     session_factory,
 ) -> None:
     search_tool = next(
         item
         for item in _pdf_chat_tools(session_factory)
-        if item.name == "statement_search"
+        if item.name == "search_statements"
     )
     document_id_field = search_tool.args_schema.model_fields["document_id"]
 
@@ -567,13 +567,13 @@ def test_statement_search_tool_requires_document_id(
     assert "limit" not in search_tool.args
 
 
-def test_retrieve_project_context_tool_requires_two_value_scope_and_hides_limit(
+def test_search_project_tool_requires_two_value_scope_and_hides_limit(
     session_factory,
 ) -> None:
     retrieve_tool = next(
         item
         for item in _pdf_chat_tools(session_factory)
-        if item.name == "retrieve_project_context"
+        if item.name == "search_project"
     )
     scope_field = retrieve_tool.args_schema.model_fields["scope"]
     document_id_field = retrieve_tool.args_schema.model_fields["document_id"]
@@ -588,9 +588,9 @@ def test_retrieve_project_context_tool_requires_two_value_scope_and_hides_limit(
     assert schema["properties"]["scope"]["enum"] == ["project", "document"]
 
 
-def test_retrieve_project_context_normalizes_project_scope_and_rejects_limit() -> None:
+def test_search_project_normalizes_project_scope_and_rejects_limit() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
-        tool_name="retrieve_project_context",
+        tool_name="search_project",
         tool_input={
             "query": "bounded",
             "scope": "project",
@@ -605,7 +605,7 @@ def test_retrieve_project_context_normalizes_project_scope_and_rejects_limit() -
 
     with pytest.raises(ValueError, match="unexpected fields: limit"):
         canonicalize_pdf_chat_tool_input(
-            tool_name="retrieve_project_context",
+            tool_name="search_project",
             tool_input={"query": "unbounded", "scope": "project", "limit": 5},
         )
 
@@ -621,8 +621,8 @@ def test_retrieve_project_context_normalizes_project_scope_and_rejects_limit() -
 @pytest.mark.parametrize(
     "tool_name, extra",
     [
-        ("retrieve_project_context", {"query": "bounded", "scope": "document"}),
-        ("statement_search", {"query": "Theorem 1"}),
+        ("search_project", {"query": "bounded", "scope": "document"}),
+        ("search_statements", {"query": "Theorem 1"}),
     ],
 )
 def test_project_document_tool_inputs_canonicalize_uuid_spellings(
@@ -641,8 +641,8 @@ def test_project_document_tool_inputs_canonicalize_uuid_spellings(
 @pytest.mark.parametrize(
     "tool_name, extra",
     [
-        ("retrieve_project_context", {"query": "bounded", "scope": "document"}),
-        ("statement_search", {"query": "Theorem 1"}),
+        ("search_project", {"query": "bounded", "scope": "document"}),
+        ("search_statements", {"query": "Theorem 1"}),
     ],
 )
 def test_project_document_tool_inputs_reject_surrounding_whitespace(
@@ -682,11 +682,11 @@ def test_read_source_rejects_invalid_public_arguments(arguments) -> None:
         canonicalize_pdf_chat_tool_input(tool_name="read_source", tool_input=arguments)
 
 
-def test_retrieve_project_context_tool_guides_query_rewriting(session_factory) -> None:
+def test_search_project_tool_guides_query_rewriting(session_factory) -> None:
     retrieve_tool = next(
         item
         for item in _pdf_chat_tools(session_factory)
-        if item.name == "retrieve_project_context"
+        if item.name == "search_project"
     )
     description = " ".join(retrieve_tool.description.lower().split())
 

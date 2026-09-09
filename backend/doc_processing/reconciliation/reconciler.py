@@ -11,7 +11,7 @@ from typing import Any, cast
 from doc_processing.extraction.parts import FlattenedStatement
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
+    SpanLocationEvidence,
     StatementRowLocationResult,
 )
 from doc_processing.latex_utils.references.normalization import (
@@ -182,7 +182,7 @@ def _canonical_llm_location(
         end=proposed.end,
     )
     return CanonicalStatementLocation.admit(
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(proposed.start, proposed.end),
             location_method="exact_raw",
@@ -260,7 +260,9 @@ def _prepare_rows(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
-    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
+    llm_locations: Mapping[
+        int, CanonicalStatementLocation | SpanLocationEvidence | None
+    ],
     admitted_tex: list[_AdmittedTexRow],
     policy: ReconciliationPolicy,
     locate_missing_llm: bool,
@@ -844,7 +846,9 @@ def _reconcile_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
+    llm_locations: Mapping[
+        int, CanonicalStatementLocation | SpanLocationEvidence | None
+    ],
     policy: ReconciliationPolicy | None,
     collect_matcher_diagnostics: bool,
     locate_missing_llm: bool,
@@ -1057,7 +1061,9 @@ def reconcile_admitted_statements(
     *,
     markdown_text: str,
     tex_result: TexExtractionResult | None,
-    llm_locations: Mapping[int, CanonicalStatementLocation | LocatedSpan | None],
+    llm_locations: Mapping[
+        int, CanonicalStatementLocation | SpanLocationEvidence | None
+    ],
     llm_location_results: Mapping[int, StatementRowLocationResult] | None = None,
     policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,

@@ -100,23 +100,26 @@ function createViewerRuntime(initialSnapshot: PdfViewerRuntimeSnapshot) {
 }
 
 function registrationOptions({
-  hydratedScope,
+  restoredWorkspaceScope,
   projectDocuments = PROJECT_DOCUMENTS,
-  projectDocumentsReadyForWorkspaceSync = true,
+  projectDocumentListReady = true,
   runtime,
   scope = DEFAULT_SCOPE,
 }: {
-  hydratedScope?: VisibleWorkspaceScope | null;
+  restoredWorkspaceScope?: VisibleWorkspaceScope | null;
   projectDocuments?: ProjectDocumentSummaryRead[];
-  projectDocumentsReadyForWorkspaceSync?: boolean;
+  projectDocumentListReady?: boolean;
   runtime: ReturnType<typeof createViewerRuntime>;
   scope?: VisibleWorkspaceScope;
 }): RegistrationOptions {
   return {
     getViewerSnapshot: runtime.getViewerSnapshot,
-    hydratedScope: hydratedScope === undefined ? { ...scope } : hydratedScope,
+    restoredWorkspaceScope:
+      restoredWorkspaceScope === undefined
+        ? { ...scope }
+        : restoredWorkspaceScope,
     projectDocuments,
-    projectDocumentsReadyForWorkspaceSync,
+    projectDocumentListReady,
     scope,
     viewerIdentity: runtime.viewerIdentity,
   };
@@ -213,7 +216,7 @@ test("capture waits for a semantically equal hydrated scope", () => {
   );
   const visibleScope = { ...DEFAULT_SCOPE, threadId: "thread-b" };
   const pending = registrationOptions({
-    hydratedScope: null,
+    restoredWorkspaceScope: null,
     runtime,
     scope: visibleScope,
   });
@@ -230,7 +233,7 @@ test("capture waits for a semantically equal hydrated scope", () => {
   rerender([
     {
       id: "runtime",
-      options: { ...pending, hydratedScope: reconstructedScope },
+      options: { ...pending, restoredWorkspaceScope: reconstructedScope },
     },
   ]);
   assert.ok(getCaptureRef().current);
@@ -241,8 +244,8 @@ test("capture waits for a semantically equal hydrated scope", () => {
       id: "runtime",
       options: {
         ...pending,
-        hydratedScope: { ...pending.scope },
-        projectDocumentsReadyForWorkspaceSync: false,
+        restoredWorkspaceScope: { ...pending.scope },
+        projectDocumentListReady: false,
       },
     },
   ]);
@@ -382,7 +385,7 @@ for (const replacement of [
       { id: "runtime", options: initialOptions },
     ]);
     const replacementOptions = registrationOptions({
-      hydratedScope: initialOptions.scope,
+      restoredWorkspaceScope: initialOptions.scope,
       runtime,
       scope: replacement.scope,
     });
@@ -396,7 +399,7 @@ for (const replacement of [
         id: "runtime",
         options: {
           ...replacementOptions,
-          hydratedScope: { ...replacementOptions.scope },
+          restoredWorkspaceScope: { ...replacementOptions.scope },
         },
       },
     ]);

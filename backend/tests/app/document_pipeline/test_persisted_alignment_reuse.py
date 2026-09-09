@@ -137,7 +137,7 @@ async def test_persisted_alignment_is_reused_by_statements_and_rag(
         session_factory,
         settings=settings,
         embedding_runtime=StubEmbeddingRuntime(),
-    ).run_rag_chunking(
+    ).index_document(
         config=RAGChunkingConfig(max_chars=500, min_chunk_chars=0),
         fence=fence,
     )

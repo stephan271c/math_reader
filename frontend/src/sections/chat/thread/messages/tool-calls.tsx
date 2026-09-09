@@ -171,7 +171,7 @@ function ToolPresentationDetails({
 
   if (presentation.kind === "read") {
     const { result } = presentation;
-    const requestedEnd = result.requested_offset + result.requested_limit - 1;
+    const effectiveEnd = result.requested_offset + result.effective_limit - 1;
     return (
       <div className="space-y-2 border-t border-border px-3 py-2">
         {presentation.documentLabel ? (
@@ -180,7 +180,7 @@ function ToolPresentationDetails({
           </p>
         ) : null}
         <p className="text-xs text-muted-foreground">
-          Requested lines {result.requested_offset}–{requestedEnd}; read lines{" "}
+          Requested lines {result.requested_offset}–{effectiveEnd}; read lines{" "}
           {result.start_line}–{result.end_line} of {result.total_lines}.
         </p>
         <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card p-2 text-xs text-foreground/80">

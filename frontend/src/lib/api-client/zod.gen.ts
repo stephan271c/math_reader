@@ -37,11 +37,11 @@ export const zActiveSelectionRequest = z.strictObject({
 
 export const zAssistantToolPartType = z.enum([
     'tool-list_project_documents',
-    'tool-retrieve_project_context',
+    'tool-search_project',
     'tool-read_source',
-    'tool-statement_search',
-    'tool-external_source_search',
-    'tool-arxiv_search',
+    'tool-search_statements',
+    'tool-search_external_sources',
+    'tool-search_arxiv',
     'tool-unavailable'
 ]);
 
@@ -1200,9 +1200,9 @@ export const zPublicReadFileCitationSource = z.strictObject({
  */
 export const zPublicReadFileDisplayData = z.strictObject({
     document_title: z.string().max(160),
+    effective_limit: z.int().gte(1),
     end_line: z.int().gte(1),
     preview: z.string().max(800),
-    requested_limit: z.int().gte(1),
     requested_offset: z.int().gte(1),
     show_document_label: z.boolean(),
     source: zPublicReadFileCitationSource.nullish(),

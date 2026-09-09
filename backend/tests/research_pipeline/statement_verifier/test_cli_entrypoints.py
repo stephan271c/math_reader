@@ -4,8 +4,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from research_pipeline.s06_analysis.statement_verifier.cli import (
     build_parser,
+    main,
 )
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
@@ -115,3 +118,47 @@ def test_cli_missing_paper_id_statements_returns_error(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "Error: statements.json not found for paper 9999.40404" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("input_issue", "expected_detail"),
+    [
+        ("output_directory", "Missing llm_output directory"),
+        ("model_directory", "Model directory missing-model not found"),
+        ("gold_schema", "invalid_gold_statement_schema"),
+    ],
+)
+def test_cli_reports_input_issue_without_blanket_regeneration_advice(
+    tmp_path: Path, monkeypatch, capsys, input_issue: str, expected_detail: str
+) -> None:
+    paper_id = "9999.00001"
+    data_dir = tmp_path / "data"
+    paper_dir = data_dir / paper_id
+    paper_dir.mkdir(parents=True)
+    (paper_dir / "statements.json").write_text(
+        '{"statements": {}}' if input_issue == "gold_schema" else '{"statements": []}',
+        encoding="utf-8",
+    )
+    processed_dir = tmp_path / "processed"
+    processed_dir.mkdir()
+    argv = [
+        "statement-verifier",
+        "--paper-id",
+        paper_id,
+        "--data-dir",
+        str(data_dir),
+        "--processed-dir",
+        str(processed_dir),
+    ]
+    if input_issue == "model_directory":
+        (processed_dir / paper_id / "llm_output").mkdir(parents=True)
+        argv.extend(["--model", "missing-model"])
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert main() == 1
+
+    output = capsys.readouterr().out
+    assert "verifier inputs are missing or invalid" in output
+    assert expected_detail in output
+    assert str(tmp_path) in output
+    assert "Re-run extraction" not in output

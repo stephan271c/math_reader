@@ -46,8 +46,9 @@ from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
     run_post_extraction_pipeline_async,
 )
+from doc_processing.extraction.statement_location import MissingExtractionScopeError
 from doc_processing.extraction.statement_spans import (
-    LocatedSpan,
+    SpanLocationEvidence,
     build_next_statement_boundary_index,
 )
 from doc_processing.reconciliation.contracts import RECONCILIATION_POLICY_VERSION
@@ -285,16 +286,14 @@ def test_standalone_best_effort_location_remains_honest_through_publication(
     reconciled_location = dict(structural.reconciliation.statement_locations)[0]
 
     assert selected is not None
-    assert isinstance(reconciled_location, LocatedSpan)
+    assert isinstance(reconciled_location, SpanLocationEvidence)
     assert reconciled_location == selected
     assert reconciled_location.location_method == expected_method
     assert len(carried.statement_atoms) == expected_carried_atom_count
     assert all(not atom.canonical for atom in carried.statement_atoms)
 
     statement_selections = []
-    original_select = (
-        region_enrichment_module.select_statement_location_atom_for_production
-    )
+    original_select = region_enrichment_module.select_primary_location_atom
 
     def record_final_atom_selection(
         atoms,
@@ -315,7 +314,7 @@ def test_standalone_best_effort_location_remains_honest_through_publication(
 
     monkeypatch.setattr(
         region_enrichment_module,
-        "select_statement_location_atom_for_production",
+        "select_primary_location_atom",
         record_final_atom_selection,
     )
     geometry = run_geometry_enrichment_stage(
@@ -404,7 +403,7 @@ def test_pre_reconciliation_requires_originating_chunk_scope() -> None:
     )
 
     with pytest.raises(
-        ValueError,
+        MissingExtractionScopeError,
         match=r"missing their originating chunk scope: statement_indices=\[7\]",
     ):
         _pre_reconciliation_locations(
@@ -420,14 +419,14 @@ def test_indexed_next_statement_boundary_skips_unlocated_later_statement() -> No
         {"statement": "Later statement"},
     ]
     spans = [
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(0, 15),
             location_method="exact_raw",
             start_evidence="raw_exact",
             end_evidence="raw_exact",
         ),
-        LocatedSpan(source_span=None, document_span=None),
+        SpanLocationEvidence(source_span=None, document_span=None),
     ]
     boundary_index = build_next_statement_boundary_index(
         statements=statements,
@@ -450,21 +449,21 @@ def test_next_statement_boundaries_are_part_local() -> None:
         {"statement": "First part successor"},
     ]
     spans = [
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(0, 10),
             location_method="exact_raw",
             start_evidence="raw_exact",
             end_evidence="raw_exact",
         ),
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(0, 10),
             location_method="exact_raw",
             start_evidence="raw_exact",
             end_evidence="raw_exact",
         ),
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(20, 30),
             location_method="exact_raw",
@@ -491,14 +490,14 @@ def test_next_statement_boundaries_reject_overlap_within_one_part() -> None:
         {"statement": "Second"},
     ]
     spans = [
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(0, 20),
             location_method="exact_raw",
             start_evidence="raw_exact",
             end_evidence="raw_exact",
         ),
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=(10, 30),
             location_method="exact_raw",
@@ -650,7 +649,7 @@ async def test_extraction_reuses_corrected_protocol_for_later_chunks(
             api_protocol="chat_completions",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Extract statements.",
         checkpointed_payloads={},
@@ -744,7 +743,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         async def close(self) -> None:
             captured["closed"] = True
 
-    def fake_get_client(**kwargs):
+    def fake_build_client_config(**kwargs):
         captured["client_kwargs"] = kwargs
         return _FakeClient()
 
@@ -753,7 +752,8 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         return _provider_completion([])
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client", fake_get_client
+        "doc_processing.extraction.extraction_runner.build_client_config",
+        fake_build_client_config,
     )
     monkeypatch.setattr(
         "doc_processing.extraction.extraction_runner.send_llm_request",
@@ -778,7 +778,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
             reasoning_effort="none",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         markdown_text="Theorem 1. Test.",
         chunk_limit=30_000,
@@ -897,7 +897,7 @@ async def test_invalid_provider_candidates_fail_without_retry_or_caching(
         return _provider_completion(first_response)
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -914,7 +914,7 @@ async def test_invalid_provider_candidates_fail_without_retry_or_caching(
                 base_url="https://example.test",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -938,7 +938,9 @@ async def test_adapter_output_failure_is_not_retried_by_extraction(
         raise TextGenerationResponseError("adapter output failed")
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
 
@@ -946,7 +948,10 @@ async def test_adapter_output_failure_is_not_retried_by_extraction(
         await _run_llm_extraction(
             [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
             ExtractionConfig(
-                api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+                api_key="key",
+                concurrency=1,
+                delay_seconds=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -993,14 +998,16 @@ async def test_valid_output_caches_without_retry(
         return _provider_completion(response)
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
 
     parts = await _run_llm_extraction(
         [MarkdownChunk("chunk_001", "No formal statement here.", 0, 25, {})],
         ExtractionConfig(
-            api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+            api_key="key", concurrency=1, delay_seconds=0, success_cooldown_seconds=0
         ),
         system_prompt="Extract statements.",
         checkpointed_payloads={},
@@ -1046,7 +1053,9 @@ async def test_non_array_output_fails_without_retry_cache_or_progress(
         return _provider_completion(provider_output)
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
 
@@ -1054,7 +1063,10 @@ async def test_non_array_output_fails_without_retry_cache_or_progress(
         await _run_llm_extraction(
             [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
             ExtractionConfig(
-                api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+                api_key="key",
+                concurrency=1,
+                delay_seconds=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -1090,7 +1102,9 @@ async def test_truncated_array_fails_without_retry_or_cache(
         }
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
 
@@ -1098,7 +1112,10 @@ async def test_truncated_array_fails_without_retry_or_cache(
         await _run_llm_extraction(
             [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
             ExtractionConfig(
-                api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+                api_key="key",
+                concurrency=1,
+                delay_seconds=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -1127,7 +1144,9 @@ async def test_invalid_output_leaves_chunk_uncached_without_retry(
         }
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
 
@@ -1135,7 +1154,10 @@ async def test_invalid_output_leaves_chunk_uncached_without_retry(
         await _run_llm_extraction(
             [MarkdownChunk("chunk_001", "Source chunk.", 0, 13, {})],
             ExtractionConfig(
-                api_key="key", concurrency=1, delay_seconds=0, delay_after_request=0
+                api_key="key",
+                concurrency=1,
+                delay_seconds=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -1168,7 +1190,9 @@ async def test_each_chunk_makes_one_call_and_valid_chunks_still_cache(
         )
 
     monkeypatch.setattr(
-        extraction_runner_module, "get_client", lambda **_: _NoopExtractionClient()
+        extraction_runner_module,
+        "build_client_config",
+        lambda **_: _NoopExtractionClient(),
     )
     monkeypatch.setattr(extraction_runner_module, "send_llm_request", fake_send)
     chunks = [
@@ -1181,7 +1205,10 @@ async def test_each_chunk_makes_one_call_and_valid_chunks_still_cache(
         await _run_llm_extraction(
             chunks,
             ExtractionConfig(
-                api_key="key", concurrency=3, delay_seconds=0, delay_after_request=0
+                api_key="key",
+                concurrency=3,
+                delay_seconds=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads={},
@@ -1263,7 +1290,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
         )
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1284,7 +1311,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
                 base_url="https://example.test",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
             system_prompt="Extract statements.",
             checkpointed_payloads=await checkpoint.load_parts(
@@ -1313,7 +1340,7 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Extract statements.",
         checkpointed_payloads=checkpointed_payloads,
@@ -1356,7 +1383,7 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
         )
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         lambda **kwargs: _FakeClient(),
     )
     monkeypatch.setattr(
@@ -1379,7 +1406,7 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
             base_url="https://example.test",
             concurrency=1,
             delay_seconds=0,
-            delay_after_request=0,
+            success_cooldown_seconds=0,
         ),
         system_prompt="Extract statements.",
         checkpointed_payloads=checkpointed_payloads,
@@ -1413,7 +1440,7 @@ async def test_llm_extraction_full_cache_hit_never_constructs_provider(
         )
 
     monkeypatch.setattr(
-        "doc_processing.extraction.extraction_runner.get_client",
+        "doc_processing.extraction.extraction_runner.build_client_config",
         fail_provider_construction,
     )
     result = await run_live_extraction_async(

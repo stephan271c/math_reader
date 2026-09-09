@@ -122,15 +122,15 @@ class _StatementExpansionResult:
         *,
         markdown_text: str,
         sentence_spans: Sequence[MarkdownSentenceSpan],
-        expanded: list[StatementSelectionMatch],
+        accepted_matches: list[StatementSelectionMatch],
     ) -> _StatementExpansionResult:
         """Collapse accepted statement matches into one expanded response span."""
-        if any(not item.has_overlap for item in expanded):
+        if any(not item.has_overlap for item in accepted_matches):
             raise DocumentSelectionInvariantError(
                 "Statement expansion candidates must intersect the original selection."
             )
-        expanded = sorted(
-            expanded,
+        accepted_matches = sorted(
+            accepted_matches,
             key=lambda item: (
                 item.expanded_offsets.start
                 if item.expanded_offsets.start is not None
@@ -140,7 +140,7 @@ class _StatementExpansionResult:
         )
         ranges: list[tuple[int, int]] = []
         invalid_indices: list[int] = []
-        for item in expanded:
+        for item in accepted_matches:
             if not item.expanded_offsets.has_valid_span:
                 invalid_indices.append(item.statement.statement_index)
                 continue
@@ -182,13 +182,13 @@ async def expand_selection_to_statements(
     document_id: UUID,
     markdown_text: str,
     sentence_spans: Sequence[MarkdownSentenceSpan],
-    result: ResolvedSelectionDraft,
+    selection: ResolvedSelectionDraft,
     session: AsyncSession,
     alignment_index: SelectionAlignmentIndex,
 ) -> ResolvedSelectionDraft:
     """Expand final selection facts when statement coverage is high."""
-    start = result.source_offsets.start
-    end = result.source_offsets.end
+    start = selection.source_offsets.start
+    end = selection.source_offsets.end
 
     if isinstance(start, int) and isinstance(end, int) and start < end:
         # Offset scoring is the precise path: offsets are zero-based, half-open
@@ -206,9 +206,9 @@ async def expand_selection_to_statements(
         # Disjoint rectangles and raw edges intentionally lack one source span.
         # Reverse the existing line-overlap policy onto current page mappings
         # first, including inferred geometry, then query their disjoint spans.
-        line_regions = result.line_regions
+        line_regions = selection.line_regions
         if not line_regions:
-            return result
+            return selection
         queries = StatementIndexQueries(session)
         selection_regions = _SelectionRegionLookup(line_regions)
         candidate_spans = _candidate_spans_for_selection(
@@ -232,35 +232,35 @@ async def expand_selection_to_statements(
 
     scored = [item for item in scored if item is not None and item.has_overlap]
     if not scored:
-        return result
+        return selection
 
-    expanded = [
+    accepted_matches = [
         item for item in scored if item.can_expand(STATEMENT_EXPANSION_THRESHOLD)
     ]
     return _apply_statement_expansion(
-        result=result,
+        selection=selection,
         markdown_text=markdown_text,
         sentence_spans=sentence_spans,
-        expanded=expanded,
+        accepted_matches=accepted_matches,
         alignment_index=alignment_index,
     )
 
 
 def _apply_statement_expansion(
     *,
-    result: ResolvedSelectionDraft,
+    selection: ResolvedSelectionDraft,
     markdown_text: str,
     sentence_spans: Sequence[MarkdownSentenceSpan],
-    expanded: list[StatementSelectionMatch],
+    accepted_matches: list[StatementSelectionMatch],
     alignment_index: SelectionAlignmentIndex,
 ) -> ResolvedSelectionDraft:
-    if not expanded:
-        return result
+    if not accepted_matches:
+        return selection
 
     expansion = _StatementExpansionResult.from_matches(
         markdown_text=markdown_text,
         sentence_spans=sentence_spans,
-        expanded=expanded,
+        accepted_matches=accepted_matches,
     )
     assert expansion.offsets.start is not None and expansion.offsets.end is not None
     current_line_regions = normalize_line_regions_for_app(
@@ -273,7 +273,7 @@ def _apply_statement_expansion(
         field_name="statement expansion alignment regions",
     )
     return replace(
-        result,
+        selection,
         text=expansion.text,
         source_offsets=expansion.offsets,
         sentence_indices=expansion.sentence_indices,

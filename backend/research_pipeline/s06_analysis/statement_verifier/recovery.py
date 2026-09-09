@@ -152,6 +152,7 @@ def reorder_recovery(
             reason="matched_second_pass_reorder",
             match_quality="exact",
             recovered_out_of_window=False,
+            reference_candidate=scored_to_candidate_report(scored),
             best_same_type_candidate=scored_to_candidate_report(scored),
             coverage_metrics=build_coverage_metrics(scored, cfg),
         )

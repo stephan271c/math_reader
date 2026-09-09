@@ -80,15 +80,15 @@ class EmbeddingSqliteCache:
         keys_by_request = {
             request_id: cache_key for request_id, (_kind, cache_key) in requests.items()
         }
-        request_by_key: dict[str, list[str]] = {}
+        request_ids_by_key: dict[str, list[str]] = {}
         for request_id, cache_key in keys_by_request.items():
-            request_by_key.setdefault(cache_key, []).append(request_id)
+            request_ids_by_key.setdefault(cache_key, []).append(request_id)
 
         rows: list[tuple[str, str, int, bytes]] = []
         with self._connect(create=False) as connection:
             if not _table_exists(connection, "embeddings"):
                 return {}
-            keys = tuple(request_by_key)
+            keys = tuple(request_ids_by_key)
             for offset in range(0, len(keys), 900):
                 batch = keys[offset : offset + 900]
                 rows.extend(
@@ -102,7 +102,7 @@ class EmbeddingSqliteCache:
 
         result: dict[str, list[float]] = {}
         for cache_key, stored_kind, dimensions, blob in rows:
-            request_ids = request_by_key[str(cache_key)]
+            request_ids = request_ids_by_key[str(cache_key)]
             expected_kind = requests[request_ids[0]][0]
             if stored_kind != expected_kind:
                 raise ValueError(
@@ -134,10 +134,10 @@ class EmbeddingSqliteCache:
             )
         if not prepared:
             return
-        stored_dimensions = {dimensions for _, _, _, dimensions, _, _ in prepared}
-        if len(stored_dimensions) > 1:
+        batch_dimensions = {dimensions for _, _, _, dimensions, _, _ in prepared}
+        if len(batch_dimensions) > 1:
             raise ValueError(
-                f"Mixed computed embedding dimensions: {sorted(stored_dimensions)}"
+                f"Mixed computed embedding dimensions: {sorted(batch_dimensions)}"
             )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect(create=True) as connection:

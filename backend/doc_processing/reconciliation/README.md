@@ -74,7 +74,7 @@ Both package-level entry points use the same reconciliation implementation:
   after the caller's location boundary. The live pipeline uses it after locating
   LLM rows within their originating parts. Its `llm_locations` must contain
   already-admitted `CanonicalStatementLocation`, selected best-effort
-  `LocatedSpan`, with document-relative offsets into the same `markdown_text`.
+  `SpanLocationEvidence`, with document-relative offsets into the same `markdown_text`.
   Represent missing, rejected, or unlocated evidence by `None` or an omitted
   mapping entry. Statements and mappings share contiguous zero-based
   indices. Pass corresponding `llm_location_results` to preserve row suppression

@@ -15,10 +15,10 @@ export interface RemoveProjectDocumentRequest {
   viewerDocumentId: string | null;
 }
 
-export class DocumentCloseBeforeRemovalError extends Error {
+export class DocumentClosureUnconfirmedError extends Error {
   constructor() {
-    super("The PDF could not be closed. Save its annotations and try again.");
-    this.name = "DocumentCloseBeforeRemovalError";
+    super("PDF closure could not be confirmed. Save its annotations and try again.");
+    this.name = "DocumentClosureUnconfirmedError";
   }
 }
 
@@ -97,7 +97,7 @@ export async function removeProjectDocumentWithCache({
     try {
       snapshot = getViewerSnapshot();
     } catch {
-      throw new DocumentCloseBeforeRemovalError();
+      throw new DocumentClosureUnconfirmedError();
     }
 
     const openDocumentIds = snapshot?.viewerState?.openDocumentIds;
@@ -105,10 +105,10 @@ export async function removeProjectDocumentWithCache({
       !Array.isArray(openDocumentIds) ||
       !openDocumentIds.every((documentId) => typeof documentId === "string")
     ) {
-      throw new DocumentCloseBeforeRemovalError();
+      throw new DocumentClosureUnconfirmedError();
     }
     if (openDocumentIds.includes(request.viewerDocumentId)) {
-      throw new DocumentCloseBeforeRemovalError();
+      throw new DocumentClosureUnconfirmedError();
     }
   }
 

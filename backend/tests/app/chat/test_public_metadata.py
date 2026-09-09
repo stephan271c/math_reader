@@ -7,14 +7,14 @@ import pytest
 from pydantic import StrictStr, TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
-    AssistantArxivSearchInput,
+    AssistantSearchArxivInput,
     AssistantNoToolInput,
     AssistantReadSourceInput,
-    AssistantExternalSourceSearchInput,
+    AssistantSearchExternalSourcesInput,
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
-    AssistantRetrieveProjectContextInput,
-    AssistantStatementSearchInput,
+    AssistantSearchProjectInput,
+    AssistantSearchStatementsInput,
     AssistantToolInput,
     PDF_CHAT_TOOL_INPUT_TYPES,
     TOOL_ERROR_TEXT_MAX_CHARS,
@@ -493,7 +493,7 @@ def test_current_completed_tool_part_missing_summary_is_not_publicly_admitted() 
         TypeAdapter(PublicUiPart).validate_python(
             {
                 "id": "tool-part-1",
-                "type": "tool-statement_search",
+                "type": "tool-search_statements",
                 "toolCallId": "statement-missing-summary",
                 "state": "output-available",
                 "title": "Using statement search",
@@ -503,9 +503,9 @@ def test_current_completed_tool_part_missing_summary_is_not_publicly_admitted() 
 
 def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
     pending = assistant_tool_input_part(
-        tool_name="statement_search",
+        tool_name="search_statements",
         tool_call_id="statement-current",
-        tool_input=AssistantStatementSearchInput(
+        tool_input=AssistantSearchStatementsInput(
             query="Theorem 4.5",
             document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
         ),
@@ -522,7 +522,7 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
     assert dumped == {
         "ui_parts": [
             {
-                "type": "tool-statement_search",
+                "type": "tool-search_statements",
                 "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "toolCallId": "statement-current",
                 "state": "output-available",
@@ -537,9 +537,9 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
 
 def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
     pending = assistant_tool_input_part(
-        tool_name="statement_search",
+        tool_name="search_statements",
         tool_call_id="statement-failed",
-        tool_input=AssistantStatementSearchInput(
+        tool_input=AssistantSearchStatementsInput(
             query="Theorem 4.5",
             document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
         ),
@@ -559,7 +559,7 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
     assert dumped == {
         "ui_parts": [
             {
-                "type": "tool-statement_search",
+                "type": "tool-search_statements",
                 "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "toolCallId": "statement-failed",
                 "state": "output-error",
@@ -575,20 +575,18 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
 def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> None:
     samples: dict[str, AssistantToolInput] = {
         "list_project_documents": AssistantNoToolInput(),
-        "retrieve_project_context": AssistantRetrieveProjectContextInput(
-            query="q", scope="project"
-        ),
+        "search_project": AssistantSearchProjectInput(query="q", scope="project"),
         "read_source": AssistantReadSourceInput(
             source="project", reference="Paper.pdf"
         ),
-        "statement_search": AssistantStatementSearchInput(
+        "search_statements": AssistantSearchStatementsInput(
             query="Theorem 1",
             document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
         ),
-        "external_source_search": AssistantExternalSourceSearchInput(
+        "search_external_sources": AssistantSearchExternalSourcesInput(
             query="compactness"
         ),
-        "arxiv_search": AssistantArxivSearchInput(query="compactness"),
+        "search_arxiv": AssistantSearchArxivInput(query="compactness"),
     }
     assert samples.keys() == PDF_CHAT_TOOL_INPUT_TYPES.keys()
 
@@ -624,7 +622,7 @@ def test_completed_tool_part_rejects_raw_input_and_output() -> None:
         TypeAdapter(PublicUiPart).validate_python(
             {
                 "id": "tool-part-1",
-                "type": "tool-statement_search",
+                "type": "tool-search_statements",
                 "toolCallId": "statement-call",
                 "state": "output-available",
                 "input": {"summary": "Query: Theorem 1"},

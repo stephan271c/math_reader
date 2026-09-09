@@ -104,7 +104,7 @@ def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
     for tool_local_term in (
         "scope='current_pdf'",
         "scope='document'",
-        "statement_search",
+        "search_statements",
         "read_file(",
         "list_project_documents",
         "next_offset",
@@ -501,7 +501,7 @@ def test_project_document_manifest_exact_format() -> None:
     rendered = render_project_documents_context(
         {
             "total_count": 3,
-            "rendered_count": 2,
+            "included_count": 2,
             "truncated": True,
             "items": [
                 {
@@ -580,7 +580,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
 
     assert context == {
         "total_count": 4,
-        "rendered_count": 2,
+        "included_count": 2,
         "truncated": True,
         "items": [
             {
@@ -605,7 +605,7 @@ def test_project_document_manifest_omits_processing_status() -> None:
     rendered = render_project_documents_context(
         {
             "total_count": 1,
-            "rendered_count": 1,
+            "included_count": 1,
             "truncated": False,
             "items": [
                 {

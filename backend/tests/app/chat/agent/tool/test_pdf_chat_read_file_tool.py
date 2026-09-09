@@ -887,24 +887,34 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
     assert text.endswith("[line truncated to fit total character limit]")
 
 
+@pytest.mark.parametrize(
+    ("offset", "next_offset", "returned_line_count"),
+    [(1, 2001, 2000), (2000, None, 102)],
+)
 async def test_read_file_clamps_limit(
     app_factory,
     session_factory,
+    offset: int,
+    next_offset: int | None,
+    returned_line_count: int,
 ) -> None:
     markdown = "\n".join(f"Line {index}" for index in range(1, 2102))
     project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="paper.pdf", ocr_markdown=markdown
     )
 
-    result = await read_file_impl(
+    result, artifact = await read_file_with_sources_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
+        offset=offset,
         limit=9999,
     )
 
-    assert result["next_offset"] == 2001
-    assert len(result["text"].splitlines()) == 2000
+    assert result["next_offset"] == next_offset
+    assert len(result["text"].splitlines()) == returned_line_count
+    assert artifact["requestedOffset"] == offset
+    assert artifact["effectiveLimit"] == 2000
 
 
 @pytest.mark.parametrize(
@@ -1037,7 +1047,7 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
         "documentId": str(document_id),
         "title": "paper.pdf",
         "requestedOffset": 2,
-        "requestedLimit": 2,
+        "effectiveLimit": 2,
         "totalLines": 3,
         "startLine": 2,
         "endLine": 3,

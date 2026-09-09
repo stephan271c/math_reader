@@ -293,7 +293,7 @@ async def test_arxiv_import_without_auto_processing_keeps_only_exact_identity(
             _ingest(session, session_factory),
             pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
             ocr_auto_process_on_upload=False,
-        ).create_record(
+        ).import_document(
             project_id=project_id,
             document_id=document_id,
             requested_identifier=ArxivIdentifier("2012.34567", None),
@@ -331,7 +331,7 @@ async def test_import_service_leaves_source_request_owned_until_processing_admis
             _ingest(session, session_factory),
             pdf_upload_max_bytes=get_settings().pdf_upload_max_bytes,
             ocr_auto_process_on_upload=True,
-        ).create_record(
+        ).import_document(
             project_id=project_id,
             document_id=document_id,
             requested_identifier=ArxivIdentifier("2012.34567", None),
@@ -495,7 +495,7 @@ async def test_failed_arxiv_provenance_write_rolls_back_creation_graph(
 
         monkeypatch.setattr(service.sources, "create", fail_after_provenance_insert)
         with pytest.raises(RuntimeError, match="provenance write failed"):
-            await service.create_record(
+            await service.import_document(
                 project_id=project_id,
                 document_id=document_id,
                 requested_identifier=ArxivIdentifier("2012.34567", None),
@@ -554,7 +554,7 @@ async def test_import_service_rejects_identity_mismatch_before_document_work(
         monkeypatch.setattr(service.sources, "create", source_create)
 
         with pytest.raises(ValueError, match="disagrees with the request"):
-            await service.create_record(
+            await service.import_document(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested_identifier=requested,
@@ -591,7 +591,7 @@ async def test_pdf_validation_failure_survives_observer_failure(
         )
 
         with pytest.raises(ValueError) as exc_info:
-            await service.create_record(
+            await service.import_document(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested_identifier=ArxivIdentifier("2012.34567", None),
@@ -632,7 +632,7 @@ async def test_pdf_validation_without_observer_skips_observability(
         )
 
         with pytest.raises(ValueError) as exc_info:
-            await service.create_record(
+            await service.import_document(
                 project_id=uuid4(),
                 document_id=uuid4(),
                 requested_identifier=ArxivIdentifier("2012.34567", None),

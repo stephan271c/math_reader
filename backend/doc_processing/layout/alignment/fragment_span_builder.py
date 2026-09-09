@@ -306,7 +306,7 @@ def _window_alignment_score(
     return anchors, lines, covered_chars
 
 
-def _find_strict_ocr_block_span_near_cursor(
+def _find_block_span_forward_first(
     markdown_text: str,
     content: str,
     *,
@@ -314,6 +314,8 @@ def _find_strict_ocr_block_span_near_cursor(
     fallback_start: int | None,
     prepared_search: PreparedStrictTextSearch | None = None,
 ) -> tuple[int, int] | None:
+    """Strictly match after the cursor, then within the earlier fallback interval."""
+
     search = prepared_search or PreparedStrictTextSearch(markdown_text)
     span = search.find_span(
         content,
@@ -362,7 +364,7 @@ def build_pdf_backed_document_fragment_spans(
         if not content.strip():
             continue
 
-        block_span = _find_strict_ocr_block_span_near_cursor(
+        block_span = _find_block_span_forward_first(
             document_markdown,
             content,
             cursor=cursor,
@@ -415,7 +417,7 @@ def build_text_document_fragment_spans(
         if not content.strip():
             continue
 
-        block_span = _find_strict_ocr_block_span_near_cursor(
+        block_span = _find_block_span_forward_first(
             document_markdown,
             content,
             cursor=cursor,
@@ -464,7 +466,7 @@ def _block_spans_for_page(
             else None
         )
         if block_span is None:
-            block_span = _find_strict_ocr_block_span_near_cursor(
+            block_span = _find_block_span_forward_first(
                 document_markdown,
                 content,
                 cursor=cursor,

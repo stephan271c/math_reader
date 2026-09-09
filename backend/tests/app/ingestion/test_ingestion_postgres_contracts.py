@@ -194,9 +194,7 @@ async def test_postgres_concurrent_ocr_retry_admits_exactly_one_enqueue(
 
     async def retry():
         async with factory() as session:
-            admission = await DocumentIngestService(session).mark_ocr_pending_for_retry(
-                document_id
-            )
+            admission = await DocumentIngestService(session).admit_ocr_work(document_id)
             await session.commit()
             return admission
 

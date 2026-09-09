@@ -469,7 +469,7 @@ async def import_arxiv_project_document(
         ),
     )
     try:
-        imported = await service.create_record(
+        imported = await service.import_document(
             project_id=project_id,
             document_id=document_id,
             requested_identifier=requested_identifier,

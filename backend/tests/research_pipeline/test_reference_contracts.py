@@ -6,7 +6,7 @@ import pytest
 
 from doc_processing.latex_utils.references.normalization import SourceLabelKey
 from doc_processing.tex_source.reference_linking.contracts import (
-    ReferenceResolutionResult,
+    TexMentionResolution,
 )
 from doc_processing.tex_source.contracts import (
     ProofOwnershipResolution,
@@ -32,8 +32,8 @@ def test_resolution_choose_links_only_a_single_candidate() -> None:
         target_id="target-0", target_kind="statement", statement_id="statement-0"
     )
 
-    linked = ReferenceResolutionResult.choose(_mention(), [target])
-    ambiguous = ReferenceResolutionResult.choose(_mention(), [target, target])
+    linked = TexMentionResolution.choose(_mention(), [target])
+    ambiguous = TexMentionResolution.choose(_mention(), [target, target])
 
     assert linked is not None and linked.status == "linked"
     assert ambiguous is not None and ambiguous.reason == "ambiguous"
@@ -41,7 +41,7 @@ def test_resolution_choose_links_only_a_single_candidate() -> None:
 
 def test_resolution_rejects_linked_result_without_target() -> None:
     with pytest.raises(ValueError, match="requires a target"):
-        ReferenceResolutionResult(
+        TexMentionResolution(
             mention=_mention(),
             status="linked",
             candidate_count=0,
@@ -50,7 +50,7 @@ def test_resolution_rejects_linked_result_without_target() -> None:
 
 def test_resolution_rejects_candidate_count_mismatch() -> None:
     with pytest.raises(ValueError, match="must match"):
-        ReferenceResolutionResult(
+        TexMentionResolution(
             mention=_mention(),
             status="unlinked",
             candidate_count=1,

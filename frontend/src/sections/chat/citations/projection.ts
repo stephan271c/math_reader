@@ -55,7 +55,7 @@ export function buildAssistantCitationProjection(
   const citationIndex = new CitationIndex(
     mergeCitationTargets(messageCitationTargets, statementMentionTargets),
   );
-  const citedStatementTargetIds = new Set(
+  const citedTargetIds = new Set(
     message.parts.flatMap((part) =>
       part.type === "text" && part.text
         ? [...explicitCitationTargetIds(part.text, citationIndex)]
@@ -69,13 +69,13 @@ export function buildAssistantCitationProjection(
       citationIndex,
       {
         currentStatementDocumentId: messageStatementDocumentId,
-        excludedStatementTargetIds: citedStatementTargetIds,
+        excludedStatementTargetIds: citedTargetIds,
         statementMentions:
           statementMentions.byTextPartIndex.get(partIndex) ?? [],
       },
     );
     annotation.automaticStatementTargetIds.forEach((targetId) => {
-      citedStatementTargetIds.add(targetId);
+      citedTargetIds.add(targetId);
     });
     return annotation;
   });

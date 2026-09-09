@@ -826,9 +826,7 @@ class LlmTaskRouter:
         discovered = next(
             (
                 admission
-                for admission in (
-                    () if observation is None else observation.capabilities
-                )
+                for admission in (() if observation is None else observation.admissions)
                 if admission.model.remote_model_id == model_ref.remote_model_id
             ),
             None,
@@ -946,9 +944,7 @@ class LlmTaskRouter:
         discovered = next(
             (
                 admission.capabilities
-                for admission in (
-                    () if observation is None else observation.capabilities
-                )
+                for admission in (() if observation is None else observation.admissions)
                 if admission.model.remote_model_id == model_ref.remote_model_id
             ),
             None,

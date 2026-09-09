@@ -163,7 +163,7 @@ async def test_stored_candidate_runner_releases_and_rereads_boundary(
         [chunk] = build_external_source_chunks(parsed)
         document = TrackedDocument(source_key)
         candidate = stored_projection_module._StoredCandidate(
-            preparation=indexing_module.ExternalSourceDocumentPreparation(
+            preparation=indexing_module.ExternalSourceEmbeddingInput(
                 document=cast(Any, document),
                 chunks=(chunk,),
                 index_fingerprint="test-index",

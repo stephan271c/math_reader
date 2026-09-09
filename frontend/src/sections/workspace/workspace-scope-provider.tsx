@@ -71,7 +71,7 @@ function WorkspaceScopeStateProvider({
     () => projectDocumentsQuery.data ?? [],
     [projectDocumentsQuery.data],
   );
-  const projectDocumentsReadyForWorkspaceSync =
+  const projectDocumentListReady =
     !activeProjectId || projectDocumentsQuery.isSuccess;
   const retryProjectDocuments = useCallback(
     (expectedProjectId: string) => {
@@ -136,7 +136,7 @@ function WorkspaceScopeStateProvider({
       loading,
       projectDocuments,
       projectDocumentsFailure,
-      projectDocumentsReadyForWorkspaceSync,
+      projectDocumentListReady,
       projects,
       projectsLoaded,
       requestedProjectId,
@@ -154,7 +154,7 @@ function WorkspaceScopeStateProvider({
       loading,
       projectDocuments,
       projectDocumentsFailure,
-      projectDocumentsReadyForWorkspaceSync,
+      projectDocumentListReady,
       projects,
       projectsLoaded,
       requestedProjectId,

@@ -15,7 +15,7 @@ import type {
 import { useViewerLayoutObservation } from "@/sections/pdf-viewer/use-viewer-layout-observation";
 
 type ScopedAddToContextPosition = {
-  documentId: string;
+  viewerDocumentId: string;
   position: AddToContextPosition | null;
   revision: number;
 };
@@ -71,7 +71,7 @@ export function useAddToContextPosition({
       const viewportRect = layout.viewportElement.getBoundingClientRect();
       const scrollerRect = layout.scrollerElement.getBoundingClientRect();
       setScopedPosition({
-        documentId: draft.viewerDocumentId,
+        viewerDocumentId: draft.viewerDocumentId,
         position: buildAddToContextPosition({
           contentOrigin: {
             left: scrollerRect.left - overlayRect.left,
@@ -116,7 +116,7 @@ export function useAddToContextPosition({
   const position =
     draft &&
     activeViewerDocumentId === draft.viewerDocumentId &&
-    scopedPosition?.documentId === draft.viewerDocumentId &&
+    scopedPosition?.viewerDocumentId === draft.viewerDocumentId &&
     scopedPosition.revision === draft.revision
       ? scopedPosition.position
       : null;

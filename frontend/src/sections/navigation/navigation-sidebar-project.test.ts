@@ -131,7 +131,7 @@ test("selected project row delete after returning to projects selects the fallba
   await user.click(await view.findByLabelText("Back to projects"));
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1", exact: true })
+      .getByRole("button", { name: "Project 1" })
       .getAttribute("aria-current"),
     "true",
   );
@@ -143,7 +143,7 @@ test("selected project row delete after returning to projects selects the fallba
     assert.deepEqual(deleteCalls, ["project-1"]);
     assert.equal(
       view
-        .getByRole("button", { name: "Project 2", exact: true })
+        .getByRole("button", { name: "Project 2" })
         .getAttribute("aria-current"),
       "true",
     );
@@ -200,7 +200,7 @@ test("selected project row rename after returning to projects preserves selectio
   await user.click(await view.findByLabelText("Back to projects"));
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1", exact: true })
+      .getByRole("button", { name: "Project 1" })
       .getAttribute("aria-current"),
     "true",
   );
@@ -219,7 +219,7 @@ test("selected project row rename after returning to projects preserves selectio
   assert.ok(view.getByRole("heading", { name: "Projects" }));
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1 Renamed", exact: true })
+      .getByRole("button", { name: "Project 1 Renamed" })
       .getAttribute("aria-current"),
     "true",
   );
@@ -331,7 +331,7 @@ test("selected project row rename no-op after returning to projects closes witho
   await user.click(await view.findByLabelText("Back to projects"));
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1", exact: true })
+      .getByRole("button", { name: "Project 1" })
       .getAttribute("aria-current"),
     "true",
   );
@@ -350,7 +350,7 @@ test("selected project row rename no-op after returning to projects closes witho
   assert.deepEqual(renameCalls, []);
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1", exact: true })
+      .getByRole("button", { name: "Project 1" })
       .getAttribute("aria-current"),
     "true",
   );
@@ -394,7 +394,7 @@ test("selected project row delete after returning to projects cancels another pr
   await user.click(await view.findByLabelText("Back to projects"));
   assert.equal(
     view
-      .getByRole("button", { name: "Project 1", exact: true })
+      .getByRole("button", { name: "Project 1" })
       .getAttribute("aria-current"),
     "true",
   );

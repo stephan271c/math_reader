@@ -115,8 +115,8 @@ def main() -> None:
     bbox = build_selection_page_geometry_bbox_index("benchmark", [blocks], page_index=0)
     with patch.object(
         fragments,
-        "_find_strict_ocr_block_span_near_cursor",
-        wraps=fragments._find_strict_ocr_block_span_near_cursor,
+        "_find_block_span_forward_first",
+        wraps=fragments._find_block_span_forward_first,
     ) as strict:
         owned = partition_markdown_across_ocr_pages(text, [blocks])
         spans, cursor = fragments.build_text_page_fragment_spans(

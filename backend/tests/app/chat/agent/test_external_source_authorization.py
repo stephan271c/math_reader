@@ -41,16 +41,16 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 ALL_DOMAIN_TOOLS = {
     "list_project_documents",
-    "retrieve_project_context",
-    "statement_search",
+    "search_project",
+    "search_statements",
     "read_source",
-    "external_source_search",
-    "arxiv_search",
+    "search_external_sources",
+    "search_arxiv",
 }
 CORE_TOOLS = {
     "list_project_documents",
-    "retrieve_project_context",
-    "statement_search",
+    "search_project",
+    "search_statements",
     "read_source",
 }
 
@@ -107,28 +107,28 @@ async def _visible_tools(session_factory):
         pytest.param((), CORE_TOOLS, (), (), id="all-off"),
         pytest.param(
             ("arxiv",),
-            CORE_TOOLS | {"arxiv_search"},
+            CORE_TOOLS | {"search_arxiv"},
             (),
             (),
             id="arxiv-only",
         ),
         pytest.param(
             ("nlab",),
-            CORE_TOOLS | {"external_source_search"},
+            CORE_TOOLS | {"search_external_sources"},
             ("nLab",),
             ("Stacks Project", "Wikipedia"),
             id="nlab-only",
         ),
         pytest.param(
             ("stacks",),
-            CORE_TOOLS | {"external_source_search"},
+            CORE_TOOLS | {"search_external_sources"},
             ("Stacks Project",),
             ("nLab", "Wikipedia"),
             id="stacks-only",
         ),
         pytest.param(
             ("wikipedia",),
-            CORE_TOOLS | {"external_source_search"},
+            CORE_TOOLS | {"search_external_sources"},
             ("Wikipedia",),
             ("nLab", "Stacks Project"),
             id="wikipedia-only",
@@ -148,7 +148,7 @@ async def test_model_request_tools_follow_current_preferences(
 
     assert {tool.name for tool in visible} == expected_names
     local_descriptions = " ".join(
-        tool.description for tool in visible if tool.name in {"external_source_search"}
+        tool.description for tool in visible if tool.name in {"search_external_sources"}
     )
     for label in expected_labels:
         assert label in local_descriptions
@@ -189,19 +189,19 @@ async def test_model_tool_schemas_match_static_local_source_contract(
         )
     )
     local_tools = {
-        tool.name: tool for tool in visible if tool.name in {"external_source_search"}
+        tool.name: tool for tool in visible if tool.name in {"search_external_sources"}
     }
 
     if not enabled:
         assert local_tools == {}
         return
 
-    assert set(local_tools) == {"external_source_search"}
-    search_parameters = convert_to_openai_tool(local_tools["external_source_search"])[
+    assert set(local_tools) == {"search_external_sources"}
+    search_parameters = convert_to_openai_tool(local_tools["search_external_sources"])[
         "function"
     ]["parameters"]
     expected_search_parameters = convert_to_openai_tool(
-        PDF_CHAT_TOOL_INPUT_TYPES["external_source_search"]
+        PDF_CHAT_TOOL_INPUT_TYPES["search_external_sources"]
     )["function"]["parameters"]
     assert search_parameters == expected_search_parameters
 
@@ -226,7 +226,7 @@ async def test_provider_native_dict_tools_are_rejected_before_projection(
         model=EchoChatModel(),
         messages=[],
         runtime=Runtime(context=None),
-        tools=[{"name": "external_source_search"}],
+        tools=[{"name": "search_external_sources"}],
     )
 
     async def handle(_filtered: ModelRequest) -> ModelResponse:
@@ -277,10 +277,10 @@ async def test_same_agent_reloads_preferences_without_losing_checkpoint(
         context=_pdf_chat_model_call_context(project_id=project_id),
     )
 
-    assert "external_source_search" in model.bound_tool_names[-2]
-    assert "arxiv_search" in model.bound_tool_names[-2]
-    assert "external_source_search" not in model.bound_tool_names[-1]
-    assert "arxiv_search" not in model.bound_tool_names[-1]
+    assert "search_external_sources" in model.bound_tool_names[-2]
+    assert "search_arxiv" in model.bound_tool_names[-2]
+    assert "search_external_sources" not in model.bound_tool_names[-1]
+    assert "search_arxiv" not in model.bound_tool_names[-1]
     assert [message.content for message in first["messages"][-2:]] == [
         "first turn",
         "first",
@@ -323,15 +323,15 @@ async def test_execution_guard_rejects_stale_arxiv_call(session_factory) -> None
     await _set_enabled(session_factory, "arxiv")
     service = _ArxivSpy()
     tools = _tools(session_factory, arxiv_research_service=service)
-    arxiv_search = next(tool for tool in tools if tool.name == "arxiv_search")
-    assert "arxiv_search" in {
+    search_arxiv = next(tool for tool in tools if tool.name == "search_arxiv")
+    assert "search_arxiv" in {
         tool.name for tool in await _visible_tools(session_factory)
     }
     await _set_enabled(session_factory)
 
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
-        await arxiv_search.ainvoke(
-            _tool_call("arxiv_search", query="derived categories")
+        await search_arxiv.ainvoke(
+            _tool_call("search_arxiv", query="derived categories")
         )
     assert service.called is False
 
@@ -354,13 +354,13 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
 
     await _set_enabled(session_factory, "arxiv")
     service = BlockingArxivService()
-    arxiv_search = next(
+    search_arxiv = next(
         tool
         for tool in _tools(session_factory, arxiv_research_service=service)
-        if tool.name == "arxiv_search"
+        if tool.name == "search_arxiv"
     )
     running = asyncio.create_task(
-        arxiv_search.ainvoke(_tool_call("arxiv_search", query="derived categories"))
+        search_arxiv.ainvoke(_tool_call("search_arxiv", query="derived categories"))
     )
     await service.entered.wait()
 
@@ -368,8 +368,8 @@ async def test_in_flight_arxiv_call_finishes_but_next_call_is_denied(
     service.release.set()
     completed = await running
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
-        await arxiv_search.ainvoke(
-            _tool_call("arxiv_search", query="derived categories")
+        await search_arxiv.ainvoke(
+            _tool_call("search_arxiv", query="derived categories")
         )
 
     assert isinstance(completed, ToolMessage)
@@ -388,7 +388,7 @@ async def test_execution_guards_reject_explicit_search_and_stale_read(
         pytest.fail("A disabled external-source implementation was entered.")
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_search_impl",
+        "app.chat.agent.tool.registration.search_external_sources_impl",
         forbidden_impl,
     )
     monkeypatch.setattr(
@@ -401,12 +401,12 @@ async def test_execution_guards_reject_explicit_search_and_stale_read(
     }
     await _set_enabled(session_factory)
     tools = _tools(session_factory)
-    search = next(tool for tool in tools if tool.name == "external_source_search")
+    search = next(tool for tool in tools if tool.name == "search_external_sources")
     fetch = next(tool for tool in tools if tool.name == "read_source")
 
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
         await search.ainvoke(
-            _tool_call("external_source_search", query="descent", sources=[source])
+            _tool_call("search_external_sources", query="descent", sources=[source])
         )
     with pytest.raises(ModelToolUnavailableError, match="disabled"):
         await fetch.ainvoke(
@@ -426,13 +426,13 @@ async def test_broad_search_passes_only_currently_enabled_sources(
         return {"sources": []}, {"entries": []}
 
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.external_source_search_impl", search_impl
+        "app.chat.agent.tool.registration.search_external_sources_impl", search_impl
     )
     await _set_enabled(session_factory, "stacks")
     search = next(
         tool
         for tool in _tools(session_factory)
-        if tool.name == "external_source_search"
+        if tool.name == "search_external_sources"
     )
     runtime = ToolRuntime(
         state={},
@@ -445,7 +445,7 @@ async def test_broad_search_passes_only_currently_enabled_sources(
 
     result = await search.ainvoke(
         {
-            "name": "external_source_search",
+            "name": "search_external_sources",
             "args": {"query": "descent", "runtime": runtime},
             "id": "call-broad-search",
             "type": "tool_call",
@@ -487,7 +487,7 @@ async def test_registered_read_contains_missing_reference_errors(
         )
 
     message = str(exc_info.value)
-    assert "external_source_search" in message
+    assert "search_external_sources" in message
     assert "source/reference pair" in message
     assert "fabricated" not in message
     assert "private" not in message
@@ -580,13 +580,13 @@ async def test_registered_search_contains_invalid_input_validation(
     search = next(
         tool
         for tool in _tools(session_factory)
-        if tool.name == "external_source_search"
+        if tool.name == "search_external_sources"
     )
 
     with pytest.raises(ValidationError):
         await search.ainvoke(
             _tool_call(
-                "external_source_search",
+                "search_external_sources",
                 query="   ",
                 sources=["nlab"],
             )

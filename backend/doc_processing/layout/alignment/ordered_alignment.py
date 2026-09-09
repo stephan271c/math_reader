@@ -55,7 +55,7 @@ class OrderedAlignmentEvidence:
     """
 
     source_token_count: int
-    matched_ordered_source_tokens: int
+    exact_token_count: int
     candidate_token_count: int
     substitutions: int
     mode: AlignmentMode
@@ -77,7 +77,7 @@ class OrderedAlignmentEvidence:
             )
         for field_name in (
             "source_token_count",
-            "matched_ordered_source_tokens",
+            "exact_token_count",
             "candidate_token_count",
             "substitutions",
         ):
@@ -132,14 +132,14 @@ class OrderedAlignmentEvidence:
         )
 
     @property
-    def span_length_difference(self) -> int:
+    def token_count_delta(self) -> int:
         return self.candidate_token_count - self.source_token_count
 
     @property
     def exact(self) -> bool:
         return (
             self.source_token_count == self.candidate_token_count
-            and self.matched_ordered_source_tokens == self.source_token_count
+            and self.exact_token_count == self.source_token_count
             and self.substitutions == 0
         )
 
@@ -165,7 +165,7 @@ class OrderedAlignmentEvidence:
 
     @property
     def supported_source_tokens(self) -> int:
-        return self.matched_ordered_source_tokens + self.substitutions
+        return self.exact_token_count + self.substitutions
 
     @property
     def is_reliable_anchor(self) -> bool:
@@ -185,12 +185,12 @@ class OrderedAlignmentEvidence:
             "edit_cost": self.edit_cost,
             "evidence_class": self.evidence_class,
             "exact": self.exact,
-            "matched_ordered_source_tokens": self.matched_ordered_source_tokens,
+            "exact_token_count": self.exact_token_count,
             "missing_source_tokens": self.missing_source_tokens,
             "mode": self.mode,
             "source_coverage": self.source_coverage,
             "source_token_count": self.source_token_count,
-            "span_length_difference": self.span_length_difference,
+            "token_count_delta": self.token_count_delta,
             "substitutions": self.substitutions,
             "unexplained_candidate_tokens": self.unexplained_candidate_tokens,
             "warnings": list(self.warnings),
@@ -333,7 +333,7 @@ def ordered_alignment_evidence(
 
     return OrderedAlignmentEvidence(
         source_token_count=len(source),
-        matched_ordered_source_tokens=matched,
+        exact_token_count=matched,
         candidate_token_count=len(candidate),
         substitutions=substitutions,
         mode=mode,

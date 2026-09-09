@@ -103,7 +103,7 @@ def _sources_content(*, successful: bool = True) -> dict[str, object]:
     }
 
 
-def _arxiv_search_content(
+def _search_arxiv_content(
     *,
     title: str = "A Completely Invented Paper Title",
     reference: str = SYNTHETIC_ARXIV_ID,
@@ -142,12 +142,12 @@ def test_sources_evidence_requires_validated_two_source_search() -> None:
             tool_calls=[
                 _call(
                     "search-1",
-                    "external_source_search",
+                    "search_external_sources",
                     {"query": "category theory", "sources": ["nlab", "stacks"]},
                 )
             ],
         ),
-        _successful_result("search-1", "external_source_search", _sources_content()),
+        _successful_result("search-1", "search_external_sources", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -160,16 +160,16 @@ def test_unsuccessful_first_search_then_qualifying_search_is_recovered() -> None
     messages = (
         AIMessage(
             content="",
-            tool_calls=[_call("search-1", "external_source_search", args)],
+            tool_calls=[_call("search-1", "search_external_sources", args)],
         ),
         _successful_result(
-            "search-1", "external_source_search", _sources_content(successful=False)
+            "search-1", "search_external_sources", _sources_content(successful=False)
         ),
         AIMessage(
             content="",
-            tool_calls=[_call("search-2", "external_source_search", args)],
+            tool_calls=[_call("search-2", "search_external_sources", args)],
         ),
-        _successful_result("search-2", "external_source_search", _sources_content()),
+        _successful_result("search-2", "search_external_sources", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -185,14 +185,14 @@ def test_failed_tool_result_then_successful_retry_can_recover() -> None:
     messages = (
         AIMessage(
             content="",
-            tool_calls=[_call("search-1", "external_source_search", args)],
+            tool_calls=[_call("search-1", "search_external_sources", args)],
         ),
-        _failed_result("search-1", "external_source_search"),
+        _failed_result("search-1", "search_external_sources"),
         AIMessage(
             content="",
-            tool_calls=[_call("search-2", "external_source_search", args)],
+            tool_calls=[_call("search-2", "search_external_sources", args)],
         ),
-        _successful_result("search-2", "external_source_search", _sources_content()),
+        _successful_result("search-2", "search_external_sources", _sources_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -211,14 +211,14 @@ def test_sources_evidence_rejects_implicit_source_defaults_without_retry() -> No
             tool_calls=[
                 _call(
                     "search-1",
-                    "external_source_search",
+                    "search_external_sources",
                     {"query": "category theory"},
                 )
             ],
         ),
         _successful_result(
             "search-1",
-            "external_source_search",
+            "search_external_sources",
             {
                 "sources": [
                     {
@@ -243,12 +243,12 @@ def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
             tool_calls=[
                 _call(
                     "search-1",
-                    "arxiv_search",
+                    "search_arxiv",
                     {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
-        _successful_result("search-1", "arxiv_search", _arxiv_search_content()),
+        _successful_result("search-1", "search_arxiv", _search_arxiv_content()),
         AIMessage(
             content="",
             tool_calls=[
@@ -280,13 +280,13 @@ def test_arxiv_evidence_accepts_arbitrary_title_but_skips_unrelated_read() -> No
         AIMessage(
             content="",
             tool_calls=[
-                _call("search-1", "arxiv_search", {"query": ARXIV_TOPIC_QUERY})
+                _call("search-1", "search_arxiv", {"query": ARXIV_TOPIC_QUERY})
             ],
         ),
         _successful_result(
             "search-1",
-            "arxiv_search",
-            _arxiv_search_content(title=arbitrary_title),
+            "search_arxiv",
+            _search_arxiv_content(title=arbitrary_title),
         ),
         AIMessage(
             content="",
@@ -348,12 +348,12 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
             tool_calls=[
                 _call(
                     "search-late",
-                    "arxiv_search",
+                    "search_arxiv",
                     {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
-        _successful_result("search-late", "arxiv_search", _arxiv_search_content()),
+        _successful_result("search-late", "search_arxiv", _search_arxiv_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -362,14 +362,14 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
         _require_arxiv_path(calls, results)
 
 
-def test_arxiv_search_and_read_in_same_ai_message_do_not_satisfy_scenario() -> None:
+def test_search_arxiv_and_read_in_same_ai_message_do_not_satisfy_scenario() -> None:
     messages = (
         AIMessage(
             content="",
             tool_calls=[
                 _call(
                     "search-1",
-                    "arxiv_search",
+                    "search_arxiv",
                     {"query": ARXIV_TOPIC_QUERY},
                 ),
                 _call(
@@ -379,7 +379,7 @@ def test_arxiv_search_and_read_in_same_ai_message_do_not_satisfy_scenario() -> N
                 ),
             ],
         ),
-        _successful_result("search-1", "arxiv_search", _arxiv_search_content()),
+        _successful_result("search-1", "search_arxiv", _search_arxiv_content()),
         _successful_result("read-early", "read_source", _arxiv_read_content()),
     )
 
@@ -401,15 +401,15 @@ def test_arxiv_invalid_search_or_read_does_not_satisfy_scenario(
             tool_calls=[
                 _call(
                     "search-1",
-                    "arxiv_search",
+                    "search_arxiv",
                     {"query": ARXIV_TOPIC_QUERY},
                 )
             ],
         ),
         (
-            _failed_result("search-1", "arxiv_search")
+            _failed_result("search-1", "search_arxiv")
             if invalid_path == "failed_search"
-            else _successful_result("search-1", "arxiv_search", _arxiv_search_content())
+            else _successful_result("search-1", "search_arxiv", _search_arxiv_content())
         ),
         AIMessage(
             content="",
@@ -441,7 +441,7 @@ def test_arxiv_premature_read_can_recover_with_later_model_round() -> None:
             tool_calls=[
                 _call(
                     "search-1",
-                    "arxiv_search",
+                    "search_arxiv",
                     {"query": ARXIV_TOPIC_QUERY},
                 ),
                 _call(
@@ -451,7 +451,7 @@ def test_arxiv_premature_read_can_recover_with_later_model_round() -> None:
                 ),
             ],
         ),
-        _successful_result("search-1", "arxiv_search", _arxiv_search_content()),
+        _successful_result("search-1", "search_arxiv", _search_arxiv_content()),
         _successful_result("read-premature", "read_source", _arxiv_read_content()),
         AIMessage(
             content="",
@@ -481,12 +481,12 @@ def test_repeated_calls_keep_unique_ids_results_and_ordered_attempts() -> None:
         AIMessage(
             content="",
             tool_calls=[
-                _call("search-1", "external_source_search", args),
-                _call("search-2", "external_source_search", args),
+                _call("search-1", "search_external_sources", args),
+                _call("search-2", "search_external_sources", args),
             ],
         ),
-        _failed_result("search-1", "external_source_search"),
-        _successful_result("search-2", "external_source_search", _sources_content()),
+        _failed_result("search-1", "search_external_sources"),
+        _successful_result("search-2", "search_external_sources", _sources_content()),
         AIMessage(content="final answer"),
     )
 
@@ -513,11 +513,11 @@ def test_duplicate_tool_call_id_is_rejected() -> None:
         AIMessage(
             content="",
             tool_calls=[
-                _call("duplicate", "external_source_search", args),
-                _call("duplicate", "external_source_search", args),
+                _call("duplicate", "search_external_sources", args),
+                _call("duplicate", "search_external_sources", args),
             ],
         ),
-        _successful_result("duplicate", "external_source_search", _sources_content()),
+        _successful_result("duplicate", "search_external_sources", _sources_content()),
     )
 
     with pytest.raises(LiveModelEvidenceError, match="not unique"):
@@ -531,14 +531,14 @@ def test_provider_retries_remain_internal_to_one_logical_model_round() -> None:
         tool_calls=[
             _call(
                 "search-1",
-                "external_source_search",
+                "search_external_sources",
                 {"query": "category theory", "sources": ["nlab", "stacks"]},
             )
         ],
     )
     messages = (
         message,
-        _successful_result("search-1", "external_source_search", _sources_content()),
+        _successful_result("search-1", "search_external_sources", _sources_content()),
     )
     calls, _ = _tool_calls(messages)
     sequence = _attempt_sequence(messages, calls)
@@ -574,14 +574,14 @@ def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> 
     messages = (
         AIMessage(
             content="",
-            tool_calls=[_call("search-1", "external_source_search", args)],
+            tool_calls=[_call("search-1", "search_external_sources", args)],
         ),
-        _failed_result("search-1", "external_source_search"),
+        _failed_result("search-1", "search_external_sources"),
         AIMessage(
             content="",
-            tool_calls=[_call("search-2", "external_source_search", args)],
+            tool_calls=[_call("search-2", "search_external_sources", args)],
         ),
-        _successful_result("search-2", "external_source_search", _sources_content()),
+        _successful_result("search-2", "search_external_sources", _sources_content()),
     )
     calls, _ = _tool_calls(messages)
     document = MessagePartsDocumentV1.model_validate(
@@ -590,7 +590,7 @@ def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> 
             "parts": [
                 {
                     "id": "part-tool-1",
-                    "type": "tool-external_source_search",
+                    "type": "tool-search_external_sources",
                     "tool_call_id": "search-1",
                     "title": "Searching external sources",
                     "input": {"summary": "nlab and stacks"},
@@ -599,7 +599,7 @@ def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> 
                 },
                 {
                     "id": "part-tool-2",
-                    "type": "tool-external_source_search",
+                    "type": "tool-search_external_sources",
                     "tool_call_id": "search-2",
                     "title": "Searching external sources",
                     "input": {"summary": "nlab and stacks"},

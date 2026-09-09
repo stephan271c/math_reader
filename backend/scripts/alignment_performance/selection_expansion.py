@@ -227,7 +227,7 @@ async def benchmark(count, repeats):
                         document_id=document_id,
                         markdown_text=markdown,
                         sentence_spans=(),
-                        result=draft,
+                        selection=draft,
                         session=AsyncSessionAdapter(session, counts),
                         alignment_index=alignment,
                     )

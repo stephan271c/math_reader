@@ -21,7 +21,7 @@ from app.chat.agent.tool_call_safety import (
 
 def test_recoverable_guidance_preserves_exact_filename_whitespace() -> None:
     request = _tool_call_request(
-        "retrieve_project_context", {"query": "descent", "scope": "project"}
+        "search_project", {"query": "descent", "scope": "project"}
     )
     guidance = (
         'Use read_source with {"source": "project", '
@@ -40,12 +40,12 @@ def test_recoverable_guidance_preserves_exact_filename_whitespace() -> None:
     "tool_name, invalid_args, sentinel",
     [
         (
-            "retrieve_project_context",
+            "search_project",
             {"query": "descent", "scope": "project", "private": "extra-secret"},
             "extra-secret",
         ),
         (
-            "retrieve_project_context",
+            "search_project",
             {"query": {"private": "wrong-type-secret"}, "scope": "project"},
             "wrong-type-secret",
         ),
@@ -138,7 +138,7 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
                 "type": "function_call",
                 "id": "provider-item",
                 "call_id": "call-project",
-                "name": "retrieve_project_context",
+                "name": "search_project",
                 "arguments": (
                     '{"query":"descent","scope":"project",'
                     '"document_id":"ignored-document"}'
@@ -151,7 +151,7 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
                     "id": "call-project",
                     "type": "function",
                     "function": {
-                        "name": "retrieve_project_context",
+                        "name": "search_project",
                         "arguments": (
                             '{"query":"descent","scope":"project",'
                             '"document_id":"ignored-document"}'
@@ -162,7 +162,7 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
         },
         tool_calls=[
             {
-                "name": "retrieve_project_context",
+                "name": "search_project",
                 "args": {
                     "query": "descent",
                     "scope": "project",
@@ -206,7 +206,7 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
 def test_invalid_and_unknown_tool_calls_remain_available_for_recovery() -> None:
     calls = [
         {
-            "name": "retrieve_project_context",
+            "name": "search_project",
             "args": {"query": "descent", "scope": "project", "limit": 3},
             "id": "call-invalid",
             "type": "tool_call",
@@ -371,7 +371,7 @@ def test_repeated_tool_call_allows_different_tools(monkeypatch) -> None:
             {"source": "project", "reference": "paper.pdf", "offset": 1},
             "call-1",
         ),
-        _ai_tool_call("retrieve_project_context", {"offset": 1}, "call-2"),
+        _ai_tool_call("search_project", {"offset": 1}, "call-2"),
         _ai_tool_call(
             "read_source",
             {"source": "project", "reference": "paper.pdf", "offset": 1},

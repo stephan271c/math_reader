@@ -28,7 +28,7 @@ from doc_processing.extraction.statement_location import (
     locate_statement_rows_joint,
 )
 from doc_processing.extraction.statement_spans import (
-    LocatedSpan,
+    SpanLocationEvidence,
     locate_standalone_proof_span,
 )
 from doc_processing.layout.document_layout import build_document_layout_context
@@ -67,9 +67,9 @@ def _proof_location_part(
     )
 
 
-def _exact_span(markdown: str, text: str) -> LocatedSpan:
+def _exact_span(markdown: str, text: str) -> SpanLocationEvidence:
     start = markdown.index(text)
-    return LocatedSpan(
+    return SpanLocationEvidence(
         source_span=(start, start + len(text)),
         document_span=(start, start + len(text)),
         location_method="exact_raw",
@@ -435,7 +435,7 @@ def test_unlocated_owner_admits_one_unique_proof_in_originating_part() -> None:
         source_scope=_proof_location_part(markdown),
         document_markdown=markdown,
         proof_text=proof_text,
-        statement_span=LocatedSpan(source_span=None, document_span=None),
+        statement_span=SpanLocationEvidence(source_span=None, document_span=None),
     )
 
     proof_start = markdown.index(proof_text)

@@ -218,7 +218,7 @@ async def test_invalid_provider_catalog_is_isolated_from_summaries_and_routes(
             "membership": [
                 {"remote_model_id": invalid_model_id, "display_name": "Invalid model"}
             ],
-            "capabilities": [
+            "admissions": [
                 {
                     "remote_model_id": invalid_model_id,
                     "capabilities": invalid_capabilities,
@@ -277,7 +277,7 @@ async def test_put_replaces_unreadable_provider_secret_without_decrypting_it(
                 discovery_overlay_json={
                     "schema_version": 1,
                     "membership": [],
-                    "capabilities": [],
+                    "admissions": [],
                     "unsupported_model_ids": [],
                 },
                 enabled=True,
@@ -1507,7 +1507,7 @@ async def test_manual_summary_counts_the_same_overlay_identities_as_catalog(
         connection.discovery_overlay_json = encode_discovery_overlay(
             DiscoveryObservation(
                 membership=(observed,),
-                capabilities=(DiscoveredModelAdmission(observed, capabilities),),
+                admissions=(DiscoveredModelAdmission(observed, capabilities),),
             )
         )
         await session.commit()

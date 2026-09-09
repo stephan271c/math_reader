@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Verify extracted statements against raw TeX source files.
+Compare extracted statement counts against raw TeX source files.
 
 This script compares parser-extractable statement counts in raw TeX files
 against what was extracted to statements.json.
@@ -98,10 +98,10 @@ def load_statements_json(paper_dir: Path) -> dict | None:
         return json.load(f)
 
 
-def count_extracted_statements(statements_data: dict) -> dict[str, int]:
+def count_extracted_statements(saved_extraction: dict) -> dict[str, int]:
     """Count statements by type from the extracted JSON."""
     counts = {}
-    for stmt in statements_data.get("statements", []):
+    for stmt in saved_extraction.get("statements", []):
         stmt_type = stmt.get("type", "unknown")
         counts[stmt_type] = counts.get(stmt_type, 0) + 1
     return counts
@@ -159,10 +159,10 @@ def find_paper_directory(paper_id: str, data_dir: Path) -> Path | None:
     return None
 
 
-def verify_paper(
+def compare_extraction_counts(
     paper_id: str, data_dir: Path, verbose: bool = True, paper_dir: Path | None = None
 ) -> dict:
-    """Verify a single paper's extracted statements."""
+    """Compare one paper's source and saved extraction counts by statement type."""
     result = {
         "paper_id": paper_id,
         "status": "unknown",
@@ -184,8 +184,8 @@ def verify_paper(
         return result
 
     # Load extracted statements
-    statements_data = load_statements_json(paper_dir)
-    if not statements_data:
+    saved_extraction = load_statements_json(paper_dir)
+    if not saved_extraction:
         result["status"] = "no_statements_json"
         if verbose:
             print(f"{paper_id}: No statements.json found")
@@ -219,7 +219,7 @@ def verify_paper(
     ]
 
     # Get extracted counts
-    extracted_counts = count_extracted_statements(statements_data)
+    extracted_counts = count_extracted_statements(saved_extraction)
     result["extracted_counts"] = extracted_counts
     result["extracted_statements"] = [
         {
@@ -227,7 +227,7 @@ def verify_paper(
             "label": statement.get("label"),
             "statement": statement.get("statement"),
         }
-        for statement in statements_data.get("statements", [])
+        for statement in saved_extraction.get("statements", [])
         if isinstance(statement, dict)
     ]
 
@@ -262,19 +262,21 @@ def verify_paper(
         result["status"] = "ok"
         total = sum(extracted_counts.values())
         if verbose:
-            print(f"{paper_id}: OK ({total} statements verified)")
+            print(f"{paper_id}: OK (counts match by type; {total} statements)")
 
     return result
 
 
-def verify_all_papers(data_dir: Path) -> list[dict]:
-    """Verify all papers in the data directory."""
+def compare_all_extraction_counts(data_dir: Path) -> list[dict]:
+    """Compare extraction counts for all papers with saved statements."""
     results = []
 
     for paper_dir in iter_paper_directories(data_dir):
         # Only check papers that have statements.json
         if (paper_dir / "statements.json").exists():
-            result = verify_paper(paper_dir.name, data_dir, paper_dir=paper_dir)
+            result = compare_extraction_counts(
+                paper_dir.name, data_dir, paper_dir=paper_dir
+            )
             results.append(result)
 
     return results
@@ -282,11 +284,13 @@ def verify_all_papers(data_dir: Path) -> list[dict]:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Verify extracted statements against raw TeX source"
+        description="Compare extracted statement counts against raw TeX source"
     )
-    parser.add_argument("--paper-id", help="Verify a specific paper ID")
+    parser.add_argument("--paper-id", help="Compare counts for a specific paper ID")
     parser.add_argument(
-        "--all", action="store_true", help="Verify all papers with statements.json"
+        "--all",
+        action="store_true",
+        help="Compare counts for all papers with statements.json",
     )
     parser.add_argument(
         "--data-dir",
@@ -302,11 +306,11 @@ def main():
         return 1
 
     if args.paper_id:
-        result = verify_paper(args.paper_id, args.data_dir)
+        result = compare_extraction_counts(args.paper_id, args.data_dir)
         return 0 if result["status"] == "ok" else 1
 
     elif args.all:
-        results = verify_all_papers(args.data_dir)
+        results = compare_all_extraction_counts(args.data_dir)
 
         # Summary
         print("\n" + "=" * 50)

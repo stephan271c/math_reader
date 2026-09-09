@@ -288,7 +288,7 @@ async def test_statement_extraction_service_persists_joinable_observability(
                 model="provider/model",
                 concurrency=1,
                 delay_seconds=0,
-                delay_after_request=0,
+                success_cooldown_seconds=0,
             ),
         ),
     )
@@ -428,7 +428,7 @@ async def test_invalid_output_is_not_retried_and_persists_safe_attempt_metadata(
                     model="provider/model",
                     concurrency=1,
                     delay_seconds=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                 )
             ),
         )
@@ -511,7 +511,7 @@ async def test_standard_invalid_output_persists_one_safe_failure(
                     model="provider/model",
                     concurrency=1,
                     delay_seconds=0,
-                    delay_after_request=0,
+                    success_cooldown_seconds=0,
                 )
             ),
         )

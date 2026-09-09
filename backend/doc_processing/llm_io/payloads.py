@@ -88,8 +88,8 @@ def fix_invalid_escapes(text: str) -> str:
     return re.sub(r"\\(.)", replace_match, text)
 
 
-def extract_json_from_text(text: str) -> str | None:
-    """Extract a valid JSON string from plain text or markdown-fenced output."""
+def recover_json_text(text: str) -> str | None:
+    """Recover JSON text from model output, repairing invalid escapes if needed."""
     if not text:
         return None
 
@@ -266,7 +266,7 @@ def _response_data_from_parsed_json(parsed: Any) -> list[Any]:
 
 
 def _parse_response_json(raw_text: str) -> list[Any]:
-    extracted_json = extract_json_from_text(raw_text)
+    extracted_json = recover_json_text(raw_text)
     if extracted_json is None:
         raise ValueError("Could not extract valid JSON from response text")
     return _response_data_from_parsed_json(json.loads(extracted_json))
@@ -370,7 +370,7 @@ def parse_text_generation_json(raw_response_text: str) -> ParsedProviderJson:
                 raw_response_chars=raw_response_chars,
             )
 
-    extracted_json = extract_json_from_text(stripped)
+    extracted_json = recover_json_text(stripped)
     if extracted_json is not None:
         return ParsedProviderJson(
             value=json.loads(extracted_json),

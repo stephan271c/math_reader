@@ -113,21 +113,17 @@ export type SelectionResolutionController = Readonly<{
 }>;
 
 type DraftCapture = Readonly<{
-  contextKey: string;
+  projectId: string;
   documentId: string;
   revision: number;
 }>;
 
 type EntryAttempt = Readonly<{
-  contextKey: string;
+  projectId: string;
   controller: AbortController;
   entry: PendingSelectionEntry;
   transportApiUrl: string;
 }>;
-
-function contextKey(context: SelectionResolutionContext): string {
-  return context.projectId;
-}
 
 export function createSelectionResolutionController({
   context: initialContext,
@@ -183,7 +179,7 @@ export function createSelectionResolutionController({
   const attemptCurrent = (attempt: EntryAttempt): boolean =>
     !disposed &&
     context !== null &&
-    contextKey(context) === attempt.contextKey &&
+    context.projectId === attempt.projectId &&
     attempts.get(attempt.entry.id) === attempt &&
     documentOpen(
       context,
@@ -354,7 +350,7 @@ export function createSelectionResolutionController({
         disposed ||
         !currentContext ||
         capture !== currentCapture ||
-        contextKey(currentContext) !== currentCapture.contextKey ||
+        currentContext.projectId !== currentCapture.projectId ||
         !documentOpen(currentContext, event.documentId) ||
         currentContext.getViewerState().activeDocumentId !== event.documentId
       ) {
@@ -429,7 +425,7 @@ export function createSelectionResolutionController({
       publishDraft(null);
 
       const attempt: EntryAttempt = {
-        contextKey: contextKey(currentContext),
+        projectId: currentContext.projectId,
         controller: new AbortController(),
         entry: result.entry,
         transportApiUrl: currentContext.transportApiUrl,
@@ -477,7 +473,7 @@ export function createSelectionResolutionController({
 
       publishDraft(null);
       const nextCapture: DraftCapture = {
-        contextKey: contextKey(context),
+        projectId: context.projectId,
         documentId: event.documentId,
         revision: event.revision,
       };
@@ -486,7 +482,7 @@ export function createSelectionResolutionController({
     },
     reconcileContext: (nextContext) => {
       if (disposed) return;
-      if (context && contextKey(context) !== contextKey(nextContext)) {
+      if (context && context.projectId !== nextContext.projectId) {
         const previousContext = context;
         capture = null;
         consumedRevision = null;

@@ -10,9 +10,17 @@ from doc_processing.matching.statement_alignment import (
     NoLinkReason,
     OrderedStatementRow,
 )
+from research_pipeline.s06_analysis.evaluate_union_reference_verifier import (
+    _matches_from_report,
+)
+from research_pipeline.s06_analysis.statement_verifier.reference_analysis import (
+    analyze_references,
+)
 from research_pipeline.s06_analysis.statement_verifier.types import (
     Candidate,
+    GoldPaper,
     GoldStatement,
+    ResolvedReferenceIndex,
 )
 from research_pipeline.s06_analysis.statement_verifier.v1 import (
     EVIDENCE_V1_BASELINE_PROFILE,
@@ -40,7 +48,7 @@ def _gold(
         content_raw=text,
         content_norm=text,
         tokens=frozenset(text.split()),
-        norm_len=len(text),
+        normalized_char_count=len(text),
         label=None,
         line_number=index,
         raw_statement_type=raw_type or statement_type,
@@ -60,7 +68,7 @@ def _candidate(
         statement_raw=text,
         statement_norm=text,
         tokens=frozenset(text.split()),
-        norm_len=len(text),
+        normalized_char_count=len(text),
         part_file="paper_part_001.json",
         part_number=1,
         index_in_part=index,
@@ -239,6 +247,65 @@ def test_type_and_completeness_metadata_cannot_change_core_assignment() -> None:
     assert mismatch.type_agreement == "mismatch"
     assert aligned.type_agreement == "exact"
 
+    [adapted] = v1_reference_adapter([mismatch])
+    assert adapted.reference_candidate is not None
+    assert adapted.reference_candidate.type == "lemma"
+    assert adapted.best_same_type_candidate is None
+    assert adapted.best_cross_type_candidate is None
+    assert _matches_from_report({"matches": [adapted.to_dict()]}) == [adapted]
+
+
+def test_reference_analysis_uses_confirmed_cross_type_identity_and_gold_offsets() -> (
+    None
+):
+    target = _gold(1, "Every compact alpha space has a finite beta cover.")
+    source = replace(
+        _gold(2, "The gamma construction follows from Theorem 1."),
+        references=(
+            {
+                "raw": "Theorem 1",
+                "kind": "absolute",
+                "target": "1",
+                "target_collection": "statements",
+                "target_index": 0,
+            },
+        ),
+    )
+    matches = v1_reference_adapter(
+        compare_paper_v1(
+            [target, source],
+            [
+                _candidate(7, target.content_raw, statement_type="lemma"),
+                _candidate(8, source.content_raw, statement_type="lemma"),
+            ],
+        )
+    )
+    restored = _matches_from_report({"matches": [match.to_dict() for match in matches]})
+    report, _ = analyze_references(
+        GoldPaper(statements=(target, source)),
+        restored,
+        ResolvedReferenceIndex(
+            report_path="resolved_statements.json",
+            candidate_global_to_statement={
+                7: {"references": []},
+                8: {
+                    "references": [
+                        {"raw": "Theorem 1", "kind": "absolute", "resolved_index": 3}
+                    ]
+                },
+            },
+            global_index_by_resolved={3: 7, 4: 8},
+            part_position_to_statement={},
+        ),
+        unavailable_reason=None,
+        include_diagnostics=True,
+    )
+
+    assert report.summary is not None
+    assert report.summary.found_total == 1
+    assert report.summary.correct_link_total == 1
+    assert report.summary.missing_link_total == 0
+
 
 def test_diagnostic_collection_is_optional(monkeypatch: pytest.MonkeyPatch) -> None:
     source = _gold(1, "Every compact alpha space has a finite beta cover.")
@@ -319,9 +386,9 @@ def test_reference_adapter_exposes_confirmed_selected_edges() -> None:
         [safe, structurally_different]
     )
     assert adapted_safe.result == "matched"
-    assert adapted_safe.best_same_type_candidate is not None
+    assert adapted_safe.reference_candidate is not None
     assert adapted_structural.result == "matched"
-    assert adapted_structural.best_same_type_candidate is not None
+    assert adapted_structural.reference_candidate is not None
 
 
 def test_baseline_profile_pins_shared_core_assignment() -> None:

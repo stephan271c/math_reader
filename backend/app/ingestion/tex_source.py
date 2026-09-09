@@ -263,7 +263,7 @@ async def stage_document_tex_source_checkpoint(
     return True
 
 
-async def load_document_tex_result(
+async def extract_document_tex(
     session_factory: async_sessionmaker[AsyncSession],
     *,
     document_id: UUID,
@@ -275,7 +275,10 @@ async def load_document_tex_result(
     aux_timeout_seconds: float = 45.0,
     execution_backend: TexExecutionBackend | None = None,
 ) -> TexExtractionResult | None:
-    """Return typed source facts, or ``None`` for ordinary PDF-only documents."""
+    """Acquire and checkpoint source as needed, then extract typed TeX facts.
+
+    Extraction may compile AUX evidence; ordinary PDF-only documents return ``None``.
+    """
 
     async with session_factory() as session:
         generation_id = expected_generation_id
@@ -373,6 +376,6 @@ __all__ = [
     "OptionalTexSourceFailureReason",
     "PersistedTexSourceInvariantError",
     "fetch_arxiv_source_once",
-    "load_document_tex_result",
+    "extract_document_tex",
     "stage_document_tex_source_checkpoint",
 ]

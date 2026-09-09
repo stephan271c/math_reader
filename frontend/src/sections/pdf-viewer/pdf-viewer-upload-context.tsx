@@ -12,7 +12,7 @@ export type LocalDocumentUploadListStateByViewerId =
   LocalUploadListStateByTempId;
 
 export interface PdfViewerUploadContextValue {
-  openLocalDocument: (file: File) => Promise<void>;
+  importLocalDocument: (file: File) => Promise<void>;
   retryUpload: (viewerDocumentId: string) => void;
   localUploadRowStateByViewerId: LocalDocumentUploadListStateByViewerId;
 }

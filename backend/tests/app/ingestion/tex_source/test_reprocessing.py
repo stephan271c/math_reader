@@ -15,7 +15,7 @@ from app.document_pipeline.state import (
 )
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
-from app.ingestion.tex_source import OptionalTexSourceFailure, load_document_tex_result
+from app.ingestion.tex_source import OptionalTexSourceFailure, extract_document_tex
 from doc_processing.arxiv import ArxivSourceFetch, ArxivSourceMagicType
 from tests.app.ingestion.tex_source.scenarios import _seed_arxiv_source
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -51,7 +51,7 @@ async def test_checkpoint_read_holds_statement_owner_lock(
         require_authority,
     )
 
-    assert await load_document_tex_result(
+    assert await extract_document_tex(
         session_factory,
         document_id=document_id,
         aux_compilation_enabled=False,
@@ -83,12 +83,12 @@ async def test_deliberate_second_load_reprocesses_the_document(
 
     monkeypatch.setattr(tex_extraction_module, "_analyze_source_tree", counted_analyze)
 
-    first = await load_document_tex_result(
+    first = await extract_document_tex(
         session_factory,
         document_id=document_id,
         aux_compilation_enabled=False,
     )
-    second = await load_document_tex_result(
+    second = await extract_document_tex(
         session_factory,
         document_id=document_id,
         aux_compilation_enabled=False,
@@ -119,7 +119,7 @@ async def test_fresh_generation_discards_source_then_refetches_exact_identity(
         assert document is not None
         original_generation = document.pipeline_generation_id
 
-    result = await load_document_tex_result(
+    result = await extract_document_tex(
         session_factory,
         document_id=document_id,
         expected_generation_id=original_generation,
@@ -159,7 +159,7 @@ async def test_fresh_generation_discards_source_then_refetches_exact_identity(
         )
 
     monkeypatch.setattr("app.ingestion.tex_source.fetch_arxiv_source_once", fetch_once)
-    reprocessed = await load_document_tex_result(
+    reprocessed = await extract_document_tex(
         session_factory,
         document_id=document_id,
         expected_generation_id=next_generation,
@@ -224,7 +224,7 @@ async def test_expired_checkpoint_is_replaced_by_one_exact_source_fetch(
         )
 
     monkeypatch.setattr("app.ingestion.tex_source.fetch_arxiv_source_once", fetch_once)
-    result = await load_document_tex_result(
+    result = await extract_document_tex(
         session_factory,
         document_id=document_id,
         expected_generation_id=generation_id,
@@ -283,7 +283,7 @@ async def test_source_refetch_failure_falls_back_without_retry_state(
 
     monkeypatch.setattr("app.ingestion.tex_source.fetch_arxiv_source_once", fetch_once)
     with pytest.raises(OptionalTexSourceFailure) as raised:
-        await load_document_tex_result(session_factory, document_id=document_id)
+        await extract_document_tex(session_factory, document_id=document_id)
 
     assert fetch_count == 1
     assert raised.value.reason == "unavailable_source"
@@ -334,7 +334,7 @@ async def test_generation_change_fences_in_flight_source_fetch_publication(
         replace_generation_then_finish,
     )
     with pytest.raises(DocumentPipelineGenerationStaleError):
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             expected_generation_id=stale_generation_id,
@@ -394,7 +394,7 @@ async def test_replaced_worker_cannot_publish_in_flight_source_fetch(
         replace_owner_then_finish,
     )
     with pytest.raises(StatementExtractionOwnershipLostError):
-        await load_document_tex_result(
+        await extract_document_tex(
             session_factory,
             document_id=document_id,
             expected_generation_id=generation_id,

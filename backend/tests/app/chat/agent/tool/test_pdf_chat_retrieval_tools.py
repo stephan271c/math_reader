@@ -11,9 +11,9 @@ import app.statement_index.context as statement_context_module
 import app.statement_index.name_search as statement_name_search_module
 from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.agent.tool.project_documents import list_project_documents_impl
-from app.chat.agent.tool.retrieval import retrieve_project_context_impl
+from app.chat.agent.tool.search_project import search_project_impl
 from app.chat.agent.tool.registration import build_pdf_chat_tools
-from app.chat.agent.tool.statement_search import statement_search_impl
+from app.chat.agent.tool.search_statements import search_statements_impl
 from app.core.config import get_settings
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
@@ -170,7 +170,7 @@ async def test_discovery_filename_and_statement_offset_read_the_canonical_passag
     discovered = documents["documents"][0]
     assert discovered["title"] == "Extracted paper title"
     assert discovered["reference"] == filename
-    matches, _ = await statement_search_impl(
+    matches, _ = await search_statements_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 7",
@@ -274,7 +274,7 @@ async def test_list_project_documents_cap_boundaries(
     assert 501 in source_query_parameters
 
 
-async def test_retrieve_project_context_defaults_to_project_and_can_filter_document(
+async def test_search_project_defaults_to_project_and_can_filter_document(
     app_factory,
     session_factory,
     monkeypatch,
@@ -395,7 +395,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
 
     project_id = UUID(project["id"])
 
-    project_results, project_artifact = await retrieve_project_context_impl(
+    project_results, project_artifact = await search_project_impl(
         session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
@@ -403,7 +403,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
         query="context",
         limit=2,
     )
-    document_results, document_artifact = await retrieve_project_context_impl(
+    document_results, document_artifact = await search_project_impl(
         session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
@@ -476,7 +476,7 @@ async def test_retrieve_project_context_defaults_to_project_and_can_filter_docum
     assert "metadata" not in project_results[0]
 
     with pytest.raises(ValueError, match="not linked"):
-        await retrieve_project_context_impl(
+        await search_project_impl(
             session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
@@ -506,7 +506,7 @@ async def test_document_retrieval_explains_unavailable_text_or_index(
         project_id, document_id = await app_factory.create_project_with_document()
 
     with pytest.raises(ModelToolUnavailableError, match=expected_message) as exc_info:
-        await retrieve_project_context_impl(
+        await search_project_impl(
             session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
@@ -530,7 +530,7 @@ async def test_source_pdf_without_ocr_recommends_read_source(
     with pytest.raises(
         ModelToolUnavailableError, match="Use read_source with.*scoped.pdf"
     ):
-        await retrieve_project_context_impl(
+        await search_project_impl(
             session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
@@ -552,7 +552,7 @@ async def test_unavailable_retrieval_does_not_truncate_a_long_filename_locator(
     )
 
     with pytest.raises(ModelToolUnavailableError) as caught:
-        await retrieve_project_context_impl(
+        await search_project_impl(
             session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
@@ -575,7 +575,7 @@ async def test_project_retrieval_explains_when_no_document_is_searchable(
     project_id, _ = await app_factory.create_project_with_ocr_document()
 
     with pytest.raises(ModelToolUnavailableError, match="No project documents"):
-        await retrieve_project_context_impl(
+        await search_project_impl(
             session_factory=session_factory,
             settings=get_settings(),
             embedding_runtime=StubEmbeddingRuntime(),
@@ -611,7 +611,7 @@ async def test_searchable_document_with_no_matches_returns_empty_success(
         return []
 
     monkeypatch.setattr(RetrievalService, "retrieve", no_matches)
-    result, artifact = await retrieve_project_context_impl(
+    result, artifact = await search_project_impl(
         session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
@@ -624,7 +624,7 @@ async def test_searchable_document_with_no_matches_returns_empty_success(
     assert artifact == {"sources": []}
 
 
-async def test_retrieve_project_context_statement_relationships_use_names_only(
+async def test_search_project_statement_relationships_use_names_only(
     app_factory,
     session_factory,
     monkeypatch,
@@ -740,7 +740,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
         )
         await session.commit()
 
-    results, artifact = await retrieve_project_context_impl(
+    results, artifact = await search_project_impl(
         session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
@@ -758,7 +758,7 @@ async def test_retrieve_project_context_statement_relationships_use_names_only(
     assert artifact["sources"][0]["chunkId"] == "relationship-chunk"
 
 
-async def test_retrieve_project_context_enriches_both_selected_statement_parts_without_deduplication(
+async def test_search_project_enriches_both_selected_statement_parts_without_deduplication(
     app_factory,
     session_factory,
     monkeypatch,
@@ -876,7 +876,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
         )
         await session.commit()
 
-    results, artifact = await retrieve_project_context_impl(
+    results, artifact = await search_project_impl(
         session_factory=session_factory,
         settings=get_settings(),
         embedding_runtime=StubEmbeddingRuntime(),
@@ -919,7 +919,7 @@ async def test_retrieve_project_context_enriches_both_selected_statement_parts_w
     )
 
 
-async def test_statement_search_requires_document_and_returns_slim_payload_with_source(
+async def test_search_statements_requires_document_and_returns_slim_payload_with_source(
     app_factory,
     session_factory,
     monkeypatch,
@@ -1104,19 +1104,19 @@ async def test_statement_search_requires_document_and_returns_slim_payload_with_
 
     project_id = UUID(project["id"])
     current_document_id = current_document["id"]
-    current_results = await statement_search_impl(
+    current_results = await search_statements_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 4.5",
         document_id=current_document_id,
     )
-    document_results = await statement_search_impl(
+    document_results = await search_statements_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 4.5",
         document_id=other_document["id"],
     )
-    missing_result = await statement_search_impl(
+    missing_result = await search_statements_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 9.9",
@@ -1168,7 +1168,7 @@ async def test_statement_search_requires_document_and_returns_slim_payload_with_
     assert missing_result == ({"matches": []}, {"sources": []})
 
     with pytest.raises(ValueError, match="not linked"):
-        await statement_search_impl(
+        await search_statements_impl(
             session_factory=session_factory,
             project_id=project_id,
             query="Theorem 4.5",

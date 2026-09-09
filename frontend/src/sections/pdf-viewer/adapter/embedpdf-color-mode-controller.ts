@@ -6,7 +6,7 @@ import {
   type PdfPageColorMode,
 } from "./embedpdf-page-color-mode";
 
-export class EmbedPdfViewerPresentation {
+export class EmbedPdfColorModeController {
   #applied: {
     colorMode: PdfPageColorMode;
     container: EmbedPdfContainer;

@@ -229,7 +229,7 @@ test("reconnect during finalization requests only the terminal suffix", async ()
 const resumableUiRecords = {
   start: 'data: {"type":"start","messageId":"assistant-1"}\n\n',
   toolInput:
-    'data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"statement_search","input":{"query":"lemma"},"title":"Search statements"}\n\n',
+    'data: {"type":"tool-input-available","toolCallId":"tool-1","toolName":"search_statements","input":{"query":"lemma"},"title":"Search statements"}\n\n',
   toolOutput:
     'data: {"type":"tool-output-available","toolCallId":"tool-1","output":{"name":"Lemma 1"}}\n\n',
   textStart: 'data: {"type":"text-start","id":"text-1"}\n\n',

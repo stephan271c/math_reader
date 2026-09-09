@@ -46,11 +46,11 @@ export function PdfViewerUploadRuntime({ children }: { children: ReactNode }) {
   const uploadFacade = useMemo<PdfViewerUploadContextValue>(
     () => ({
       localUploadRowStateByViewerId: uploadDrafts.localUploadListStateByTempId,
-      openLocalDocument: uploadActions.openLocalDocument,
+      importLocalDocument: uploadActions.importLocalDocument,
       retryUpload: uploadActions.retryUpload,
     }),
     [
-      uploadActions.openLocalDocument,
+      uploadActions.importLocalDocument,
       uploadActions.retryUpload,
       uploadDrafts.localUploadListStateByTempId,
     ],

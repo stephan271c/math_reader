@@ -58,7 +58,10 @@ def test_embedding_cache_round_trips_float32_and_validates_dimensions(
         prompt_name=None,
     )
     cache_key = spec.cache_key("paper text")
-    request = {"chunk": ("passage", cache_key)}
+    request = {
+        "chunk": ("passage", cache_key),
+        "duplicate-text-chunk": ("passage", cache_key),
+    }
 
     assert cache.lookup(request) == {}
     cache.store(
@@ -71,7 +74,10 @@ def test_embedding_cache_round_trips_float32_and_validates_dimensions(
             )
         ]
     )
-    assert cache.lookup(request)["chunk"] == pytest.approx([0.1, 0.2])
+    vectors = cache.lookup(request)
+    assert set(vectors) == set(request)
+    assert vectors["chunk"] == pytest.approx([0.1, 0.2])
+    assert vectors["duplicate-text-chunk"] == pytest.approx([0.1, 0.2])
 
     with sqlite3.connect(cache_path) as connection:
         connection.execute(
@@ -214,8 +220,8 @@ def test_embedding_eval_reuses_cache_without_loading_model(
         batch_size=64,
     )
 
-    assert second.passages == first.passages
-    assert second.queries == first.queries
+    assert second.passage_vectors == first.passage_vectors
+    assert second.query_vectors == first.query_vectors
     assert second.passage_hits == 2
     assert second.query_hits == 1
     assert second.passage_misses == 0

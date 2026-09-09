@@ -838,7 +838,7 @@ def consume_exact_matches(
 ]:
     """Remove one programmatic entry for each exact normalized signature match."""
     remaining_programmatic = list(programmatic_entries)
-    exact_matches = 0
+    exact_match_count = 0
     remaining_structured: list[ComparableReferenceEntryPayload] = []
     for structured_entry in structured_entries:
         match_index = next(
@@ -852,9 +852,9 @@ def consume_exact_matches(
         if match_index is None:
             remaining_structured.append(structured_entry)
             continue
-        exact_matches += 1
+        exact_match_count += 1
         remaining_programmatic.pop(match_index)
-    return remaining_structured, remaining_programmatic, exact_matches
+    return remaining_structured, remaining_programmatic, exact_match_count
 
 
 def _pair_statement_mismatches(

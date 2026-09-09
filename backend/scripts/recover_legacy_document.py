@@ -707,7 +707,7 @@ async def apply_recovery(
                 factory,
                 settings=settings,
                 embedding_runtime=embedding_runtime,
-            ).run_rag_chunking(
+            ).index_document(
                 config=app_rag_chunking_config(settings),
                 fence=fence,
             )

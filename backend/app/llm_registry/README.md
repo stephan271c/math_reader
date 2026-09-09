@@ -183,7 +183,7 @@ are informative LiteLLM metadata, not account-specific or billing-authoritative.
 
 For a retained database with obsolete discovery cache documents, explicitly invalidate
 those caches once before running the current application, then refresh the affected
-providers through Settings. The current schema is V1 with `membership`, `capabilities`,
+providers through Settings. The current schema is V1 with `membership`, `admissions`,
 and `unsupported_model_ids`; `refreshed_at` is optional for observations without a
 known refresh timestamp. This is a cache rebuild, not a normal-read compatibility path:
 

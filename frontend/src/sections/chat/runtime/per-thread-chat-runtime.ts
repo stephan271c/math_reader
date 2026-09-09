@@ -85,17 +85,17 @@ export function responseLostIdleSettlement(
 }
 
 export function canonicalHistoryImportIsAllowed({
-  forcedCanonicalImport,
+  hasPendingTranscriptRestore,
   initialHydrationCanImport,
   observationAlreadyImported,
   observationCanHandoff,
 }: Readonly<{
-  forcedCanonicalImport: boolean;
+  hasPendingTranscriptRestore: boolean;
   initialHydrationCanImport: boolean;
   observationAlreadyImported: boolean;
   observationCanHandoff: boolean;
 }>): boolean {
-  if (forcedCanonicalImport) return observationCanHandoff;
+  if (hasPendingTranscriptRestore) return observationCanHandoff;
   return (
     initialHydrationCanImport ||
     (observationCanHandoff && !observationAlreadyImported)
@@ -204,13 +204,13 @@ export function usePerThreadChatRuntime(
     queryFn: () => loadChatModelCatalog(initialApiUrl),
     staleTime: 30_000,
   });
-  const [pendingModelKey, setPendingModelKey] = useState<
-    string | null | undefined
-  >(undefined);
-  const [pendingReasoningEffort, setPendingReasoningEffort] =
+  const [modelKey, setModelKey] = useState<string | null | undefined>(
+    undefined,
+  );
+  const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort | null>(null);
   const selectionSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const hasLocalPendingRuntimeSelectionRef = useRef(false);
+  const hasModelOverrideRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
       ? { threadId: remoteCanonicalId }
@@ -228,7 +228,7 @@ export function usePerThreadChatRuntime(
   const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const [hasAcceptedLocalHumanMessage, setHasAcceptedLocalHumanMessage] =
     useState(false);
-  const [forcedCanonicalImportGeneration, setForcedCanonicalImportGeneration] =
+  const [transcriptRestoreRequestId, setTranscriptRestoreRequestId] =
     useState(0);
   const messagesQuery = useThreadMessages(observedApiUrl, observedCanonicalId, {
     enabled: observedCanonicalId !== null,
@@ -246,8 +246,7 @@ export function usePerThreadChatRuntime(
     const historyReady =
       observedCanonicalId === null || messagesQuery.isSuccess;
     const catalog = chatModelCatalogQuery.data;
-    if (!catalog || !historyReady || hasLocalPendingRuntimeSelectionRef.current)
-      return;
+    if (!catalog || !historyReady || hasModelOverrideRef.current) return;
     const availableKeys = new Set(
       catalog.options
         .filter((option) => option.available)
@@ -258,11 +257,11 @@ export function usePerThreadChatRuntime(
       availableKeys.has(catalog.persistedOptionKey)
         ? catalog.persistedOptionKey
         : null;
-    setPendingModelKey(nextModelKey);
+    setModelKey(nextModelKey);
     const option = catalog.options.find(
       (candidate) => candidate.key === nextModelKey,
     );
-    setPendingReasoningEffort(
+    setReasoningEffort(
       supportedReasoningEffort(
         option?.reasoningControl ?? null,
         nextModelKey === catalog.persistedOptionKey
@@ -284,7 +283,7 @@ export function usePerThreadChatRuntime(
     Readonly<{ history: CanonicalChatHistory; sequence: number }> | undefined
   >(undefined);
   const initialHydrationImportedRef = useRef(false);
-  const handledForcedCanonicalImportRef = useRef(0);
+  const lastRestoredRequestIdRef = useRef(0);
   const requestedHistoryTargetRef = useRef<
     | Readonly<{
         revision: number;
@@ -372,7 +371,7 @@ export function usePerThreadChatRuntime(
         ) {
           // The adapter may already have made an optimistic edit. Restore
           // the authoritative source as soon as the rejected parser settles.
-          setForcedCanonicalImportGeneration((generation) => generation + 1);
+          setTranscriptRestoreRequestId((requestId) => requestId + 1);
           throw new Error(
             "Send or remove the pending chat annotations before editing or regenerating their source response.",
           );
@@ -444,7 +443,7 @@ export function usePerThreadChatRuntime(
             threadId: scope.threadId,
           });
         }
-        setForcedCanonicalImportGeneration((generation) => generation + 1);
+        setTranscriptRestoreRequestId((requestId) => requestId + 1);
         void queryClient.invalidateQueries({
           exact: true,
           queryKey: queryKeys.threadMessages(scope.threadId),
@@ -545,16 +544,16 @@ export function usePerThreadChatRuntime(
     resumableSession.hasPendingOrActiveStreamCapability();
   const selectedModel =
     chatModelCatalogQuery.data?.options.find(
-      (option) => option.key === pendingModelKey,
+      (option) => option.key === modelKey,
     ) ?? null;
   const selectedReasoningEffort = supportedReasoningEffort(
     selectedModel?.reasoningControl ?? null,
-    pendingReasoningEffort,
+    reasoningEffort,
   );
   const persistModelSelection = useCallback(
     (
       option: NonNullable<typeof selectedModel>,
-      reasoningEffort: ReasoningEffort | null,
+      nextReasoningEffort: ReasoningEffort | null,
     ) => {
       // The user-invoked live-provider lane must exercise the real picker and
       // per-turn route without changing the user's saved agent_chat default.
@@ -564,7 +563,7 @@ export function usePerThreadChatRuntime(
           await updateLlmTaskSelection(initialApiUrl, "agent_chat", {
             providerSlug: option.route.providerSlug,
             remoteModelId: option.route.remoteModelId,
-            reasoningEffort,
+            reasoningEffort: nextReasoningEffort,
           });
           await invalidateLlmCatalogsBestEffort(queryClient, [
             queryKeys.llmTaskSelections(),
@@ -583,14 +582,14 @@ export function usePerThreadChatRuntime(
         (candidate) => candidate.key === key,
       );
       if (option) {
-        const reasoningEffort = supportedReasoningEffort(
+        const nextReasoningEffort = supportedReasoningEffort(
           option.reasoningControl,
           null,
         );
-        hasLocalPendingRuntimeSelectionRef.current = true;
-        setPendingModelKey(option.key);
-        setPendingReasoningEffort(reasoningEffort);
-        persistModelSelection(option, reasoningEffort);
+        hasModelOverrideRef.current = true;
+        setModelKey(option.key);
+        setReasoningEffort(nextReasoningEffort);
+        persistModelSelection(option, nextReasoningEffort);
       }
     },
     [
@@ -607,8 +606,8 @@ export function usePerThreadChatRuntime(
       ) {
         return;
       }
-      hasLocalPendingRuntimeSelectionRef.current = true;
-      setPendingReasoningEffort(effort);
+      hasModelOverrideRef.current = true;
+      setReasoningEffort(effort);
       persistModelSelection(selectedModel, effort);
     },
     [modelPickerLocked, persistModelSelection, selectedModel],
@@ -950,14 +949,14 @@ export function usePerThreadChatRuntime(
     const observationAlreadyImported =
       importedHistoryRef.current?.history === history &&
       importedHistoryRef.current.sequence === observationSnapshot.sequence;
-    const forcedCanonicalImport =
-      handledForcedCanonicalImportRef.current < forcedCanonicalImportGeneration;
+    const hasPendingTranscriptRestore =
+      lastRestoredRequestIdRef.current < transcriptRestoreRequestId;
     // A deliberate rollback may re-import the same cached history, but it
     // never outranks current process activity or the newest observed SQL
-    // revision. Leave the generation pending until those owners agree.
+    // revision. Leave the restore request pending until those owners agree.
     if (
       !canonicalHistoryImportIsAllowed({
-        forcedCanonicalImport,
+        hasPendingTranscriptRestore,
         initialHydrationCanImport,
         observationAlreadyImported,
         observationCanHandoff,
@@ -995,7 +994,7 @@ export function usePerThreadChatRuntime(
         history,
         sequence: observationSnapshot.sequence,
       };
-      handledForcedCanonicalImportRef.current = forcedCanonicalImportGeneration;
+      lastRestoredRequestIdRef.current = transcriptRestoreRequestId;
       initialHydrationImportedRef.current = true;
       resumableSession.releaseHydration("ready");
     };
@@ -1010,7 +1009,7 @@ export function usePerThreadChatRuntime(
   }, [
     isRunning,
     clearChatError,
-    forcedCanonicalImportGeneration,
+    transcriptRestoreRequestId,
     messagesQuery.data,
     messagesQuery.isError,
     mustAwaitRunningOrParserSettlement,

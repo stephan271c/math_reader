@@ -62,7 +62,7 @@ class RAGIndexingService:
         self.settings = settings
         self.embedding_runtime = embedding_runtime
 
-    async def run_rag_chunking(
+    async def index_document(
         self,
         *,
         config: RAGChunkingConfig,

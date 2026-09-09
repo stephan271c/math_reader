@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.documents.alignment.reader import AlignmentIndexReader
 from app.documents.alignment.sources import AlignmentReadSource
-from app.documents.exceptions import DocumentSelectionUnresolvableError
+from app.documents.exceptions import DocumentSelectionGeometryInvalidError
 from app.documents.schemas import ResolvedSelectionResponse, SelectionResolvePageRequest
 from app.documents.selection.response_drafts import ResolvedSelectionDraft
 from app.documents.selection.statement_expansion import expand_selection_to_statements
@@ -57,7 +57,7 @@ class SelectionResolutionService:
                 )
             )
         except SelectionGeometryError as exc:
-            raise DocumentSelectionUnresolvableError(
+            raise DocumentSelectionGeometryInvalidError(
                 "Document selection geometry is invalid.",
                 details={"reason": str(exc)},
             ) from exc
@@ -89,7 +89,7 @@ class SelectionResolutionService:
                 document_id=source.document_id,
                 markdown_text=source.ocr_markdown,
                 sentence_spans=(),
-                result=draft,
+                selection=draft,
                 session=session,
                 alignment_index=alignment_index,
             )

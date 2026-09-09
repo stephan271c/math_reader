@@ -8,7 +8,7 @@ from .contracts import (
     ArxivSourceFetch,
     ArxivSourceMagicType,
     ArxivSourceStatus,
-    ArxivTransportError,
+    ArxivUpstreamError,
     ResolvedArxivMetadata,
 )
 from .identifier import (
@@ -28,7 +28,7 @@ __all__ = [
     "ArxivSourceFetch",
     "ArxivSourceMagicType",
     "ArxivSourceStatus",
-    "ArxivTransportError",
+    "ArxivUpstreamError",
     "InvalidArxivIdentifierError",
     "ResolvedArxivMetadata",
     "inspect_source_payload",

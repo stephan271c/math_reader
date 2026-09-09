@@ -14,7 +14,7 @@ export type ThreadWorkspaceCapture = {
   payload: ThreadWorkspacePayload;
 };
 
-export interface ViewerThreadWorkspacePayloadOptions {
+export interface WorkspacePayloadOptions {
   currentPageByDocument: Readonly<Record<string, number>>;
   projectDocuments: Pick<ProjectDocumentSummaryRead, "id">[];
   viewerIdentity: {
@@ -54,12 +54,12 @@ export function createThreadWorkspaceCapture({
   };
 }
 
-export function createThreadWorkspacePayloadFromViewerState({
+export function buildWorkspacePayload({
   currentPageByDocument,
   projectDocuments,
   viewerIdentity,
   viewerState,
-}: ViewerThreadWorkspacePayloadOptions): ChatThreadWorkspaceStateUpdate {
+}: WorkspacePayloadOptions): ChatThreadWorkspaceStateUpdate {
   const validDocumentIds = new Set(
     projectDocuments.map((document) => document.id),
   );

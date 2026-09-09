@@ -38,7 +38,7 @@ export interface UseChatAnchorPositionsOptions {
 }
 
 type ScopedChatAnchorPositions = {
-  documentId: string | null;
+  backendDocumentId: string | null;
   positions: PositionedChatAnchor[];
 };
 
@@ -56,7 +56,7 @@ export function useChatAnchorPositions({
 }: UseChatAnchorPositionsOptions) {
   const [scopedPositions, setScopedPositions] =
     useState<ScopedChatAnchorPositions>(() => ({
-      documentId: activeBackendDocumentId,
+      backendDocumentId: activeBackendDocumentId,
       positions: EMPTY_CHAT_ANCHOR_POSITIONS,
     }));
 
@@ -65,13 +65,13 @@ export function useChatAnchorPositions({
       setScopedPositions((current) => {
         if (
           nextPositions.length === 0 &&
-          current.documentId === activeBackendDocumentId &&
+          current.backendDocumentId === activeBackendDocumentId &&
           current.positions.length === 0
         ) {
           return current;
         }
         return {
-          documentId: activeBackendDocumentId,
+          backendDocumentId: activeBackendDocumentId,
           positions:
             nextPositions.length === 0
               ? EMPTY_CHAT_ANCHOR_POSITIONS
@@ -164,7 +164,7 @@ export function useChatAnchorPositions({
   });
 
   const positions =
-    scopedPositions.documentId === activeBackendDocumentId
+    scopedPositions.backendDocumentId === activeBackendDocumentId
       ? scopedPositions.positions
       : EMPTY_CHAT_ANCHOR_POSITIONS;
 

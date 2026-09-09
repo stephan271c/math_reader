@@ -15,7 +15,7 @@ from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 
 from doc_processing.llm_io.telemetry import LlmUsageTelemetry
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.litellm_client import (
     LlmUsageObserverContractError,
     send_llm_request,
@@ -66,7 +66,7 @@ async def test_installed_litellm_response_shape_crosses_the_adapter_without_netw
     )
 
     completion = await send_llm_request(
-        get_client(api_key="key"),
+        build_client_config(api_key="key"),
         "content",
         "system",
         "provider/model",
@@ -119,7 +119,7 @@ async def test_send_llm_request_pins_one_library_retry_authority(
     )
 
     await send_llm_request(
-        get_client(
+        build_client_config(
             api_key="key",
             custom_llm_provider=provider,
             retries_after_initial=RETRIES_AFTER_INITIAL,
@@ -223,7 +223,7 @@ async def test_litellm_transport_observes_exact_library_retry_count(
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         monkeypatch.setattr(litellm, "aclient_session", client)
         completion = await send_llm_request(
-            get_client(
+            build_client_config(
                 api_key="test-key",
                 base_url="https://provider.example/v1",
                 custom_llm_provider="custom_openai",
@@ -326,7 +326,7 @@ async def test_custom_http_provider_observes_exact_wrapper_retry_count(
         )
 
         completion = await send_llm_request(
-            get_client(
+            build_client_config(
                 api_key="test-key",
                 base_url="https://provider.example/v1",
                 custom_llm_provider=provider,
@@ -363,7 +363,7 @@ async def test_custom_http_provider_retries_connection_failures_exactly(
         )
 
         completion = await send_llm_request(
-            get_client(
+            build_client_config(
                 api_key="test-key",
                 base_url="https://provider.example/v1",
                 custom_llm_provider="deepseek",
@@ -379,16 +379,16 @@ async def test_custom_http_provider_retries_connection_failures_exactly(
 
 
 @pytest.mark.parametrize("api_key", [None, ""])
-def test_get_client_requires_api_key(api_key: str | None) -> None:
+def test_build_client_config_requires_api_key(api_key: str | None) -> None:
     with pytest.raises(
         ValueError,
         match="An API key must be dynamically provided from the frontend configuration.",
     ):
-        get_client(api_key=api_key)
+        build_client_config(api_key=api_key)
 
 
-def test_get_client_does_not_hardcode_thinking_for_non_zai_provider() -> None:
-    client = get_client(
+def test_build_client_config_does_not_hardcode_thinking_for_non_zai_provider() -> None:
+    client = build_client_config(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
@@ -406,11 +406,11 @@ def test_get_client_does_not_hardcode_thinking_for_non_zai_provider() -> None:
         ("default", {"thinking": {"type": "enabled"}, "drop_params": True}),
     ],
 )
-def test_get_client_maps_non_zai_reasoning_to_litellm_params(
+def test_build_client_config_maps_non_zai_reasoning_to_litellm_params(
     reasoning_effort: str,
     expected_model_kwargs: dict[str, Any],
 ) -> None:
-    client = get_client(
+    client = build_client_config(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
@@ -421,12 +421,12 @@ def test_get_client_maps_non_zai_reasoning_to_litellm_params(
     assert client.model_kwargs == expected_model_kwargs
 
 
-def test_get_client_rejects_unsupported_reasoning_effort() -> None:
+def test_build_client_config_rejects_unsupported_reasoning_effort() -> None:
     with pytest.raises(
         ValueError,
         match="Unsupported reasoning effort: 'extreme'",
     ):
-        get_client(api_key="key", reasoning_effort="extreme")
+        build_client_config(api_key="key", reasoning_effort="extreme")
 
 
 @pytest.mark.parametrize(
@@ -451,11 +451,11 @@ def test_get_client_rejects_unsupported_reasoning_effort() -> None:
         ("none", {"thinking": {"type": "disabled"}}),
     ],
 )
-def test_get_client_maps_zai_reasoning_to_thinking(
+def test_build_client_config_maps_zai_reasoning_to_thinking(
     reasoning_effort: str | None,
     expected_body: dict[str, Any],
 ) -> None:
-    client = get_client(
+    client = build_client_config(
         api_key="key",
         base_url="https://api.z.ai/api/paas/v4/",
         custom_llm_provider="zai",
@@ -467,10 +467,10 @@ def test_get_client_maps_zai_reasoning_to_thinking(
 
 
 @pytest.mark.parametrize("custom_llm_provider", ["openai", "custom_openai"])
-def test_get_client_routes_zai_base_url_to_thinking_payload_for_openai_compatible_provider(
+def test_build_client_config_routes_zai_base_url_to_thinking_payload_for_openai_compatible_provider(
     custom_llm_provider: str,
 ) -> None:
-    client = get_client(
+    client = build_client_config(
         api_key="key",
         base_url="https://api.z.ai/api/paas/v4/",
         custom_llm_provider=custom_llm_provider,
@@ -499,7 +499,7 @@ async def test_send_llm_request_forwards_reasoning_params_without_thinking(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: fake_acompletion,
     )
-    client = get_client(
+    client = build_client_config(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
@@ -554,7 +554,7 @@ async def test_send_llm_request_preserves_text_messages_for_openai_compatible_pr
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: fake_acompletion,
     )
-    client = get_client(api_key="key", **client_kwargs)
+    client = build_client_config(api_key="key", **client_kwargs)
 
     await send_llm_request(client, "content", "system", model)
 
@@ -598,7 +598,7 @@ async def test_send_llm_request_records_success_usage_event(
         lambda: fake_acompletion,
     )
 
-    client = get_client(
+    client = build_client_config(
         api_key="key",
         base_url="https://openrouter.ai/api/v1",
         custom_llm_provider="openrouter",
@@ -642,7 +642,7 @@ async def test_send_llm_request_records_nullable_cost_when_unavailable(
         lambda: fake_acompletion,
     )
 
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     await send_llm_request(
         client,
         "content",
@@ -672,7 +672,7 @@ async def test_send_llm_request_returns_completion_without_usage_observer_for_pa
         lambda: fake_acompletion,
     )
 
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     completion = await send_llm_request(client, "content", "system", "model")
 
     assert completion == completion_dump
@@ -739,7 +739,7 @@ async def test_send_llm_request_returns_success_when_accounting_metadata_is_inva
     caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
 
     result = await send_llm_request(
-        get_client(api_key="key", base_url="https://example.test"),
+        build_client_config(api_key="key", base_url="https://example.test"),
         "content",
         "system",
         "model",
@@ -780,7 +780,7 @@ async def test_send_llm_request_returns_success_when_usage_observer_fails(
     caplog.set_level(logging.WARNING, logger="doc_processing.llm_io.litellm_client")
 
     result = await send_llm_request(
-        get_client(api_key="key", base_url="https://example.test"),
+        build_client_config(api_key="key", base_url="https://example.test"),
         "content",
         "system",
         "model",
@@ -819,7 +819,7 @@ async def test_send_llm_request_does_not_swallow_accounting_cancellation(
 
     with pytest.raises(asyncio.CancelledError):
         await send_llm_request(
-            get_client(api_key="key", base_url="https://example.test"),
+            build_client_config(api_key="key", base_url="https://example.test"),
             "content",
             "system",
             "model",
@@ -857,7 +857,7 @@ async def test_sync_usage_observer_is_rejected_without_retrying_provider(
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: fake_acompletion,
     )
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     with pytest.raises(LlmUsageObserverContractError, match="async"):
         await send_llm_request(
             client,
@@ -892,7 +892,7 @@ async def test_send_llm_request_records_final_failure_without_changing_exception
         "doc_processing.llm_io.litellm_client._load_litellm_runtime",
         lambda: fake_acompletion,
     )
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     with pytest.raises(_FakeAPIConnectionError, match="provider failed"):
         await send_llm_request(
             client,
@@ -938,7 +938,7 @@ async def test_failure_accounting_does_not_replace_provider_exception(
 
     with pytest.raises(_ProviderError, match="provider failed"):
         await send_llm_request(
-            get_client(api_key="key", base_url="https://example.test"),
+            build_client_config(api_key="key", base_url="https://example.test"),
             "content",
             "system",
             "model",
@@ -970,7 +970,7 @@ async def test_send_llm_request_does_not_retry_local_completion_conversion_failu
         lambda: fake_acompletion,
     )
 
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     with pytest.raises(TypeError, match="dictionary model dump"):
         await send_llm_request(
             client,
@@ -1009,7 +1009,7 @@ async def test_send_llm_request_delegates_provider_failure_without_outer_retry(
         lambda: fake_acompletion,
     )
 
-    client = get_client(api_key="key", base_url="https://example.test")
+    client = build_client_config(api_key="key", base_url="https://example.test")
     with pytest.raises(_FakeAPIError, match="bad request"):
         await send_llm_request(
             client, "content", "system", "model", usage_observer=observer
@@ -1039,7 +1039,7 @@ async def test_send_llm_request_records_unclassified_provider_failure(
 
     with pytest.raises(_UnclassifiedProviderError, match="unexpected provider failure"):
         await send_llm_request(
-            get_client(api_key="key", base_url="https://example.test"),
+            build_client_config(api_key="key", base_url="https://example.test"),
             "content",
             "system",
             "model",

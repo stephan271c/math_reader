@@ -100,7 +100,7 @@ async def _seed_registry_routes(
             connection.discovery_overlay_json = encode_discovery_overlay(
                 DiscoveryObservation(
                     membership=(discovered,),
-                    capabilities=(
+                    admissions=(
                         DiscoveredModelAdmission(
                             model=discovered,
                             capabilities=build_model_capabilities(

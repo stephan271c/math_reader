@@ -10,7 +10,7 @@ from doc_processing.llm_io.telemetry import LlmUsageObserver
 from core.digests import sha256_hex
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.contracts import ExtractionConfig
-from doc_processing.llm_io.client_config import get_client
+from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.payloads import (
     parse_text_generation_json,
     ProviderJsonProvenance,
@@ -90,7 +90,7 @@ async def extract_document_metadata(
     config: ExtractionConfig,
     usage_observer: LlmUsageObserver | None = None,
 ) -> DocumentMetadataOutput:
-    client = get_client(
+    client = build_client_config(
         api_key=config.api_key,
         base_url=config.base_url,
         custom_llm_provider=config.custom_llm_provider,

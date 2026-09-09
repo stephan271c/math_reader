@@ -24,7 +24,7 @@ from .io import (
 )
 from .match import compare_paper
 from .report import compute_verification_statuses, flat_thresholds, summarize_matches
-from .types import ParseabilityError, ThresholdConfig
+from .types import VerifierInputError, ThresholdConfig
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,7 +91,7 @@ def load_papers(data_dir: Path, processed_dir: Path) -> list[LoadedPaper]:
         )
 
     if all_parse_errors:
-        raise ParseabilityError(all_parse_errors)
+        raise VerifierInputError(all_parse_errors)
 
     return papers
 

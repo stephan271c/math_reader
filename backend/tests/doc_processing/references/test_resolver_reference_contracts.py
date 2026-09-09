@@ -124,7 +124,7 @@ def test_resolve_references_rejects_malformed_reference_lists_at_entrypoint(
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -154,7 +154,7 @@ def test_resolve_references_rejects_malformed_structured_target_identity() -> No
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -203,7 +203,7 @@ def test_resolve_references_rejects_provenance_only_reference_payloads(
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -231,7 +231,7 @@ def test_resolve_references_rejects_lone_citation_locator_fields(
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -261,7 +261,7 @@ def test_resolve_references_accepts_complete_semantic_locator_payload(
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -287,7 +287,7 @@ def test_resolve_references_accepts_semantic_locator_with_citation_items() -> No
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -319,7 +319,7 @@ def test_resolve_references_rejects_non_normalizable_semantic_locator_type() -> 
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -346,7 +346,7 @@ def test_resolve_references_rejects_non_semantic_locator_payload() -> None:
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -367,7 +367,7 @@ def test_resolve_references_accepts_strict_equation_reference_payload() -> None:
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -403,7 +403,7 @@ def test_resolve_references_rejects_non_bool_equation_reference(
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -423,7 +423,7 @@ def test_resolve_references_rejects_malformed_reference_kind() -> None:
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -443,7 +443,7 @@ def test_resolve_references_rejects_malformed_kind_before_identity_check() -> No
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -463,7 +463,7 @@ def test_resolve_references_rejects_unsupported_reference_kind() -> None:
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -484,7 +484,7 @@ def test_resolve_references_rejects_raw_text_as_reference_kind(kind: str) -> Non
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -507,7 +507,7 @@ def test_resolve_references_preserves_unknown_reference_provenance_fields() -> N
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -546,7 +546,7 @@ def test_resolve_references_preserves_nested_reference_provenance() -> None:
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -571,7 +571,7 @@ def test_resolve_references_keeps_no_kind_raw_text_as_domain_outcome() -> None:
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -602,7 +602,7 @@ def test_resolve_references_keeps_candidate_provenance_with_identity() -> None:
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -632,7 +632,7 @@ def test_resolve_references_keeps_structured_unresolved_references_as_domain_out
         [statement],
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     )
@@ -935,7 +935,7 @@ def test_resolve_references_rejects_missing_statement_index_at_entrypoint() -> N
             [statement],
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -969,7 +969,7 @@ def test_resolve_references_rejects_bool_resolved_index_before_status() -> None:
             statements,
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )
@@ -1003,7 +1003,7 @@ def test_resolve_references_rejects_bool_resolved_indices_before_status() -> Non
             statements,
             bbox_index=None,
             link_equation_bboxes=False,
-            bbox_near_window=40,
+            bbox_block_radius=40,
             bbox_global_fallback=True,
             bbox_anchor_topk=3,
         )

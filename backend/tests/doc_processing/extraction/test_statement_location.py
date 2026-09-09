@@ -16,7 +16,7 @@ from doc_processing.extraction.location_evidence import (
 )
 from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
-    LocatedSpan,
+    SpanLocationEvidence,
     StatementLocationRequest,
     StatementRowLocationResult,
     locate_statement_rows_joint,
@@ -52,7 +52,7 @@ def _request_locations(
     *,
     document_markdown: str,
     search_context: PreparedStatementSearchContext | None = None,
-) -> list[LocatedSpan]:
+) -> list[SpanLocationEvidence]:
     return [
         row.location
         for row in locate_statement_rows_joint(
@@ -249,7 +249,7 @@ def test_joint_location_prepares_shared_scope_and_query_once() -> None:
 
 
 def test_located_span_derives_prefix_state_and_rejects_contradictions() -> None:
-    bounded = LocatedSpan(
+    bounded = SpanLocationEvidence(
         source_span=None,
         document_span=(2, 8),
         location_method="bounded_one_sided",
@@ -257,11 +257,11 @@ def test_located_span_derives_prefix_state_and_rejects_contradictions() -> None:
         end_evidence="part_boundary",
     )
 
-    assert bounded.is_prefix_fallback
+    assert bounded.has_partial_boundary
     with pytest.raises(ValueError, match="unlocated result"):
-        LocatedSpan(source_span=None, document_span=(2, 8))
+        SpanLocationEvidence(source_span=None, document_span=(2, 8))
     with pytest.raises(ValueError, match="requires a document span"):
-        LocatedSpan(
+        SpanLocationEvidence(
             source_span=None,
             document_span=None,
             location_method="exact_raw",
@@ -281,7 +281,7 @@ def test_canonical_statement_location_admits_only_validated_canonical_methods(
         ocr_slice="alpha beta",
         statement_text="alpha beta",
     )
-    located = LocatedSpan(
+    located = SpanLocationEvidence(
         source_span=(2, 12),
         document_span=(4, 14),
         location_method=method,
@@ -306,7 +306,7 @@ def test_canonical_statement_location_rejects_best_effort_methods(
         ocr_slice="alpha beta",
         statement_text="alpha beta",
     )
-    located = LocatedSpan(
+    located = SpanLocationEvidence(
         source_span=None,
         document_span=(0, 10),
         location_method=method,
@@ -328,8 +328,8 @@ def test_canonical_statement_location_rejects_unlocated_or_rejected_content() ->
         ocr_slice="omega delta",
         statement_text="alpha beta",
     )
-    unlocated = LocatedSpan(source_span=None, document_span=None)
-    located = LocatedSpan(
+    unlocated = SpanLocationEvidence(source_span=None, document_span=None)
+    located = SpanLocationEvidence(
         source_span=None,
         document_span=(0, 10),
         location_method="exact_raw",
@@ -378,7 +378,7 @@ def test_statement_row_location_result_retains_shared_location_evidence() -> Non
         raw_text=source,
         document_start=20,
     )
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=(0, len(statement)),
         document_span=(20, 20 + len(statement)),
         location_method="exact_raw",
@@ -426,7 +426,7 @@ def test_statement_row_location_result_retains_bounded_abstention() -> None:
         raw_text=source,
         document_start=0,
     )
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=(0, len(source)),
         document_span=(0, len(source)),
         location_method="bounded_one_sided",
@@ -463,7 +463,7 @@ def test_statement_row_location_result_rejects_inconsistent_canonical_projection
         raw_text=statement,
         document_start=0,
     )
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=(0, len(statement)),
         document_span=(0, len(statement)),
         location_method="exact_raw",
@@ -484,7 +484,7 @@ def test_statement_row_location_result_rejects_inconsistent_canonical_projection
             prepared_scope=scope,
         )
 
-    equivalent_location = LocatedSpan(
+    equivalent_location = SpanLocationEvidence(
         source_span=(0, len(statement)),
         document_span=(0, len(statement)),
         location_method="exact_raw",
@@ -1327,7 +1327,7 @@ def _atom_conflict_row(
     proof_text: str | None = None,
     proof_atom: StatementLocationAtom | None = None,
 ) -> StatementRowLocationResult:
-    location = LocatedSpan(
+    location = SpanLocationEvidence(
         source_span=(
             (
                 statement_atom.span.start - scope.document_start,
@@ -1600,8 +1600,8 @@ def _guard_location(
     start_evidence: str = "ordered_alignment",
     end_evidence: str = "matched_interval",
     tie_count: int = 1,
-) -> LocatedSpan:
-    return LocatedSpan(
+) -> SpanLocationEvidence:
+    return SpanLocationEvidence(
         source_span=(0, 10),
         document_span=(0, 10),
         location_method="weak_interval",
@@ -1650,7 +1650,7 @@ def test_short_mismatch_without_structural_bounds_retains_ineligible_span() -> N
     ],
 )
 def test_statement_highlight_guard_requires_all_three_conditions(
-    location: LocatedSpan,
+    location: SpanLocationEvidence,
     ocr_slice: str,
     statement_text: str,
 ) -> None:
@@ -1685,7 +1685,7 @@ def test_statement_highlight_guard_does_not_depend_on_candidate_ties(
 def test_statement_highlight_guard_leaves_canonical_and_proof_policies_unchanged() -> (
     None
 ):
-    canonical = LocatedSpan(
+    canonical = SpanLocationEvidence(
         source_span=(0, 10),
         document_span=(0, 10),
         location_method="exact_raw",

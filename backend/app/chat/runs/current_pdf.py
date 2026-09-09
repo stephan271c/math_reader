@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.context.current_pdf import CurrentPdfContext, CurrentPdfContextKey
 from app.chat.context.page_context import resolve_current_page_context
 from app.chat.context.types import PdfChatContextBaseline
-from app.chat.exceptions import ChatCurrentPageInvalidError
+from app.chat.exceptions import ChatCurrentDocumentInvalidError
 from app.chat.runs.document_loader import ProjectDocumentLoader
 from app.chat.thread_workspace_state import ThreadWorkspaceState
 from app.projects.snapshots import ProjectDocumentSnapshot
@@ -69,7 +69,7 @@ async def resolve_current_pdf_for_workspace(
 
     document = (await document_loader.documents_by_id()).get(active_document_id)
     if document is None:
-        raise ChatCurrentPageInvalidError(
+        raise ChatCurrentDocumentInvalidError(
             details={
                 "reason": "Current PDF document is not linked to the thread project."
             }

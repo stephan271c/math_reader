@@ -121,7 +121,7 @@ def resolve_directory(
     print_unresolved: bool = False,
     *,
     link_equation_bboxes: bool = True,
-    bbox_near_window: int = 40,
+    bbox_block_radius: int = 40,
     bbox_global_fallback: bool = True,
     bbox_anchor_topk: int = 3,
 ) -> dict[str, Any]:
@@ -141,7 +141,7 @@ def resolve_directory(
         statements,
         bbox_index=bbox_index,
         link_equation_bboxes=link_equation_bboxes,
-        bbox_near_window=bbox_near_window,
+        bbox_block_radius=bbox_block_radius,
         bbox_global_fallback=bbox_global_fallback,
         bbox_anchor_topk=bbox_anchor_topk,
     )

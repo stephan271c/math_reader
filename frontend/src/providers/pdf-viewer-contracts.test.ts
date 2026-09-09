@@ -137,7 +137,7 @@ test("production identity and highlight runtimes follow adapter document state",
   );
   const uploadFacade: PdfViewerUploadContextValue = {
     localUploadRowStateByViewerId: {},
-    openLocalDocument: async () => undefined,
+    importLocalDocument: async () => undefined,
     retryUpload: () => undefined,
   };
   let latest:

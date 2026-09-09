@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from doc_processing.extraction.contracts import ExtractedReferencePayload
     from doc_processing.extraction.statement_location import (
         CanonicalStatementLocation,
-        LocatedSpan,
+        SpanLocationEvidence,
     )
     from doc_processing.matching.statement_alignment import (
         StatementAlignmentObservation,
@@ -387,7 +387,7 @@ class ReconciliationResult:
         default_factory=PageHintSearchCounts
     )
     statement_locations: tuple[
-        tuple[int, CanonicalStatementLocation | LocatedSpan], ...
+        tuple[int, CanonicalStatementLocation | SpanLocationEvidence], ...
     ] = field(default_factory=tuple, repr=False, compare=False)
     statement_alignment_observation: StatementAlignmentObservation | None = field(
         default=None,

@@ -81,7 +81,7 @@ from .reference_linking.mention_resolver import (
     ReferenceResolutionPolicy,
     resolve_reference_mention,
 )
-from .reference_linking.contracts import ReferenceResolutionResult
+from .reference_linking.contracts import TexMentionResolution
 from .reference_linking.mention_contracts import ReferenceMention
 from .reference_linking.target_index import (
     ReferenceTargetIndex,
@@ -852,7 +852,7 @@ type _ReferenceOwner = tuple[
 @dataclass(frozen=True, slots=True)
 class _PreparedMentionResolution:
     mention: ReferenceMention
-    resolution: ReferenceResolutionResult
+    resolution: TexMentionResolution
     span: TexSourceSpan
     chosen_target: TexReferenceTarget | None
 

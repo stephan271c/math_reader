@@ -101,7 +101,7 @@ def evaluate_promotion_gate(
     paper_non_regression = not paper_comparison["material_loss_paper_ids"]
     recall_gate_passed = recall_non_regression and paper_non_regression
 
-    selected_precision_guardrail = (
+    selected_precision_preserved = (
         challenger_metrics["precision"] is not None
         and legacy_metrics["precision"] is not None
         and challenger_metrics["precision"] >= legacy_metrics["precision"]
@@ -113,23 +113,23 @@ def evaluate_promotion_gate(
     confirmed_wrong_identity_rate = (
         confirmed_metrics["false_positive"] / confirmed_metrics["reviewed_pair_count"]
     )
-    confirmed_identity_guardrail = (
+    confirmed_error_rate_within_limit = (
         confirmed_wrong_identity_rate <= legacy_wrong_identity_rate
     )
-    one_retained_per_statement_guardrail = (
+    retained_count_within_limit = (
         challenger_operating["index_eligible_count"]
         <= challenger_operating["statement_count"]
     )
-    context_growth_guardrail = (
+    context_growth_within_budget = (
         challenger_operating["additional_context_tokens_vs_legacy"]
         <= legacy_operating["estimated_context_token_count"]
     )
     guardrails_passed = all(
         (
-            selected_precision_guardrail,
-            confirmed_identity_guardrail,
-            one_retained_per_statement_guardrail,
-            context_growth_guardrail,
+            selected_precision_preserved,
+            confirmed_error_rate_within_limit,
+            retained_count_within_limit,
+            context_growth_within_budget,
         )
     )
 
@@ -157,12 +157,12 @@ def evaluate_promotion_gate(
         "guardrails": {
             "passed": guardrails_passed,
             "selected_precision_not_below_legacy": {
-                "passed": selected_precision_guardrail,
+                "passed": selected_precision_preserved,
                 "legacy": legacy_metrics["precision"],
                 "challenger": challenger_metrics["precision"],
             },
             "automatic_confirmed_wrong_identity_rate_not_above_legacy": {
-                "passed": confirmed_identity_guardrail,
+                "passed": confirmed_error_rate_within_limit,
                 "legacy": legacy_wrong_identity_rate,
                 "challenger_confirmed": round(confirmed_wrong_identity_rate, 6),
                 "challenger_selected_reported_for_monitoring": (
@@ -178,13 +178,13 @@ def evaluate_promotion_gate(
                     "precision separately prevents a broader attachment-error regression"
                 ),
             },
-            "at_most_one_retained_candidate_per_gold_statement": {
-                "passed": one_retained_per_statement_guardrail,
+            "retained_count_within_limit": {
+                "passed": retained_count_within_limit,
                 "retained": challenger_operating["index_eligible_count"],
                 "gold_statements": challenger_operating["statement_count"],
             },
             "additional_context_not_greater_than_existing_legacy_context": {
-                "passed": context_growth_guardrail,
+                "passed": context_growth_within_budget,
                 "additional_estimated_tokens": challenger_operating[
                     "additional_context_tokens_vs_legacy"
                 ],

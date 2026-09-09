@@ -42,7 +42,7 @@ interface UseViewerRegistryOptions {
   handleAnnotationReady: () => void;
   scrollRef: RefObject<ScrollCapability | null>;
   selectionRef: RefObject<EmbedPdfSelectionCapability | null>;
-  seedDocumentCurrentPage: (documentId: string | null | undefined) => void;
+  reconcileDocumentPage: (documentId: string | null | undefined) => void;
   handleSelectionEvent: (event: PdfSelectionEvent) => void;
   syncAdapterManagerSnapshot: (snapshot: PdfViewerManagerSnapshot) => void;
   upsertAdapterLoadSnapshot: (document: ViewerDocumentLoadSnapshot) => void;
@@ -75,7 +75,7 @@ export function useViewerRegistry({
   getViewerState,
   scrollRef,
   selectionRef,
-  seedDocumentCurrentPage,
+  reconcileDocumentPage,
   syncAdapterManagerSnapshot,
   handleSelectionEvent,
   upsertAdapterLoadSnapshot,
@@ -264,7 +264,7 @@ export function useViewerRegistry({
           }
           syncFromManager();
           handleDocumentOpened(document.id);
-          seedDocumentCurrentPage(document.id);
+          reconcileDocumentPage(document.id);
         }),
         docManager.onDocumentClosed((documentId) => {
           unregisterDocumentSelection(documentId);
@@ -273,7 +273,7 @@ export function useViewerRegistry({
         }),
         docManager.onActiveDocumentChanged(() => {
           syncFromManager();
-          seedDocumentCurrentPage(docManager.getActiveDocumentId());
+          reconcileDocumentPage(docManager.getActiveDocumentId());
         }),
         docManager.onDocumentOrderChanged(() => syncFromManager()),
         docManager.onDocumentError((event: EmbedPdfDocumentErrorEvent) => {
@@ -294,7 +294,7 @@ export function useViewerRegistry({
       }
 
       syncFromManager();
-      seedDocumentCurrentPage(docManager.getActiveDocumentId());
+      reconcileDocumentPage(docManager.getActiveDocumentId());
     },
     [
       annotationAutosaveRef,
@@ -311,7 +311,7 @@ export function useViewerRegistry({
       registerDocumentError,
       registerDocumentSelection,
       scrollRef,
-      seedDocumentCurrentPage,
+      reconcileDocumentPage,
       syncFromManager,
       selectionRef,
       unregisterDocumentSelection,

@@ -133,7 +133,7 @@ def compare_gold_membership(
     )
 
 
-def is_usable_gold_payload(payload: object) -> bool:
+def has_gold_membership_schema(payload: object) -> bool:
     """Return whether persisted JSON has the minimum membership contract."""
 
     return _gold_membership(payload) is not None
@@ -144,7 +144,7 @@ __all__ = [
     "GoldMembershipComparison",
     "assess_gold_eligibility",
     "compare_gold_membership",
-    "is_usable_gold_payload",
+    "has_gold_membership_schema",
     "publish_staged_gold",
     "stage_gold_payload",
 ]

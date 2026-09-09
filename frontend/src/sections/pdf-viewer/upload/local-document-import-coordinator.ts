@@ -1,22 +1,22 @@
-interface LocalUploadOpenScope {
+interface LocalDocumentImportScope {
   readonly projectId: string;
 }
 
-interface LocalUploadOpenAttempt {
+interface LocalDocumentImportAttempt {
   readonly resolvedProjectId: string | null;
-  readonly scope: LocalUploadOpenScope;
+  readonly scope: LocalDocumentImportScope;
 }
 
-export interface LocalUploadOpenOperationPorts {
+export interface LocalDocumentImportPorts {
   createTempId: () => string;
-  getUploadProjectId: (file: File) => Promise<string | null>;
+  ensureUploadProjectId: (file: File) => Promise<string | null>;
   hasPreview: (tempId: string) => boolean;
   openPreview: (input: {
     file: File;
     fileName: string;
     tempId: string;
   }) => Promise<void>;
-  readCurrentScope: () => LocalUploadOpenScope;
+  readCurrentScope: () => LocalDocumentImportScope;
   remember: (
     tempId: string,
     draft: {
@@ -34,7 +34,7 @@ export interface LocalUploadOpenOperationPorts {
   }) => void;
 }
 
-export interface LocalUploadOpenInput {
+export interface LocalDocumentImportInput {
   file: File;
   projectId: string;
 }
@@ -43,25 +43,25 @@ function normalizeProjectId(projectId: string): string {
   return projectId.trim();
 }
 
-export class LocalUploadOpenOperationOwner {
+export class LocalDocumentImportCoordinator {
   private active = true;
-  private attempts = new Set<LocalUploadOpenAttempt>();
+  private attempts = new Set<LocalDocumentImportAttempt>();
 
   activate = (): void => {
     if (this.active) return;
     this.active = true;
   };
 
-  open = async (
-    input: LocalUploadOpenInput,
-    ports: LocalUploadOpenOperationPorts,
+  importDocument = async (
+    input: LocalDocumentImportInput,
+    ports: LocalDocumentImportPorts,
   ): Promise<void> => {
     let attempt = this.admit(input.projectId, ports);
     if (!attempt) return;
 
     let targetProjectId: string | null;
     try {
-      targetProjectId = await ports.getUploadProjectId(input.file);
+      targetProjectId = await ports.ensureUploadProjectId(input.file);
     } catch (error) {
       if (!this.isCurrentAt(attempt, attempt.scope.projectId, ports)) return;
       this.retire(attempt);
@@ -141,8 +141,8 @@ export class LocalUploadOpenOperationOwner {
 
   private admit(
     projectId: string,
-    ports: LocalUploadOpenOperationPorts,
-  ): LocalUploadOpenAttempt | null {
+    ports: LocalDocumentImportPorts,
+  ): LocalDocumentImportAttempt | null {
     const scope = Object.freeze({
       projectId: normalizeProjectId(projectId),
     });
@@ -159,9 +159,9 @@ export class LocalUploadOpenOperationOwner {
   }
 
   private resolveProject(
-    attempt: LocalUploadOpenAttempt,
+    attempt: LocalDocumentImportAttempt,
     projectId: string,
-  ): LocalUploadOpenAttempt | null {
+  ): LocalDocumentImportAttempt | null {
     if (!this.active || !this.attempts.has(attempt)) return null;
 
     const resolvedAttempt = Object.freeze({
@@ -174,9 +174,9 @@ export class LocalUploadOpenOperationOwner {
   }
 
   private isCurrentAt(
-    attempt: LocalUploadOpenAttempt,
+    attempt: LocalDocumentImportAttempt,
     projectId: string,
-    ports: LocalUploadOpenOperationPorts,
+    ports: LocalDocumentImportPorts,
   ): boolean {
     if (!this.active || !this.attempts.has(attempt)) return false;
     if (
@@ -194,7 +194,7 @@ export class LocalUploadOpenOperationOwner {
     return false;
   }
 
-  private retire(attempt: LocalUploadOpenAttempt): void {
+  private retire(attempt: LocalDocumentImportAttempt): void {
     this.attempts.delete(attempt);
   }
 

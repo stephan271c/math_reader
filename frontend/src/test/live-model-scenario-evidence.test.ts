@@ -8,13 +8,13 @@ test("failed and repeated tool attempts retain distinct ordered IDs", () => {
     {
       type: "tool-input-available",
       toolCallId: "search-1",
-      toolName: "external_source_search",
+      toolName: "search_external_sources",
     },
     { type: "tool-output-error", toolCallId: "search-1" },
     {
       type: "tool-input-available",
       toolCallId: "search-2",
-      toolName: "external_source_search",
+      toolName: "search_external_sources",
     },
     { type: "tool-output-available", toolCallId: "search-2" },
   ]);
@@ -28,12 +28,12 @@ test("failed and repeated tool attempts retain distinct ordered IDs", () => {
     [
       {
         toolCallId: "search-1",
-        name: "external_source_search",
+        name: "search_external_sources",
         status: "error",
       },
       {
         toolCallId: "search-2",
-        name: "external_source_search",
+        name: "search_external_sources",
         status: "success",
       },
     ],

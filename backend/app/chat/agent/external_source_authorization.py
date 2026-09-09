@@ -23,8 +23,8 @@ from app.external_sources.models import ExternalSourcePreferenceSource
 from app.settings.external_sources import ExternalSourceSettingsService
 
 
-ARXIV_TOOL_NAMES = frozenset({"arxiv_search"})
-LOCAL_EXTERNAL_SOURCE_TOOL_NAMES = frozenset({"external_source_search"})
+ARXIV_TOOL_NAMES = frozenset({"search_arxiv"})
+LOCAL_EXTERNAL_SOURCE_TOOL_NAMES = frozenset({"search_external_sources"})
 LOCAL_EXTERNAL_SOURCE_ORDER: tuple[ExternalSourceSearchSourceName, ...] = (
     "nlab",
     "stacks",
@@ -212,7 +212,7 @@ def local_external_source_tool_description(
     enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
 ) -> str:
     labels = _format_source_labels(enabled_sources)
-    if tool_name != "external_source_search":
+    if tool_name != "search_external_sources":
         raise ValueError(f"Unsupported external discovery tool {tool_name!r}.")
     return (
         f"Search enabled sources: {labels}. Pass a non-empty query. Omit sources "

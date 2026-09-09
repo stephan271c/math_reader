@@ -77,7 +77,7 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  retrieve_project_context: {
+  search_project: {
     input: { summary: string };
     output: null;
   };
@@ -85,15 +85,15 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  statement_search: {
+  search_statements: {
     input: { summary: string };
     output: null;
   };
-  external_source_search: {
+  search_external_sources: {
     input: { summary: string };
     output: null;
   };
-  arxiv_search: {
+  search_arxiv: {
     input: { summary: string };
     output: null;
   };

@@ -20,7 +20,7 @@ from doc_processing.arxiv import (
     ArxivIdentifier,
     ArxivSourceFetch,
     ArxivSourceStatus,
-    ArxivTransportError,
+    ArxivUpstreamError,
     ResolvedArxivMetadata,
     normalize_arxiv_identifier,
 )
@@ -71,7 +71,7 @@ class ResearchArxivClient:
             max_bytes=METADATA_MAX_BYTES,
         )
         if result.status_code != 200 or result.payload is None:
-            raise ArxivTransportError(f"metadata_http_{result.status_code}")
+            raise ArxivUpstreamError(f"metadata_http_{result.status_code}")
         return parse_metadata(
             result.payload,
             requested_identifier=result.request_identifier,
@@ -88,7 +88,7 @@ class ResearchArxivClient:
             return ArxivSourceFetch.unavailable("source_download_too_large")
         except ArxivRedirectError:
             return ArxivSourceFetch.unavailable("source_redirect_rejected")
-        except ArxivTransportError:
+        except ArxivUpstreamError:
             return ArxivSourceFetch.transient("source_request_failed")
         if result.status_code in {403, 404}:
             return ArxivSourceFetch.unavailable(f"source_http_{result.status_code}")
@@ -217,9 +217,9 @@ class ResearchArxivClient:
                 raise
             except _RETRYABLE_EXCEPTIONS as exc:
                 if attempt == MAX_ATTEMPTS - 1:
-                    raise ArxivTransportError("request_failed") from exc
+                    raise ArxivUpstreamError("request_failed") from exc
             except requests.RequestException as exc:
-                raise ArxivTransportError("request_failed") from exc
+                raise ArxivUpstreamError("request_failed") from exc
             time.sleep(RETRY_DELAY_SECONDS)
         raise AssertionError("bounded arXiv request loop did not terminate")
 

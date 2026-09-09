@@ -123,7 +123,7 @@ def merge(args: argparse.Namespace) -> int:
             case.setdefault("id", case.get("query_id"))
             case.setdefault("query", case.get("question"))
             cases.append(case)
-    ids: set[str] = set()
+    authored_case_ids: set[str] = set()
     query_counts: Counter[tuple[str, str]] = Counter()
     paper_counts: Counter[str] = Counter()
     for case in cases:
@@ -132,9 +132,9 @@ def merge(args: argparse.Namespace) -> int:
         case_id = str(case["id"])
         paper_id = str(case["paper_id"])
         query_type = str(case["query_type"])
-        if case_id in ids:
+        if case_id in authored_case_ids:
             raise ValueError(f"Duplicate case id: {case_id}")
-        ids.add(case_id)
+        authored_case_ids.add(case_id)
         if paper_id not in new_ids:
             raise ValueError(f"Unexpected authored paper: {paper_id}")
         if query_type not in QUESTION_TYPES:
@@ -166,8 +166,8 @@ def merge(args: argparse.Namespace) -> int:
 
     pilot = _read(args.pilot_cases)
     pilot_cases = pilot["cases"]
-    all_ids = {case["id"] for case in pilot_cases}
-    if all_ids & ids:
+    pilot_case_ids = {case["id"] for case in pilot_cases}
+    if pilot_case_ids & authored_case_ids:
         raise ValueError("New and pilot case ids overlap")
     output = {
         "schema_version": 1,

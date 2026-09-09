@@ -6,7 +6,7 @@ from doc_processing.extraction.prepared_statement_search import (
     extraction_part_source_scope,
 )
 from doc_processing.extraction.statement_location import (
-    LocatedSpan,
+    SpanLocationEvidence,
     StatementLocationRequest,
     locate_statement_rows_joint,
 )
@@ -22,7 +22,7 @@ from tests.doc_processing.reconciliation.scenarios import llm_statement
     [{}, {0: None}],
 )
 def test_admitted_missing_locations_are_final_while_raw_rows_are_searched(
-    locations: dict[int, LocatedSpan | None],
+    locations: dict[int, SpanLocationEvidence | None],
 ) -> None:
     body = "Every compact source admits a unique continuous extension to its closure."
     statements = [llm_statement(body, 0)]

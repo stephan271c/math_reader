@@ -84,11 +84,11 @@ const EMPTY_SELECTION: PdfViewerSelectionContextValue = {
 
 function CenterHarness({
   failure,
-  openLocalDocument = async () => undefined,
+  importLocalDocument = async () => undefined,
   viewerState,
 }: {
   failure: PdfWorkspaceHydrationFailureView | null;
-  openLocalDocument?: PdfViewerUploadContextValue["openLocalDocument"];
+  importLocalDocument?: PdfViewerUploadContextValue["importLocalDocument"];
   viewerState: PdfViewerDocumentContextValue["viewerState"];
 }) {
   const [queryClient] = useState(() => {
@@ -137,7 +137,7 @@ function CenterHarness({
                 <PdfViewerUploadContext.Provider
                   value={{
                     localUploadRowStateByViewerId: {},
-                    openLocalDocument,
+                    importLocalDocument,
                     retryUpload: () => undefined,
                   }}
                 >
@@ -265,14 +265,14 @@ test("the empty state hides and isolates EmbedPDF when hydration has not failed"
 
 test("the empty-state drop target delegates validation to the upload action", () => {
   const delegatedFiles: File[] = [];
-  const openLocalDocument: PdfViewerUploadContextValue["openLocalDocument"] =
+  const importLocalDocument: PdfViewerUploadContextValue["importLocalDocument"] =
     async (file) => {
       delegatedFiles.push(file);
     };
   const view = render(
     createElement(CenterHarness, {
       failure: null,
-      openLocalDocument,
+      importLocalDocument,
       viewerState: EMPTY_VIEWER_STATE,
     }),
   );

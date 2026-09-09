@@ -38,7 +38,7 @@ from .report import (
     summarize_matches,
 )
 from .types import (
-    ParseabilityError,
+    VerifierInputError,
     ReferenceAnalysisReport,
     ThresholdConfig,
     VerificationReport,
@@ -159,7 +159,7 @@ def verify_paper(
             if paper_dir is not None
             else processed_dir / paper_id / "llm_output"
         )
-        raise ParseabilityError(
+        raise VerifierInputError(
             [
                 {
                     "file": str(expected_dir),
@@ -173,7 +173,7 @@ def verify_paper(
     if model:
         model_dir = llm_output_dir / sanitize_model_name(model)
         if not model_dir.is_dir():
-            raise ParseabilityError(
+            raise VerifierInputError(
                 [
                     {
                         "file": str(llm_output_dir),
@@ -192,7 +192,7 @@ def verify_paper(
     # Invalid files make the run non-comparable, while malformed response items
     # are counted as skipped candidates and kept visible in the report.
     if parse_errors:
-        raise ParseabilityError([issue.to_dict() for issue in parse_errors])
+        raise VerifierInputError([issue.to_dict() for issue in parse_errors])
 
     if mode == "modern":
         return _verify_paper_modern(

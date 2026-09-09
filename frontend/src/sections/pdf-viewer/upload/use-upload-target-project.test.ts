@@ -8,7 +8,7 @@ import { act, render, waitFor } from "@testing-library/react";
 import type { ProjectRead } from "@/lib/api/backend";
 import { useUploadTargetProject } from "./use-upload-target-project";
 
-type GetUploadProjectId = (file: File) => Promise<string | null>;
+type EnsureUploadProjectId = (file: File) => Promise<string | null>;
 
 function projectFixture(id: string, name = id): ProjectRead {
   return { id, name };
@@ -16,24 +16,24 @@ function projectFixture(id: string, name = id): ProjectRead {
 
 function UploadTargetProjectProbe({
   ensureProjectByName,
-  onGetUploadProjectId,
+  onEnsureUploadProjectId,
   projectId,
 }: {
   ensureProjectByName: (
     name: string,
     options?: { select?: boolean },
   ) => Promise<ProjectRead>;
-  onGetUploadProjectId: (getUploadProjectId: GetUploadProjectId) => void;
+  onEnsureUploadProjectId: (ensureUploadProjectId: EnsureUploadProjectId) => void;
   projectId: string;
 }) {
-  const getUploadProjectId = useUploadTargetProject({
+  const ensureUploadProjectId = useUploadTargetProject({
     ensureProjectByName,
     projectId,
   });
 
   useEffect(() => {
-    onGetUploadProjectId(getUploadProjectId);
-  }, [getUploadProjectId, onGetUploadProjectId]);
+    onEnsureUploadProjectId(ensureUploadProjectId);
+  }, [ensureUploadProjectId, onEnsureUploadProjectId]);
 
   return null;
 }
@@ -48,21 +48,21 @@ function renderUploadTargetProjectHarness({
   ) => Promise<ProjectRead>;
   projectId: string;
 }) {
-  let getUploadProjectId: GetUploadProjectId | null = null;
+  let ensureUploadProjectId: EnsureUploadProjectId | null = null;
   const view = render(
     createElement(UploadTargetProjectProbe, {
       ensureProjectByName,
-      onGetUploadProjectId: (nextGetUploadProjectId) => {
-        getUploadProjectId = nextGetUploadProjectId;
+      onEnsureUploadProjectId: (nextEnsureUploadProjectId) => {
+        ensureUploadProjectId = nextEnsureUploadProjectId;
       },
       projectId,
     }),
   );
 
   return {
-    get getUploadProjectId() {
-      assert.ok(getUploadProjectId);
-      return getUploadProjectId;
+    get ensureUploadProjectId() {
+      assert.ok(ensureUploadProjectId);
+      return ensureUploadProjectId;
     },
     unmount: view.unmount,
   };
@@ -81,12 +81,12 @@ test("upload target resolver returns the active project without lookup", async (
 
   try {
     await waitFor(() => {
-      assert.ok(harness.getUploadProjectId);
+      assert.ok(harness.ensureUploadProjectId);
     });
 
     let projectId: string | null = null;
     await act(async () => {
-      projectId = await harness.getUploadProjectId(file);
+      projectId = await harness.ensureUploadProjectId(file);
     });
 
     assert.equal(projectId, "project-active");
@@ -115,12 +115,12 @@ test("upload target resolver derives a project name without selecting it", async
 
   try {
     await waitFor(() => {
-      assert.ok(harness.getUploadProjectId);
+      assert.ok(harness.ensureUploadProjectId);
     });
 
     let projectId: string | null = null;
     await act(async () => {
-      projectId = await harness.getUploadProjectId(file);
+      projectId = await harness.ensureUploadProjectId(file);
     });
 
     assert.equal(projectId, "project-derived");
@@ -146,13 +146,13 @@ test("upload target resolver propagates project lookup failures", async () => {
 
   try {
     await waitFor(() => {
-      assert.ok(harness.getUploadProjectId);
+      assert.ok(harness.ensureUploadProjectId);
     });
 
     let rejection: unknown;
     await act(async () => {
       try {
-        await harness.getUploadProjectId(file);
+        await harness.ensureUploadProjectId(file);
       } catch (error) {
         rejection = error;
       }

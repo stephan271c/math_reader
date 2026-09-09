@@ -33,7 +33,7 @@ test(
     let openAttempts = 0;
     t.mock.method(console, "error", () => undefined);
 
-    const renderHarness = (projectDocumentsReadyForWorkspaceSync: boolean) =>
+    const renderHarness = (projectDocumentListReady: boolean) =>
       createElement(
         SearchParamsContext.Provider,
         { value: new URLSearchParams() },
@@ -51,7 +51,7 @@ test(
               openAttempts += 1;
               throw new Error(failureMessage);
             },
-            projectDocumentsReadyForWorkspaceSync,
+            projectDocumentListReady,
           }),
         ),
       );

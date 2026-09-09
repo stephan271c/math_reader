@@ -247,10 +247,10 @@ test("response-loss idle uses canonical revision to distinguish missed admission
   assert.equal(responseLostIdleSettlement(5, 4, 10, 11), null);
 });
 
-test("forced canonical import preserves every handoff-currentness guard", () => {
+test("transcript restoration preserves every handoff-currentness guard", () => {
   assert.equal(
     canonicalHistoryImportIsAllowed({
-      forcedCanonicalImport: true,
+      hasPendingTranscriptRestore: true,
       initialHydrationCanImport: true,
       observationAlreadyImported: true,
       observationCanHandoff: false,
@@ -259,7 +259,7 @@ test("forced canonical import preserves every handoff-currentness guard", () => 
   );
   assert.equal(
     canonicalHistoryImportIsAllowed({
-      forcedCanonicalImport: true,
+      hasPendingTranscriptRestore: true,
       initialHydrationCanImport: false,
       observationAlreadyImported: true,
       observationCanHandoff: true,
@@ -268,7 +268,7 @@ test("forced canonical import preserves every handoff-currentness guard", () => 
   );
   assert.equal(
     canonicalHistoryImportIsAllowed({
-      forcedCanonicalImport: false,
+      hasPendingTranscriptRestore: false,
       initialHydrationCanImport: false,
       observationAlreadyImported: true,
       observationCanHandoff: true,
@@ -553,7 +553,7 @@ test(
         },
         {
           id: `${ASSISTANT_MESSAGE_ID}:tool:0`,
-          type: "tool-statement_search" as const,
+          type: "tool-search_statements" as const,
           toolCallId: "tool-1",
           state: "output-available" as const,
           input: { summary: "Search statements" },
@@ -596,7 +596,7 @@ test(
           },
         },
         {
-          type: "tool-statement_search",
+          type: "tool-search_statements",
           toolCallId: "tool-1",
           callProviderMetadata: {
             mathReader: { partId: `${ASSISTANT_MESSAGE_ID}:tool:0` },
@@ -627,7 +627,7 @@ test(
           {
             type: "tool-call",
             toolCallId: "tool-1",
-            toolName: "statement_search",
+            toolName: "search_statements",
           },
         ],
       );

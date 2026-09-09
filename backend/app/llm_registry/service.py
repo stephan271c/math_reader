@@ -398,7 +398,7 @@ class LlmRegistryService:
             return CatalogRead(models=[], total=0, offset=offset, limit=limit)
 
         observation = _decode_discovery_observation(connection.discovery_overlay_json)
-        overlay = () if observation is None else observation.capabilities
+        overlay = () if observation is None else observation.admissions
         overlay_by_id = {
             admission.model.remote_model_id: admission for admission in overlay
         }
@@ -646,9 +646,7 @@ class LlmRegistryService:
         discovered = next(
             (
                 observed
-                for observed in (
-                    () if observation is None else observation.capabilities
-                )
+                for observed in (() if observation is None else observation.admissions)
                 if observed.model.remote_model_id == admitted_id
             ),
             None,
@@ -837,7 +835,7 @@ class LlmRegistryService:
                 discovered_by_provider[provider_slug] = {
                     admission.model.remote_model_id: admission
                     for admission in (
-                        () if observation is None else observation.capabilities
+                        () if observation is None else observation.admissions
                     )
                 }
                 live_model_ids = _authoritative_live_model_ids(
@@ -1090,7 +1088,7 @@ class LlmRegistryService:
         expected_connection_identity: tuple[str, str, bool],
     ) -> None:
         ciphertext, expected_base_url, enabled = expected_connection_identity
-        prepared = observation.capabilities
+        admissions = observation.admissions
         connection = await self.session.scalar(
             select(LlmProviderConnection)
             .where(LlmProviderConnection.provider_slug == provider_slug)
@@ -1115,7 +1113,7 @@ class LlmRegistryService:
         connection.discovery_overlay_json = _encode_discovery_overlay(observation)
         capabilities_by_model_id = {
             admission.model.remote_model_id: admission.capabilities
-            for admission in prepared
+            for admission in admissions
         }
         refreshed_model_ids = {
             *capabilities_by_model_id,
@@ -1155,7 +1153,7 @@ class LlmRegistryService:
             raise ValueError("model discovery returned too many model identities")
         seen: set[str] = set()
         membership: list[DiscoveredModel] = []
-        prepared: list[_DiscoveredModelAdmission] = []
+        admissions: list[_DiscoveredModelAdmission] = []
         unsupported_model_ids: set[str] = set()
         snapshot = litellm_catalog_snapshot()
         for item in discovered:
@@ -1192,7 +1190,7 @@ class LlmRegistryService:
                 )
             except (ProtocolResolutionError, ValueError):
                 continue
-            prepared.append(
+            admissions.append(
                 _DiscoveredModelAdmission(
                     model=member,
                     capabilities=capabilities,
@@ -1200,7 +1198,7 @@ class LlmRegistryService:
             )
         return _DiscoveryObservation(
             tuple(membership),
-            tuple(prepared),
+            tuple(admissions),
             frozenset(unsupported_model_ids),
             datetime.now(timezone.utc),
         )

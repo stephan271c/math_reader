@@ -34,7 +34,7 @@ from .prepared_statement_search import (
     prepare_statement_search_scope,
 )
 from .statement_location import (
-    LocatedSpan,
+    SpanLocationEvidence,
     _proof_location_from_decision,
 )
 from .location_evidence import statement_location_is_canonical
@@ -157,7 +157,7 @@ def validate_statement_span(
     *,
     document_markdown: str,
     statement_text: str,
-    statement_span: LocatedSpan,
+    statement_span: SpanLocationEvidence,
 ) -> StatementSpanValidation:
     document_span = statement_span.document_span
     start = document_span[0] if document_span is not None else None
@@ -174,7 +174,7 @@ def statement_span_needs_recovery(
     *,
     document_markdown: str,
     statement_text: str,
-    statement_span: LocatedSpan,
+    statement_span: SpanLocationEvidence,
 ) -> bool:
     document_span = statement_span.document_span
     if document_span is None:
@@ -184,7 +184,7 @@ def statement_span_needs_recovery(
     if not (0 <= start < end <= len(document_markdown)):
         return False
 
-    if statement_span.is_prefix_fallback:
+    if statement_span.has_partial_boundary:
         return True
 
     statement_tokens = _normalized_token_values(statement_text)
@@ -430,7 +430,7 @@ def _ordered_suffix_anchor_candidates(
 def build_next_statement_boundary_index(
     *,
     statements: Sequence[Mapping[str, object]],
-    statement_spans: Sequence[LocatedSpan],
+    statement_spans: Sequence[SpanLocationEvidence],
     statement_scope_keys: Sequence[PreparedStatementSearchScopeKey] | None = None,
 ) -> NextStatementBoundaryIndex:
     if len(statements) != len(statement_spans):
@@ -546,11 +546,11 @@ def recover_partial_statement_span(
     source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     statement_text: str,
-    statement_span: LocatedSpan,
-    proof_span: LocatedSpan,
+    statement_span: SpanLocationEvidence,
+    proof_span: SpanLocationEvidence,
     next_statement_boundary: _NextStatementBoundary,
     layout_context: PdfBackedDocumentLayoutContext,
-) -> LocatedSpan:
+) -> SpanLocationEvidence:
     """Try suffix completion without discarding the bounded input evidence."""
 
     document_span = statement_span.document_span
@@ -584,7 +584,9 @@ def recover_partial_statement_span(
     if recovery_window is None:
         return statement_span
 
-    def accept_first(candidates: list[_SuffixAnchorCandidate]) -> LocatedSpan | None:
+    def accept_first(
+        candidates: list[_SuffixAnchorCandidate],
+    ) -> SpanLocationEvidence | None:
         for candidate in candidates:
             recovered_span = _accepted_recovered_statement_span(
                 source_scope=source_scope,
@@ -652,7 +654,7 @@ def _accepted_recovered_statement_span(
     anchor_end: int,
     proof_start: int | None,
     next_statement_boundary: _NextStatementBoundary,
-) -> LocatedSpan | None:
+) -> SpanLocationEvidence | None:
     if proof_start is not None and proof_start >= end and anchor_end > proof_start:
         return None
     if (
@@ -670,7 +672,7 @@ def _accepted_recovered_statement_span(
     ):
         return None
 
-    candidate_located_span = LocatedSpan(
+    candidate_located_span = SpanLocationEvidence(
         source_span=_source_span_from_document_span(source_scope, candidate_span),
         document_span=candidate_span,
         location_method="aligned_two_sided",
@@ -693,14 +695,14 @@ def locate_standalone_proof_span(
     source_scope: StatementSearchSourceScope | None,
     document_markdown: str,
     proof_text: str,
-    statement_span: LocatedSpan,
+    statement_span: SpanLocationEvidence,
     search_context: PreparedStatementSearchContext | None = None,
     prepared_scope: PreparedStatementSearchScope | None = None,
-) -> LocatedSpan:
+) -> SpanLocationEvidence:
     """Locate proof evidence for a genuinely standalone one-owner scope."""
 
     if not proof_text.strip():
-        return LocatedSpan(source_span=None, document_span=None)
+        return SpanLocationEvidence(source_span=None, document_span=None)
     context = search_context or PreparedStatementSearchContext()
     query = context.prepare_query(proof_text)
     scope = prepared_scope or prepare_statement_search_scope(

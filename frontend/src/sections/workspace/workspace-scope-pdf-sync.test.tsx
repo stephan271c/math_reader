@@ -244,7 +244,7 @@ test("successful selected-thread fetch does not hydrate PDF workspace when proje
     assert.deepEqual(snapshot.selectedThreadWorkspaceOpenDocumentIds, [
       "backend-doc",
     ]);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.equal(snapshot.projectDocumentListReady, false);
   });
 
   assert.deepEqual(openedDocumentIds, []);
@@ -295,7 +295,7 @@ test("terminal project-document failure exposes scoped Retry and successful reco
     const snapshot = snapshots.at(-1);
     assert.ok(snapshot);
     assert.equal(snapshot.projectDocumentsFailed, true);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.equal(snapshot.projectDocumentListReady, false);
     assert.ok(snapshot.projectDocumentsRetry);
   });
   const retry = snapshots.at(-1)?.projectDocumentsRetry;
@@ -308,7 +308,7 @@ test("terminal project-document failure exposes scoped Retry and successful reco
     const snapshot = snapshots.at(-1);
     assert.ok(snapshot);
     assert.equal(snapshot.projectDocumentsFailed, false);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.equal(snapshot.projectDocumentListReady, true);
     assert.deepEqual(snapshot.projectDocumentIds, ["recovered-doc"]);
   });
   assert.equal(requestCount, 2);
@@ -382,7 +382,7 @@ test("project-document Retry captured before project navigation is inert in the 
     assert.ok(snapshot);
     assert.equal(snapshot.activeProjectId, "project-1");
     assert.equal(snapshot.projectDocumentsFailed, true);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.equal(snapshot.projectDocumentListReady, false);
     assert.ok(snapshot.projectDocumentsRetry);
     assert.ok(navigationCommands.current);
   });
@@ -400,7 +400,7 @@ test("project-document Retry captured before project navigation is inert in the 
     assert.equal(snapshot.activeProjectId, "project-2");
     assert.equal(snapshot.requestedProjectId, "project-2");
     assert.equal(snapshot.projectDocumentsFailed, false);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, true);
+    assert.equal(snapshot.projectDocumentListReady, true);
     assert.deepEqual(snapshot.projectDocumentIds, ["project-2-doc"]);
   });
 
@@ -416,7 +416,7 @@ test("project-document Retry captured before project navigation is inert in the 
   assert.equal(replacementSnapshot.activeProjectId, "project-2");
   assert.equal(replacementSnapshot.requestedProjectId, "project-2");
   assert.equal(replacementSnapshot.projectDocumentsFailed, false);
-  assert.equal(replacementSnapshot.projectDocumentsReadyForWorkspaceSync, true);
+  assert.equal(replacementSnapshot.projectDocumentListReady, true);
   assert.deepEqual(replacementSnapshot.projectDocumentIds, ["project-2-doc"]);
 });
 
@@ -487,7 +487,7 @@ test("project document failure preserves project workspace without a selected th
     const snapshot = snapshots.at(-1);
     assert.ok(snapshot);
     assert.equal(snapshot.threadId, null);
-    assert.equal(snapshot.projectDocumentsReadyForWorkspaceSync, false);
+    assert.equal(snapshot.projectDocumentListReady, false);
   });
   await requestStarted;
 

@@ -78,7 +78,7 @@ async def test_run_llm_jobs_applies_start_and_success_delays() -> None:
             worker,
             concurrency=3,
             delay_between_starts=1.5,
-            delay_after_success=0.25,
+            success_cooldown_seconds=0.25,
         )
 
     assert [result.value for result in results] == [1, 2, 3]

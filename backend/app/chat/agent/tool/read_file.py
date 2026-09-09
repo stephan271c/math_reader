@@ -115,7 +115,7 @@ async def _read_file_impl(
             "documentId": str(resolved_document_id),
             "title": title,
             "requestedOffset": offset,
-            "requestedLimit": effective_limit,
+            "effectiveLimit": effective_limit,
             "totalLines": total_lines,
             "startLine": offset,
             "endLine": window.end_line,

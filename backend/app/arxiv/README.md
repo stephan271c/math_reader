@@ -55,7 +55,7 @@ awaits the PDF as the primary result, settles both owned tasks on failure or
 cancellation, and represents expected source failures as typed source statuses
 instead of failing an otherwise valid PDF import.
 
-`ArxivImportService.create_record()` hands the validated PDF to
+`ArxivImportService.import_document()` hands the validated PDF to
 `DocumentIngestService` and inserts provenance through
 `ArxivDocumentSourceRepository`. The caller commits them together and retains the
 optional source outcome only in its request-owned result. After commit, the project

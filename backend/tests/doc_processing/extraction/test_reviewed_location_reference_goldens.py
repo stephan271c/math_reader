@@ -94,7 +94,7 @@ def test_reviewed_synthetic_golden_has_exact_statement_proof_and_edge_facts() ->
         resolver_payloads,
         bbox_index=None,
         link_equation_bboxes=False,
-        bbox_near_window=40,
+        bbox_block_radius=40,
         bbox_global_fallback=True,
         bbox_anchor_topk=3,
     ).statements

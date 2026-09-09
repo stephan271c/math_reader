@@ -1,6 +1,6 @@
 # External source reading
 
-`external_source_search` discovers stored nLab, Stacks, and Wikipedia evidence.
+`search_external_sources` discovers stored nLab, Stacks, and Wikipedia evidence.
 Each result and resolved linked article supplies `source`, `reference`, and a
 suggested one-based `offset` for `read_source`. Discovery remains separate from
 reading and citation: `reference` locates an article; an existing `source_ref`

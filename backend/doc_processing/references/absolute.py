@@ -770,7 +770,7 @@ def resolve_single_absolute_reference(
     context: ResolutionContext,
     stats: ResolutionStats,
     link_equation_bboxes: bool,
-    bbox_near_window: int,
+    bbox_block_radius: int,
     bbox_global_fallback: bool,
     bbox_anchor_topk: int,
 ) -> tuple[ReferenceResolutionState, AbsoluteReferenceIdentity]:
@@ -825,7 +825,7 @@ def resolve_single_absolute_reference(
             statement=statement,
             context=context,
             stats=stats,
-            bbox_near_window=bbox_near_window,
+            bbox_block_radius=bbox_block_radius,
             bbox_global_fallback=bbox_global_fallback,
             bbox_anchor_topk=bbox_anchor_topk,
             allow_statement_links=not prefer_statement_target,

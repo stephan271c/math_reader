@@ -73,8 +73,8 @@ class ModelFingerprint:
 
 @dataclass(frozen=True, slots=True)
 class EmbeddingRun:
-    passages: list[list[float]]
-    queries: dict[str, list[float]]
+    passage_vectors: list[list[float]]
+    query_vectors: dict[str, list[float]]
     model_fingerprint: str
     requested_device: str
     used_device: str | None
@@ -655,8 +655,8 @@ def _embed_for_evaluation(
     cache = EmbeddingSqliteCache(cache_path)
     passage_vectors = cache.lookup(passage_requests) if fingerprint.resolved else {}
     query_vectors = cache.lookup(query_requests) if fingerprint.resolved else {}
-    passage_computed = 0
-    query_computed = 0
+    computed_passage_count = 0
+    computed_query_count = 0
     used_device: str | None = None
 
     if len(passage_vectors) < len(passage_texts) or len(query_vectors) < len(
@@ -692,7 +692,7 @@ def _embed_for_evaluation(
             if request_id not in passage_vectors
         ]
         if missing_passage_ids:
-            passage_computed = len(missing_passage_ids)
+            computed_passage_count = len(missing_passage_ids)
             computed = _encode_missing(
                 model,
                 [passage_texts[request_id] for request_id in missing_passage_ids],
@@ -719,7 +719,7 @@ def _embed_for_evaluation(
             request_id for request_id in query_texts if request_id not in query_vectors
         ]
         if missing_query_ids:
-            query_computed = len(missing_query_ids)
+            computed_query_count = len(missing_query_ids)
             computed = _encode_missing(
                 model,
                 [query_texts[request_id] for request_id in missing_query_ids],
@@ -750,17 +750,17 @@ def _embed_for_evaluation(
             f"Mixed passage/query embedding dimensions: {sorted(dimensions)}"
         )
     return EmbeddingRun(
-        passages=[passage_vectors[chunk.global_id] for chunk in chunks],
-        queries={case_id: query_vectors[case_id] for case_id in query_texts},
+        passage_vectors=[passage_vectors[chunk.global_id] for chunk in chunks],
+        query_vectors={case_id: query_vectors[case_id] for case_id in query_texts},
         model_fingerprint=fingerprint.value,
         requested_device=requested_device,
         used_device=used_device,
         batch_size=batch_size,
         cache_path=cache_path,
-        passage_hits=len(passage_texts) - passage_computed,
-        passage_misses=passage_computed,
-        query_hits=len(query_texts) - query_computed,
-        query_misses=query_computed,
+        passage_hits=len(passage_texts) - computed_passage_count,
+        passage_misses=computed_passage_count,
+        query_hits=len(query_texts) - computed_query_count,
+        query_misses=computed_query_count,
     )
 
 
@@ -874,8 +874,8 @@ def evaluate(args: argparse.Namespace) -> int:
         requested_device=args.embedding_device,
         batch_size=args.embedding_batch_size,
     )
-    passage_embeddings = embedding_run.passages
-    query_embeddings = embedding_run.queries
+    passage_embeddings = embedding_run.passage_vectors
+    query_embeddings = embedding_run.query_vectors
 
     rankings: list[dict[str, Any]] = []
     with psycopg.connect(args.database_url) as connection:
