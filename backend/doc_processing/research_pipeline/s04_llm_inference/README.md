@@ -93,3 +93,12 @@ its slash-to-underscore model-name sanitization.
   resolved and de-duplicated before jobs are indexed.
 - The first termination signal stops new scheduling while allowing in-flight work to
   finish; a second signal exits immediately. Incomplete part audits are not written.
+
+### Retry configuration
+
+Both extraction and reference audit resolve only research LLM settings.
+`--llm-retries-after-initial` (0–10) overrides `LLM_RETRIES_AFTER_INITIAL`
+in the environment, then the repository `.env`, then the existing default of 2.
+Programmatic callers can pass `llm_retries_after_initial` with the same precedence.
+Unrelated application settings are ignored, so offline runs do not validate
+database, application provider, or deployment configuration.

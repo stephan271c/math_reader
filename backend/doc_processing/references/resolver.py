@@ -1,22 +1,10 @@
 from __future__ import annotations
 
-import json
-import logging
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, TypeVar, cast
 
-from doc_processing.extraction.contracts import (
-    FlattenedStatementPayload,
-    NormalizedExtractionPayload,
-)
-from doc_processing.extraction.normalization import as_normalized_extraction_payload
-from doc_processing.extraction.parts import (
-    ExtractionPartPayloadError,
-    flatten_statement_payloads_strict,
-)
 from doc_processing.latex_utils.references.normalization import (
     normalize_label_canonical as normalize_label,
     normalize_type,
@@ -37,7 +25,6 @@ from .contracts import (
     has_complete_semantic_locator_payload,
     required_resolver_reference_list,
 )
-from .equations import load_bbox_index
 from .equation_locator import canonical_equation_label
 from .identity import AbsoluteReferenceIdentity
 from .resolution_state import ReferenceResolutionState
@@ -50,57 +37,15 @@ from .resolved_graph import (
 )
 from .results import ReferenceResolutionResult, UnresolvedReferenceRecord
 from .stats import ResolutionStats
-from .summary import build_reference_resolution_summary
 from .traversal import iter_materialized_references
 
-logger = logging.getLogger(__name__)
-
 RESOLVABLE_TYPE_CANONICAL = frozenset(CANONICAL_STATEMENT_TYPES)
-
-PART_PATTERN = "*_part_*.json"
 
 _ResolverStatementT = TypeVar(
     "_ResolverStatementT",
     ReferenceResolverStatementPayload,
     InternalReferenceResolverStatementPayload,
 )
-
-
-def load_flattened_statements(
-    part_files: list[Path],
-) -> tuple[list[FlattenedStatementPayload], int, int, list[str]]:
-    """Read part files and return flattened statements plus ingestion counts."""
-    skipped = 0
-    payloads: list[tuple[str, NormalizedExtractionPayload]] = []
-
-    for part_file in part_files:
-        try:
-            payload = json.loads(part_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("Skipping unreadable JSON file %s: %s", part_file, exc)
-            skipped += 1
-            continue
-        if not isinstance(payload, dict):
-            logger.warning("Skipping %s: JSON payload is not an object", part_file)
-            skipped += 1
-            continue
-
-        try:
-            normalized_payload = as_normalized_extraction_payload(payload)
-        except ValueError as exc:
-            raise ExtractionPartPayloadError(
-                f"Extraction part {part_file.name} violates normalized "
-                f"extraction contract: {exc}"
-            ) from exc
-        payloads.append((part_file.name, normalized_payload))
-
-    flattened = flatten_statement_payloads_strict(payloads)
-    return (
-        [statement.to_payload() for statement in flattened.statements],
-        flattened.processed,
-        skipped,
-        flattened.source_files,
-    )
 
 
 def build_statement_identity_indexes(
@@ -371,56 +316,3 @@ def resolve_references(
         unresolved=resolved.unresolved,
         statements=resolved.graph.publish(),
     )
-
-
-def resolve_directory(
-    input_dir: Path,
-    print_unresolved: bool = False,
-    *,
-    link_equation_bboxes: bool = True,
-    bbox_near_window: int = 40,
-    bbox_global_fallback: bool = True,
-    bbox_anchor_topk: int = 3,
-) -> dict[str, Any]:
-    """Resolve a directory of part files into statements plus summary metadata."""
-    part_files = sorted(path for path in input_dir.glob(PART_PATTERN) if path.is_file())
-    if not part_files:
-        raise FileNotFoundError(
-            f"No part files matching {PART_PATTERN!r} found in {input_dir}"
-        )
-
-    statements, parts_processed, parts_skipped, source_files = (
-        load_flattened_statements(part_files)
-    )
-    bbox_index = load_bbox_index(source_files) if link_equation_bboxes else None
-
-    result = resolve_references(
-        statements,
-        bbox_index=bbox_index,
-        link_equation_bboxes=link_equation_bboxes,
-        bbox_near_window=bbox_near_window,
-        bbox_global_fallback=bbox_global_fallback,
-        bbox_anchor_topk=bbox_anchor_topk,
-    )
-    resolved_statements = result.statements
-
-    summary = build_reference_resolution_summary(
-        stats=result.stats,
-        statements_total=len(resolved_statements),
-        bbox_index_loaded=bool(bbox_index),
-        extra_fields={
-            "input_dir": str(input_dir),
-            "parts_processed": parts_processed,
-            "parts_skipped": parts_skipped,
-        },
-    )
-
-    if print_unresolved and result.unresolved:
-        print("Unresolved absolute references:")
-        for item in result.unresolved:
-            print(
-                f"  idx={item.index} raw={item.raw!r} target={item.target!r} "
-                f"method={item.resolution_method!r}"
-            )
-
-    return {"statements": resolved_statements, "summary": summary}

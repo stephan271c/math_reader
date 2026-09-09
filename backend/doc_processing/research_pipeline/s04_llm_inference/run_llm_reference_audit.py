@@ -20,12 +20,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from app.core.config import Settings
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
 from doc_processing.llm_io.payloads import extract_response_text, normalize_llm_payload
 
+from ..config import ResearchLlmSettings
 from ..llm_artifacts.model_paths import (
     extract_paper_id_from_part,
     llm_output_path_for_reference_audit,
@@ -765,8 +765,14 @@ async def process_files_async(
     dry_run: bool = False,
     skip_existing: bool = True,
     api_key: str | None = None,
+    llm_retries_after_initial: int | None = None,
 ) -> RunStats:
     """Run reference audit jobs and write only complete part-level artifacts."""
+    settings = (
+        ResearchLlmSettings()
+        if llm_retries_after_initial is None
+        else ResearchLlmSettings(llm_retries_after_initial=llm_retries_after_initial)
+    )
     prompt_text = load_prompt_file(prompt_file)
     system_prompt = build_system_prompt(prompt_text, batch_char_limit=batch_char_limit)
 
@@ -970,7 +976,7 @@ async def process_files_async(
     required_api_key: str = api_key
     client = get_client(
         api_key=required_api_key,
-        retries_after_initial=Settings().llm_retries_after_initial,
+        retries_after_initial=settings.llm_retries_after_initial,
     )
 
     async def run_batch_job(
@@ -1148,6 +1154,14 @@ Examples:
         help="Enable verbose logging",
     )
 
+    parser.add_argument(
+        "--llm-retries-after-initial",
+        type=int,
+        choices=range(11),
+        default=None,
+        help="Retries after the initial request (environment/.env default: 2)",
+    )
+
     args = parser.parse_args()
 
     configure_cli_logging(verbose=args.verbose)
@@ -1176,6 +1190,7 @@ Examples:
                 dry_run=args.dry_run,
                 skip_existing=not args.force,
                 api_key=args.api_key,
+                llm_retries_after_initial=args.llm_retries_after_initial,
             )
         )
     except FileNotFoundError as exc:

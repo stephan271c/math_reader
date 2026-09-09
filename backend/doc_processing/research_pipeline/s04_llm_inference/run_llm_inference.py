@@ -25,7 +25,6 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from app.core.config import Settings
 from doc_processing.extraction.contracts import DEFAULT_EXTRACTION_PROMPT_FILE
 from doc_processing.extraction.normalization import (
     as_normalized_extraction_payload,
@@ -35,6 +34,7 @@ from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.litellm_client import send_llm_request
 
+from ..config import ResearchLlmSettings
 from ..llm_artifacts.model_paths import llm_output_path_for_split
 from .runner_helpers import (
     PathOutputJob,
@@ -125,6 +125,7 @@ async def process_files_async(
     skip_existing: bool = True,
     api_key: str | None = None,
     base_url: str | None = None,
+    llm_retries_after_initial: int | None = None,
 ) -> tuple[int, int, int]:
     """Process split markdown files through the extraction job contract.
 
@@ -132,6 +133,11 @@ async def process_files_async(
     model, and prompt are complete unless ``force`` is passed by the CLI. Returns
     ``(processed_count, skipped_count, error_count)``.
     """
+    settings = (
+        ResearchLlmSettings()
+        if llm_retries_after_initial is None
+        else ResearchLlmSettings(llm_retries_after_initial=llm_retries_after_initial)
+    )
     system_prompt = load_prompt_file(prompt_file)
 
     logger.info("Using prompt from: %s (%d chars)", prompt_file, len(system_prompt))
@@ -203,7 +209,7 @@ async def process_files_async(
     client = get_client(
         api_key=api_key,
         base_url=base_url,
-        retries_after_initial=Settings().llm_retries_after_initial,
+        retries_after_initial=settings.llm_retries_after_initial,
     )
 
     # Process files with controlled concurrency
@@ -355,6 +361,14 @@ Examples:
         help="Optional LiteLLM base URL override",
     )
 
+    parser.add_argument(
+        "--llm-retries-after-initial",
+        type=int,
+        choices=range(11),
+        default=None,
+        help="Retries after the initial request (environment/.env default: 2)",
+    )
+
     args = parser.parse_args()
 
     configure_cli_logging(verbose=args.verbose)
@@ -376,6 +390,7 @@ Examples:
                 skip_existing=not args.force,
                 api_key=args.api_key,
                 base_url=args.base_url,
+                llm_retries_after_initial=args.llm_retries_after_initial,
             )
         )
 

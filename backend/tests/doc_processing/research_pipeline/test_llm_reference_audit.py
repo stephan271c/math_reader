@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -351,10 +352,17 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
             }
 
             with (
+                patch.dict(
+                    os.environ,
+                    {
+                        "LLM_SECRET_ENCRYPTION_KEY": "invalid",
+                        "LLM_RETRIES_AFTER_INITIAL": "4",
+                    },
+                ),
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.get_client",
                     return_value=object(),
-                ),
+                ) as client_factory,
                 patch(
                     "doc_processing.research_pipeline.s04_llm_inference.run_llm_reference_audit.send_llm_request",
                     new=AsyncMock(
@@ -379,6 +387,9 @@ class OpenRouterReferenceAuditTests(unittest.TestCase):
                     )
                 )
 
+            client_factory.assert_called_once_with(
+                api_key="key", retries_after_initial=4
+            )
             self.assertEqual(stats.parts_processed, 1)
             self.assertEqual(stats.parts_errors, 0)
             self.assertEqual(stats.statements_total, 2)

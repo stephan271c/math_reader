@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from doc_processing.references.equations import load_bbox_index
+from doc_processing.research_pipeline.s05_postprocess.reference_files import (
+    load_bbox_index,
+)
 from tests.ocr_fixtures import canonical_ocr_block, canonical_ocr_payload
 
 

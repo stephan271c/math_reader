@@ -7,12 +7,9 @@ the caller allows an equation label to stand in for normal statement resolution.
 
 from __future__ import annotations
 
-import json
-import logging
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from doc_processing.latex_utils.statements.normalization import normalize_statement_text
@@ -20,11 +17,9 @@ from doc_processing.layout.artifacts.bbox_index import (
     DocumentBboxIndex,
     IndexedOcrBlock,
     block_positions_for_markdown_span,
-    build_document_statement_bbox_index,
     is_formula_classified_bbox_block,
     prepare_statement_bbox_windows,
 )
-from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
 from doc_processing.layout.geometry import bbox_to_rect, scale_ocr_1000_bbox_to_page
 from doc_processing.matching.scoring import score_statements
 from doc_processing.references.equation_link import (
@@ -40,65 +35,12 @@ if TYPE_CHECKING:
     from .contracts import InternalReferenceResolverStatementPayload
     from .stats import ResolutionStats
 
-logger = logging.getLogger(__name__)
-
 ANCHOR_TOKEN_SET_MIN = 88.0
 ANCHOR_PARTIAL_MIN = 92.0
 ANCHOR_FALLBACK_COMPOSITE_MIN = 70.0
 ASSOC_TOKEN_SET_MIN = 72.0
 ASSOC_PARTIAL_MIN = 86.0
 ASSOC_COMPOSITE_MIN = 75.0
-
-
-def derive_bbox_file(
-    source_files: list[str],
-    *,
-    base_path: Path | None = None,
-) -> tuple[str | None, Path | None]:
-    """Locate the OCR bbox artifact implied by known extraction layouts."""
-    for raw_source in source_files:
-        source_path = Path(raw_source)
-        if not source_path.is_absolute() and base_path is not None:
-            source_path = base_path / source_path
-        elif not source_path.exists():
-            source_path = Path.cwd() / source_path
-        if not source_path.exists():
-            continue
-        if source_path.parent.name == "split":
-            paper_dir = source_path.parent.parent
-            paper_id = paper_dir.name
-            bbox_file = paper_dir / f"{paper_id}.json"
-            if bbox_file.exists():
-                return paper_id, bbox_file
-        if source_path.parent.name == "chunks":
-            workspace_dir = source_path.parent.parent
-            document_id = workspace_dir.name
-            bbox_file = workspace_dir / "ocr" / "blocks.json"
-            if bbox_file.exists():
-                return document_id, bbox_file
-    return None, None
-
-
-def load_bbox_index(
-    source_files: list[str],
-    *,
-    base_path: Path | None = None,
-) -> DocumentBboxIndex | None:
-    """Load bbox evidence if available; malformed or absent OCR data is non-fatal."""
-    paper_id, bbox_file = derive_bbox_file(source_files, base_path=base_path)
-    if not paper_id or not bbox_file:
-        return None
-
-    try:
-        raw_payload: object = json.loads(bbox_file.read_text(encoding="utf-8"))
-        payload = parse_external_ocr_blocks_payload(raw_payload)
-    except (OSError, json.JSONDecodeError, ValueError):
-        logger.warning("Could not parse OCR bbox file: %s", bbox_file)
-        return None
-
-    index = build_document_statement_bbox_index(paper_id, payload)
-    index["bbox_file"] = str(bbox_file)
-    return index
 
 
 def _bbox_snapshot(

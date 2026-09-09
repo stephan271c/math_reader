@@ -86,3 +86,8 @@ merge validation path, not a second reference parser.
   cannot influence target selection or equation bounding-box links.
 - Resolver input is one model directory for one paper, and its part files are
   consumed in sorted filename order.
+
+`reference_files.py` owns sorted part-file loading, unreadable-file accounting,
+research OCR artifact discovery, directory summaries, and unresolved console output.
+It calls shared `doc_processing.references.resolver.resolve_references()`;
+`resolve_statement_references.resolve_directory()` attaches audits only afterward.

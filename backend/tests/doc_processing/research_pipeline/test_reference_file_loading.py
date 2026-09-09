@@ -7,9 +7,9 @@ import pytest
 
 from doc_processing.extraction.parts import ExtractionPartPayloadError
 from doc_processing.references.contracts import build_reference_resolver_statements
-from doc_processing.references.resolver import (
+from doc_processing.references.resolver import resolve_references
+from doc_processing.research_pipeline.s05_postprocess.reference_files import (
     load_flattened_statements,
-    resolve_references,
 )
 
 

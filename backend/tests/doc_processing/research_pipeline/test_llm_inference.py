@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,16 +42,23 @@ class OpenRouterInferenceTests(unittest.TestCase):
         skip_existing: bool = True,
     ) -> tuple[int, int, int]:
         with (
+            patch.dict(
+                os.environ,
+                {
+                    "LLM_SECRET_ENCRYPTION_KEY": "invalid",
+                    "LLM_RETRIES_AFTER_INITIAL": "3",
+                },
+            ),
             patch(
                 "doc_processing.research_pipeline.s04_llm_inference.run_llm_inference.get_client",
                 return_value=object(),
-            ),
+            ) as client_factory,
             patch(
                 "doc_processing.research_pipeline.s04_llm_inference.run_llm_inference.send_llm_request",
                 new=AsyncMock(return_value=completion),
             ),
         ):
-            return asyncio.run(
+            result = asyncio.run(
                 process_files_async(
                     input_paths=[root],
                     prompt_file=prompt_file,
@@ -62,6 +70,14 @@ class OpenRouterInferenceTests(unittest.TestCase):
                     api_key="key",
                 )
             )
+
+            if result[0] or result[2]:
+                client_factory.assert_called_once_with(
+                    api_key="key", base_url=None, retries_after_initial=3
+                )
+            else:
+                client_factory.assert_not_called()
+            return result
 
     def test_process_files_async_writes_normalized_payload(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

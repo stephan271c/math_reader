@@ -13,9 +13,7 @@ import json
 import logging
 from pathlib import Path
 
-from doc_processing.references.resolver import (
-    resolve_directory as resolve_shared_directory,
-)
+from .reference_files import resolve_directory as resolve_part_directory
 from .programmatic_reference_audit.audit import (
     attach_reference_audits_to_statements,
 )
@@ -38,7 +36,7 @@ def resolve_directory(
     adds audit payloads after resolution so audit mismatches cannot affect link
     selection or equation bbox linking.
     """
-    result = resolve_shared_directory(
+    result = resolve_part_directory(
         input_dir,
         print_unresolved=print_unresolved,
         link_equation_bboxes=link_equation_bboxes,

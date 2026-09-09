@@ -47,7 +47,8 @@ normalized statements and extracted references
 
 `resolve_reference_graph()` retains graph ownership so the extraction pipeline
 can apply TeX evidence before publication. `resolve_references()` immediately
-publishes one detached statement list, while `resolve_directory()` loads
+publishes one detached statement list. The research adapter
+`reference_files.resolve_directory()` loads
 normalized `*_part_*.json` files, optionally discovers a bbox artifact, and
 returns resolved statements with a run summary.
 
@@ -64,7 +65,8 @@ trusted evidence source must modify the graph before publication. Use
 `TexExtractionResult` and `ReconciliationResult` are available.
 
 Use `resolve_references()` for standalone normalized payloads and
-`resolve_directory()` for research part-file workflows. Pass validated
+`doc_processing.research_pipeline.s05_postprocess.reference_files.resolve_directory()`
+for research part-file workflows. Pass validated
 statement/reference mappings through the contract builders; do not mutate graph
 entries or publish their internal payload snapshots directly.
 
