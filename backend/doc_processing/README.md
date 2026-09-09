@@ -2,8 +2,9 @@
 
 `doc_processing` contains the application-neutral document domain: source
 admission, text structure, LLM I/O, statements and references, PDF/OCR layout,
-selection alignment, and generic lexical retrieval normalization. Application and
-research tools share these evidence and transformation contracts.
+selection alignment, and generic lexical retrieval normalization. The application
+and sibling `research_pipeline` package share these evidence and transformation
+contracts.
 
 The `app` package owns HTTP authorization, Celery lifecycle, SQL persistence,
 document status, provider composition, and source-freshness transactions.
@@ -31,8 +32,6 @@ SQLAlchemy, or application repositories.
 - `retrieval/` owns math-aware lexical text normalization shared by runtime
   retrieval and evaluation. Statement-aware RAG chunking, embedding, persistence,
   project scope, and ranking live in `app.rag`.
-- `research_pipeline/` contains file-backed corpus stages and evaluation CLIs;
-  it is not part of application ingestion.
 - `text_spans.py`, `statement_span_validation.py`, and
   `statement_location_contracts.py` hold the small cross-subsystem span and
   highlight-policy vocabulary used above.

@@ -30,6 +30,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # Install the project itself. Copy the complete small runtime source trees so
 # imports, prompts, JSON vocabularies, and other package assets cannot drift
 # from a hand-maintained image allowlist. Alembic is included for migrations.
+# The sibling research_pipeline is excluded from the build context and runtime.
 COPY pyproject.toml ./
 COPY app ./app
 COPY core ./core

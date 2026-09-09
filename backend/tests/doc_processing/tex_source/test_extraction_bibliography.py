@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
+from research_pipeline.s02_tex_extract.legacy_serialization import (
     legacy_payload_from_result,
 )
 from doc_processing.tex_source import TexCompilationArtifacts, extract_tex_directory

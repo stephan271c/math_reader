@@ -15,8 +15,10 @@ adapters and failure boundaries, not the services themselves.
   ingestion, retrieval, configuration, and observability.
 - [`doc_processing/`](doc_processing/README.md) contains framework-neutral source,
   Markdown, TeX, extraction, reconciliation, layout, selection, reference, and RAG
-  contracts. Its `research_pipeline/` is an offline, file-backed workflow rather
-  than part of the serving path.
+  contracts.
+- [`research_pipeline/`](research_pipeline/README.md) owns offline corpus stages
+  and evaluation as a sibling consumer of `doc_processing`. It is excluded from
+  production images and never imports `app`.
 - `alembic/` owns the current database baseline and migration environment.
   `alembic.ini` is its CLI configuration.
 - [`tests/`](tests/README.md) mirrors the domain and application boundaries and owns

@@ -18,22 +18,22 @@ from typing import Any, cast
 from doc_processing.latex_utils.statements.normalization import (
     normalize_statement_text,
 )
-from doc_processing.research_pipeline.s02_tex_extract.gold_publication import (
+from research_pipeline.s02_tex_extract.gold_publication import (
     assess_gold_eligibility,
 )
-from doc_processing.research_pipeline.s02_tex_extract.legacy_serialization import (
+from research_pipeline.s02_tex_extract.legacy_serialization import (
     LegacyPayload,
     legacy_payload_from_result,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.io import (
+from research_pipeline.s06_analysis.statement_verifier.io import (
     load_candidates,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.types import (
+from research_pipeline.s06_analysis.statement_verifier.types import (
     GoldStatement,
     canonicalize_type,
     tokenize_norm,
 )
-from doc_processing.research_pipeline.s06_analysis.statement_verifier.v1 import (
+from research_pipeline.s06_analysis.statement_verifier.v1 import (
     prepare_research_rows,
     run_production_baseline,
 )

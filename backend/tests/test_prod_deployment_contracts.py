@@ -153,6 +153,9 @@ def test_backend_build_selects_one_platform_specific_pytorch_profile() -> None:
 
     dockerfile = (backend_root / "Dockerfile").read_text(encoding="utf-8")
     assert dockerfile.count('--extra "$PYTORCH_VARIANT"') == 3
+    assert "research" in project["dependency-groups"]
+    assert dockerfile.count("--no-default-groups") == 3
+    assert "--group research" not in dockerfile
 
 
 @pytest.mark.toolchain
@@ -662,6 +665,8 @@ def test_effective_docker_contexts_exclude_local_state_and_keep_runtime_inputs(
 
     assert not (backend_export / ".venv").exists()
     assert not (backend_export / "tests").exists()
+    assert not (backend_export / "research_pipeline").exists()
+    assert not (backend_export / "doc_processing" / "research_pipeline").exists()
     assert not (backend_export / ".pytest_cache").exists()
     assert (backend_export / "app").is_dir()
     assert (backend_export / "core").is_dir()

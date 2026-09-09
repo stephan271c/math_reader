@@ -65,7 +65,7 @@ For focused parser work, build a `ReferenceTargetIndex` with
 statement fields contain all required reference facts.
 
 Tests for these contracts live in
-`tests/doc_processing/research_pipeline/test_reference_contracts.py`,
+`tests/research_pipeline/test_reference_contracts.py`,
 `test_reference_target_index.py`, and `test_reference_resolution.py`; extraction
 integration cases exercise the parent `extract_tex_directory()` entry point.
 

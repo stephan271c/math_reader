@@ -65,7 +65,7 @@ trusted evidence source must modify the graph before publication. Use
 `TexExtractionResult` and `ReconciliationResult` are available.
 
 Use `resolve_references()` for standalone normalized payloads and
-`doc_processing.research_pipeline.s05_postprocess.reference_files.resolve_directory()`
+`research_pipeline.s05_postprocess.reference_files.resolve_directory()`
 for research part-file workflows. Pass validated
 statement/reference mappings through the contract builders; do not mutate graph
 entries or publish their internal payload snapshots directly.

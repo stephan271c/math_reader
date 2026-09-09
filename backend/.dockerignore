@@ -33,3 +33,6 @@ ocr_runtime
 .gitignore
 .vscode
 .idea
+
+# Offline corpus orchestration is not production runtime source.
+research_pipeline

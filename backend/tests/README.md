@@ -12,8 +12,10 @@ network, PostgreSQL, compiler, or subprocess contracts run only in explicit lane
 ## Structure
 
 - `doc_processing/` covers parsing, matching, extraction, reconciliation, references,
-  layout, selection, retrieval, and offline research flows. Test modules mirror the
-  production packages and name the contract they own.
+  layout, selection, and retrieval. Test modules mirror the production packages
+  and name the contract they own.
+- `research_pipeline/` covers offline corpus stages, artifact compatibility, and
+  historical evaluation. Its research markers and explicit test lane are unchanged.
 - `app/` covers FastAPI composition, application services and repositories,
   PostgreSQL state, ingestion and worker handoffs, documents, chat, statement indexing,
   RAG, observability, settings, migrations, and PostgreSQL-only contracts.

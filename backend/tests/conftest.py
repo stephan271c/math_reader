@@ -22,7 +22,7 @@ from tests.postgres_support import (  # noqa: F401
 install_hermetic_environment(os.environ)
 
 
-_FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing")
+_FIRST_PARTY_LOGGER_NAMES = ("app", "doc_processing", "research_pipeline")
 _EXECUTION_TIERS = (
     "domain",
     "component",

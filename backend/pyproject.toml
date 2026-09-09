@@ -131,7 +131,7 @@ exclude = [
     ".pytest_cache",
     ".ruff_cache",
     ".venv",
-    "doc_processing/research_pipeline",
+    "research_pipeline",
     "doc_processing/selection/example.py",
     "tests",
     "alembic",

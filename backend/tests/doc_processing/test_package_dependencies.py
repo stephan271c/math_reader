@@ -4,19 +4,28 @@ import ast
 from importlib.util import resolve_name
 from pathlib import Path
 
+import pytest
+
 
 BACKEND_ROOT = Path(__file__).parents[2]
 PROCESSING_ROOT = BACKEND_ROOT / "doc_processing"
-FORBIDDEN_PACKAGES = ("app", "research_pipeline", "doc_processing.research_pipeline")
+RESEARCH_PACKAGES = ("research_pipeline", "doc_processing.research_pipeline")
 
 
-def test_processing_does_not_import_application_or_research_modules() -> None:
+@pytest.mark.parametrize(
+    ("package_root", "forbidden_packages"),
+    [
+        (PROCESSING_ROOT, ("app", *RESEARCH_PACKAGES)),
+        (BACKEND_ROOT / "app", RESEARCH_PACKAGES),
+    ],
+)
+def test_production_imports_obey_package_boundaries(
+    package_root: Path, forbidden_packages: tuple[str, ...]
+) -> None:
     violations: list[str] = []
 
-    for path in sorted(PROCESSING_ROOT.rglob("*.py")):
+    for path in sorted(package_root.rglob("*.py")):
         relative_path = path.relative_to(BACKEND_ROOT)
-        if relative_path.parts[:2] == ("doc_processing", "research_pipeline"):
-            continue
         package = ".".join(relative_path.parts[:-1])
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):
@@ -32,8 +41,12 @@ def test_processing_does_not_import_application_or_research_modules() -> None:
             for module in modules:
                 if any(
                     module == forbidden or module.startswith(f"{forbidden}.")
-                    for forbidden in FORBIDDEN_PACKAGES
+                    for forbidden in forbidden_packages
                 ):
                     violations.append(f"{relative_path}:{node.lineno}: {module}")
 
-    assert violations == [], "Forbidden processing imports:\n" + "\n".join(violations)
+    assert violations == [], "Forbidden production imports:\n" + "\n".join(violations)
+
+
+def test_processing_has_no_research_compatibility_package() -> None:
+    assert not (PROCESSING_ROOT / "research_pipeline").exists()
