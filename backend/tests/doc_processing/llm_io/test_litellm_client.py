@@ -14,7 +14,7 @@ from litellm.llms.custom_httpx import llm_http_handler
 from litellm.llms.custom_httpx.http_handler import AsyncHTTPHandler
 import pytest
 
-from app.observability.contracts import LlmUsageTelemetry
+from doc_processing.llm_io.telemetry import LlmUsageTelemetry
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.litellm_client import (
     LlmUsageObserverContractError,

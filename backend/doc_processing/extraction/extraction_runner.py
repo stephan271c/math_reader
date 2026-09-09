@@ -16,7 +16,7 @@ from time import perf_counter
 from typing import Any, Protocol
 from uuid import uuid4
 
-from app.observability.contracts import LlmUsageObserver
+from doc_processing.llm_io.telemetry import LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs

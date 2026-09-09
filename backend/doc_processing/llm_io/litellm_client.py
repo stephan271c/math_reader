@@ -14,12 +14,7 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
-from app.observability.contracts import (
-    LlmUsageMetrics,
-    LlmUsageObserver,
-    LlmUsageTelemetry,
-)
-
+from .telemetry import LlmUsageMetrics, LlmUsageObserver, LlmUsageTelemetry
 from .client_config import LiteLLMClientConfig, get_client
 from .api_protocol import ApiProtocol
 from .protocol_correction import (
@@ -214,7 +209,7 @@ async def _attempt_litellm_accounting(
 
 
 def _validate_usage_observer(usage_observer: LlmUsageObserver) -> None:
-    """Validate the app-owned observer contract before paid provider work."""
+    """Validate the async usage observer contract before paid provider work."""
 
     if not inspect.iscoroutinefunction(usage_observer.record_llm_usage):
         raise LlmUsageObserverContractError("record_llm_usage must be async.")

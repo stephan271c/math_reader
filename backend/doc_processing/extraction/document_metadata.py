@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.observability.contracts import LlmUsageObserver
+from doc_processing.llm_io.telemetry import LlmUsageObserver
 from core.digests import sha256_hex
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.contracts import ExtractionConfig

@@ -11,7 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage
 
 import doc_processing.extraction.observability as statement_observability
-from app.observability.contracts import LlmUsageTelemetry
+from doc_processing.llm_io.telemetry import LlmUsageTelemetry
 from doc_processing.extraction.chunks import MarkdownChunk
 from doc_processing.extraction.contracts import (
     ExtractionConfig,

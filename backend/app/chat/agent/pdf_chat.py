@@ -63,7 +63,7 @@ from app.chat.observability import (
     new_llm_call_id,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 from app.rag.embeddings import EmbeddingRuntime
 from app.llm_registry.provenance import (
     ModelExecutionRef,

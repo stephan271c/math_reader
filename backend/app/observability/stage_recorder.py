@@ -17,7 +17,7 @@ from app.observability.contracts import (
     validate_diagnostic_event_token,
 )
 from app.observability.diagnostics import DiagnosticRecorder
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 
 
 _STAGE_LOG_LEVELS = {

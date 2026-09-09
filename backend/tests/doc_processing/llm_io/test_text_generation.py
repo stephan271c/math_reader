@@ -10,7 +10,7 @@ import litellm
 from openai import APITimeoutError, BadRequestError, RateLimitError
 import pytest
 
-from app.observability.contracts import LlmUsageTelemetry
+from doc_processing.llm_io.telemetry import LlmUsageTelemetry
 from doc_processing.llm_io.client_config import get_client
 from doc_processing.llm_io.text_generation import (
     TextGenerationResponseError,

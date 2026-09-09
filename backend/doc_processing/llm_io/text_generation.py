@@ -13,12 +13,7 @@ from uuid import uuid4
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_openai import ChatOpenAI
 
-from app.observability.contracts import (
-    LlmUsageMetrics,
-    LlmUsageObserver,
-    LlmUsageTelemetry,
-)
-
+from .telemetry import LlmUsageMetrics, LlmUsageObserver, LlmUsageTelemetry
 from .client_config import LiteLLMClientConfig
 from .api_protocol import ApiProtocol
 from .protocol_correction import (

@@ -9,13 +9,10 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from app.observability.contracts import (
-    CorrelationSnapshot,
-    LlmUsageRecord,
-    LlmUsageTelemetry,
-)
+from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
 from app.observability.stage_recorder import PipelineStageRecorder
+from doc_processing.llm_io.telemetry import LlmUsageTelemetry
 from doc_processing.extraction.observability import StatementPipelineTelemetryRecord
 
 
@@ -76,5 +73,6 @@ class StatementLlmUsageRecorder:
                 correlation=correlation,
                 metrics=telemetry.metrics,
                 error_type=telemetry.error_type,
+                cancelled=telemetry.cancelled,
             )
         )

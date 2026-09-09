@@ -4,16 +4,11 @@ from decimal import Decimal
 import logging
 from typing import Any
 
-import pytest
-
-from app.observability.contracts import (
-    CorrelationSnapshot,
-    LlmUsageMetrics,
-    LlmUsageRecord,
-)
+from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 import app.observability.llm_usage as llm_usage
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
 from app.observability.metrics import MetricSample
+from doc_processing.llm_io.telemetry import LlmUsageMetrics
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
@@ -87,24 +82,6 @@ async def test_llm_cancellation_is_not_counted_as_provider_failure(
         "math_reader_llm_calls_total",
         "math_reader_llm_duration_ms",
     }
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"input_tokens": -1}, "input_tokens"),
-        ({"duration_ms": True}, "duration_ms"),
-        ({"cost": Decimal("NaN")}, "cost"),
-        ({"cost": Decimal("Infinity")}, "cost"),
-        ({"input_tokens": 10, "output_tokens": 6, "total_tokens": 15}, "total_tokens"),
-    ],
-)
-def test_llm_metrics_reject_negative_non_finite_and_inconsistent_values(
-    kwargs: dict[str, object],
-    message: str,
-) -> None:
-    with pytest.raises((TypeError, ValueError), match=message):
-        LlmUsageMetrics(**kwargs)
 
 
 async def test_llm_metric_failure_is_best_effort(caplog, monkeypatch) -> None:

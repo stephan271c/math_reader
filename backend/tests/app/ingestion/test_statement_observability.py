@@ -11,17 +11,14 @@ from app.ingestion.statement_observability import (
     StatementLlmUsageRecorder,
     StatementPipelineTelemetryAdapter,
 )
-from app.observability.contracts import (
-    CorrelationSnapshot,
-    LlmUsageMetrics,
-    LlmUsageTelemetry,
-)
+from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 import app.observability.diagnostics as diagnostics
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
 import app.observability.llm_usage as llm_usage
 from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import PipelineStageRecorder
+from doc_processing.llm_io.telemetry import LlmUsageMetrics, LlmUsageTelemetry
 from doc_processing.extraction.observability import (
     StatementPipelineTelemetryRecord,
     StatementTelemetryStage,
@@ -174,3 +171,40 @@ async def test_statement_usage_emits_without_redundant_info_log(
         )
 
     assert "Statement extraction LiteLLM call recorded." not in caplog.text
+
+
+async def test_statement_usage_preserves_cancellation_and_correlation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = uuid4()
+    recorder = StatementLlmUsageRecorder(
+        document_id=document_id,
+        operation="statement_extraction",
+        correlation=CorrelationSnapshot(parent_request_id="req_parent"),
+    )
+    records = []
+
+    async def capture_record(self, record) -> None:
+        records.append(record)
+
+    monkeypatch.setattr(NormalizedLlmUsageRecorder, "record", capture_record)
+    metrics = LlmUsageMetrics(duration_ms=12)
+    await recorder.record_llm_usage(
+        LlmUsageTelemetry(
+            operation="statement_extraction",
+            success=False,
+            llm_call_id="llm-cancelled",
+            metrics=metrics,
+            error_type="CancelledError",
+            cancelled=True,
+        )
+    )
+
+    [record] = records
+    assert record.outcome == "cancelled"
+    assert record.error_type == "CancelledError"
+    assert record.metrics is metrics
+    assert record.correlation.document_id == document_id
+    assert record.correlation.parent_request_id == "req_parent"
+    assert record.correlation.llm_call_id == "llm-cancelled"
+    assert record.correlation.pipeline_phase == "statement_extraction"

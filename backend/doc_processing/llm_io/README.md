@@ -29,6 +29,8 @@ adapters respectively.
 - `payloads.py` extracts JSON from provider message text and normalizes either an
   explicit raw completion or an already-canonical artifact into the common envelope
   whose `response` field is a list.
+- `telemetry.py` owns validated usage metrics and the async usage observer contract;
+  application adapters attach correlation and own recording.
 - `usage.py` reads known provider and SDK token shapes, selects reported or calculated
   cost evidence, allowlists safe response metadata, and adapts complete usage totals
   to LangChain metadata.

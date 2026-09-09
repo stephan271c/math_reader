@@ -18,11 +18,11 @@ from app.chat.runs.execution import RetainedChatRunFailure
 from app.observability.contracts import (
     CorrelationSnapshot,
     DiagnosticEvent,
-    LlmUsageMetrics,
     LlmUsageRecord,
 )
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
 from app.observability.diagnostics import DiagnosticRecorder
+from doc_processing.llm_io.telemetry import LlmUsageMetrics
 from doc_processing.llm_io.usage import (
     normalize_llm_usage,
     response_metadata_cost,

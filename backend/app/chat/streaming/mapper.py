@@ -28,7 +28,7 @@ from app.chat.context.assistant_metadata import (
     assistant_tool_input_part,
     assistant_tool_output_part,
 )
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 from app.chat.streaming.langchain_adapter import (
     content_parts_from_message_stream_part,
     messages_from_update,

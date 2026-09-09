@@ -56,7 +56,7 @@ from app.chat.streaming.protocol import (
     StreamChunk,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send

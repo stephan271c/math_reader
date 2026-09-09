@@ -16,7 +16,7 @@ from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
-from app.observability.contracts import LlmUsageObserver
+from doc_processing.llm_io.telemetry import LlmUsageObserver
 from doc_processing.llm_io.api_protocol import ApiProtocol, admit_api_protocol
 
 from .chunks import build_markdown_chunks

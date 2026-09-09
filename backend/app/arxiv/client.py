@@ -21,7 +21,7 @@ from app.arxiv.observability import (
     observe_arxiv_acquisition_best_effort,
 )
 from app.core.config import Settings
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 from core.digests import sha256_hex
 from doc_processing.arxiv import (
     AcquiredArxivDocument,

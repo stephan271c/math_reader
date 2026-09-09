@@ -43,7 +43,7 @@ from app.llm_registry.provenance import (
     annotate_model_response_message,
 )
 from app.observability.contracts import CorrelationSnapshot
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 
 
 COMPACTION_MEMORY_MARKER = "pdf_chat_compaction_memory_v1"

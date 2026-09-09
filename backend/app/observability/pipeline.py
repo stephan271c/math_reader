@@ -16,7 +16,7 @@ from app.core.config import PipelineDiagnosticDetail, Settings
 import app.document_pipeline.publication as pipeline_publication
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 from app.observability.diagnostics import DiagnosticRecorder
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 
 
 logger = logging.getLogger(__name__)

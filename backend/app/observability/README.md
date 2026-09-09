@@ -32,3 +32,8 @@ for both API and worker processes.
 
 All telemetry emission is best effort. Sink failures are reported and swallowed
 so diagnostics cannot replace a domain operation's result or exception.
+
+Provider-neutral LLM usage metrics and observer contracts live in
+`doc_processing.llm_io.telemetry`. This package adds application correlation and
+records diagnostics and aggregate metrics. The shared elapsed-time helper lives
+in `doc_processing.timing`.

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.observability.timing import duration_ms
+from doc_processing.timing import duration_ms
 
 
 @pytest.mark.parametrize(("finished_at", "expected"), ((10.0124, 12), (10.0, 0)))

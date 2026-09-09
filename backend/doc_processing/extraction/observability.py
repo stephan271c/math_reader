@@ -13,7 +13,7 @@ import inspect
 from time import perf_counter
 from typing import Protocol, TypeVar, cast, overload
 
-from app.observability.timing import duration_ms as calculate_duration_ms
+from doc_processing.timing import duration_ms as calculate_duration_ms
 
 
 T = TypeVar("T")
