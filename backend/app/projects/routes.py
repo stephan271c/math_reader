@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -20,15 +19,12 @@ from app.arxiv.observability import (
 )
 from app.arxiv.schemas import ArxivDocumentImportRequest
 from app.arxiv.service import ArxivImportService
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.runtime import get_pdf_chat_checkpoint_history
-from app.chat.runs.mutation import get_chat_mutation_authority
-from app.chat.runs.retained import get_retained_chat_run_manager
 from app.core.config import PipelineDiagnosticDetail
 from app.core.error_responses import error_response_metadata
 from app.core.request_id import get_request_id
-from app.documents.exceptions import DocumentNotFoundError
 from app.documents.enums import DocumentStatus, RAGIndexingState
-from app.documents.repositories.documents import DocumentsRepository
 from app.documents.progress import DocumentProcessingProgress
 from app.documents.models import Document, statement_extraction_lease_is_active
 from app.documents.schemas import (
@@ -48,6 +44,8 @@ from app.ingestion.extraction_config_dispatcher import ExtractionConfigHandoffDi
 from app.ingestion.tex_source import stage_document_tex_source_checkpoint
 from app.observability.diagnostics import require_diagnostic_recorder
 from app.observability.contracts import CorrelationSnapshot
+from app.projects.dependencies import get_project_lifecycle_service
+from app.projects.lifecycle import ProjectLifecycleService
 from app.projects.document_search import search_project_documents
 from app.projects.exceptions import ProjectNameConflictError, ProjectNotFoundError
 from app.projects.repository import (
@@ -63,7 +61,6 @@ from app.projects.schemas import (
 )
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
 
 
 async def _require_project(repository: ProjectsRepository, project_id: UUID):
@@ -272,48 +269,13 @@ async def update_project(
 )
 async def delete_project(
     project_id: UUID,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
+    lifecycle: ProjectLifecycleService = Depends(get_project_lifecycle_service),
+    checkpoint_history: PdfChatCheckpointHistory = Depends(
+        get_pdf_chat_checkpoint_history
+    ),
 ) -> None:
     """Delete a project, its chats, and documents no other project references."""
-    projects = ProjectsRepository(session)
-    authority = get_chat_mutation_authority(request)
-    manager = get_retained_chat_run_manager(request)
-    checkpoint_history = await get_pdf_chat_checkpoint_history(request)
-    await _require_project(projects, project_id)
-    await session.rollback()
-
-    async with manager.quiesce_project_deletion(project_id):
-        async with authority.local_chat_mutation():
-            try:
-                session.expire_all()
-                projects = ProjectsRepository(session)
-                project = await _require_project(projects, project_id)
-                document_ids = await projects.list_project_document_ids(project_id)
-                thread_ids = await projects.list_project_thread_ids(project_id)
-                await projects.delete(project)
-                # Documents are shared across projects, so only rows orphaned by the
-                # project deletion are removed with their derived metadata.
-                await DocumentsRepository(session).delete_orphaned_documents(
-                    document_ids
-                )
-                await session.commit()
-            except BaseException:
-                await session.rollback()
-                raise
-
-    # SQL is already committed and the admission gate is released. Isolate
-    # cleanup per namespace so one failure cannot roll back or skip later threads.
-    for thread_id in thread_ids:
-        try:
-            await checkpoint_history.delete_thread(thread_id)
-        except Exception:
-            logger.warning(
-                "Failed to delete LangGraph checkpoint history for chat thread %s "
-                "after project %s was deleted from SQL.",
-                thread_id,
-                project_id,
-            )
+    await lifecycle.delete_project(project_id, checkpoint_history=checkpoint_history)
 
 
 @router.get(
@@ -352,35 +314,11 @@ async def list_project_documents(
 async def remove_project_document(
     project_id: UUID,
     document_id: UUID,
-    request: Request,
-    session: AsyncSession = Depends(get_session),
+    lifecycle: ProjectLifecycleService = Depends(get_project_lifecycle_service),
 ) -> None:
     """Remove one membership and delete the document only when it becomes orphaned."""
 
-    projects = ProjectsRepository(session)
-    authority = get_chat_mutation_authority(request)
-    manager = get_retained_chat_run_manager(request)
-    await _require_project(projects, project_id)
-    if not await projects.has_document(project_id, document_id):
-        raise DocumentNotFoundError()
-    await session.rollback()
-
-    async with manager.quiesce_project(project_id):
-        async with authority.local_chat_mutation():
-            try:
-                session.expire_all()
-                projects = ProjectsRepository(session)
-                await _require_project(projects, project_id)
-                documents = DocumentsRepository(session)
-                if await documents.lock_for_membership_removal(document_id) is None:
-                    raise DocumentNotFoundError()
-                if not await projects.remove_document(project_id, document_id):
-                    raise DocumentNotFoundError()
-                await documents.delete_orphaned_documents([document_id])
-                await session.commit()
-            except BaseException:
-                await session.rollback()
-                raise
+    await lifecycle.remove_project_document(project_id, document_id)
 
 
 @router.post(

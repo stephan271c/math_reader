@@ -7,17 +7,17 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi import Request
 from langgraph.checkpoint.base import empty_checkpoint
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-import app.projects.routes as project_routes
+import app.projects.lifecycle as project_lifecycle
 from app.chat.agent.runtime_config import pdf_chat_agent_config
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
 from app.chat.runs.service import PreparedChatRun
 from app.chat.streaming.protocol import StartChunk
+from app.documents.exceptions import DocumentNotFoundError
 from app.documents.enums import DocumentStatus
 from app.documents.models import (
     Document,
@@ -27,9 +27,10 @@ from app.documents.models import (
     DocumentStatementExtractionCheckpoint,
 )
 from app.documents.repositories.documents import DocumentsRepository
+from app.projects.exceptions import ProjectNotFoundError
 from app.projects.models import Project, ProjectDocument
 from app.projects.repository import ProjectsRepository
-from app.projects.routes import delete_project
+from app.projects.lifecycle import ProjectLifecycleService
 from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement, DocumentStatementLabel
 from tests.app.chat_streaming_helpers import (
@@ -38,10 +39,6 @@ from tests.app.chat_streaming_helpers import (
 )
 from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 from tests.app.documents.alignment.factories import current_alignment_page
-
-
-def _route_request(app) -> Request:
-    return Request({"type": "http", "app": app, "headers": []})
 
 
 async def _create_project_chat_thread_id(
@@ -379,6 +376,126 @@ async def test_remove_project_document_requires_current_membership(
         await _assert_document_metadata_count(session, document_id, 1)
 
 
+@pytest.mark.parametrize("operation", ["delete_project", "remove_document"])
+async def test_lifecycle_cancellation_rolls_back_mutated_document_graph(
+    app, session_factory, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    project_id, document_id = uuid4(), uuid4()
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Cancelled lifecycle"))
+        await _add_document_with_metadata(session, document_id, "Cancelled document")
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                document_id=document_id,
+                original_filename="cancelled document.pdf",
+            )
+        )
+        await session.commit()
+
+    deleted = asyncio.Event()
+    original_delete = DocumentsRepository.delete_orphaned_documents
+
+    async def pause_after_deletion(repository, document_ids):
+        result = await original_delete(repository, document_ids)
+        assert result == [document_id]
+        deleted.set()
+        await asyncio.Event().wait()
+        return result
+
+    monkeypatch.setattr(
+        DocumentsRepository, "delete_orphaned_documents", pause_after_deletion
+    )
+    async with session_factory() as session:
+        service = ProjectLifecycleService(
+            session,
+            app.state.chat_mutation_authority,
+            app.state.retained_chat_run_manager,
+        )
+        task = asyncio.create_task(
+            service.delete_project(
+                project_id, checkpoint_history=app.state.pdf_chat_checkpoint_history
+            )
+            if operation == "delete_project"
+            else service.remove_project_document(project_id, document_id)
+        )
+        try:
+            await asyncio.wait_for(deleted.wait(), timeout=5)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert not session.in_transaction()
+
+    async with session_factory() as session:
+        assert await session.get(Project, project_id) is not None
+        assert await session.get(ProjectDocument, (project_id, document_id)) is not None
+        assert await session.get(Document, document_id) is not None
+        await _assert_document_metadata_count(session, document_id, 1)
+
+
+@pytest.mark.postgres_concurrency
+@pytest.mark.parametrize("removed", ["project", "membership"])
+async def test_membership_removal_revalidates_after_acquiring_mutation_authority(
+    app, session_factory, monkeypatch: pytest.MonkeyPatch, removed: str
+) -> None:
+    project_id, document_id = uuid4(), uuid4()
+    async with session_factory() as session:
+        session.add(Project(id=project_id, name="Revalidated lifecycle"))
+        await _add_document_with_metadata(session, document_id, "Revalidated document")
+        session.add(
+            ProjectDocument(
+                project_id=project_id,
+                document_id=document_id,
+                original_filename="revalidated document.pdf",
+            )
+        )
+        await session.commit()
+
+    authority = app.state.chat_mutation_authority
+    original_mutation = authority.local_chat_mutation
+    waiting_for_authority = asyncio.Event()
+
+    @asynccontextmanager
+    async def observed_mutation():
+        waiting_for_authority.set()
+        async with original_mutation():
+            yield
+
+    monkeypatch.setattr(authority, "local_chat_mutation", observed_mutation)
+    async with session_factory() as session:
+        service = ProjectLifecycleService(
+            session, authority, app.state.retained_chat_run_manager
+        )
+        async with original_mutation():
+            task = asyncio.create_task(
+                service.remove_project_document(project_id, document_id)
+            )
+            try:
+                await asyncio.wait_for(waiting_for_authority.wait(), timeout=5)
+                async with session_factory() as competing_session:
+                    projects = ProjectsRepository(competing_session)
+                    if removed == "project":
+                        await projects.delete(await projects.get(project_id))
+                    else:
+                        await projects.remove_document(project_id, document_id)
+                    await competing_session.commit()
+            except BaseException:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+        expected = (
+            ProjectNotFoundError if removed == "project" else DocumentNotFoundError
+        )
+        with pytest.raises(expected):
+            await asyncio.wait_for(task, timeout=5)
+        assert not session.in_transaction()
+
+    async with session_factory() as session:
+        assert await session.get(Document, document_id) is not None
+        await _assert_document_metadata_count(session, document_id, 1)
+
+
 async def test_delete_project_removes_project_threads_and_orphaned_documents(
     client,
     session_factory,
@@ -536,10 +653,13 @@ async def test_delete_project_removes_project_threads_and_orphaned_documents(
         )
 
 
-async def test_project_delete_settles_all_owned_runs_before_sql_and_spares_other(
+@pytest.mark.parametrize("operation", ["delete_project", "remove_document"])
+async def test_project_lifecycle_settles_all_owned_runs_before_sql_and_spares_other(
     client,
     app,
+    session_factory,
     monkeypatch: pytest.MonkeyPatch,
+    operation: str,
 ) -> None:
     target_project = (
         await client.post("/api/v1/projects", json={"name": "Active target"})
@@ -560,6 +680,18 @@ async def test_project_delete_settles_all_owned_runs_before_sql_and_spares_other
         other_project["id"],
         title="Keep active",
     )
+
+    document_id = uuid4()
+    async with session_factory() as session:
+        await _add_document_with_metadata(session, document_id, "Active membership")
+        session.add(
+            ProjectDocument(
+                project_id=UUID(target_project["id"]),
+                document_id=document_id,
+                original_filename="active membership.pdf",
+            )
+        )
+        await session.commit()
 
     settled: set[UUID] = set()
     release_other = asyncio.Event()
@@ -593,17 +725,23 @@ async def test_project_delete_settles_all_owned_runs_before_sql_and_spares_other
     for admission in (*admissions, other_admission):
         assert await anext(admission.reader)
 
-    original_delete = ProjectsRepository.delete
+    mutation_method = "delete" if operation == "delete_project" else "remove_document"
+    original_mutation = getattr(ProjectsRepository, mutation_method)
 
-    async def assert_quiescent_before_delete(self, project) -> None:
+    async def assert_quiescent_before_mutation(self, *args):
         assert settled == set(target_thread_ids)
         assert await app.state.retained_chat_run_manager.is_thread_active(
             other_thread_id
         )
-        await original_delete(self, project)
+        return await original_mutation(self, *args)
 
-    monkeypatch.setattr(ProjectsRepository, "delete", assert_quiescent_before_delete)
-    response = await client.delete(f"/api/v1/projects/{target_project['id']}")
+    monkeypatch.setattr(
+        ProjectsRepository, mutation_method, assert_quiescent_before_mutation
+    )
+    url = f"/api/v1/projects/{target_project['id']}"
+    if operation == "remove_document":
+        url += f"/documents/{document_id}"
+    response = await client.delete(url)
     assert response.status_code == 204, response.text
     assert await app.state.retained_chat_run_manager.is_thread_active(other_thread_id)
 
@@ -704,7 +842,7 @@ async def test_project_checkpoint_cleanup_failure_isolated_per_thread(
         warning_calls.append((message, args, kwargs))
 
     monkeypatch.setattr(history, "delete_thread", fail_one_checkpoint_cleanup)
-    monkeypatch.setattr(project_routes.logger, "warning", record_warning)
+    monkeypatch.setattr(project_lifecycle.logger, "warning", record_warning)
 
     response = await client.delete(f"/api/v1/projects/{project['id']}")
 
@@ -989,10 +1127,13 @@ async def test_project_delete_commit_failure_restores_complete_durable_graph(
             introduce_commit_conflict,
         )
         with pytest.raises(IntegrityError):
-            await delete_project(
-                project_id=target_project_id,
-                request=_route_request(app),
-                session=deletion_session,
+            await ProjectLifecycleService(
+                deletion_session,
+                app.state.chat_mutation_authority,
+                app.state.retained_chat_run_manager,
+            ).delete_project(
+                target_project_id,
+                checkpoint_history=app.state.pdf_chat_checkpoint_history,
             )
     assert checkpoint_cleanup_calls == []
     assert await _checkpoint_exists(app, target_thread_id)

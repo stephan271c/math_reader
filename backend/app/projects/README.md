@@ -15,6 +15,11 @@ boundary without reimplementing them.
 
 - `routes.py`: FastAPI entry point for project CRUD, document listing and status
   reads, upload, arXiv import, membership removal, and coordinated project deletion.
+- `lifecycle.py`: application owner for coordinated project deletion and membership
+  removal, including transaction boundaries, orphan cleanup, and postcommit history
+  cleanup. It accepts application dependencies without HTTP request state.
+- `dependencies.py`: composes lifecycle services from the shared session, chat
+  mutation authority, and retained run manager for FastAPI handlers.
 - `repository.py`: session-scoped persistence interface for project metadata,
   document memberships, thread IDs, document listings, and chat-facing snapshots.
 - `models.py`: `Project` and the many-to-many `ProjectDocument` membership model.
@@ -30,8 +35,8 @@ boundary without reimplementing them.
 ```text
 project HTTP request
     -> route validates project and request shape
-    -> project repository + owning document/ingestion service
-    -> caller commits the complete SQL change
+    -> project repository or owning lifecycle/ingestion service
+    -> operation owner commits the complete SQL change
     -> optional pipeline dispatch or post-commit checkpoint cleanup
 
 ProjectDocument membership -> project-scoped retrieval and chat document snapshot
@@ -43,8 +48,9 @@ dispatching OCR because workers use a separate session. Removing a membership
 also deletes the document and its dependent rows when no other project still
 references it.
 
-Project deletion holds the retained manager's global admission gate while it
-quiesces owned chat runs and enters the chat mutation boundary. One SQL
+`ProjectLifecycleService` owns both destructive workflows. Its project deletion
+holds the retained manager's global admission gate while it quiesces owned chat
+runs and enters the chat mutation boundary. One SQL
 transaction deletes the project, its owned chat rows, and only documents left
 with no project membership. After commit and gate release, checkpoint namespaces
 are cleaned independently as best-effort auxiliary state.
@@ -55,9 +61,12 @@ are cleaned independently as best-effort auxiliary state.
 configured `/api/v1` prefix. These HTTP routes are the supported external interface
 for project and membership changes.
 
-Internal callers should use `ProjectsRepository` with a caller-owned
-`AsyncSession`. Ingestion uses its membership methods when creating or linking
-documents; chat and agent tools use project existence, membership, document lists,
+Internal callers performing project deletion or membership removal should use
+`ProjectLifecycleService` with a dedicated `AsyncSession` and the application's
+shared chat mutation authority and retained run manager. The service owns commit
+and rollback; deletion also requires the application's checkpoint history.
+Other internal callers use `ProjectsRepository` with a caller-owned session.
+Ingestion uses its membership methods when creating or linking documents; chat and agent tools use project existence, membership, document lists,
 and `list_document_snapshots()`; RAG queries join through `ProjectDocument` to
 enforce project scope.
 
