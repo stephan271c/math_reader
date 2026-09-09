@@ -42,13 +42,16 @@ from doc_processing.references.tex_overlay import (
     project_reconciled_tex_equation_evidence,
     project_reconciled_tex_statement_reference_graph,
 )
-from doc_processing.reconciliation import ReconciliationPolicy, ReconciliationResult
+from doc_processing.reconciliation import (
+    ReconciliationPolicy,
+    ReconciliationResult,
+    reconcile_admitted_statements,
+)
 from doc_processing.reconciliation.contracts import (
     CanonicalProofOrigin,
     ReconciledStatementPayload,
     StatementTextOrigin,
 )
-from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
 from doc_processing.reconciliation.observability import (
     ReconciliationObservabilitySummary,
 )
@@ -1546,7 +1549,7 @@ def run_structural_reconciliation_stage(
         document_markdown=markdown_text,
         search_context=statement_search_context,
     )
-    reconciliation_result = _reconcile_admitted_statements(
+    reconciliation_result = reconcile_admitted_statements(
         statements,
         markdown_text=markdown_text,
         tex_result=tex_result,

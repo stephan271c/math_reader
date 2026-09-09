@@ -17,7 +17,7 @@ from .contracts import (
     TexRenderAdmissionDecision,
 )
 from .location import locate_ocr_content
-from .reconciler import reconcile_statements
+from .reconciler import reconcile_admitted_statements, reconcile_statements
 from .statement_identity import StatementIdentityDecision
 
 __all__ = [
@@ -37,5 +37,6 @@ __all__ = [
     "TexProofAdmissionDecision",
     "TexRenderAdmissionDecision",
     "locate_ocr_content",
+    "reconcile_admitted_statements",
     "reconcile_statements",
 ]

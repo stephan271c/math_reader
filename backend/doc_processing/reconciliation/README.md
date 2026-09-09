@@ -63,6 +63,30 @@ derives bounded counts from the completed result.
 - `system_number` is assigned only after final document ordering and is separate
   from the author-visible number.
 
-Use package-level `reconcile_statements()` for a complete OCR document. The live
-pipeline calls the admitted-location variant after its part-local LLM location
-boundary; missing LLM locations are not globally resurrected into another part.
+## Public entry points
+
+Both package-level entry points use the same reconciliation implementation:
+
+- `reconcile_statements()` accepts raw LLM rows and optional `llm_spans` against
+  a complete OCR document. It validates and admits the supplied spans, then may
+  search the document for missing or rejected LLM locations.
+- `reconcile_admitted_statements()` accepts extraction-owned location authority
+  after the caller's location boundary. The live pipeline uses it after locating
+  LLM rows within their originating parts. Its `llm_locations` must contain
+  already-admitted `CanonicalStatementLocation`, selected best-effort
+  `LocatedSpan`, with document-relative offsets into the same `markdown_text`.
+  Represent missing, rejected, or unlocated evidence by `None` or an omitted
+  mapping entry. Statements and mappings share contiguous zero-based
+  indices. Pass corresponding `llm_location_results` to preserve row suppression
+  decisions; omission means there are no suppression decisions to carry.
+
+The admitted entry point never searches again for missing, rejected, or
+unlocated LLM evidence. A match elsewhere in the document cannot resurrect a
+location rejected by part-local extraction. This no-relocation invariant applies
+to LLM search; ordinary TeX admission, pairing, fragment partitioning, and proof
+reconciliation still apply, including independently admitted TeX geometry.
+
+Location value types remain in `extraction.statement_location`: canonical
+admission uses extraction evidence policy, and row results retain prepared
+search scopes, proof decisions, recovery candidates, and evidence atoms. This
+entry point consumes those producer-owned contracts without repeating admission.

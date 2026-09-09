@@ -10,8 +10,10 @@ from doc_processing.extraction.statement_location import (
     CanonicalStatementLocation,
     LocatedSpan,
 )
-from doc_processing.reconciliation import reconcile_statements
-from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
+from doc_processing.reconciliation import (
+    reconcile_admitted_statements,
+    reconcile_statements,
+)
 from doc_processing.tex_source.contracts import (
     TexDisplayDiagnostic,
     TexStatementDisplayProjection,
@@ -63,7 +65,7 @@ def test_unchanged_standalone_best_effort_location_preserves_evidence(
         anomalies=("fixture_evidence",),
     )
 
-    result = _reconcile_admitted_statements(
+    result = reconcile_admitted_statements(
         [llm_statement(body, 0)],
         markdown_text=body,
         tex_result=None,
@@ -310,7 +312,7 @@ def test_fully_reserved_unpaired_llm_location_is_omitted() -> None:
         end_evidence="matched_interval",
     )
 
-    result = _reconcile_admitted_statements(
+    result = reconcile_admitted_statements(
         [llm_statement(unrelated, 0, statement_type="Remark")],
         markdown_text=reserved,
         tex_result=tex_result((tex_statement(0, reserved, statement_type="theorem"),)),

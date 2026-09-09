@@ -31,7 +31,7 @@ from doc_processing.reconciliation.contracts import (
     ReconciliationPolicy,
     ReconciliationResult,
 )
-from doc_processing.reconciliation.reconciler import _reconcile_admitted_statements
+from doc_processing.reconciliation import reconcile_admitted_statements
 
 
 def llm_statement(
@@ -88,7 +88,7 @@ def reconcile_with_part_scope(
         document_markdown=markdown_text,
         search_context=PreparedStatementSearchContext(),
     )
-    return _reconcile_admitted_statements(
+    return reconcile_admitted_statements(
         rows,
         markdown_text=markdown_text,
         tex_result=tex_result,

@@ -1007,6 +1007,15 @@ def reconcile_statements(
     collect_matcher_diagnostics: bool = False,
     page_markdown_spans: Sequence[OcrPageMarkdownSpan] = (),
 ) -> ReconciliationResult:
+    """Reconcile raw LLM rows against a complete OCR Markdown document.
+
+    ``llm_spans`` contains optional, untrusted document offsets keyed by
+    contiguous zero-based statement index. Spans are admitted here; missing or
+    rejected spans may be searched across ``markdown_text``. Call
+    :func:`reconcile_admitted_statements` when location authority and suppression
+    decisions have already been established by extraction.
+    """
+
     locations, diagnostics = _admit_raw_llm_locations(
         statements,
         markdown_text=markdown_text,
@@ -1043,7 +1052,7 @@ def reconcile_statements(
     )
 
 
-def _reconcile_admitted_statements(
+def reconcile_admitted_statements(
     statements: Sequence[FlattenedStatement],
     *,
     markdown_text: str,
@@ -1054,6 +1063,23 @@ def _reconcile_admitted_statements(
     collect_matcher_diagnostics: bool = False,
     page_markdown_spans: Sequence[OcrPageMarkdownSpan] = (),
 ) -> ReconciliationResult:
+    """Reconcile with extraction-owned LLM location and suppression authority.
+
+    Statements and mappings must use the same contiguous zero-based indices.
+    ``llm_locations`` contains canonical or selected best-effort locations
+    already admitted against this exact ``markdown_text`` by the caller's
+    location boundary. Offsets are document-relative; represent missing,
+    rejected, or unlocated evidence by ``None`` or an omitted mapping entry.
+    That absence is final for LLM search: this entry point never searches
+    again for a missing LLM location, including outside its originating part.
+
+    Pass the corresponding ``llm_location_results`` when extraction has row
+    decisions; their suppression decisions survive reconciliation. Omitting
+    them asserts that no rows require suppression. Existing TeX admission,
+    pairing, fragment partitioning, and proof reconciliation still apply, so
+    independently admitted TeX evidence may supply geometry or a final row.
+    """
+
     suppressed_llm_indices = frozenset(
         index
         for index, result in (llm_location_results or {}).items()
@@ -1072,4 +1098,4 @@ def _reconcile_admitted_statements(
     )
 
 
-__all__ = ["reconcile_statements"]
+__all__ = ["reconcile_admitted_statements", "reconcile_statements"]
