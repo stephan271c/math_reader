@@ -78,19 +78,17 @@ class ArxivClient:
         *,
         observer: ArxivAcquisitionObserver | None = None,
     ) -> AcquiredArxivDocument:
-        if observer is None:
-            metadata = await self.resolve_metadata(requested_identifier)
-        else:
-            metadata = await self._resolve_observed_metadata(
-                requested_identifier, observer
-            )
+        metadata = await self._resolve_metadata_with_observation(
+            requested_identifier,
+            observer=observer,
+        )
         exact_identifier = metadata.identifier
 
         pdf_task = asyncio.create_task(
-            self._download_observed_pdf(exact_identifier, observer=observer)
+            self._download_pdf_with_observation(exact_identifier, observer=observer)
         )
         source_task = asyncio.create_task(
-            self._fetch_observed_source(exact_identifier, observer=observer)
+            self._fetch_source_with_observation(exact_identifier, observer=observer)
         )
         try:
             # Await the required artifact first so a PDF failure remains the
@@ -113,11 +111,15 @@ class ArxivClient:
             source=source,
         )
 
-    async def _resolve_observed_metadata(
+    async def _resolve_metadata_with_observation(
         self,
         requested_identifier: ArxivIdentifier,
-        observer: ArxivAcquisitionObserver,
+        *,
+        observer: ArxivAcquisitionObserver | None,
     ) -> ResolvedArxivMetadata:
+        if observer is None:
+            return await self.resolve_metadata(requested_identifier)
+
         metadata_started_at = perf_counter()
         try:
             metadata = await self.resolve_metadata(requested_identifier)
@@ -139,7 +141,7 @@ class ArxivClient:
         )
         return metadata
 
-    async def _download_observed_pdf(
+    async def _download_pdf_with_observation(
         self,
         exact_identifier: ArxivIdentifier,
         *,
@@ -174,7 +176,7 @@ class ArxivClient:
         )
         return pdf_bytes, pdf_byte_count, pdf_sha256
 
-    async def _fetch_observed_source(
+    async def _fetch_source_with_observation(
         self,
         exact_identifier: ArxivIdentifier,
         *,
