@@ -21,8 +21,9 @@ def main() -> None:
         ),
     )
     args, remaining = parser.parse_known_args()
-    sys.argv = [f"alignment_performance.{args.case}", *remaining]
-    runpy.run_module(f"scripts.alignment_performance.{args.case}", run_name="__main__")
+    module_name = f"scripts.benchmarks.alignment_performance.{args.case}"
+    sys.argv = [module_name, *remaining]
+    runpy.run_module(module_name, run_name="__main__")
 
 
 if __name__ == "__main__":

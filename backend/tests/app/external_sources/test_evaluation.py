@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
-import scripts.sync_external_source_corpora as sync_command_module
+import scripts.external_sources.sync_external_source_corpora as sync_command_module
 from app.core.config import Settings
-from scripts.evaluate_external_source_search import (
+from scripts.external_sources.evaluate_external_source_search import (
     QueryObservation,
     calculate_source_metrics,
     load_judgments,
@@ -29,7 +29,7 @@ from app.settings.application_preferences import (
     ApplicationPreferencesRepository,
     VectorEmbeddingPreference,
 )
-from scripts.sync_external_source_corpora import (
+from scripts.external_sources.sync_external_source_corpora import (
     _format_progress,
     _result_state,
     build_parser as build_sync_parser,

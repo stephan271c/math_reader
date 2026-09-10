@@ -17,7 +17,7 @@ from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
-from scripts.recover_legacy_document import (
+from scripts.maintenance.recover_legacy_document import (
     LegacyDocument,
     LegacyExtractionPart,
     RecoveryProjection,
@@ -43,7 +43,7 @@ async def test_recovery_replaces_an_indexed_generation_through_embeddings(
     postgres_database: PostgresTestDatabase,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import scripts.recover_legacy_document as recovery_module
+    import scripts.maintenance.recover_legacy_document as recovery_module
 
     session_factory = async_sessionmaker(
         postgres_database.engine,

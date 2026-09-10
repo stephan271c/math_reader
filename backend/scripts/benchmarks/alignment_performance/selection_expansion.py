@@ -1,6 +1,7 @@
 """Bounded expansion benchmark with real SQL against ephemeral in-memory SQLite.
 
-Run from backend: uv run python -m scripts.alignment_performance.selection_expansion
+Run from backend: uv run python -m
+scripts.benchmarks.alignment_performance.selection_expansion
 Preparation/seeding is excluded. Each sample uses a fresh ORM session, warm database
 and prepared alignment. SQLite timings are not production PostgreSQL latency.
 """

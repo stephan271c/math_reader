@@ -4,16 +4,16 @@ Run one case at a time from `backend`, using the repository environment:
 
 ```sh
 source .venv/bin/activate
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance document_preparation
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance ordered_alignment --repetitions 3
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance statement_search
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance fuzzy_candidates
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance block_preparation
-flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.alignment_performance selection_expansion --sizes 100 1000 --repeats 3
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance document_preparation
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance ordered_alignment --repetitions 3
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance statement_search
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance fuzzy_candidates
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance block_preparation
+flock /tmp/math-reader-alignment-verification.lock timeout 120 uv run python -m scripts.benchmarks.alignment_performance selection_expansion --sizes 100 1000 --repeats 3
 ```
 
 The case modules are also individually runnable with `python -m
-scripts.alignment_performance.<case>`. Cases print JSON/JSONL; redirect results and
+scripts.benchmarks.alignment_performance.<case>`. Cases print JSON/JSONL; redirect results and
 profiles to `/tmp` or a separate evaluation directory, never source/runtime
 artifacts. No production module imports this suite. Only harnesses/tests install
 measurement spies; there are no production counters, observer parameters, or

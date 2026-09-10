@@ -1,41 +1,39 @@
 # Backend Scripts
 
-This directory contains test runners and command-line research tools for
-evaluating lexical, semantic, and hybrid RAG retrieval. They reuse application
-contracts but produce offline artifacts rather than serving requests.
+This directory contains repository-local test launchers and grouped command-line
+tools. The Python modules reuse application contracts but are not an alternate
+runtime service layer, and the production image does not include this directory.
 
-Study procedures and interpretation live in `docs/tuning`. Production ingestion,
-indexing, and retrieval remain under `app` and `doc_processing`; this directory
-is not an alternate runtime service layer.
+Production ingestion, indexing, and retrieval remain under `app` and
+`doc_processing`. The file-backed mathematical-statement workflow lives in the
+sibling `research_pipeline` package. Investigation procedures and interpretation
+belong with their evaluation artifacts and reports rather than in runtime code.
 
 ## Structure
 
-- `backfill_document_metadata.py` inspects or enqueues a bounded page of first-chunk
-  document search metadata from persisted OCR. See
-  [document search metadata](../docs/document-search-metadata.md) for dry-run,
-  captured-configuration admission, pagination, and regeneration usage.
+- The root shell scripts are stable repository infrastructure.
+  `run-tests-bounded.sh` selects a pytest tier and applies time, memory, worker,
+  network, and PostgreSQL guards; `run-tests-raw.sh` is the unbounded debugger;
+  `run-playwright-full-stack-server.sh` starts the backend used by the production
+  browser-test configuration.
+- `maintenance/` contains explicit database and artifact repair commands.
+  `backfill_document_metadata.py` admits bounded metadata regeneration work, while
+  `recover_legacy_document.py` replays one pre-compact OCR/LLM checkpoint set and
+  only writes current-schema data when given `--apply`.
+- `external_sources/` contains local nLab, Stacks, and Wikipedia synchronization,
+  sampling, chunk comparison, and retrieval-evaluation commands. Its fixed title
+  manifest travels with the Wikipedia sample command.
+- `retrieval_evaluation/` contains the sampled lexical/vector/hybrid RAG study:
+  sample preparation, embedding cache, BM25 challengers, blinded judgment
+  preparation and consolidation, and locked result rescoring. Its `archive/`
+  directory retains the original focused FTS evaluator as non-runnable research
+  provenance.
+- `benchmarks/alignment_performance/` contains bounded synthetic performance
+  harnesses for alignment, fuzzy matching, block preparation, statement search,
+  and selection expansion.
 
-- `run-tests-bounded.sh` selects a pytest tier and applies time, memory, worker,
-  network, and PostgreSQL guards. `run-tests-raw.sh` is the unbounded debugger.
-- `evaluate_rag_fts.py` preserves the original focused one-document evaluator
-  used by the historical PostgreSQL FTS study. Its embedding import predates the
-  current process-owned runtime, so it is research provenance rather than a
-  maintained command-line workflow.
-- `evaluate_sampled_rag_fts.py` chunks sampled paper workspaces with the
-  application planner, embeds passages and queries, ranks document and corpus
-  scopes in a temporary PostgreSQL table, and writes multi-paper results plus a
-  blinded candidate pool.
-- `eval_embedding_cache.py` provides its device-independent float32 SQLite
-  cache; `sampled_rag_bm25.py` supplies the optional `pg_textsearch` challengers.
-- `recover_legacy_document.py` replays one pre-compact OCR/LLM checkpoint set
-  without provider calls, exports the full recovery evidence, and can atomically
-  publish only current-schema canonical statement spans with `--apply`.
-- `prepare_large_sampled_rag_eval.py` expands the paper sample;
-  `prepare_large_question_authoring.py` prepares and validates blinded cases.
-- `prepare_sampled_judgment_delta.py` removes already judged/authored candidates
-  and balances the remaining blinded grading work across shards.
-- `consolidate_sampled_bm25_judgments.py` measures agreement and adjudicates
-  disputes; `rescore_sampled_rag_fts.py` applies grades to locked rankings.
+The compiler-guided TeX gold replay belongs to the offline research workflow and
+therefore lives at `research_pipeline.s06_analysis.compiler_guided_tex_gold_replay`.
 
 Focused coverage lives in `tests/scripts/test_evaluate_sampled_rag_fts.py`;
 test-runner policy is in `tests/TESTING_GUIDELINES.md`.
@@ -69,16 +67,18 @@ Run commands from `backend` so project imports resolve consistently:
 
 ```bash
 source .venv/bin/activate
-uv run python -m scripts.evaluate_sampled_rag_fts --help
+uv run python -m scripts.retrieval_evaluation.evaluate_sampled_rag_fts --help
+uv run python -m scripts.external_sources.sync_external_source_corpora --help
+uv run python -m scripts.maintenance.backfill_document_metadata --help
 bash scripts/run-tests-bounded.sh fast
 ```
 
 Each maintained executable module's `main()` and argparse subcommands are its
 CLI interface. Prefer the commands in the relevant tuning document for a real
 evaluation run because the input artifact versions, PostgreSQL extensions,
-model settings, and output locations are part of the experiment. The focused
-legacy evaluator is retained only to document the earlier study. Internal
-ranking, cache, and JSON helpers are shared implementation details.
+model settings, and output locations are part of the experiment. Archived
+modules are provenance, not supported commands. Internal ranking, cache, and
+JSON helpers are shared implementation details.
 
 Legacy document recovery defaults to a dry run and requires an isolated staging
 database restored from the old dump. Its target preflight accepts only the

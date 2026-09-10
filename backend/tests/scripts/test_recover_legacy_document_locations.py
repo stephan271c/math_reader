@@ -9,12 +9,12 @@ from uuid import UUID
 
 import pytest
 
-import scripts.recover_legacy_document as recovery_module
+import scripts.maintenance.recover_legacy_document as recovery_module
 from app.ingestion.ocr_providers.contracts import OcrParseResult
 from app.statement_index.sanitization import AppResolvedStatements
 from doc_processing.extraction.contracts import NormalizedExtractionPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
-from scripts.recover_legacy_document import (
+from scripts.maintenance.recover_legacy_document import (
     LegacyDocument,
     LegacyExtractionPart,
     _json_document,

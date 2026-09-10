@@ -7,7 +7,7 @@ corpus behavior. It is not a pytest fixture and must not be used by unit or
 component tests.
 
 From `backend/`, activate `.venv` and run
-`uv run python -m scripts.evaluate_external_source_search` only after synchronizing
+`uv run python -m scripts.external_sources.evaluate_external_source_search` only after synchronizing
 the selected corpora. Record the upstream corpus revisions with any published
 result so changes in mutable source data are distinguishable from retrieval-code
 changes.

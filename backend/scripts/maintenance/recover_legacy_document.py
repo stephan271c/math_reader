@@ -79,7 +79,7 @@ from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
 DEFAULT_SOURCE_DATABASE_URL = (
     "postgresql+psycopg://postgres:postgres@localhost:5433/math_reader_recovery_fc32"
 )
-DEFAULT_OUTPUT_ROOT = Path(__file__).resolve().parents[2] / ".runtime" / "recovery"
+DEFAULT_OUTPUT_ROOT = Path(__file__).resolve().parents[3] / ".runtime" / "recovery"
 
 
 @dataclass(frozen=True, slots=True)

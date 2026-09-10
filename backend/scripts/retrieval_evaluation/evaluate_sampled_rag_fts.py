@@ -29,17 +29,20 @@ from doc_processing.retrieval.search_normalization import (
     normalize_search_text,
     normalize_websearch_query,
 )
-from scripts.eval_embedding_cache import (
+from scripts.retrieval_evaluation.eval_embedding_cache import (
     CachedEmbedding,
     EmbeddingCacheSpec,
     EmbeddingSqliteCache,
 )
-from scripts.sampled_rag_bm25 import bm25_modes, create_bm25_indexes
+from scripts.retrieval_evaluation.sampled_rag_bm25 import (
+    bm25_modes,
+    create_bm25_indexes,
+)
 
 
 Scope = Literal["document", "corpus"]
 LexicalEngine = Literal["postgres_fts", "pg_textsearch"]
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 GRADE_RELEVANT_MIN = 2
 DEFAULT_CANDIDATE_LIMIT = 150
 DEFAULT_POOL_DEPTH = 20

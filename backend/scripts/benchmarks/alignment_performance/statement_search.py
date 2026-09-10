@@ -1,4 +1,7 @@
-"""Bounded prepared statement searches; run from backend with uv run python -m scripts.alignment_performance.statement_search.
+"""Bounded prepared statement searches.
+
+Run from backend with ``uv run python -m
+scripts.benchmarks.alignment_performance.statement_search``.
 
 Medians of five warm search-only calls. Scope/query construction is excluded.
 The first compiled DP call is reported separately from its five warm calls.

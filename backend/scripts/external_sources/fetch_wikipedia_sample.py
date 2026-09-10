@@ -1,6 +1,7 @@
 """Fetch up to 100 fixed Wikipedia articles, caching exact HTML without images.
 
-Run from backend: uv run python -m scripts.fetch_wikipedia_sample --limit 10
+Run from backend: uv run python -m
+scripts.external_sources.fetch_wikipedia_sample --limit 10
 Repeat with --limit 100 to grow the manifest using the same cached revisions.
 """
 
@@ -33,7 +34,7 @@ from app.external_sources.wikipedia_sync import (
 
 DEFAULT_TITLES = Path(__file__).with_name("wikipedia_sample_titles.txt")
 DEFAULT_DESTINATION = (
-    Path(__file__).resolve().parents[2] / ".runtime/external_sources/wikipedia-sample"
+    Path(__file__).resolve().parents[3] / ".runtime/external_sources/wikipedia-sample"
 )
 
 

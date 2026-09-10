@@ -43,11 +43,11 @@ To try real Wikipedia articles without the Kiwix archive, run from `backend`:
 
 ```sh
 source .venv/bin/activate
-uv run python -m scripts.fetch_wikipedia_sample --limit 10
-uv run python -m scripts.fetch_wikipedia_sample --limit 100
+uv run python -m scripts.external_sources.fetch_wikipedia_sample --limit 10
+uv run python -m scripts.external_sources.fetch_wikipedia_sample --limit 100
 ```
 
-The checked-in `scripts/wikipedia_sample_titles.txt` selects 100 connected math
+The checked-in `scripts/external_sources/wikipedia_sample_titles.txt` selects 100 connected math
 articles. The downloader requests HTML and revision metadata, caches compressed
 HTML without downloading images, honors bounded rate-limit retries, and resumes
 from cached articles. Use `--titles` and `--destination` to select another fixed

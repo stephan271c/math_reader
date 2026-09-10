@@ -1,6 +1,7 @@
 """Bounded, process-local ordered-alignment timings (no production instrumentation).
 
-Run from backend: uv run python -m scripts.alignment_performance.ordered_alignment
+Run from backend: uv run python -m
+scripts.benchmarks.alignment_performance.ordered_alignment
 Timing and tracemalloc use separate passes. Inputs and imports are excluded;
 normalization is measured separately from prepared-token alignment. No shared
 cache is warmed or retained by these algorithms. Legacy character scoring is

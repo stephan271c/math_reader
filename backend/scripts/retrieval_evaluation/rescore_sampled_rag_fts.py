@@ -12,7 +12,7 @@ from pathlib import Path
 import random
 from typing import Any
 
-from scripts.evaluate_sampled_rag_fts import (
+from scripts.retrieval_evaluation.evaluate_sampled_rag_fts import (
     DEFAULT_METRIC_DEPTHS,
     _mean_metrics,
     _paper_cluster_ci,

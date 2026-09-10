@@ -3,17 +3,17 @@ import sqlite3
 import pytest
 
 from app.core.config import Settings
-from scripts.eval_embedding_cache import (
+from scripts.retrieval_evaluation.eval_embedding_cache import (
     CachedEmbedding,
     EmbeddingCacheSpec,
     EmbeddingSqliteCache,
 )
-from scripts.evaluate_sampled_rag_fts import (
+from scripts.retrieval_evaluation.evaluate_sampled_rag_fts import (
     EvalChunk,
     _embed_for_evaluation,
     query_metrics,
 )
-from scripts.sampled_rag_bm25 import BM25_VARIANTS, bm25_ranking
+from scripts.retrieval_evaluation.sampled_rag_bm25 import BM25_VARIANTS, bm25_ranking
 
 
 def test_query_metrics_supports_multiple_graded_relevant_chunks() -> None:
@@ -182,7 +182,8 @@ def test_embedding_eval_reuses_cache_without_loading_model(
             return FakeModel()
 
     monkeypatch.setattr(
-        "scripts.evaluate_sampled_rag_fts.EmbeddingModelCache", FakeRuntime
+        "scripts.retrieval_evaluation.evaluate_sampled_rag_fts.EmbeddingModelCache",
+        FakeRuntime,
     )
     cache_path = tmp_path / "cache" / "embeddings.sqlite3"
     first = _embed_for_evaluation(
@@ -209,7 +210,8 @@ def test_embedding_eval_reuses_cache_without_loading_model(
             raise AssertionError("A full cache hit must not construct the runtime")
 
     monkeypatch.setattr(
-        "scripts.evaluate_sampled_rag_fts.EmbeddingModelCache", ModelLoadForbidden
+        "scripts.retrieval_evaluation.evaluate_sampled_rag_fts.EmbeddingModelCache",
+        ModelLoadForbidden,
     )
     second = _embed_for_evaluation(
         chunks=chunks,

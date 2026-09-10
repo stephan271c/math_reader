@@ -31,7 +31,7 @@ from app.external_sources.retrieval import (
 )
 
 
-REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_FIXTURE = (
     REPOSITORY_ROOT
     / "backend/evaluation/benchmarks/external_source_search/judged_queries.json"

@@ -84,7 +84,7 @@ def test_downloader_keeps_prior_manifest_on_failed_expansion_and_resumes_cached_
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from scripts import fetch_wikipedia_sample as downloader
+    from scripts.external_sources import fetch_wikipedia_sample as downloader
 
     write_sample(tmp_path)
     original = (tmp_path / "manifest.json").read_bytes()

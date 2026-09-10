@@ -1,4 +1,8 @@
-"""Bounded fuzzy generation benchmark; run from backend with uv run python -m scripts.alignment_performance.fuzzy_candidates."""
+"""Bounded fuzzy generation benchmark.
+
+Run from backend with ``uv run python -m
+scripts.benchmarks.alignment_performance.fuzzy_candidates``.
+"""
 
 from __future__ import annotations
 

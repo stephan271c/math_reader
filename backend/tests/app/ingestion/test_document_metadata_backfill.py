@@ -9,8 +9,8 @@ from celery.exceptions import OperationalError
 from app.document_pipeline.tasks import build_celery_document_pipeline_publisher
 from app.documents.models import Document, DocumentArtifact, DocumentSearchMetadata
 from app.ingestion.schemas import AdmittedExtractionPipelineConfig
-import scripts.backfill_document_metadata as backfill_module
-from scripts.backfill_document_metadata import backfill_document_metadata
+import scripts.maintenance.backfill_document_metadata as backfill_module
+from scripts.maintenance.backfill_document_metadata import backfill_document_metadata
 from tests.app.extraction_reference_fixtures import emergency_extraction_reference
 
 REFERENCE = emergency_extraction_reference(chunk_limit=7777).to_task_arg()
