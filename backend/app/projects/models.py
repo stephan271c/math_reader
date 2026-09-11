@@ -11,9 +11,13 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
+    String,
+    Text,
     UniqueConstraint,
     text,
 )
@@ -48,6 +52,49 @@ class Project(UUIDPrimaryKeyMixin, Base):
         back_populates="project",
         cascade="all, delete-orphan",
     )
+    markdown_artifacts: Mapped[list["ProjectMarkdownArtifact"]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
+
+
+class ProjectMarkdownArtifact(UUIDPrimaryKeyMixin, Base):
+    """Current generated Markdown, owned by its project independently of chats."""
+
+    __tablename__ = "project_markdown_artifacts"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id", "filename", name="uq_project_markdown_artifacts_filename"
+        ),
+        CheckConstraint(
+            "char_length(filename) > 3 AND right(filename, 3) = '.md' "
+            "AND position('/' in filename) = 0 "
+            "AND position(chr(92) in filename) = 0 "
+            "AND filename !~ '[[:cntrl:]]'",
+            name="ck_project_markdown_artifacts_flat_filename",
+        ),
+        Index("ix_project_markdown_artifacts_project_id_id", "project_id", "id"),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(255, collation="C"), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=text("CURRENT_TIMESTAMP"),
+        nullable=False,
+    )
+
+    project: Mapped["Project"] = relationship(back_populates="markdown_artifacts")
 
 
 class ProjectDocument(Base):

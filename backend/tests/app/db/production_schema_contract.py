@@ -64,6 +64,12 @@ class TimestampBehavior:
 
 # Exact-cover annotations: tests prove there are neither omissions nor stale keys.
 TABLE_AUTHORITIES: dict[str, TableAuthority] = {
+    "project_markdown_artifacts": TableAuthority(
+        "Current generated Markdown with stable project/filename identity",
+        "project artifact API and virtual-file backend",
+        "project artifact service commits each overwrite and exact edit",
+        "project lifetime, independent of originating chats",
+    ),
     "document_search_metadata": TableAuthority(
         "First coarse OCR chunk title, terms, concepts, and independent extraction state",
         "project document search and metadata worker",
@@ -365,6 +371,13 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
 }
 
 TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
+    "project_markdown_artifacts.created_at": TimestampBehavior(
+        "stable artifact creation time", "database default"
+    ),
+    "project_markdown_artifacts.updated_at": TimestampBehavior(
+        "current artifact content/title write time",
+        "project artifact service database clock",
+    ),
     "document_search_metadata.updated_at": TimestampBehavior(
         "Metadata task/result last mutation", "metadata repository application clock"
     ),

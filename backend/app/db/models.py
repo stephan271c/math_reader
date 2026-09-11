@@ -27,7 +27,7 @@ from app.llm_registry.models import (
     LlmProviderModel,
     LlmTaskSelection,
 )
-from app.projects.models import Project, ProjectDocument
+from app.projects.models import Project, ProjectDocument, ProjectMarkdownArtifact
 from app.rag.models import DocumentChunk
 from app.external_sources.models import (
     ExternalSourceCatalogIdentity,
@@ -73,6 +73,7 @@ __all__ = [
     "DocumentStatementLabel",
     "Project",
     "ProjectDocument",
+    "ProjectMarkdownArtifact",
     "ExternalSourceSyncState",
     "ExternalSourceSetting",
     "ExternalSourceDocument",

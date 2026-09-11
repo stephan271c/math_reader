@@ -1227,6 +1227,84 @@ export type OcrSettingsStatus = {
 };
 
 /**
+ * ProjectArtifactPageRead
+ */
+export type ProjectArtifactPageRead = {
+    /**
+     * Items
+     */
+    items: Array<ProjectArtifactSummaryRead>;
+    /**
+     * Next Cursor
+     */
+    next_cursor: string | null;
+};
+
+/**
+ * ProjectArtifactRead
+ */
+export type ProjectArtifactRead = {
+    /**
+     * Content
+     */
+    content: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * ProjectArtifactSummaryRead
+ */
+export type ProjectArtifactSummaryRead = {
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
  * ProjectCreate
  */
 export type ProjectCreate = {
@@ -4893,6 +4971,127 @@ export type UpdateProjectResponses = {
 };
 
 export type UpdateProjectResponse = UpdateProjectResponses[keyof UpdateProjectResponses];
+
+export type ListProjectArtifactsData = {
+    body?: never;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+    };
+    query?: {
+        /**
+         * Cursor
+         */
+        cursor?: string | null;
+        /**
+         * Limit
+         */
+        limit?: number;
+    };
+    url: '/api/v1/projects/{project_id}/artifacts';
+};
+
+export type ListProjectArtifactsErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type ListProjectArtifactsError = ListProjectArtifactsErrors[keyof ListProjectArtifactsErrors];
+
+export type ListProjectArtifactsResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProjectArtifactPageRead;
+};
+
+export type ListProjectArtifactsResponse = ListProjectArtifactsResponses[keyof ListProjectArtifactsResponses];
+
+export type GetProjectArtifactData = {
+    body?: never;
+    path: {
+        /**
+         * Project Id
+         */
+        project_id: string;
+        /**
+         * Artifact Id
+         */
+        artifact_id: string;
+    };
+    query?: never;
+    url: '/api/v1/projects/{project_id}/artifacts/{artifact_id}';
+};
+
+export type GetProjectArtifactErrors = {
+    /**
+     * Bad Request
+     */
+    400: ErrorResponse;
+    /**
+     * Not Found
+     */
+    404: ErrorResponse;
+    /**
+     * Conflict
+     */
+    409: ErrorResponse;
+    /**
+     * Unsupported Media Type
+     */
+    415: ErrorResponse;
+    /**
+     * Unprocessable Content
+     */
+    422: ErrorResponse;
+    /**
+     * Internal Server Error
+     */
+    500: ErrorResponse;
+    /**
+     * Service Unavailable
+     */
+    503: ErrorResponse;
+};
+
+export type GetProjectArtifactError = GetProjectArtifactErrors[keyof GetProjectArtifactErrors];
+
+export type GetProjectArtifactResponses = {
+    /**
+     * Successful Response
+     */
+    200: ProjectArtifactRead;
+};
+
+export type GetProjectArtifactResponse = GetProjectArtifactResponses[keyof GetProjectArtifactResponses];
 
 export type ListProjectChatThreadsData = {
     body?: never;

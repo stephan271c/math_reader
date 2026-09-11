@@ -407,6 +407,44 @@ def upgrade() -> None:
         sa.UniqueConstraint("name", name="uq_project_name"),
     )
     op.create_table(
+        "project_markdown_artifacts",
+        sa.Column("id", sa.Uuid(), nullable=False),
+        sa.Column("project_id", sa.Uuid(), nullable=False),
+        sa.Column("filename", sa.String(length=255, collation="C"), nullable=False),
+        sa.Column("title", sa.String(length=255), nullable=False),
+        sa.Column("content", sa.Text(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
+            nullable=False,
+        ),
+        sa.CheckConstraint(
+            "char_length(filename) > 3 AND right(filename, 3) = '.md' "
+            "AND position('/' in filename) = 0 "
+            "AND position(chr(92) in filename) = 0 "
+            "AND filename !~ '[[:cntrl:]]'",
+            name="ck_project_markdown_artifacts_flat_filename",
+        ),
+        sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint(
+            "project_id", "filename", name="uq_project_markdown_artifacts_filename"
+        ),
+    )
+    op.create_index(
+        "ix_project_markdown_artifacts_project_id_id",
+        "project_markdown_artifacts",
+        ["project_id", "id"],
+        unique=False,
+    )
+    op.create_table(
         "arxiv_document_sources",
         sa.Column("document_id", sa.Uuid(), nullable=False),
         sa.Column("arxiv_id", sa.String(length=72), nullable=False),
@@ -1253,6 +1291,11 @@ def downgrade() -> None:
     op.drop_index("ix_chat_threads_project_id", table_name="chat_threads")
     op.drop_table("chat_threads")
     op.drop_table("arxiv_document_sources")
+    op.drop_index(
+        "ix_project_markdown_artifacts_project_id_id",
+        table_name="project_markdown_artifacts",
+    )
+    op.drop_table("project_markdown_artifacts")
     op.drop_table("projects")
     op.drop_table("llm_model_context_preferences")
     op.drop_table("llm_task_selections")

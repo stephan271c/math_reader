@@ -2281,6 +2281,76 @@
       "type": "timestamp with time zone"
     },
     {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "id",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "uuid"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "project_id",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "uuid"
+    },
+    {
+      "collation": "pg_catalog.C",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "filename",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "character varying(255)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "title",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "character varying(255)"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "content",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "text"
+    },
+    {
+      "collation": null,
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "created_at",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": "CURRENT_TIMESTAMP",
+      "generated": "",
+      "identity": "",
+      "name": "updated_at",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "timestamp with time zone"
+    },
+    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -3273,6 +3343,42 @@
       "kind": "u",
       "name": "uq_project_documents_filename",
       "table": "project_documents",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (char_length(filename::text) > 3 AND \"right\"(filename::text, 3) = '.md'::text AND POSITION(('/'::text) IN (filename)) = 0 AND POSITION((chr(92)) IN (filename)) = 0 AND filename::text !~ '[[:cntrl:]]'::text)",
+      "kind": "c",
+      "name": "ck_project_markdown_artifacts_flat_filename",
+      "table": "project_markdown_artifacts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "PRIMARY KEY (id)",
+      "kind": "p",
+      "name": "project_markdown_artifacts_pkey",
+      "table": "project_markdown_artifacts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE",
+      "kind": "f",
+      "name": "project_markdown_artifacts_project_id_fkey",
+      "table": "project_markdown_artifacts",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "UNIQUE (project_id, filename)",
+      "kind": "u",
+      "name": "uq_project_markdown_artifacts_filename",
+      "table": "project_markdown_artifacts",
       "validated": true
     },
     {
@@ -5565,6 +5671,88 @@
         {
           "collation": null,
           "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "ix_project_markdown_artifacts_project_id_id",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "project_markdown_artifacts",
+      "unique": false,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "project_markdown_artifacts_pkey",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": true,
+      "ready": true,
+      "reloptions": [],
+      "table": "project_markdown_artifacts",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
+          "expression": "project_id",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.uuid_ops"
+        },
+        {
+          "collation": "pg_catalog.C",
+          "direction": "asc",
+          "expression": "filename",
+          "included": false,
+          "nulls": "last",
+          "opclass": "pg_catalog.text_ops"
+        }
+      ],
+      "method": "btree",
+      "name": "uq_project_markdown_artifacts_filename",
+      "nulls_not_distinct": false,
+      "predicate": null,
+      "primary": false,
+      "ready": true,
+      "reloptions": [],
+      "table": "project_markdown_artifacts",
+      "unique": true,
+      "valid": true
+    },
+    {
+      "elements": [
+        {
+          "collation": null,
+          "direction": "asc",
           "expression": "id",
           "included": false,
           "nulls": "last",
@@ -5828,6 +6016,12 @@
     {
       "kind": "ordinary_table",
       "name": "project_documents",
+      "persistence": "p",
+      "reloptions": []
+    },
+    {
+      "kind": "ordinary_table",
+      "name": "project_markdown_artifacts",
       "persistence": "p",
       "reloptions": []
     },

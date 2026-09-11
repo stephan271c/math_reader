@@ -494,6 +494,39 @@ export const zOcrSettingsStatus = z.strictObject({
 });
 
 /**
+ * ProjectArtifactRead
+ */
+export const zProjectArtifactRead = z.strictObject({
+    content: z.string(),
+    created_at: z.iso.datetime(),
+    filename: z.string(),
+    id: z.uuid(),
+    project_id: z.uuid(),
+    title: z.string(),
+    updated_at: z.iso.datetime()
+});
+
+/**
+ * ProjectArtifactSummaryRead
+ */
+export const zProjectArtifactSummaryRead = z.strictObject({
+    created_at: z.iso.datetime(),
+    filename: z.string(),
+    id: z.uuid(),
+    project_id: z.uuid(),
+    title: z.string(),
+    updated_at: z.iso.datetime()
+});
+
+/**
+ * ProjectArtifactPageRead
+ */
+export const zProjectArtifactPageRead = z.strictObject({
+    items: z.array(zProjectArtifactSummaryRead),
+    next_cursor: z.uuid().nullable()
+});
+
+/**
  * ProjectCreate
  */
 export const zProjectCreate = z.strictObject({
@@ -1866,6 +1899,30 @@ export const zUpdateProjectPath = z.object({
  * Successful Response
  */
 export const zUpdateProjectResponse = zProjectRead;
+
+export const zListProjectArtifactsPath = z.object({
+    project_id: z.uuid()
+});
+
+export const zListProjectArtifactsQuery = z.object({
+    cursor: z.uuid().nullish(),
+    limit: z.int().gte(1).lte(200).optional().default(100)
+});
+
+/**
+ * Successful Response
+ */
+export const zListProjectArtifactsResponse = zProjectArtifactPageRead;
+
+export const zGetProjectArtifactPath = z.object({
+    project_id: z.uuid(),
+    artifact_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zGetProjectArtifactResponse = zProjectArtifactRead;
 
 export const zListProjectChatThreadsPath = z.object({
     project_id: z.uuid()

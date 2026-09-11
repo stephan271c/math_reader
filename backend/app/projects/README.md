@@ -22,7 +22,12 @@ boundary without reimplementing them.
   mutation authority, and retained run manager for FastAPI handlers.
 - `repository.py`: session-scoped persistence interface for project metadata,
   document memberships, thread IDs, document listings, and chat-facing snapshots.
-- `models.py`: `Project` and the many-to-many `ProjectDocument` membership model.
+- `models.py`: `Project`, the many-to-many `ProjectDocument` membership model,
+  and project-owned `ProjectMarkdownArtifact` records.
+- `artifacts.py`: independent transactions for listing, reading, overwriting,
+  and exact-text editing of the project's flat Markdown artifact collection.
+- `artifact_routes.py` and `artifact_schemas.py`: pageable artifact list/read API
+  and detached snapshots shared with agent virtual-file callers.
 - `snapshots.py`: strict, immutable project-document state persisted in chat
   baselines and used to detect document additions or revisions between turns.
 - `schemas.py` and `exceptions.py`: closed HTTP request/response models and stable
@@ -69,6 +74,24 @@ Other internal callers use `ProjectsRepository` with a caller-owned session.
 Ingestion uses its membership methods when creating or linking documents; chat and agent tools use project existence, membership, document lists,
 and `list_document_snapshots()`; RAG queries join through `ProjectDocument` to
 enforce project scope.
+
+Generated Markdown uses `ProjectArtifactService(session_factory)`. The service
+accepts a project ID and a literal flat filename such as `notes.md`; virtual-file
+callers remove their `/notes/` mount prefix before calling it. Each successful
+`write_file` and `edit_file` commits its own transaction before returning a
+detached artifact snapshot. A filename keeps its artifact ID when overwritten.
+An explicit title updates the display title; otherwise a create uses the filename
+stem and an overwrite preserves the existing title. Exact edits require one
+matching occurrence unless `replace_all=True`, and reject empty or missing search
+text. They do not require a previous read or a revision argument.
+
+`GET /projects/{project_id}/artifacts` returns summary pages with a UUID
+`next_cursor`; limits are 1–200 and the default is 100. Pass the cursor back to
+reach the next page. `GET /projects/{project_id}/artifacts/{artifact_id}` reads
+the current Markdown body in `content`. Generated artifacts are separate from
+PDF/OCR `DocumentArtifact` records and have no chat ownership. They survive chat
+failure, deletion, and rollback; their project foreign key cascades project
+deletion.
 
 There is no package-level facade in `app.projects.__init__`. Import the narrow
 repository, model, schema, or snapshot contract from its defining module.
