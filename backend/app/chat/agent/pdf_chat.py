@@ -36,6 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.chat.agent.chat_model import create_chat_model
+from app.chat.agent.artifact_middleware import ArtifactProvenanceMiddleware
 from app.chat.agent.checkpoint_state import PdfChatCheckpointState
 from app.chat.agent.compaction import DynamicPdfChatCompactionMiddleware
 from app.chat.agent.input_types import PdfTurnAgentInput
@@ -478,6 +479,7 @@ def _compile_pdf_chat_agent(
             _ApplicationOwnedSummarization(),
             SelectPdfChatModelMiddleware(settings=settings),
             *build_tool_call_safety_middleware(),
+            ArtifactProvenanceMiddleware(),
             *extra_middleware,
             ExternalSourceToolAuthorizationMiddleware(session_factory=session_factory),
             DynamicPdfChatCompactionMiddleware(is_subagent=is_subagent),

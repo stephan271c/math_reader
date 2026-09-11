@@ -3,7 +3,12 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.projects.artifact_citations import (
+    ArtifactCitationProvenance,
+    ProjectArtifactCitationPart,
+)
 
 PROJECT_ARTIFACT_PAGE_DEFAULT = 100
 PROJECT_ARTIFACT_PAGE_MAX = 200
@@ -22,6 +27,14 @@ class ProjectArtifactSummaryRead(BaseModel):
 
 class ProjectArtifactRead(ProjectArtifactSummaryRead):
     content: str
+    citation_provenance: ArtifactCitationProvenance = Field(
+        default_factory=ArtifactCitationProvenance, exclude=True
+    )
+
+    @computed_field
+    @property
+    def citation_parts(self) -> tuple[ProjectArtifactCitationPart, ...]:
+        return self.citation_provenance.public_parts()
 
 
 class ProjectArtifactPageRead(BaseModel):

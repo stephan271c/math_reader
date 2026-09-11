@@ -19,12 +19,14 @@ from pydantic import (
 )
 
 from app.chat.assistant_payloads import (
+    AssistantCitationExclusionsData,
     AssistantCitationLineTarget as CitationLineTarget,
     AssistantCitationPdfTarget as CitationPdfTarget,
     AssistantRagCitationSource as RagCitationSource,
     AssistantRagSourcesData as RagSourcesData,
     AssistantProjectDocumentsDisplayData as ProjectDocumentsDisplayData,
     AssistantReadFileDisplayData as ReadFileDisplayData,
+    AssistantSavedArtifactDisplayData,
     AssistantExternalSourceToolDisplayData as ExternalSourceToolDisplayData,
     AssistantStatementMentionAnnotationsData as StatementMentionAnnotationsData,
     AssistantStatementSearchSourceData as StatementSearchSourceData,
@@ -41,6 +43,7 @@ from app.chat.public_metadata import (
 )
 
 __all__ = [
+    "DataCitationExclusionsChunk",
     "CitationLineTarget",
     "CitationPdfTarget",
     "RagCitationSource",
@@ -242,6 +245,20 @@ class DataProjectDocumentsResultChunk(StreamChunkModel):
     transient: bool | None = None
 
 
+class DataSavedArtifactResultChunk(StreamChunkModel):
+    type: Literal["data-saved-artifact-result"] = "data-saved-artifact-result"
+    id: str
+    data: AssistantSavedArtifactDisplayData
+    transient: bool | None = None
+
+
+class DataCitationExclusionsChunk(StreamChunkModel):
+    type: Literal["data-citation-exclusions"] = "data-citation-exclusions"
+    id: str
+    data: AssistantCitationExclusionsData
+    transient: bool | None = None
+
+
 class DataExternalSourceToolResultChunk(StreamChunkModel):
     type: Literal["data-external-source-tool-result"] = (
         "data-external-source-tool-result"
@@ -310,6 +327,8 @@ StreamChunk = Annotated[
     | DataReadFileResultChunk
     | DataProjectDocumentsResultChunk
     | DataExternalSourceToolResultChunk
+    | DataSavedArtifactResultChunk
+    | DataCitationExclusionsChunk
     | DataStatementMentionAnnotationsChunk,
     Field(discriminator="type"),
 ]

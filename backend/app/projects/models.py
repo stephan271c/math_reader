@@ -22,6 +22,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.base import Base, UUIDPrimaryKeyMixin
 from app.db.types import NulStrippingString
@@ -83,6 +84,12 @@ class ProjectMarkdownArtifact(UUIDPrimaryKeyMixin, Base):
     filename: Mapped[str] = mapped_column(String(255, collation="C"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+    citation_provenance: Mapped[dict] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=lambda: {"version": 1, "sources": []},
+        server_default=text('\'{"version": 1, "sources": []}\'::jsonb'),
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=text("CURRENT_TIMESTAMP"),

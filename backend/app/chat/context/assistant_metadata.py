@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from app.chat.assistant_payloads import (
+    AssistantCitationExclusionsData,
     AssistantCitationLineTarget,
     AssistantCitationPdfTarget,
     AssistantLineRegion,
@@ -27,6 +28,7 @@ from app.chat.assistant_payloads import (
     AssistantRagSourcesData,
     AssistantExternalSourceToolDisplayData,
     AssistantReadFileDisplayData,
+    AssistantSavedArtifactDisplayData,
     AssistantRetrievalStatementContext,
     AssistantStatementSearchNameResolution,
     AssistantStatementSearchSourceData,
@@ -40,6 +42,8 @@ from app.chat.assistant_payloads import (
 from app.chat.context.snapshot import ChatContextSnapshot
 
 __all__ = [
+    "AssistantCitationExclusionsData",
+    "AssistantCitationExclusionsPart",
     "AssistantCitationLineTarget",
     "AssistantCitationPdfTarget",
     "AssistantLineRegion",
@@ -91,6 +95,13 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
 
 
 type AssistantToolPartType = Literal[
+    "tool-ls",
+    "tool-read_file",
+    "tool-write_file",
+    "tool-edit_file",
+    "tool-grep",
+    "tool-task",
+    "tool-write_todos",
     "tool-list_project_documents",
     "tool-search_project",
     "tool-read_source",
@@ -162,6 +173,16 @@ class AssistantExternalSourceToolResultPart(_AssistantDataPart):
     data: AssistantExternalSourceToolDisplayData
 
 
+class AssistantSavedArtifactResultPart(_AssistantDataPart):
+    type: Literal["data-saved-artifact-result"]
+    data: AssistantSavedArtifactDisplayData
+
+
+class AssistantCitationExclusionsPart(_AssistantDataPart):
+    type: Literal["data-citation-exclusions"]
+    data: AssistantCitationExclusionsData
+
+
 class AssistantStatementMentionAnnotationsPart(_CanonicalAssistantValue):
     """Application-owned finalization data, independent of tool call state."""
 
@@ -179,6 +200,8 @@ type AssistantUiPart = Annotated[
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
     | AssistantExternalSourceToolResultPart
+    | AssistantSavedArtifactResultPart
+    | AssistantCitationExclusionsPart
     | AssistantStatementMentionAnnotationsPart,
     Field(union_mode="left_to_right"),
 ]
@@ -240,6 +263,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
     )
     citation_context: AssistantCitationContext | None = None
     checkpoint_id: StrictStr | None = None
+    # The initial fork owns a completed boundary, but no replayable input turn.
     # Optional only for text-only responses and duration-free legacy rows.
     activity_duration_ms: AssistantDurationMs | None = None
     context_snapshot: ChatContextSnapshot | None = None
@@ -435,19 +459,25 @@ def assistant_data_part(
         "data-read-file-result",
         "data-project-documents-result",
         "data-external-source-tool-result",
+        "data-saved-artifact-result",
+        "data-citation-exclusions",
     ],
     part_id: str,
     data: AssistantStatementSearchSourceData
     | AssistantRagSourcesData
     | AssistantReadFileDisplayData
     | AssistantProjectDocumentsDisplayData
-    | AssistantExternalSourceToolDisplayData,
+    | AssistantExternalSourceToolDisplayData
+    | AssistantSavedArtifactDisplayData
+    | AssistantCitationExclusionsData,
 ) -> (
     AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
     | AssistantProjectDocumentsResultPart
     | AssistantExternalSourceToolResultPart
+    | AssistantSavedArtifactResultPart
+    | AssistantCitationExclusionsPart
 ):
     """Embed one admitted source value directly in its durable UI part."""
 
@@ -457,6 +487,18 @@ def assistant_data_part(
         "data": data,
     }
     fields = set(values)
+    if part_type == "data-citation-exclusions" and isinstance(
+        data, AssistantCitationExclusionsData
+    ):
+        return AssistantCitationExclusionsPart.model_construct(
+            _fields_set=fields, **values
+        )
+    if part_type == "data-saved-artifact-result" and isinstance(
+        data, AssistantSavedArtifactDisplayData
+    ):
+        return AssistantSavedArtifactResultPart.model_construct(
+            _fields_set=fields, **values
+        )
     if part_type == "data-statement-search-source" and isinstance(
         data, AssistantStatementSearchSourceData
     ):

@@ -283,6 +283,11 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
 }
 
 JSON_CONTRACTS: dict[str, JsonContract] = {
+    "project_markdown_artifacts.citation_provenance": JsonContract(
+        "app.projects.artifact_citations",
+        "original PDF and external source evidence referenced by generated Markdown",
+        "strict version 1 discriminated evidence models; independent of originating chat",
+    ),
     "document_search_metadata.key_terms": JsonContract(
         "document metadata extraction",
         "bounded source-supported term strings",

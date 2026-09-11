@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from uuid import uuid4
 
 import pytest
 from langchain_core.messages import ToolMessage
@@ -12,6 +13,12 @@ from app.chat.assistant_payloads import (
     TOOL_RESULT_PREVIEW_MAX_CHARS,
 )
 from app.chat.context.assistant_metadata import AssistantUiPart as AssistantUiPartV4
+from app.chat.message_parts import (
+    assistant_message_parts,
+    message_parts_from_storage,
+    message_parts_to_storage,
+)
+from app.chat.public_metadata import project_public_message_parts
 from app.chat.streaming.mapper import AssistantStreamState
 from app.chat.streaming.tool_parts import (
     ChatStreamArtifactContractError,
@@ -21,6 +28,11 @@ from app.chat.streaming.tool_parts import (
     ToolOutputResult,
     tool_data_chunks,
     tool_output_result,
+)
+from app.projects.artifact_citations import (
+    ArtifactCitationProvenance,
+    ArtifactRetrievalEvidence,
+    ArtifactTaskResult,
 )
 
 
@@ -114,6 +126,83 @@ def _empty_markdown_location() -> dict[str, None]:
         "start_offset": None,
         "end_offset": None,
     }
+
+
+@pytest.mark.parametrize("tool_name", ["read_file", "task"])
+def test_restored_canonical_conflicts_keep_alias_exclusions_in_stream_and_history(
+    tool_name,
+):
+    provenance = ArtifactCitationProvenance(
+        sources=tuple(
+            ArtifactRetrievalEvidence.model_validate({"source": source})
+            for source in (
+                _rag_source(),
+                _rag_source(snippet="Different original source text."),
+                _rag_source(citationId="doc-2:chunk:chunk_001", documentId="doc-2"),
+            )
+        )
+    )
+    artifact = (
+        {
+            "kind": "saved_artifact_read",
+            "citation_provenance": provenance.model_dump(mode="json", by_alias=True),
+        }
+        if tool_name == "read_file"
+        else ArtifactTaskResult(citation_provenance=provenance).model_dump(
+            mode="json", by_alias=True
+        )
+    )
+    output_result = tool_output_result(
+        ToolMessage(
+            "Generated notes.",
+            name=tool_name,
+            tool_call_id="call-note",
+            artifact=artifact,
+        )
+    )
+    chunks = tool_data_chunks("call-note", output_result)
+    assert [chunk.type for chunk in chunks] == [
+        "data-rag-sources",
+        "data-citation-exclusions",
+    ]
+    live = chunks[0].model_dump(mode="json", by_alias=True)["data"]["sources"][0]
+    assert live["citationId"] == "doc-2:chunk:chunk_001"
+    assert live["regions"][0]["rect"] == {"x0": 1, "y0": 2, "x1": 3, "y1": 4}
+    excluded = {"canonicalIds": ["doc-1:chunk:chunk_001"], "aliases": ["chunk_001"]}
+    assert chunks[1].model_dump(mode="json", by_alias=True)["data"] == excluded
+
+    state = AssistantStreamState()
+    state.start_tool_call(
+        tool_call_id="call-note",
+        tool_name=tool_name,
+        tool_input=canonicalize_pdf_chat_tool_input(
+            tool_name=tool_name,
+            tool_input=(
+                {"file_path": "/notes/note.md"}
+                if tool_name == "read_file"
+                else {
+                    "description": "Read the note",
+                    "subagent_type": "general-purpose",
+                }
+            ),
+        ),
+        title="Read notes",
+    )
+    state.complete_tool_call(
+        tool_call_id="call-note", output_result=output_result, data_chunks=chunks
+    )
+    completed = state.completed()
+    message_id = uuid4()
+    stored = assistant_message_parts(
+        message_id=message_id, ui_parts=completed.persisted_ui_parts
+    )
+    reopened = message_parts_from_storage(
+        message_parts_to_storage(stored), message_id=message_id
+    )
+    public = project_public_message_parts(reopened)
+    assert public[-1].type == "data-citation-exclusions"
+    assert public[-1].data.model_dump(mode="json", by_alias=True) == excluded
+    assert public[-2].data.sources[0].citation_id == live["citationId"]
 
 
 @pytest.mark.parametrize(

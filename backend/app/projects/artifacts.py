@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.projects.artifact_citations import ArtifactCitationProvenance
 from app.projects.artifact_schemas import (
     PROJECT_ARTIFACT_PAGE_DEFAULT,
     PROJECT_ARTIFACT_PAGE_MAX,
@@ -122,6 +123,7 @@ class ProjectArtifactService:
         content: str,
         *,
         title: str | None = None,
+        citation_provenance: ArtifactCitationProvenance | None = None,
     ) -> ProjectArtifactRead:
         validate_artifact_filename(filename)
         if "\x00" in content:
@@ -140,9 +142,15 @@ class ProjectArtifactService:
                 filename=filename,
                 title=display_title,
                 content=content,
+                citation_provenance=(
+                    citation_provenance or ArtifactCitationProvenance()
+                )
+                .referenced_by(content)
+                .model_dump(mode="json", by_alias=True),
             )
             changes = {
                 "content": statement.excluded.content,
+                "citation_provenance": statement.excluded.citation_provenance,
                 "updated_at": func.clock_timestamp(),
             }
             if title is not None:
@@ -166,6 +174,7 @@ class ProjectArtifactService:
         new_string: str,
         *,
         replace_all: bool = False,
+        citation_provenance: ArtifactCitationProvenance | None = None,
     ) -> ProjectArtifactRead:
         validate_artifact_filename(filename)
         if not old_string:
@@ -194,6 +203,12 @@ class ProjectArtifactService:
                     "The exact text occurs more than once. Supply unique text or replace_all."
                 )
             artifact.content = artifact.content.replace(old_string, new_string)
+            artifact.citation_provenance = (
+                ArtifactCitationProvenance.model_validate(artifact.citation_provenance)
+                .with_additional(citation_provenance or ArtifactCitationProvenance())
+                .referenced_by(artifact.content)
+                .model_dump(mode="json", by_alias=True)
+            )
             artifact.updated_at = func.clock_timestamp()
             await session.flush()
             await session.refresh(artifact)

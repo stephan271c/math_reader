@@ -39,6 +39,8 @@ from app.chat.assistant_payloads import (
     AssistantReadSourceArtifact,
     AssistantReadSourceInput,
     AssistantReadSourceOutput,
+    AssistantSavedArtifactReceipt,
+    AssistantSavedArtifactDisplayData,
     AssistantRetrievalResult,
     AssistantStatementSearchArtifact,
     AssistantStatementSearchArtifactSource,
@@ -52,10 +54,12 @@ from app.chat.assistant_payloads import (
 )
 from app.chat.streaming.langchain_adapter import content_to_text
 from app.chat.streaming.protocol import (
+    DataCitationExclusionsChunk,
     DataExternalSourceToolResultChunk,
     DataProjectDocumentsResultChunk,
     DataRagSourcesChunk,
     DataReadFileResultChunk,
+    DataSavedArtifactResultChunk,
     DataStatementSearchSourceChunk,
     ReasoningProviderMetadata,
     ReasoningTimingMetadata,
@@ -65,8 +69,23 @@ from app.chat.streaming.protocol import (
 )
 from app.documents.regions import RegionGeometryContractError
 from app.external_sources.citations import CITABLE_EXTERNAL_SOURCES
+from app.projects.artifact_citations import (
+    ArtifactCitationProvenance,
+    ArtifactExternalEvidence,
+    ArtifactReadEvidence,
+    ArtifactRetrievalEvidence,
+    ArtifactStatementEvidence,
+    ArtifactTaskResult,
+)
 
 _TOOL_STEP_TITLES = {
+    "ls": "Listing files",
+    "read_file": "Reading file",
+    "write_file": "Saving file",
+    "edit_file": "Editing file",
+    "grep": "Finding text",
+    "task": "Working with an assistant",
+    "write_todos": "Updating plan",
     "search_project": "Searching project",
     "search_statements": "Searching statements",
     "read_source": "Reading source",
@@ -325,7 +344,8 @@ class ExternalSourcesArtifact:
         *,
         output: AssistantExternalSourceSearchOutput
         | AssistantArxivSearchOutput
-        | AssistantReadSourceOutput,
+        | AssistantReadSourceOutput
+        | str,
         result_kind: Literal["search", "fetch"] | None = None,
     ) -> DataExternalSourceToolResultChunk:
         if isinstance(output, AssistantExternalSourceSearchOutput):
@@ -356,6 +376,9 @@ ParsedToolArtifact = (
     | ProjectDocumentsArtifact
     | ReadFileCitationArtifact
     | ExternalSourcesArtifact
+    | AssistantSavedArtifactReceipt
+    | ArtifactTaskResult
+    | ArtifactCitationProvenance
     | ToolArtifact
 )
 
@@ -536,12 +559,52 @@ def tool_data_chunks(
     | DataRagSourcesChunk
     | DataReadFileResultChunk
     | DataProjectDocumentsResultChunk
-    | DataExternalSourceToolResultChunk,
+    | DataExternalSourceToolResultChunk
+    | DataSavedArtifactResultChunk
+    | DataCitationExclusionsChunk,
     ...,
 ]:
     """Build structured source data chunks from known successful tool artifacts."""
 
+    if isinstance(output_result.artifact, ArtifactTaskResult):
+        task_result = output_result.artifact
+        saved_chunks = tuple(
+            _saved_artifact_chunk(tool_call_id, receipt)
+            for receipt in task_result.receipts
+        )
+        if output_result.status == "error":
+            return saved_chunks
+        return (
+            *saved_chunks,
+            *_provenance_source_chunks(
+                tool_call_id,
+                task_result.citation_provenance,
+                current_pdf_document_id=current_pdf_document_id,
+            ),
+        )
+    if isinstance(output_result.artifact, AssistantSavedArtifactReceipt):
+        return (_saved_artifact_chunk(tool_call_id, output_result.artifact),)
     if output_result.status == "error":
+        return ()
+    if output_result.tool_name == "read_file":
+        artifact = output_result.artifact
+        if isinstance(artifact, ArtifactCitationProvenance):
+            return _provenance_source_chunks(
+                tool_call_id,
+                artifact,
+                current_pdf_document_id=current_pdf_document_id,
+            )
+        if isinstance(artifact, ReadFileCitationArtifact):
+            return (
+                _read_file_result_chunk(
+                    tool_call_id,
+                    output_result,
+                    current_pdf_document_id=current_pdf_document_id,
+                    artifact=artifact,
+                ),
+            )
+        if isinstance(artifact, ExternalSourcesArtifact):
+            return (artifact.data_chunk(tool_call_id, output="", result_kind="fetch"),)
         return ()
     if output_result.tool_name == "search_statements":
         return _statement_search_source_chunks(tool_call_id, output_result)
@@ -605,6 +668,73 @@ def tool_data_chunks(
     return ()
 
 
+def _saved_artifact_chunk(
+    tool_call_id: str,
+    receipt: AssistantSavedArtifactReceipt,
+) -> DataSavedArtifactResultChunk:
+    return DataSavedArtifactResultChunk(
+        id=tool_call_id,
+        data=AssistantSavedArtifactDisplayData.model_validate(
+            receipt.model_dump(mode="python", exclude={"kind"})
+        ),
+    )
+
+
+def _provenance_source_chunks(
+    tool_call_id: str,
+    provenance: ArtifactCitationProvenance,
+    *,
+    current_pdf_document_id: str | None,
+) -> tuple[
+    DataReadFileResultChunk
+    | DataRagSourcesChunk
+    | DataStatementSearchSourceChunk
+    | DataExternalSourceToolResultChunk
+    | DataCitationExclusionsChunk,
+    ...,
+]:
+    chunks = []
+    for evidence in provenance.unambiguous_sources():
+        if isinstance(evidence, ArtifactReadEvidence):
+            chunks.append(
+                _read_file_result_chunk(
+                    tool_call_id,
+                    ToolOutputResult(
+                        tool_name="read_file",
+                        status="success",
+                        output=evidence.exact_model_visible_text,
+                    ),
+                    current_pdf_document_id=current_pdf_document_id,
+                    artifact=ReadFileCitationArtifact(data=evidence.artifact),
+                )
+            )
+        elif isinstance(evidence, ArtifactRetrievalEvidence):
+            chunks.append(
+                DataRagSourcesChunk(
+                    id=tool_call_id,
+                    data=AssistantRagSourcesData(sources=(evidence.source,)),
+                )
+            )
+        elif isinstance(evidence, ArtifactStatementEvidence):
+            chunks.append(
+                DataStatementSearchSourceChunk(id=tool_call_id, data=evidence.source)
+            )
+        elif isinstance(evidence, ArtifactExternalEvidence):
+            chunks.append(
+                DataExternalSourceToolResultChunk(
+                    id=tool_call_id,
+                    data=AssistantExternalSourceToolDisplayData(
+                        entries=(evidence.entry,),
+                        result_kind=evidence.entry.result_kind,
+                    ),
+                )
+            )
+    exclusions = provenance.citation_exclusions()
+    if exclusions.canonical_ids or exclusions.aliases:
+        chunks.append(DataCitationExclusionsChunk(id=tool_call_id, data=exclusions))
+    return tuple(chunks)
+
+
 def _statement_search_source_chunks(
     tool_call_id: str,
     output_result: ToolOutputResult,
@@ -635,7 +765,7 @@ def _read_file_result_chunk(
     artifact: ReadFileCitationArtifact,
 ) -> DataReadFileResultChunk:
     output = output_result.output
-    if not isinstance(output, AssistantReadSourceOutput):
+    if not isinstance(output, AssistantReadSourceOutput | str):
         _raise_artifact_contract(
             "Successful read_source display projection requires its admitted output."
         )
@@ -653,7 +783,13 @@ def _read_file_result_chunk(
         start_line=artifact.data.start_line,
         end_line=artifact.data.end_line,
         total_lines=artifact.data.total_lines,
-        preview=_bounded_preview(output.text),
+        preview=_bounded_preview(
+            artifact.data.exact_source_text
+            if artifact.data.exact_source_text is not None
+            else output.text
+            if isinstance(output, AssistantReadSourceOutput)
+            else output
+        ),
         source=artifact.source,
     )
     return DataReadFileResultChunk(id=tool_call_id, data=data)
@@ -796,7 +932,15 @@ def tool_output_result(message: ToolMessage) -> ToolOutputResult:
             output=output,
             tool_name=tool_name,
             error_text=error_text,
-            artifact=raw_artifact,
+            artifact=(
+                _validated_success_tool_artifact(
+                    tool_name=tool_name, artifact=raw_artifact
+                )
+                if tool_name == "task"
+                and isinstance(raw_artifact, dict)
+                and raw_artifact.get("kind") == "saved_artifacts"
+                else raw_artifact
+            ),
         )
     output = _validated_success_tool_output(tool_name=tool_name, output=output)
     parsed_artifact = _validated_success_tool_artifact(
@@ -917,9 +1061,37 @@ def _validated_success_tool_artifact(
     tool_name: str,
     artifact: Any,
 ) -> ParsedToolArtifact | None:
+    if (
+        tool_name == "read_file"
+        and isinstance(artifact, dict)
+        and artifact.get("kind") == "saved_artifact_read"
+    ):
+        try:
+            return ArtifactCitationProvenance.model_validate(
+                artifact["citation_provenance"]
+            )
+        except (KeyError, ValidationError) as exc:
+            raise ChatStreamArtifactContractError(
+                f"read_file saved citation provenance is malformed: {exc}"
+            ) from exc
+    if (
+        tool_name == "task"
+        and isinstance(artifact, dict)
+        and artifact.get("kind") == "saved_artifacts"
+    ):
+        try:
+            return ArtifactTaskResult.model_validate(artifact)
+        except ValidationError as exc:
+            raise ChatStreamArtifactContractError(
+                f"task artifact results are malformed: {exc}"
+            ) from exc
     if tool_name == "search_statements":
         return StatementSearchSourcesArtifact.from_artifact(artifact)
-    if tool_name == "read_source":
+    if tool_name == "read_source" or (
+        tool_name == "read_file"
+        and isinstance(artifact, dict)
+        and artifact.get("kind") in {"project", "external"}
+    ):
         if isinstance(artifact, dict) and artifact.get("kind") == "project":
             artifact = dict(artifact)
             title = artifact.get("title")
@@ -952,6 +1124,17 @@ def _validated_success_tool_artifact(
                 "read_source local-source artifact is missing its citation locator."
             )
         return ExternalSourcesArtifact(data=admitted)
+    if (
+        tool_name in {"write_file", "edit_file", "task"}
+        and isinstance(artifact, dict)
+        and artifact.get("kind") == "saved_artifact"
+    ):
+        try:
+            return AssistantSavedArtifactReceipt.model_validate(artifact)
+        except ValidationError as exc:
+            raise ChatStreamArtifactContractError(
+                f"{tool_name} saved artifact receipt is malformed: {exc}"
+            ) from exc
     if tool_name == "search_project":
         return RagSourcesArtifact.from_artifact(artifact, tool_name=tool_name)
     if tool_name == "list_project_documents":

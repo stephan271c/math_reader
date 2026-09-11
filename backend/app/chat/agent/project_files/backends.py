@@ -27,6 +27,7 @@ from app.chat.agent.external_source_authorization import (
 )
 from app.chat.agent.project_files.composite import ProjectCompositeBackend
 from app.chat.agent.project_files.provenance import (
+    current_artifact_write_provenance,
     record_file_artifact,
 )
 from app.chat.agent.project_files.source_reader import read_external_file
@@ -240,7 +241,7 @@ class DocumentsBackend(_ProjectCollection):
             )
         except (ValueError, RecoverableToolError, *_ARTIFACT_ERRORS) as exc:
             return ReadResult(error=str(exc))
-        record_file_artifact(cast(dict[str, Any], artifact))
+        record_file_artifact({**artifact, "exact_source_text": content["text"]})
         return ReadResult(
             file_data={"content": content["text"], "encoding": "utf-8"},
             total_lines=artifact["totalLines"],
@@ -316,6 +317,14 @@ class NotesBackend(_ProjectCollection):
         window = render_line_window(
             lines, offset=offset + 1, limit=min(limit, MAX_LINE_WINDOW_LIMIT)
         )
+        record_file_artifact(
+            {
+                "kind": "saved_artifact_read",
+                "citation_provenance": artifact.citation_provenance.referenced_by(
+                    window.text
+                ).model_dump(mode="json", by_alias=True),
+            }
+        )
         return ReadResult(
             file_data={"content": window.text, "encoding": "utf-8"},
             total_lines=len(lines),
@@ -332,6 +341,7 @@ class NotesBackend(_ProjectCollection):
                 _project_id(),
                 _filename(file_path),
                 content,
+                citation_provenance=current_artifact_write_provenance(),
             )
         except _ARTIFACT_ERRORS as exc:
             return WriteResult(error=str(exc))
@@ -352,6 +362,7 @@ class NotesBackend(_ProjectCollection):
                 old_string,
                 new_string,
                 replace_all=replace_all,
+                citation_provenance=current_artifact_write_provenance(),
             )
         except _ARTIFACT_ERRORS as exc:
             return EditResult(error=str(exc))

@@ -35,10 +35,12 @@ from app.chat.streaming.langchain_adapter import (
     stream_part,
 )
 from app.chat.streaming.protocol import (
+    DataCitationExclusionsChunk,
     DataRagSourcesChunk,
     DataReadFileResultChunk,
     DataProjectDocumentsResultChunk,
     DataExternalSourceToolResultChunk,
+    DataSavedArtifactResultChunk,
     DataStatementSearchSourceChunk,
     ReasoningDeltaChunk,
     ReasoningEndChunk,
@@ -260,7 +262,9 @@ class AssistantStreamState:
             | DataRagSourcesChunk
             | DataReadFileResultChunk
             | DataProjectDocumentsResultChunk
-            | DataExternalSourceToolResultChunk,
+            | DataExternalSourceToolResultChunk
+            | DataSavedArtifactResultChunk
+            | DataCitationExclusionsChunk,
             ...,
         ],
     ) -> bool:
@@ -298,9 +302,10 @@ class AssistantStreamState:
             # The stream and terminal transcript expose the same application ID.
             # Provider identity remains exact in the separate correlation field.
             chunk.id = part_id
-            cast(Any, chunk).data = chunk.data.model_copy(
-                update={"tool_call_id": tool_call_id}
-            )
+            if not isinstance(chunk, DataCitationExclusionsChunk):
+                cast(Any, chunk).data = chunk.data.model_copy(
+                    update={"tool_call_id": tool_call_id}
+                )
             self._ordered_ui_parts.append(
                 assistant_data_part(
                     part_type=chunk.type,

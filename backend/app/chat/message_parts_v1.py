@@ -29,6 +29,13 @@ PositiveInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeInt = Annotated[StrictInt, Field(ge=0)]
 DurationMs = Annotated[StrictInt, Field(ge=0, le=604_800_000)]
 StoredToolPartType = Literal[
+    "tool-ls",
+    "tool-read_file",
+    "tool-write_file",
+    "tool-edit_file",
+    "tool-grep",
+    "tool-task",
+    "tool-write_todos",
     "tool-list_project_documents",
     "tool-search_project",
     "tool-read_source",
@@ -295,6 +302,32 @@ class StoredExternalSourceToolResultPart(StoredDataPart):
     data: StoredExternalSourceToolDisplayData
 
 
+class StoredSavedArtifactDisplayData(StoredValue):
+    tool_call_id: Annotated[StrictStr, Field(min_length=1)] | None = Field(
+        default=None, alias="toolCallId"
+    )
+    project_id: Annotated[StrictStr, Field(min_length=1)]
+    artifact_id: Annotated[StrictStr, Field(min_length=1)]
+    filename: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    title: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    updated_at: Annotated[StrictStr, Field(min_length=1)]
+
+
+class StoredSavedArtifactResultPart(StoredDataPart):
+    type: Literal["data-saved-artifact-result"]
+    data: StoredSavedArtifactDisplayData
+
+
+class StoredCitationExclusionsData(StoredValue):
+    canonical_ids: tuple[StrictStr, ...] = Field(alias="canonicalIds")
+    aliases: tuple[StrictStr, ...]
+
+
+class StoredCitationExclusionsPart(StoredDataPart):
+    type: Literal["data-citation-exclusions"]
+    data: StoredCitationExclusionsData
+
+
 class StoredStatementMentionOccurrence(StoredValue):
     text_part_id: PartId
     start_utf16: NonNegativeInt
@@ -328,6 +361,8 @@ MessagePart = Annotated[
     | StoredReadFileResultPart
     | StoredProjectDocumentsResultPart
     | StoredExternalSourceToolResultPart
+    | StoredSavedArtifactResultPart
+    | StoredCitationExclusionsPart
     | StoredStatementMentionAnnotationsPart,
     Field(union_mode="left_to_right"),
 ]

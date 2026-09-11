@@ -2332,6 +2332,16 @@
     },
     {
       "collation": null,
+      "default": "'{\"sources\": [], \"version\": 1}'::jsonb",
+      "generated": "",
+      "identity": "",
+      "name": "citation_provenance",
+      "nullable": false,
+      "table": "project_markdown_artifacts",
+      "type": "jsonb"
+    },
+    {
+      "collation": null,
       "default": "CURRENT_TIMESTAMP",
       "generated": "",
       "identity": "",

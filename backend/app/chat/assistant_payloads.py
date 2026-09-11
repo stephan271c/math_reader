@@ -361,6 +361,33 @@ def safe_tool_error_text(error_text: str | None = None) -> str:
     return normalized
 
 
+class AssistantSavedArtifactReceipt(AssistantPayload):
+    """Identity of an independently committed project Markdown write."""
+
+    kind: Literal["saved_artifact"] = "saved_artifact"
+    project_id: CanonicalDocumentId
+    artifact_id: CanonicalDocumentId
+    filename: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    title: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    updated_at: Annotated[StrictStr, Field(min_length=1)]
+
+
+class AssistantSavedArtifactDisplayData(AssistantPayload):
+    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
+    project_id: CanonicalDocumentId
+    artifact_id: CanonicalDocumentId
+    filename: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    title: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    updated_at: Annotated[StrictStr, Field(min_length=1)]
+
+
+class AssistantCitationExclusionsData(AssistantPayload):
+    """Source references excluded by the saved artifact's provenance policy."""
+
+    canonical_ids: tuple[StrictStr, ...] = Field(alias="canonicalIds")
+    aliases: tuple[StrictStr, ...]
+
+
 class AssistantProjectDocumentSummary(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
@@ -851,6 +878,8 @@ class AssistantReadFileArtifact(AssistantPayload):
         alias="truncatedBy"
     )
     source: AssistantReadFileCitationSource | None
+    # New native reads capture this before framework gutters and citation hints.
+    exact_source_text: StrictStr | None = None
 
     @model_validator(mode="after")
     def require_valid_actual_range(self) -> AssistantReadFileArtifact:

@@ -414,6 +414,12 @@ def upgrade() -> None:
         sa.Column("title", sa.String(length=255), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column(
+            "citation_provenance",
+            postgresql.JSONB(),
+            server_default=sa.text('\'{"version": 1, "sources": []}\'::jsonb'),
+            nullable=False,
+        ),
+        sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
             server_default=sa.text("CURRENT_TIMESTAMP"),

@@ -10,6 +10,13 @@ from app.chat.assistant_payloads import (
     AssistantSearchArxivInput,
     AssistantNoToolInput,
     AssistantReadSourceInput,
+    AssistantLsInput,
+    AssistantReadFileInput,
+    AssistantWriteFileInput,
+    AssistantEditFileInput,
+    AssistantGrepInput,
+    AssistantTaskInput,
+    AssistantWriteTodosInput,
     AssistantSearchExternalSourcesInput,
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
@@ -243,7 +250,7 @@ def test_read_source_summary_distinguishes_continuation_windows() -> None:
 
 
 @pytest.mark.parametrize(
-    "retired_type", ["tool-read_file", "tool-external_source_fetch", "tool-arxiv_read"]
+    "retired_type", ["tool-external_source_fetch", "tool-arxiv_read"]
 )
 def test_current_history_rejects_retired_reader_parts(retired_type: str) -> None:
     with pytest.raises(ValidationError):
@@ -574,6 +581,19 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
 
 def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> None:
     samples: dict[str, AssistantToolInput] = {
+        "ls": AssistantLsInput(path="/documents/"),
+        "read_file": AssistantReadFileInput(file_path="/notes/plan.md"),
+        "write_file": AssistantWriteFileInput(
+            file_path="/notes/plan.md", content="Plan"
+        ),
+        "edit_file": AssistantEditFileInput(
+            file_path="/notes/plan.md", old_string="Plan", new_string="Next step"
+        ),
+        "grep": AssistantGrepInput(pattern="lemma"),
+        "task": AssistantTaskInput(
+            description="Review proof", subagent_type="general-purpose"
+        ),
+        "write_todos": AssistantWriteTodosInput(todos=()),
         "list_project_documents": AssistantNoToolInput(),
         "search_project": AssistantSearchProjectInput(query="q", scope="project"),
         "read_source": AssistantReadSourceInput(

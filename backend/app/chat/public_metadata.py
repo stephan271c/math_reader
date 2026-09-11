@@ -323,6 +323,30 @@ class PublicProjectDocumentsResultPart(_PublicToolDataPart):
     data: PublicProjectDocumentsDisplayData
 
 
+class PublicSavedArtifactDisplayData(_PublicMetadataModel):
+    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
+    project_id: NonBlankStr
+    artifact_id: NonBlankStr
+    filename: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    title: Annotated[StrictStr, Field(min_length=1, max_length=255)]
+    updated_at: NonBlankStr
+
+
+class PublicSavedArtifactResultPart(_PublicToolDataPart):
+    type: Literal["data-saved-artifact-result"]
+    data: PublicSavedArtifactDisplayData
+
+
+class PublicCitationExclusionsData(_PublicMetadataModel):
+    canonical_ids: list[StrictStr] = Field(alias="canonicalIds")
+    aliases: list[StrictStr]
+
+
+class PublicCitationExclusionsPart(_PublicToolDataPart):
+    type: Literal["data-citation-exclusions"]
+    data: PublicCitationExclusionsData
+
+
 class PublicExternalSourceToolResultPart(_PublicToolDataPart):
     type: Literal["data-external-source-tool-result"]
     data: PublicExternalSourceToolDisplayData
@@ -343,6 +367,8 @@ PublicUiPart = Annotated[
     | PublicReadFileResultPart
     | PublicProjectDocumentsResultPart
     | PublicExternalSourceToolResultPart
+    | PublicSavedArtifactResultPart
+    | PublicCitationExclusionsPart
     | PublicStatementMentionAnnotationsPart,
     Field(union_mode="left_to_right"),
 ]
@@ -552,6 +578,31 @@ def _project_ui_part(part: stored.MessagePart) -> object:
             id=public_part_id,
             data=project_public_external_source_data(part.data),
         )
+    if isinstance(part, stored.StoredCitationExclusionsPart):
+        return PublicCitationExclusionsPart.model_construct(
+            type=part.type,
+            id=public_part_id,
+            data=PublicCitationExclusionsData.model_construct(
+                canonical_ids=list(part.data.canonical_ids),
+                aliases=list(part.data.aliases),
+            ),
+        )
+    if isinstance(part, stored.StoredSavedArtifactResultPart):
+        receipt_values: dict[str, Any] = {
+            **_tool_correlation(part.data),
+            "project_id": part.data.project_id,
+            "artifact_id": part.data.artifact_id,
+            "filename": part.data.filename,
+            "title": part.data.title,
+            "updated_at": part.data.updated_at,
+        }
+        return PublicSavedArtifactResultPart.model_construct(
+            type=part.type,
+            id=public_part_id,
+            data=PublicSavedArtifactDisplayData.model_construct(
+                **receipt_values,
+            ),
+        )
     return PublicRagSourcesPart.model_construct(
         type=part.type,
         id=public_part_id,
@@ -569,7 +620,8 @@ def _tool_correlation(
     | stored.StoredRagSourcesData
     | stored.StoredReadFileDisplayData
     | stored.StoredProjectDocumentsDisplayData
-    | stored.StoredExternalSourceToolDisplayData,
+    | stored.StoredExternalSourceToolDisplayData
+    | stored.StoredSavedArtifactDisplayData,
 ) -> dict[str, object]:
     values: dict[str, object] = {}
     if data.tool_call_id is not None:
@@ -833,6 +885,8 @@ __all__ = [
     "PublicChatMessageMetadata",
     "PublicChatSelection",
     "PublicCitationContext",
+    "PublicCitationExclusionsData",
+    "PublicCitationExclusionsPart",
     "PublicStatementMentionAnnotationsData",
     "PublicStatementMentionAnnotationsPart",
     "PublicStatementMentionOccurrence",
