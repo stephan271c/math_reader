@@ -12,7 +12,6 @@ import { usePdfWorkspaceHydrationFailure } from "@/sections/pdf-viewer/workspace
 import { PdfWorkspaceHydrationFailureSurface } from "@/sections/pdf-viewer/workspace/pdf-workspace-hydration-failure-surface";
 import { AddToContextOverlay } from "@/sections/pdf-viewer/selection/add-to-context-overlay";
 import { PendingPdfCommentMarkers } from "@/sections/chat/attachments/pdf-attachments";
-import { OpenDocumentTabs } from "./open-document-tabs";
 
 export function PdfViewerCenter() {
   const { activeProjectId: projectId } = useWorkspaceScope();
@@ -37,8 +36,7 @@ export function PdfViewerCenter() {
   };
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden rounded-b-[28px] border border-border bg-card shadow-[0_24px_60px_-30px_var(--workspace-shadow)]">
-      <OpenDocumentTabs />
+    <div className="relative flex h-full flex-col overflow-hidden">
       <div className="isolate relative min-h-0 flex-1">
         <div
           aria-hidden={viewerInteractionDisabled ? "true" : undefined}

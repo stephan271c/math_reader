@@ -77,7 +77,11 @@ export function ProjectArtifactList({
                   : "hover:bg-brand/10 dark:hover:bg-accent",
               )}
               onClick={() =>
-                openArtifact({ projectId, artifactId: artifact.id })
+                openArtifact({
+                  projectId,
+                  artifactId: artifact.id,
+                  filename: artifact.filename,
+                })
               }
             >
               <HoverScrollText className="flex-1">

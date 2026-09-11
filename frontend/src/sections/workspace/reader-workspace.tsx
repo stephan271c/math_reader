@@ -19,6 +19,7 @@ import {
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useWorkspaceArtifact } from "./workspace-artifact-context";
 import { ArtifactViewer } from "./artifact-viewer";
+import { OpenDocumentTabs } from "./open-document-tabs";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -47,7 +48,7 @@ function PdfViewerCenterLoading() {
 export function ReaderWorkspace() {
   const documentContext = usePdfViewerDocument();
   const highlightContext = usePdfViewerHighlights();
-  const { selectedArtifact, showPdf } = useWorkspaceArtifact();
+  const { openArtifacts, selectedArtifact, showPdf } = useWorkspaceArtifact();
   const { activateDocument, openDocument } = documentContext;
   const visibleDocumentContext = useMemo(
     () => ({
@@ -87,20 +88,25 @@ export function ReaderWorkspace() {
       <PdfViewerHighlightContext.Provider value={visibleHighlightContext}>
         <ReaderWorkspaceContent
           center={
-            <>
-              <div
-                hidden={selectedArtifact !== null}
-                className="h-full min-h-0"
-              >
-                <PdfViewerCenter />
+            <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-b-[28px] border border-border bg-card shadow-[0_24px_60px_-30px_var(--workspace-shadow)]">
+              <OpenDocumentTabs />
+              <div className="min-h-0 flex-1">
+                <div hidden={selectedArtifact !== null} className="h-full">
+                  <PdfViewerCenter />
+                </div>
+                {openArtifacts.map((artifact) => (
+                  <div
+                    key={artifact.artifactId}
+                    hidden={
+                      selectedArtifact?.artifactId !== artifact.artifactId
+                    }
+                    className="h-full"
+                  >
+                    <ArtifactViewer selection={artifact} />
+                  </div>
+                ))}
               </div>
-              {selectedArtifact ? (
-                <ArtifactViewer
-                  key={`${selectedArtifact.projectId}:${selectedArtifact.artifactId}`}
-                  selection={selectedArtifact}
-                />
-              ) : null}
-            </>
+            </div>
           }
         />
       </PdfViewerHighlightContext.Provider>

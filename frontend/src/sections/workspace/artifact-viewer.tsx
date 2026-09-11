@@ -1,14 +1,15 @@
 "use client";
 
-import { X } from "lucide-react";
 import { useMemo } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { useProjectArtifact } from "@/hooks/use-project-artifacts";
 import { MarkdownText } from "@/sections/chat/thread/markdown-text";
-import { annotateMarkdownWithCitations } from "@/sections/chat/citations/markdown";
+import { CitationIndex } from "@/sections/chat/citations/citation-index";
+import { annotateMarkdownWithCitationIndexForProjection } from "@/sections/chat/citations/markdown-internal";
 import {
+  citationExclusionsFromMessageParts,
   citationTargetsFromMessageParts,
   highlightGeometryForCitationTarget,
   type CitationTarget,
@@ -17,10 +18,7 @@ import { useStatementCitationTargetHydration } from "@/sections/chat/citations/s
 import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover-provider";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import {
-  useWorkspaceArtifact,
-  type WorkspaceArtifactSelection,
-} from "./workspace-artifact-context";
+import type { WorkspaceArtifactSelection } from "./workspace-artifact-context";
 
 export function ArtifactViewer({
   selection,
@@ -28,7 +26,6 @@ export function ArtifactViewer({
   selection: WorkspaceArtifactSelection;
 }) {
   const { apiUrl } = useWorkspaceScope();
-  const { showPdf } = useWorkspaceArtifact();
   const query = useProjectArtifact(
     apiUrl,
     selection.projectId,
@@ -37,20 +34,20 @@ export function ArtifactViewer({
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
     usePdfViewerHighlights();
   const hydrateCitation = useStatementCitationTargetHydration(apiUrl);
-  const citationTargets = useMemo(
-    () =>
-      citationTargetsFromMessageParts(
-        query.data?.citation_parts ?? [],
-        selection.artifactId,
-      ),
-    [query.data?.citation_parts, selection.artifactId],
-  );
-  const markdown = useMemo(
-    () =>
-      annotateMarkdownWithCitations(query.data?.content ?? "", citationTargets)
-        .markdown,
-    [citationTargets, query.data?.content],
-  );
+  const { citationTargets, markdown } = useMemo(() => {
+    const parts = query.data?.citation_parts ?? [];
+    const citationIndex = new CitationIndex(
+      citationTargetsFromMessageParts(parts, selection.artifactId),
+      citationExclusionsFromMessageParts(parts),
+    );
+    return {
+      citationTargets: citationIndex.targets,
+      markdown: annotateMarkdownWithCitationIndexForProjection(
+        query.data?.content ?? "",
+        citationIndex,
+      ).annotation.markdown,
+    };
+  }, [query.data?.citation_parts, query.data?.content, selection.artifactId]);
   const openCitation = (target: CitationTarget) => {
     if (target.kind === "external-source") return;
     const focusReservation = reserveDocumentHighlightFocus();
@@ -87,7 +84,7 @@ export function ArtifactViewer({
     <section
       aria-label="Markdown artifact"
       data-testid="artifact-viewer"
-      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-b-[28px] border border-border bg-card"
+      className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
     >
       <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3">
         <div className="min-w-0">
@@ -100,14 +97,6 @@ export function ArtifactViewer({
             </p>
           ) : null}
         </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Close artifact"
-          onClick={showPdf}
-        >
-          <X className="size-4" />
-        </Button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
         {query.isPending ? (

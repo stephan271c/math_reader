@@ -14,11 +14,14 @@ import {
 export type WorkspaceArtifactSelection = Readonly<{
   projectId: string;
   artifactId: string;
+  filename: string;
 }>;
 
 type WorkspaceArtifactContextValue = {
+  openArtifacts: readonly WorkspaceArtifactSelection[];
   selectedArtifact: WorkspaceArtifactSelection | null;
   openArtifact: (selection: WorkspaceArtifactSelection) => void;
+  closeArtifact: (artifactId: string) => void;
   showPdf: () => void;
 };
 
@@ -32,18 +35,55 @@ export function WorkspaceArtifactProvider({
   children?: ReactNode;
   projectId: string;
 }) {
-  const [selectedArtifact, setSelectedArtifact] =
-    useState<WorkspaceArtifactSelection | null>(null);
+  const [state, setState] = useState<{
+    openArtifacts: WorkspaceArtifactSelection[];
+    selectedArtifact: WorkspaceArtifactSelection | null;
+  }>({ openArtifacts: [], selectedArtifact: null });
   const openArtifact = useCallback(
     (selection: WorkspaceArtifactSelection) => {
-      if (selection.projectId === projectId) setSelectedArtifact(selection);
+      if (selection.projectId !== projectId) return;
+      setState((current) => ({
+        openArtifacts: current.openArtifacts.some(
+          (artifact) => artifact.artifactId === selection.artifactId,
+        )
+          ? current.openArtifacts.map((artifact) =>
+              artifact.artifactId === selection.artifactId
+                ? selection
+                : artifact,
+            )
+          : [...current.openArtifacts, selection],
+        selectedArtifact: selection,
+      }));
     },
     [projectId],
   );
-  const showPdf = useCallback(() => setSelectedArtifact(null), []);
+  const closeArtifact = useCallback((artifactId: string) => {
+    setState((current) => {
+      const index = current.openArtifacts.findIndex(
+        (artifact) => artifact.artifactId === artifactId,
+      );
+      const openArtifacts = current.openArtifacts.filter(
+        (artifact) => artifact.artifactId !== artifactId,
+      );
+      return {
+        openArtifacts,
+        selectedArtifact:
+          current.selectedArtifact?.artifactId === artifactId
+            ? (openArtifacts[index] ?? openArtifacts[index - 1] ?? null)
+            : current.selectedArtifact,
+      };
+    });
+  }, []);
+  const showPdf = useCallback(() => {
+    setState((current) =>
+      current.selectedArtifact
+        ? { ...current, selectedArtifact: null }
+        : current,
+    );
+  }, []);
   const value = useMemo(
-    () => ({ selectedArtifact, openArtifact, showPdf }),
-    [selectedArtifact, openArtifact, showPdf],
+    () => ({ ...state, openArtifact, closeArtifact, showPdf }),
+    [state, openArtifact, closeArtifact, showPdf],
   );
   return (
     <WorkspaceArtifactContext.Provider value={value}>

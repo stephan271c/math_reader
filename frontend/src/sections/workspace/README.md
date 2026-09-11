@@ -14,6 +14,12 @@ assembled by `views/WorkspacePage`.
 
 - `reader-workspace.tsx` is the visual entry point. It composes the navigation,
   dynamically loaded PDF center, chat panel, and workspace overlay portal.
+- `open-document-tabs.tsx` keeps PDF and Markdown artifact tabs above the shared
+  viewer area. `workspace-artifact-context.tsx` tracks opened notes and the
+  selected note for the current project. Switching to a PDF or following a
+  citation keeps note tabs open; both viewers stay mounted to preserve reading
+  positions. Closing a note removes its tab, and switching projects clears the
+  project's open note tabs.
 - `reader-workspace-shell.tsx` renders the three columns and their accessible
   resize handles while remaining independent of route and server state.
 - `use-resizable-workspace-layout.ts` owns interactive resizing, collapse state,

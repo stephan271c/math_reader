@@ -7,7 +7,10 @@ import {
   openSelectedProjectDetail,
   setupWorkspacePersistenceMocks,
 } from "./fixtures/workspace-persistence/projects-documents";
-import { readProbeState } from "./fixtures/workspace-persistence/pdf-workspace";
+import {
+  readProbeState,
+  reportDocumentPage,
+} from "./fixtures/workspace-persistence/pdf-workspace";
 import { selectThreadViaProject } from "./fixtures/workspace-persistence/chat";
 import { readTransientHighlightCount } from "./fixtures/pdf-selection-interaction";
 
@@ -111,6 +114,160 @@ test("a saved chat artifact refreshes Documents and opens its current Markdown w
       .getByRole("heading", { name: "Notes from the agent" }),
   ).toBeVisible();
   expect((await readProbeState(page)).openDocumentIds).toEqual([]);
+  const tabs = page.getByRole("navigation", { name: "Open documents" });
+  await expect(
+    tabs.getByRole("button", { name: artifact.filename, exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await savedResult.click();
+  await expect(
+    tabs.getByRole("button", { name: artifact.filename, exact: true }),
+  ).toHaveCount(1);
+  await tabs
+    .getByRole("button", { name: `Close ${artifact.filename}` })
+    .click();
+  await expect(page.getByTestId("artifact-viewer")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Open a paper to start reading" }),
+  ).toBeVisible();
+});
+
+test("Markdown and PDF tabs stay open and preserve reading positions when switching", async ({
+  page,
+}) => {
+  const log = await setupWorkspacePersistenceMocks(page);
+  const notes = artifacts.slice(0, 2);
+  await page.route(
+    `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts**`,
+    async (route) => {
+      const url = new URL(route.request().url());
+      const artifact = notes.find((note) =>
+        url.pathname.endsWith(`/${note.id}`),
+      );
+      await fulfillJson(
+        route,
+        artifact
+          ? {
+              ...artifact,
+              content: `# ${artifact.title}\n\n${"A paragraph of reading notes.\n\n".repeat(80)}`,
+              citation_parts: [],
+            }
+          : { items: notes, next_cursor: null },
+      );
+    },
+  );
+  await page.goto(`/?projectId=${PROJECT_ALPHA_ID}`);
+  await openSelectedProjectDetail(page, "Alpha Persisted Project");
+  await openProjectDocumentsView(page, "Alpha Persisted Project");
+  const pdfList = page.getByTestId("project-pdfs-scroll");
+  const artifactList = page.getByTestId("project-artifacts-scroll");
+  const tabs = page.getByRole("navigation", { name: "Open documents" });
+  await pdfList
+    .getByRole("button", { name: "Open Alpha First Paper", exact: true })
+    .click();
+  await reportDocumentPage(page, DOC_ALPHA_FIRST_ID, 2);
+  const pdfHost = await page
+    .getByTestId("embedpdf-viewer-host")
+    .elementHandle();
+  const pdfRequests = log.documentPdfRequests.length;
+
+  await artifactList
+    .getByRole("button", { name: "Open Reading notes 1", exact: true })
+    .click();
+  const firstNote = page
+    .getByTestId("artifact-viewer")
+    .filter({ hasText: "Reading notes 1" });
+  await expect(
+    firstNote.getByRole("heading", { name: "Reading notes 1", level: 1 }),
+  ).toBeVisible();
+  await expect(
+    tabs.getByRole("button", { name: "Alpha First Paper", exact: true }),
+  ).toBeVisible();
+  await expect(
+    tabs.getByRole("button", { name: "notes-1.md", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("embedpdf-viewer-host")).toBeHidden();
+  const noteScroll = firstNote.locator(".overflow-y-auto");
+  await noteScroll.evaluate((element) => {
+    element.scrollTop = 350;
+  });
+  const scrollTop = await noteScroll.evaluate((element) => element.scrollTop);
+  expect(scrollTop).toBeGreaterThan(0);
+
+  await artifactList
+    .getByRole("button", { name: "Open Reading notes 2", exact: true })
+    .click();
+  await expect(
+    tabs.getByRole("button", { name: "notes-2.md", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(firstNote).toBeHidden();
+  await tabs
+    .getByRole("button", { name: "Alpha First Paper", exact: true })
+    .click();
+  await expect(
+    tabs.getByRole("button", { name: "Alpha First Paper", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("embedpdf-viewer-host")).toBeVisible();
+  expect(await pdfHost!.evaluate((element) => element.isConnected)).toBe(true);
+  await expect
+    .poll(
+      async () => (await readProbeState(page)).currentPages[DOC_ALPHA_FIRST_ID],
+    )
+    .toBe(2);
+  expect(log.documentPdfRequests.length).toBe(pdfRequests);
+
+  await tabs.getByRole("button", { name: "notes-1.md", exact: true }).click();
+  await expect(firstNote).toBeVisible();
+  expect(await noteScroll.evaluate((element) => element.scrollTop)).toBe(
+    scrollTop,
+  );
+  await artifactList
+    .getByRole("button", { name: "Open Reading notes 1", exact: true })
+    .click();
+  await expect(
+    tabs.getByRole("button", { name: "notes-1.md", exact: true }),
+  ).toHaveCount(1);
+  await tabs
+    .getByRole("button", { name: "Close notes-2.md", exact: true })
+    .click();
+  await expect(firstNote).toBeVisible();
+  await expect(
+    tabs.getByRole("button", { name: "notes-2.md", exact: true }),
+  ).toHaveCount(0);
+  await artifactList
+    .getByRole("button", { name: "Open Reading notes 2", exact: true })
+    .click();
+  await tabs
+    .getByRole("button", { name: "Close notes-2.md", exact: true })
+    .click();
+  await expect(
+    tabs.getByRole("button", { name: "notes-1.md", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await tabs
+    .getByRole("button", { name: "Close notes-1.md", exact: true })
+    .click();
+  await expect(page.getByTestId("artifact-viewer")).toHaveCount(0);
+  await expect(page.getByTestId("embedpdf-viewer-host")).toBeVisible();
+  await expect(
+    tabs.getByRole("button", { name: "Alpha First Paper", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  expect((await readProbeState(page)).currentPages[DOC_ALPHA_FIRST_ID]).toBe(2);
+
+  await artifactList
+    .getByRole("button", { name: "Open Reading notes 1", exact: true })
+    .click();
+  await tabs
+    .getByRole("button", { name: "Alpha First Paper", exact: true })
+    .click();
+  await tabs
+    .getByRole("button", { name: "Close Alpha First Paper", exact: true })
+    .click();
+  await expect(firstNote).toBeVisible();
+  await expect(
+    tabs.getByRole("button", { name: "notes-1.md", exact: true }),
+  ).toHaveAttribute("aria-current", "page");
+  await expect
+    .poll(async () => (await readProbeState(page)).openDocumentIds)
+    .toEqual([]);
 });
 
 for (const height of [760, 400]) {
@@ -307,7 +464,7 @@ for (const height of [760, 400]) {
     await pdfList
       .getByRole("button", { name: "Open Paper 1", exact: true })
       .click();
-    await expect(page.getByTestId("artifact-viewer")).toHaveCount(0);
+    await expect(page.getByTestId("artifact-viewer")).toBeHidden();
     await expect
       .poll(() => readProbeState(page))
       .toMatchObject({ activeDocumentId: DOC_ALPHA_FIRST_ID });
@@ -326,7 +483,7 @@ for (const height of [760, 400]) {
       .getByTestId("artifact-viewer")
       .getByRole("button", { name: "1", exact: true })
       .click();
-    await expect(page.getByTestId("artifact-viewer")).toHaveCount(0);
+    await expect(page.getByTestId("artifact-viewer")).toBeHidden();
     await expect
       .poll(() => readProbeState(page))
       .toMatchObject({ activeDocumentId: DOC_ALPHA_FIRST_ID });

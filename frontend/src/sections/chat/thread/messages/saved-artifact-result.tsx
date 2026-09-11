@@ -17,6 +17,7 @@ export function SavedArtifactResult({
         openArtifact({
           projectId: receipt.project_id,
           artifactId: receipt.artifact_id,
+          filename: receipt.filename,
         })
       }
       className="my-1 flex w-full min-w-0 max-w-xl items-center gap-3 rounded-xl border border-brand/20 bg-brand/10 px-3 py-2 text-left hover:bg-brand/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
