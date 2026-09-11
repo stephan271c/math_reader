@@ -165,7 +165,6 @@ def _persisted_payload_text(
 async def test_statement_extraction_trusts_application_written_persisted_ocr_blocks(
     session_factory,
     monkeypatch,
-    caplog,
 ) -> None:
     document_id = uuid4()
     source_text = "Theorem 1. Every test document has a statement."
@@ -178,7 +177,6 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
     _stub_statement_storage(monkeypatch)
 
     calls = install_statement_litellm_transport(monkeypatch)
-    caplog.set_level("INFO", logger="app.observability.metrics")
     await StatementExtractionService(
         session_factory,
         settings=_persistent_settings(),
@@ -195,12 +193,6 @@ async def test_statement_extraction_trusts_application_written_persisted_ocr_blo
         "document_pipeline.statement_extraction.source_ocr.failed" not in event_by_type
     )
     assert len(calls) == 1
-    progress_logs = [
-        record.message
-        for record in caplog.records
-        if '"metric":"math_reader_pipeline_progress_units"' in record.message
-    ]
-    assert progress_logs == []
 
 
 async def test_stale_statement_storage_is_observed_as_skipped(

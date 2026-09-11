@@ -1,4 +1,4 @@
-"""Best-effort structured logs and aggregate metrics for normalized LLM usage."""
+"""Best-effort structured logs containing complete normalized LLM usage."""
 
 from __future__ import annotations
 
@@ -7,18 +7,16 @@ import logging
 from uuid import UUID
 
 from app.observability.contracts import JsonScalar, LlmUsageRecord
-from app.observability.metrics import MetricSample, emit_metric
 
 logger = logging.getLogger(__name__)
 
 
 class NormalizedLlmUsageRecorder:
-    """Project normalized usage into safe logs and low-cardinality metrics."""
+    """Project normalized usage into one safe structured log per call."""
 
     async def record(self, record: LlmUsageRecord) -> None:
         try:
             _log_usage(record)
-            _emit_usage_metrics(record)
         except Exception:  # noqa: BLE001
             logger.warning("Failed to emit normalized LLM usage telemetry.")
 
@@ -34,52 +32,23 @@ def _log_usage(record: LlmUsageRecord) -> None:
         "outcome": record.outcome,
         "correlation": correlation,
     }
-    if record.metrics.duration_ms is not None:
-        payload["duration_ms"] = record.metrics.duration_ms
+    for field_name in (
+        "input_tokens",
+        "cached_input_tokens",
+        "output_tokens",
+        "reasoning_tokens",
+        "total_tokens",
+        "duration_ms",
+    ):
+        value = getattr(record.metrics, field_name)
+        if value is not None:
+            payload[field_name] = value
+    if record.metrics.cost is not None:
+        # Preserve the normalized decimal exactly, without a float round-trip.
+        payload["cost"] = str(record.metrics.cost)
     if record.error_type is not None:
         payload["error_type"] = record.error_type
     logger.info(
         "diagnostic=%s",
         json.dumps(payload, sort_keys=True, separators=(",", ":")),
     )
-
-
-def _emit_usage_metrics(record: LlmUsageRecord) -> None:
-    labels = {
-        "operation": record.operation,
-        "outcome": record.outcome,
-    }
-    emit_metric(
-        MetricSample(
-            name="math_reader_llm_calls_total",
-            kind="counter",
-            value=1,
-            labels=labels,
-        )
-    )
-    for field_name, metric_name in (
-        ("input_tokens", "math_reader_llm_input_tokens_total"),
-        ("cached_input_tokens", "math_reader_llm_cached_input_tokens_total"),
-        ("output_tokens", "math_reader_llm_output_tokens_total"),
-        ("reasoning_tokens", "math_reader_llm_reasoning_tokens_total"),
-        ("cost", "math_reader_llm_cost_total"),
-    ):
-        value = getattr(record.metrics, field_name)
-        if value is not None:
-            emit_metric(
-                MetricSample(
-                    name=metric_name,
-                    kind="counter",
-                    value=value,
-                    labels=labels,
-                )
-            )
-    if record.metrics.duration_ms is not None:
-        emit_metric(
-            MetricSample(
-                name="math_reader_llm_duration_ms",
-                kind="histogram",
-                value=record.metrics.duration_ms,
-                labels=labels,
-            )
-        )

@@ -110,7 +110,7 @@ class CorrelationSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class DiagnosticEvent:
-    """One bounded diagnostic intent shared by structured logs and metrics."""
+    """One bounded diagnostic intent for structured logging."""
 
     event_name: str
     correlation: CorrelationSnapshot

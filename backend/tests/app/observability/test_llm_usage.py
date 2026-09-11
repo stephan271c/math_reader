@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import json
 import logging
 from typing import Any
+
+import pytest
 
 from app.observability.contracts import CorrelationSnapshot, LlmUsageRecord
 import app.observability.llm_usage as llm_usage
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
-from app.observability.metrics import MetricSample
 from doc_processing.llm_io.telemetry import LlmUsageMetrics
 from tests.app.observability.logging_helpers import capture_app_logger
 
@@ -33,62 +35,116 @@ def _record(**overrides: Any) -> LlmUsageRecord:
     return LlmUsageRecord(**values)
 
 
-async def test_llm_usage_emits_token_cost_duration_metrics_without_identity_labels(
-    caplog, monkeypatch
+async def test_llm_usage_emits_one_log_with_complete_usage_and_correlation(
+    caplog,
 ) -> None:
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(llm_usage, "emit_metric", samples.append)
-    with capture_app_logger(caplog, logging.INFO, llm_usage.logger.name):
+    with capture_app_logger(caplog, logging.INFO, "app"):
         await NormalizedLlmUsageRecorder().record(_record())
 
-    log = next(record.getMessage() for record in caplog.records)
-    assert '"event":"llm.usage"' in log
-    assert '"outcome":"success"' in log
-    assert "prompt, document" not in log
-    assert "private-provider" not in log
-    assert "private-model" not in log
-
-    by_name = {sample.name: sample for sample in samples}
-    assert by_name["math_reader_llm_calls_total"].value == 1
-    assert by_name["math_reader_llm_input_tokens_total"].value == 10
-    assert by_name["math_reader_llm_cached_input_tokens_total"].value == 4
-    assert by_name["math_reader_llm_output_tokens_total"].value == 6
-    assert by_name["math_reader_llm_reasoning_tokens_total"].value == 2
-    assert by_name["math_reader_llm_cost_total"].value == Decimal("0.12345678")
-    assert by_name["math_reader_llm_duration_ms"].value == 42
-    assert {tuple(sample.labels) for sample in samples} == {("operation", "outcome")}
-
-
-async def test_llm_cancellation_is_not_counted_as_provider_failure(
-    caplog, monkeypatch
-) -> None:
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(llm_usage, "emit_metric", samples.append)
-    cancelled = _record(
-        success=False,
-        cancelled=True,
-        error_type="CancelledError",
-        metrics=LlmUsageMetrics(duration_ms=19),
-    )
-
-    with capture_app_logger(caplog, logging.INFO, llm_usage.logger.name):
-        await NormalizedLlmUsageRecorder().record(cancelled)
-
-    log = next(record.getMessage() for record in caplog.records)
-    assert '"outcome":"cancelled"' in log
-    assert '"error_type":"CancelledError"' in log
-    assert {sample.labels["outcome"] for sample in samples} == {"cancelled"}
-    assert {sample.name for sample in samples} == {
-        "math_reader_llm_calls_total",
-        "math_reader_llm_duration_ms",
+    [record] = caplog.records
+    assert json.loads(record.getMessage().removeprefix("diagnostic=")) == {
+        "event": "llm.usage",
+        "operation": "pdf_chat",
+        "outcome": "success",
+        "correlation": {
+            "request_id": "high-card-request",
+            "llm_call_id": "high-card-call",
+        },
+        "input_tokens": 10,
+        "cached_input_tokens": 4,
+        "output_tokens": 6,
+        "reasoning_tokens": 2,
+        "total_tokens": 16,
+        "duration_ms": 42,
+        "cost": "0.12345678",
     }
 
 
-async def test_llm_metric_failure_is_best_effort(caplog, monkeypatch) -> None:
-    def broken_metric(_sample: MetricSample) -> None:
-        raise RuntimeError("metrics unavailable")
+@pytest.mark.parametrize(
+    ("metrics", "expected_usage"),
+    [
+        (LlmUsageMetrics(), {}),
+        (
+            LlmUsageMetrics(
+                input_tokens=0,
+                cached_input_tokens=0,
+                output_tokens=0,
+                reasoning_tokens=0,
+                duration_ms=0,
+                cost=Decimal("0.0000"),
+            ),
+            {
+                "input_tokens": 0,
+                "cached_input_tokens": 0,
+                "output_tokens": 0,
+                "reasoning_tokens": 0,
+                "total_tokens": 0,
+                "duration_ms": 0,
+                "cost": "0.0000",
+            },
+        ),
+        (LlmUsageMetrics(total_tokens=9), {"total_tokens": 9}),
+    ],
+    ids=["unavailable", "explicit-zeros", "total-only"],
+)
+async def test_usage_logging_preserves_zero_and_partial_accounting(
+    caplog,
+    metrics: LlmUsageMetrics,
+    expected_usage: dict[str, object],
+) -> None:
+    with capture_app_logger(caplog, logging.INFO, "app"):
+        await NormalizedLlmUsageRecorder().record(_record(metrics=metrics))
 
-    monkeypatch.setattr(llm_usage, "emit_metric", broken_metric)
+    [record] = caplog.records
+    assert json.loads(record.getMessage().removeprefix("diagnostic=")) == {
+        "event": "llm.usage",
+        "operation": "pdf_chat",
+        "outcome": "success",
+        "correlation": {
+            "request_id": "high-card-request",
+            "llm_call_id": "high-card-call",
+        },
+        **expected_usage,
+    }
+
+
+@pytest.mark.parametrize(
+    ("cancelled", "outcome", "error_type"),
+    [(True, "cancelled", "CancelledError"), (False, "failure", "TimeoutError")],
+)
+async def test_unsuccessful_llm_usage_preserves_outcome_and_partial_accounting(
+    caplog, cancelled: bool, outcome: str, error_type: str
+) -> None:
+    usage = _record(
+        success=False,
+        cancelled=cancelled,
+        error_type=error_type,
+        metrics=LlmUsageMetrics(input_tokens=10, duration_ms=19),
+    )
+
+    with capture_app_logger(caplog, logging.INFO, "app"):
+        await NormalizedLlmUsageRecorder().record(usage)
+
+    [record] = caplog.records
+    assert json.loads(record.getMessage().removeprefix("diagnostic=")) == {
+        "event": "llm.usage",
+        "operation": "pdf_chat",
+        "outcome": outcome,
+        "error_type": error_type,
+        "correlation": {
+            "request_id": "high-card-request",
+            "llm_call_id": "high-card-call",
+        },
+        "input_tokens": 10,
+        "duration_ms": 19,
+    }
+
+
+async def test_llm_log_failure_is_best_effort(caplog, monkeypatch) -> None:
+    def broken_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
+
+    monkeypatch.setattr(llm_usage.logger, "info", broken_log)
     with capture_app_logger(caplog, logging.WARNING, llm_usage.logger.name):
         await NormalizedLlmUsageRecorder().record(_record())
 

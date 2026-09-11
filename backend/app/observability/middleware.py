@@ -1,7 +1,7 @@
 """HTTP request timing middleware for logs and slow/failed diagnostics.
 
 Every timed request is logged with request correlation. Only slow or failed
-requests emit safe structured diagnostic logs and aggregate metrics.
+requests emit safe structured diagnostic logs.
 """
 
 from __future__ import annotations

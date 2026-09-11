@@ -2,7 +2,7 @@
 
 This module configures normal Python logging and correlation formatting only.
 Focused recorders project diagnostic and normalized LLM-usage intents into
-structured logs and aggregate metrics.
+structured logs.
 """
 
 from __future__ import annotations

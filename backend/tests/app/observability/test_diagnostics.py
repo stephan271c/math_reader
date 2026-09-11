@@ -8,7 +8,6 @@ from uuid import uuid4
 from app.observability.contracts import CorrelationSnapshot, DiagnosticEvent
 import app.observability.diagnostics as diagnostics
 from app.observability.diagnostics import DiagnosticRecorder
-from app.observability.metrics import MetricSample
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
@@ -27,16 +26,12 @@ def _event(**overrides: Any) -> DiagnosticEvent:
     return DiagnosticEvent(**values)
 
 
-async def test_diagnostic_intent_emits_safe_log_and_low_cardinality_metrics(
-    caplog, monkeypatch
-) -> None:
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(diagnostics, "emit_metric", samples.append)
-
-    with capture_app_logger(caplog, logging.INFO, diagnostics.logger.name):
+async def test_diagnostic_intent_emits_one_complete_safe_log(caplog) -> None:
+    with capture_app_logger(caplog, logging.INFO, "app"):
         await DiagnosticRecorder().record(_event())
 
-    log = next(record.getMessage() for record in caplog.records)
+    [record] = caplog.records
+    log = record.getMessage()
     assert '"event":"document_pipeline.ocr.parse.completed"' in log
     assert '"outcome":"completed"' in log
     assert '"duration_ms":17' in log
@@ -48,30 +43,10 @@ async def test_diagnostic_intent_emits_safe_log_and_low_cardinality_metrics(
         "outcome",
     }
 
-    assert [sample.name for sample in samples] == [
-        "math_reader_operations_total",
-        "math_reader_operation_duration_ms",
-    ]
-    for sample in samples:
-        assert sample.labels["operation"] == ("document_pipeline.ocr.parse.completed")
-        assert sample.labels["outcome"] == "completed"
-        assert not {
-            "request_id",
-            "document_id",
-            "project_id",
-            "thread_id",
-            "message_id",
-            "url",
-            "prompt",
-            "exception",
-        }.intersection(sample.labels)
-
 
 async def test_unexpected_diagnostic_logs_traceback_and_bounded_failure_identity(
-    caplog, monkeypatch
+    caplog,
 ) -> None:
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(diagnostics, "emit_metric", samples.append)
     observed_failure: RuntimeError | None = None
     try:
         raise RuntimeError("internal diagnostic defect")
@@ -96,11 +71,6 @@ async def test_unexpected_diagnostic_logs_traceback_and_bounded_failure_identity
     assert observed_failure is not None
     assert record.exc_info[1] is observed_failure
     assert record.exc_info[2] is observed_failure.__traceback__
-    for sample in samples:
-        assert set(sample.labels) == {"operation", "outcome"}
-        assert not {"error_type", "failure_stage", "failure_code"}.intersection(
-            sample.labels
-        )
 
 
 def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
@@ -132,25 +102,26 @@ def test_diagnostic_contract_rejects_wide_payload_vocabulary() -> None:
 
 
 async def test_telemetry_sink_failure_is_best_effort(caplog, monkeypatch) -> None:
-    def broken_metric(_sample: MetricSample) -> None:
-        raise RuntimeError("metrics unavailable")
+    def broken_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
 
-    monkeypatch.setattr(diagnostics, "emit_metric", broken_metric)
+    monkeypatch.setattr(diagnostics.logger, "log", broken_log)
     with capture_app_logger(caplog, logging.WARNING, diagnostics.logger.name):
         await DiagnosticRecorder().record(_event())
 
     assert any(
-        record.getMessage().startswith("Failed to emit diagnostic metrics for")
+        record.getMessage().startswith("Failed to emit diagnostic log for")
         for record in caplog.records
     )
 
 
-async def test_all_diagnostic_sinks_can_fail_without_escaping(monkeypatch) -> None:
+async def test_diagnostic_and_fallback_logging_can_fail_without_escaping(
+    monkeypatch,
+) -> None:
     def fail_sink(*_args: object, **_kwargs: object) -> None:
         raise RuntimeError("diagnostic sink unavailable")
 
-    monkeypatch.setattr(diagnostics, "_log_event", fail_sink)
-    monkeypatch.setattr(diagnostics, "_emit_metrics", fail_sink)
+    monkeypatch.setattr(diagnostics.logger, "log", fail_sink)
     monkeypatch.setattr(diagnostics.logger, "warning", fail_sink)
 
     await DiagnosticRecorder().record(_event())

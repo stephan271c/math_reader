@@ -1,4 +1,4 @@
-"""Best-effort structured logs and low-cardinality diagnostic metrics."""
+"""Best-effort structured diagnostic logs."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from uuid import UUID
 from fastapi import Request
 
 from app.observability.contracts import DiagnosticEvent, JsonScalar
-from app.observability.metrics import MetricSample, emit_metric
 
 logger = logging.getLogger(__name__)
 _LOG_LEVELS = {
@@ -21,7 +20,7 @@ _LOG_LEVELS = {
 
 
 class DiagnosticRecorder:
-    """Project one diagnostic intent into a safe log and aggregate metrics."""
+    """Project one diagnostic intent into one safe structured log."""
 
     async def record(
         self,
@@ -38,11 +37,7 @@ class DiagnosticRecorder:
                 exception=exception,
             )
         except BaseException:  # noqa: BLE001
-            _log_telemetry_failure(event.event_name, sink="log")
-        try:
-            _emit_metrics(event)
-        except BaseException:  # noqa: BLE001
-            _log_telemetry_failure(event.event_name, sink="metrics")
+            _log_telemetry_failure(event.event_name)
 
 
 def require_diagnostic_recorder(request: Request) -> DiagnosticRecorder:
@@ -90,35 +85,10 @@ def _json_correlation(event: DiagnosticEvent) -> dict[str, JsonScalar]:
     }
 
 
-def _emit_metrics(event: DiagnosticEvent) -> None:
-    labels = {
-        "operation": event.event_name,
-        "outcome": event.status or "observed",
-    }
-    emit_metric(
-        MetricSample(
-            name="math_reader_operations_total",
-            kind="counter",
-            value=1,
-            labels=labels,
-        )
-    )
-    if event.duration_ms is not None:
-        emit_metric(
-            MetricSample(
-                name="math_reader_operation_duration_ms",
-                kind="histogram",
-                value=event.duration_ms,
-                labels=labels,
-            )
-        )
-
-
-def _log_telemetry_failure(event_name: str, *, sink: str) -> None:
+def _log_telemetry_failure(event_name: str) -> None:
     try:
         logger.warning(
-            "Failed to emit diagnostic %s for %s.",
-            sink,
+            "Failed to emit diagnostic log for %s.",
             event_name,
         )
     except BaseException:  # noqa: BLE001

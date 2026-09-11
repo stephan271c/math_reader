@@ -1,7 +1,7 @@
 """Provider-neutral LLM usage values and async accounting observer contract.
 
 Processing emits these values; application adapters attach correlation and own
-logging, aggregate metrics, and persistence.
+logging.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Protocol
 
 @dataclass(frozen=True, slots=True)
 class LlmUsageMetrics:
-    """Validated non-negative LLM accounting values for aggregate metrics."""
+    """Validated non-negative LLM accounting values."""
 
     input_tokens: int | None = None
     cached_input_tokens: int | None = None

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import json
 import logging
 from uuid import uuid4
 
@@ -15,8 +16,6 @@ from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 import app.observability.diagnostics as diagnostics
 from app.observability.llm_usage import NormalizedLlmUsageRecorder
-import app.observability.llm_usage as llm_usage
-from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import PipelineStageRecorder
 from doc_processing.llm_io.telemetry import LlmUsageMetrics, LlmUsageTelemetry
 from doc_processing.extraction.observability import (
@@ -27,13 +26,13 @@ from doc_processing.extraction.observability import (
 from tests.app.observability.logging_helpers import capture_app_logger
 
 
-async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
+async def test_statement_pipeline_adapter_keeps_logging_best_effort(
     caplog, monkeypatch
 ) -> None:
-    def broken_metric(_sample: MetricSample) -> None:
-        raise RuntimeError("metrics unavailable")
+    def broken_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
 
-    monkeypatch.setattr(diagnostics, "emit_metric", broken_metric)
+    monkeypatch.setattr(diagnostics.logger, "log", broken_log)
     recorder = PipelineStageRecorder(
         DiagnosticRecorder(),
         detail=PipelineDiagnosticDetail.STANDARD,
@@ -51,7 +50,7 @@ async def test_statement_pipeline_adapter_keeps_metrics_best_effort(
             )
         )
 
-    assert "Failed to emit diagnostic metrics for" in caplog.text
+    assert "Failed to emit diagnostic log for" in caplog.text
 
 
 async def test_statement_pipeline_adapter_translates_records_directly(
@@ -98,8 +97,8 @@ async def test_statement_pipeline_adapter_translates_records_directly(
     assert all("fields" not in record for record in recorded)
 
 
-async def test_statement_recorder_emits_llm_metrics_with_statement_context(
-    monkeypatch,
+async def test_statement_recorder_logs_complete_usage_with_statement_context(
+    caplog,
 ) -> None:
     document_id = uuid4()
     recorder = StatementLlmUsageRecorder(
@@ -112,33 +111,42 @@ async def test_statement_recorder_emits_llm_metrics_with_statement_context(
             pipeline_phase="statement_extraction",
         ),
     )
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(llm_usage, "emit_metric", samples.append)
-    recorder._usage_recorder = NormalizedLlmUsageRecorder()
-
-    await recorder.record_llm_usage(
-        LlmUsageTelemetry(
-            operation="statement_extraction",
-            success=True,
-            llm_call_id="llm-call-id",
-            metrics=LlmUsageMetrics(
-                input_tokens=10,
-                cached_input_tokens=4,
-                output_tokens=6,
-                reasoning_tokens=2,
-                total_tokens=16,
-                cost=Decimal("0.0012"),
+    with capture_app_logger(caplog, logging.INFO, "app"):
+        await recorder.record_llm_usage(
+            LlmUsageTelemetry(
+                operation="statement_extraction",
+                success=True,
+                llm_call_id="llm-call-id",
+                metrics=LlmUsageMetrics(
+                    input_tokens=10,
+                    cached_input_tokens=4,
+                    output_tokens=6,
+                    reasoning_tokens=2,
+                    total_tokens=16,
+                    cost=Decimal("0.0012"),
+                ),
             ),
         )
-    )
 
-    by_name = {sample.name: sample for sample in samples}
-    assert by_name["math_reader_llm_input_tokens_total"].value == 10
-    assert by_name["math_reader_llm_cached_input_tokens_total"].value == 4
-    assert by_name["math_reader_llm_output_tokens_total"].value == 6
-    assert by_name["math_reader_llm_reasoning_tokens_total"].value == 2
-    assert by_name["math_reader_llm_cost_total"].value == Decimal("0.0012")
-    assert all(tuple(sample.labels) == ("operation", "outcome") for sample in samples)
+    [record] = caplog.records
+    assert json.loads(record.getMessage().removeprefix("diagnostic=")) == {
+        "event": "llm.usage",
+        "operation": "statement_extraction",
+        "outcome": "success",
+        "correlation": {
+            "document_id": str(document_id),
+            "celery_task_id": "statement-task-id",
+            "parent_request_id": "req_parent",
+            "pipeline_phase": "statement_extraction",
+            "llm_call_id": "llm-call-id",
+        },
+        "input_tokens": 10,
+        "cached_input_tokens": 4,
+        "output_tokens": 6,
+        "reasoning_tokens": 2,
+        "total_tokens": 16,
+        "cost": "0.0012",
+    }
 
 
 @pytest.mark.parametrize(

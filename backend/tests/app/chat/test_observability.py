@@ -267,7 +267,7 @@ async def test_chat_llm_observability_sink_failure_does_not_raise() -> None:
 
 @pytest.mark.parametrize(
     "accounting_failure",
-    ("construction", "recording", "metrics"),
+    ("construction", "recording", "logging"),
 )
 async def test_provider_success_survives_accounting_and_fallback_sink_failures(
     accounting_failure: str,
@@ -290,7 +290,7 @@ async def test_provider_success_survives_accounting_and_fallback_sink_failures(
                 "output_tokens": 1,
                 "total_tokens": 2,
             }
-            if accounting_failure == "metrics"
+            if accounting_failure == "logging"
             else None
         ),
     )
@@ -310,12 +310,12 @@ async def test_provider_success_survives_accounting_and_fallback_sink_failures(
             "record",
             fail_recording,
         )
-    elif accounting_failure == "metrics":
+    elif accounting_failure == "logging":
 
-        def fail_metrics(*_args: object, **_kwargs: object) -> None:
-            raise RuntimeError("accounting metrics unavailable")
+        def fail_logging(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("accounting logging unavailable")
 
-        monkeypatch.setattr(llm_usage_module, "emit_metric", fail_metrics)
+        monkeypatch.setattr(llm_usage_module.logger, "info", fail_logging)
 
     with ExitStack() as sinks:
         sinks.enter_context(
@@ -324,7 +324,7 @@ async def test_provider_success_survives_accounting_and_fallback_sink_failures(
                 "Failed to record chat LLM usage accounting.",
             )
         )
-        if accounting_failure == "metrics":
+        if accounting_failure == "logging":
             sinks.enter_context(
                 _throwing_message_log_sink(
                     llm_usage_module.logger,

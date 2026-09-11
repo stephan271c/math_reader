@@ -115,7 +115,6 @@ async def test_rag_indexing_records_bounded_stage_events(
         embed_texts=fake_embed_texts,
     )
     caplog.set_level("INFO", logger="app.observability.diagnostics")
-    caplog.set_level("INFO", logger="app.observability.metrics")
     result = await service.index_document(
         config=config,
         fence=fence,
@@ -153,12 +152,6 @@ async def test_rag_indexing_records_bounded_stage_events(
     assert all(
         "test-embedding-model" not in record.message for record in caplog.records
     )
-    progress_logs = [
-        record.message
-        for record in caplog.records
-        if '"metric":"math_reader_pipeline_progress_units"' in record.message
-    ]
-    assert progress_logs == []
 
 
 async def test_rag_embedding_diagnostics_exclude_model_identity(

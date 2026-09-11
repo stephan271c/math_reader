@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any
 from uuid import uuid4
 
@@ -9,12 +11,12 @@ from app.core.config import PipelineDiagnosticDetail, Settings
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 import app.observability.diagnostics as diagnostics
-from app.observability.metrics import MetricSample
 from app.observability.stage_recorder import (
     ObservedStageExceptionStatus,
     PipelineStageRecorder,
     run_observed_stage,
 )
+from tests.app.observability.logging_helpers import capture_app_logger
 
 
 def _recorder(*, settings: Settings | None = None) -> PipelineStageRecorder:
@@ -30,17 +32,22 @@ def _recorder(*, settings: Settings | None = None) -> PipelineStageRecorder:
     )
 
 
-async def test_stage_recorder_emits_only_canonical_stage_metrics(monkeypatch) -> None:
-    samples: list[MetricSample] = []
-    monkeypatch.setattr(diagnostics, "emit_metric", samples.append)
+async def test_stage_recorder_emits_one_canonical_event(caplog) -> None:
+    recorder = _recorder()
+    with capture_app_logger(caplog, logging.INFO, "app"):
+        await recorder.record(stage="parse", status="completed", duration_ms=8)
 
-    await _recorder().record(stage="parse", status="completed", duration_ms=8)
-
-    assert [sample.name for sample in samples] == [
-        "math_reader_operations_total",
-        "math_reader_operation_duration_ms",
-    ]
-    assert all(tuple(sample.labels) == ("operation", "outcome") for sample in samples)
+    [record] = caplog.records
+    assert json.loads(record.getMessage().removeprefix("diagnostic=")) == {
+        "event": "document_pipeline.ocr.parse.completed",
+        "outcome": "completed",
+        "duration_ms": 8,
+        "correlation": {
+            "request_id": "req_stage",
+            "document_id": str(recorder.document_id),
+            "pipeline_phase": "ocr",
+        },
+    }
 
 
 async def test_stage_recorder_off_still_validates_trusted_event_vocabulary() -> None:
@@ -163,13 +170,13 @@ async def test_invalid_error_type_vocabulary_cannot_replace_domain_exception() -
     assert exc_info.value is expected
 
 
-async def test_metric_failure_cannot_replace_stage_operation_failure(
+async def test_log_failure_cannot_replace_stage_operation_failure(
     monkeypatch,
 ) -> None:
-    def broken_metric(_sample: MetricSample) -> None:
-        raise RuntimeError("metrics unavailable")
+    def broken_log(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("logging unavailable")
 
-    monkeypatch.setattr(diagnostics, "emit_metric", broken_metric)
+    monkeypatch.setattr(diagnostics.logger, "log", broken_log)
     expected = RuntimeError("operation failed")
 
     async def operation() -> None:

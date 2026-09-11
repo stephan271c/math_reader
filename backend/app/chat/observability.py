@@ -146,7 +146,7 @@ class ChatObservabilityRecorder:
         self,
         build_record: Callable[[], LlmUsageRecord],
     ) -> None:
-        """Own provider-derived accounting construction, logging, and metrics."""
+        """Own provider-derived accounting construction and logging."""
 
         try:
             await self._usage_recorder.record(build_record())

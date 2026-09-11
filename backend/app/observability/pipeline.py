@@ -1,7 +1,7 @@
 """Task-level pipeline diagnostic helpers.
 
-Lifecycle and enqueue helpers emit safe structured logs and low-cardinality
-metrics. Use PipelineStageRecorder for finer user-visible pipeline stages.
+Lifecycle and enqueue helpers emit safe structured logs.
+Use PipelineStageRecorder for finer user-visible pipeline stages.
 """
 
 from __future__ import annotations
