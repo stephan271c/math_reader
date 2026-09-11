@@ -70,9 +70,10 @@ async def test_document_ocr_service_marks_document_failed_on_exception(
     assert "ocr failed" not in parse_failure_log.getMessage()
 
 
-async def test_blockless_provider_result_fails_before_storage_and_marks_document_failed(
+async def test_blockless_provider_result_preserves_text(
     session_factory,
     app_factory,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes,
 ) -> None:
     document_id = await app_factory.create_ocr_pending_document()
     provider = _BlocklessProvider()
@@ -82,11 +83,10 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
         settings=get_settings().model_copy(update={}),
     )
 
-    with pytest.raises(ValueError, match="at least one retained text block"):
-        await service.process_document(
-            document_id,
-            expected_generation_id=await _generation(session_factory, document_id),
-        )
+    await service.process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     assert provider.ready_calls == 1
     assert provider.parse_calls == 1
@@ -95,9 +95,9 @@ async def test_blockless_provider_result_fails_before_storage_and_marks_document
         artifact = await session.get(DocumentArtifact, document_id)
         assert document is not None
         assert artifact is not None
-        assert document.status == DocumentStatus.failed
-        assert artifact.ocr_markdown is None
-        assert artifact.ocr_blocks_json is None
+        assert document.status == DocumentStatus.ocr_ready
+        assert artifact.ocr_markdown == "Caption remains in Markdown"
+        assert not any(artifact.ocr_blocks_json)
 
 
 async def test_document_ocr_service_fails_before_runtime_for_missing_source_pdf(
@@ -250,9 +250,10 @@ async def test_document_ocr_service_fails_on_alignment_source_contract_error(
         ),
     ],
 )
-async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload(
+async def test_document_ocr_service_preserves_text_with_invalid_geometry(
     session_factory,
     app_factory,
+    _use_readable_pdf_line_index_for_fake_pdf_bytes,
     monkeypatch,
     json_result: object,
     message: str,
@@ -271,11 +272,10 @@ async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload
         settings=settings,
     )
 
-    with pytest.raises(ValueError, match=message):
-        await service.process_document(
-            document_id,
-            expected_generation_id=await _generation(session_factory, document_id),
-        )
+    await service.process_document(
+        document_id,
+        expected_generation_id=await _generation(session_factory, document_id),
+    )
 
     async with session_factory() as session:
         document = await session.get(Document, document_id)
@@ -284,8 +284,8 @@ async def test_document_ocr_service_marks_document_failed_on_invalid_ocr_payload
         )
         assert document is not None
         assert artifact is not None
-        assert document.status == DocumentStatus.failed
-        assert artifact.ocr_markdown is None
-        assert artifact.ocr_blocks_json is None
+        assert document.status == DocumentStatus.ocr_ready
+        assert artifact.ocr_markdown == "# Parsed OCR"
+        assert not any(artifact.ocr_blocks_json)
 
     assert runtime_manager.calls == 1

@@ -10,7 +10,6 @@ import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable
 from typing import cast
 
 from host_tool_wire import (
@@ -31,20 +30,10 @@ from host_tool_wire import (
     MAX_TEX_SYNCTEX_BYTES,
     MAX_TEX_TOTAL_BYTES,
     MAX_VERSION_OUTPUT_BYTES,
-    MINERU_BOOT_PROBE_BUDGET_SECONDS,
-    MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS,
     MIN_AUTH_TOKEN_LENGTH,
     version_from_output as _version_from_output,
 )
-from host_tool_wire.mineru_discovery import (
-    MINERU_EXECUTABLE_NAME,
-    MineruCandidatePlan,
-    MineruProbeOutcome,
-    candidate_plan,
-    classify_candidate,
-    classify_probe_result,
-    terminal_diagnostic,
-)
+from host_tool_wire.mineru_discovery import discover_mineru
 
 from .process import (
     ActiveJob,
@@ -83,13 +72,16 @@ from .types import (
 
 DEFAULT_BIND = "127.0.0.1"
 DEFAULT_PORT = 8765
-_SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
 
 
 def _run_mineru(
     configuration: Configuration, request: dict[str, object], job: ActiveJob
 ) -> tuple[str, str, str | None]:
-    if configuration.mineru.executable is None:
+    mineru = discover_mineru(
+        configuration.mineru.configured_path,
+        search_path=configuration.mineru_search_path,
+    )
+    if mineru.executable is None:
         return "unavailable", "mineru_unavailable", None
     job_id = str(request["job_id"])
     deadline = time.monotonic() + float(cast(int | float, request["timeout_seconds"]))
@@ -118,7 +110,7 @@ def _run_mineru(
         output_root.mkdir(mode=0o700)
         outcome = _run_process(
             (
-                configuration.mineru.executable,
+                mineru.executable,
                 "-p",
                 str(source),
                 "-o",
@@ -512,123 +504,19 @@ def _probe_tool(
     return ToolCapability(executable, version)
 
 
-def _probe_mineru_candidate(
-    executable: Path, *, environment: dict[str, str], deadline: float
-) -> tuple[MineruProbeOutcome, str | None]:
-    exists = executable.exists()
-    preflight = classify_candidate(
-        exists=exists,
-        is_regular_file=exists and executable.is_file(),
-        is_executable=exists and os.access(executable, os.X_OK),
-    )
-    if preflight is not None:
-        return preflight, None
-    with tempfile.TemporaryDirectory(
-        prefix="math-reader-host-tool-probe-"
-    ) as workspace:
-        process_deadline = max(
-            time.monotonic(),
-            deadline - MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS,
+def _resolve_mineru(raw_value: str, *, search_path: str | None) -> MineruCapability:
+    if raw_value and not Path(raw_value).is_absolute():
+        raise ConfigurationError(
+            "MATH_READER_HOST_TOOL_MINERU_PATH must be an absolute path"
         )
-        settlement_grace = MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS / 2.0
-        outcome = _run_process(
-            (str(executable), "--version"),
-            cwd=Path(workspace),
-            environment=environment,
-            deadline=process_deadline,
-            cleanup_deadline=deadline,
-            capture_limit=MAX_VERSION_OUTPUT_BYTES,
-            termination_grace_seconds=settlement_grace,
-            kill_grace_seconds=settlement_grace,
-        )
-    return classify_probe_result(
-        returncode=outcome.returncode,
-        output=outcome.output,
-        timed_out=outcome.timed_out,
-        output_limited=outcome.output_limited,
-    )
-
-
-def _configured_mineru_candidates(
-    raw_value: str, *, search_path: str | None
-) -> MineruCandidatePlan:
-    if not raw_value:
-        plan = candidate_plan(
-            None,
-            path_executable=shutil.which(
-                MINERU_EXECUTABLE_NAME, path=search_path
-            ),
-        )
-    else:
-        selected = Path(raw_value)
-        if not selected.is_absolute():
-            raise ConfigurationError(
-                "MATH_READER_HOST_TOOL_MINERU_PATH must be an absolute path"
-            )
-        plan = candidate_plan(
-            raw_value,
-            configured_exists=selected.exists(),
-            configured_is_file=selected.is_file(),
-            configured_is_directory=selected.is_dir(),
-        )
-    return plan
-
-
-def _resolve_mineru(
-    raw_value: str,
-    *,
-    search_path: str | None,
-    environment: dict[str, str],
-    deadline: float,
-    monotonic: Callable[[], float] = time.monotonic,
-) -> MineruCapability:
-    plan = _configured_mineru_candidates(raw_value, search_path=search_path)
-    candidates = tuple(Path(candidate) for candidate in plan.candidates)
-    diagnostic = plan.diagnostic
-    attempts: list[tuple[str, MineruProbeOutcome]] = []
-    for candidate_index, candidate in enumerate(candidates):
-        now = monotonic()
-        remaining = deadline - now
-        if remaining <= 0:
-            diagnostic = "probe_budget_exhausted"
-            break
-        remaining_candidates = len(candidates) - candidate_index
-        candidate_deadline = now + remaining / remaining_candidates
-        outcome, version = _probe_mineru_candidate(
-            candidate,
-            environment=environment,
-            deadline=candidate_deadline,
-        )
-        attempts.append((str(candidate), outcome))
-        if version is not None:
-            return MineruCapability(
-                configured_path=plan.configured_path,
-                executable=str(candidate),
-                version=version,
-                discovery_source=plan.discovery_source,
-                attempts=tuple(attempts),
-                diagnostic=None,
-            )
-        # An exact configured file names the only authoritative candidate. A
-        # configured directory may continue through its three bounded layouts.
-        if plan.exact_file_input:
-            break
-        if monotonic() >= deadline:
-            diagnostic = "probe_budget_exhausted"
-            break
-
-    if diagnostic is None:
-        diagnostic = terminal_diagnostic(
-            [outcome for _candidate, outcome in attempts],
-            directory_input=plan.directory_input,
-        )
+    result = discover_mineru(raw_value or None, search_path=search_path)
     return MineruCapability(
-        configured_path=plan.configured_path,
-        executable=None,
+        configured_path=result.configured_path,
+        executable=result.executable,
         version=None,
-        discovery_source=plan.discovery_source,
-        attempts=tuple(attempts),
-        diagnostic=diagnostic,
+        discovery_source=result.discovery_source,
+        attempts=result.attempts,
+        diagnostic=result.diagnostic,
     )
 
 
@@ -674,20 +562,10 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
     _recover_stale_spool(spool_root)
 
     probe_workspace = Path(tempfile.gettempdir())
-    mineru_environment = {
-        "PATH": selected.get("PATH", _SAFE_PATH),
-        "HOME": selected.get("HOME", str(probe_workspace)),
-        "TMPDIR": str(probe_workspace),
-        "LANG": "C.UTF-8",
-        "LC_ALL": "C.UTF-8",
-        "TZ": "UTC",
-    }
     tex_environment = _scrubbed_tex_environment(probe_workspace)
     mineru = _resolve_mineru(
         selected.get("MATH_READER_HOST_TOOL_MINERU_PATH", ""),
         search_path=selected.get("PATH"),
-        environment=mineru_environment,
-        deadline=time.monotonic() + MINERU_BOOT_PROBE_BUDGET_SECONDS,
     )
     pdflatex = _probe_tool(
         shutil.which("pdflatex", path=selected.get("PATH")), environment=tex_environment
@@ -699,5 +577,13 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
         shutil.which("synctex", path=selected.get("PATH")), environment=tex_environment
     )
     return Configuration(
-        bind, port, token, spool_root, mineru, pdflatex, lualatex, synctex
+        bind,
+        port,
+        token,
+        spool_root,
+        mineru,
+        pdflatex,
+        lualatex,
+        synctex,
+        mineru_search_path=selected.get("PATH"),
     )

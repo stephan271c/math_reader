@@ -459,6 +459,7 @@ def upgrade() -> None:
         sa.Column("source_pdf", sa.LargeBinary(), nullable=True),
         sa.Column("annotations_json", json_type, nullable=False),
         sa.Column("ocr_markdown", sa.Text(), nullable=True),
+        sa.Column("ocr_raw_result", sa.Text(), nullable=True),
         sa.Column(
             "ocr_blocks_json",
             postgresql.JSONB(astext_type=sa.Text()),

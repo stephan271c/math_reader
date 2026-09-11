@@ -13,6 +13,7 @@ from app.ingestion.ingest import DocumentIngestService
 from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
+    OcrRawResult,
 )
 from app.observability.pipeline import PipelineTaskOutcome
 from app.rag.chunking.contracts import (
@@ -67,15 +68,24 @@ class _TwoPartyBarrier:
 
 
 class _CanonicalProvider:
+    name = "fixture"
+
+    @staticmethod
+    def normalize(result: OcrRawResult) -> OcrParseResult:
+        return OcrParseResult(
+            content=CanonicalOcrContent(
+                markdown=result.markdown,
+                blocks=result.blocks,
+            )
+        )
+
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         assert verify_generation is False
 
-    async def parse_pdf(self, _source_pdf: bytes) -> OcrParseResult:
-        return OcrParseResult(
-            content=CanonicalOcrContent(
-                markdown="# Replacement OCR",
-                blocks=canonical_ocr_payload("Replacement OCR", index=2),
-            )
+    async def parse_pdf(self, _source_pdf: bytes) -> OcrRawResult:
+        return OcrRawResult(
+            markdown="# Replacement OCR",
+            blocks=canonical_ocr_payload("Replacement OCR", index=2),
         )
 
 
@@ -84,7 +94,7 @@ class _PausedCanonicalProvider(_CanonicalProvider):
         self.started = asyncio.Event()
         self.resume = asyncio.Event()
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         self.started.set()
         await asyncio.wait_for(self.resume.wait(), timeout=10)
         return await super().parse_pdf(source_pdf)
@@ -803,13 +813,11 @@ async def test_postgres_ocr_alignment_failure_rolls_back_old_graph(
         await session.commit()
 
     class _FixtureProvider(_CanonicalProvider):
-        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
             assert source_pdf == replacement.source_pdf
-            return OcrParseResult(
-                content=CanonicalOcrContent(
-                    markdown=replacement.markdown_text,
-                    blocks=replacement.ocr_blocks,
-                )
+            return OcrRawResult(
+                markdown=replacement.markdown_text,
+                blocks=replacement.ocr_blocks,
             )
 
     original_build = AlignmentIndexRebuilder.rebuild_alignment_from_source

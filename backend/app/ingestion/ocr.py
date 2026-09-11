@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 import logging
 from time import perf_counter
 from uuid import UUID
@@ -30,7 +32,11 @@ from app.documents.alignment.sources import (
 from app.documents.enums import DocumentStatus
 from app.documents.repositories.documents import DocumentsRepository
 from app.documents.repositories.artifacts import DocumentArtifactRepository
-from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrProvider
+from app.ingestion.ocr_providers.contracts import (
+    OcrParseResult,
+    OcrProvider,
+    OcrRawResult,
+)
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.diagnostics import DiagnosticRecorder
 from app.observability.pipeline import PipelineTaskOutcome
@@ -84,10 +90,17 @@ class DocumentOcrService:
                 expected_generation_id,
                 recorder,
             )
-            await self._ensure_runtime_observed(recorder)
-            parse_result = await self._parse_document_observed(
-                source_pdf.payload,
+            raw_result = await self._load_or_extract(
+                document_id,
+                expected_generation_id,
+                source_pdf,
                 recorder,
+            )
+            parse_result = await run_observed_stage(
+                recorder=recorder,
+                stage="normalize",
+                completed_status="succeeded",
+                operation=lambda: self.provider.normalize(raw_result),
             )
             await self._store_ocr_success_observed(
                 document_id=document_id,
@@ -106,6 +119,62 @@ class DocumentOcrService:
             await self._mark_failed(document_id, expected_generation_id)
             raise
         return PipelineTaskOutcome.COMPLETED
+
+    async def _load_or_extract(
+        self,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        source_pdf: OcrSourcePdf,
+        recorder: PipelineStageRecorder,
+    ) -> OcrRawResult:
+        source_hash = sha256(source_pdf.payload).hexdigest()
+        async with self.session_factory() as session:
+            saved = await DocumentArtifactRepository(session).get_raw_ocr_result(
+                document_id
+            )
+        if saved is not None:
+            payload = json.loads(saved)
+            if (
+                payload["provider"] == self.provider.name
+                and payload["source_sha256"] == source_hash
+                and isinstance(payload["markdown"], str)
+                and payload["markdown"].strip()
+            ):
+                await recorder.record(stage="raw_output", status="reused")
+                return OcrRawResult(
+                    markdown=payload["markdown"], blocks=payload["blocks"]
+                )
+
+        await self._ensure_runtime_observed(recorder)
+        result = await self._parse_document_observed(source_pdf.payload, recorder)
+        # Commit the unmodified response before normalization, alignment, or any
+        # downstream work. A retry can reprocess it without running OCR again.
+        payload = json.dumps(
+            {
+                "provider": self.provider.name,
+                "source_sha256": source_hash,
+                "markdown": result.markdown,
+                "blocks": result.blocks,
+            },
+            ensure_ascii=True,
+        )
+        async with self.session_factory() as session:
+            await DocumentPipelineStateService(session).require_current_generation(
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+            )
+            stored = await DocumentArtifactRepository(session).store_raw_ocr_result(
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+                source_pdf=source_pdf.payload,
+                payload=payload,
+            )
+            if not stored:
+                raise OcrPublicationSourceStaleError(
+                    "OCR source changed before raw-output storage."
+                )
+            await session.commit()
+        return result
 
     async def _load_source_pdf_preflight(
         self,
@@ -178,7 +247,7 @@ class DocumentOcrService:
         self,
         source_pdf: bytes,
         recorder: PipelineStageRecorder,
-    ) -> OcrParseResult:
+    ) -> OcrRawResult:
         stage = "parse"
         return await run_observed_stage(
             recorder=recorder,

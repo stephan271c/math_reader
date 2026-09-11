@@ -296,6 +296,11 @@ class DocumentArtifact(Base):
         nullable=False,
     )
     ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    # JSON text preserves the exact provider strings, including escaped NULs
+    # which PostgreSQL JSONB cannot represent. Load only for OCR recovery.
+    ocr_raw_result: Mapped[str | None] = mapped_column(
+        Text(), nullable=True, deferred=True
+    )
     ocr_blocks_json: Mapped[OcrBlocksPayload | None] = mapped_column(
         JSONB(), nullable=True
     )

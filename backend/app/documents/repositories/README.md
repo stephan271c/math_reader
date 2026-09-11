@@ -65,6 +65,10 @@ alignment contracts from `doc_processing`.
 
 ## Key invariants
 
+- The unmodified OCR response is committed separately before conversion, under
+  generation and exact source-PDF fences. It survives later processing failures
+  and is reused only for the same provider and PDF hash. Its JSON text preserves
+  provider strings including escaped NULs and is omitted from ordinary reads.
 - OCR markdown, OCR blocks, and PDF line geometry are published as one atomic bundle
   under the current pipeline generation and advance the artifact's OCR revision.
 - A persisted PDF line index is usable only when its payload and version are both

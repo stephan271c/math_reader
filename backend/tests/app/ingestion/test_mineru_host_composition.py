@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from app.ingestion.ocr_providers.mineru import MineruProvider
+
 import pytest
 
 from app.core.config import Settings
@@ -7,9 +9,6 @@ from app.host_tools.client import AvailableHostToolSnapshot
 from app.host_tools.contracts import HostToolCapabilities
 from app.host_tools.runtime import HostToolProcessState, UnavailableHostToolRuntime
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
-from app.ingestion.ocr_providers.contracts import OcrProviderUnavailableError
-from app.ingestion.ocr_providers.mineru import MineruProvider
-from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
 from app.settings.application_preferences import (
     MineruOcrPreference,
     OCR_BOOT_PREFERENCE_ENV,
@@ -55,57 +54,43 @@ def _settings(tmp_path) -> Settings:
     )
 
 
-async def test_agent_composition_uses_captured_mineru_capability(
-    tmp_path,
-    monkeypatch,
-) -> None:
-    state = HostToolProcessState()
-    snapshot = AvailableHostToolSnapshot(_capabilities(mineru=True))
-    state.capture(snapshot)
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(
-            MineruOcrPreference(provider="mineru", mineru_path=None)
-        ),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-    try:
-        first = build_boot_ocr_provider(
-            _settings(tmp_path),
-            mineru_process_state=MineruProcessState(),
-            host_tool_process_state=state,
-        )
-        second = build_boot_ocr_provider(
-            _settings(tmp_path),
-            mineru_process_state=MineruProcessState(),
-            host_tool_process_state=state,
-        )
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert isinstance(first, MineruProvider)
-    assert isinstance(second, MineruProvider)
-    assert state.runtime() is snapshot
-
-
 @pytest.mark.parametrize(
-    ("runtime", "message"),
+    "cached_runtime",
     [
-        (UnavailableHostToolRuntime("unreachable"), "Host-tool agent is unreachable"),
-        (
-            AvailableHostToolSnapshot(_capabilities(mineru=False)),
-            "diagnostic=path_not_found; source=path",
-        ),
+        UnavailableHostToolRuntime("unreachable"),
+        AvailableHostToolSnapshot(_capabilities(mineru=False)),
     ],
 )
-async def test_agent_composition_preserves_unavailable_provider_contract(
-    tmp_path,
-    monkeypatch,
-    runtime,
-    message,
-) -> None:
+async def test_agent_ocr_executes_despite_unavailable_boot_snapshot(
+    tmp_path, monkeypatch, cached_runtime
+):
+    import app.celery_app as celery_module
+    from app.ingestion.ocr_providers.mineru_host_runtime import HostMineruRawRunner
+    from app.ingestion.ocr_providers.mineru_runtime import MineruRawOutput
+
     state = HostToolProcessState()
-    state.capture(runtime)
+    state.capture(cached_runtime)
+    monkeypatch.setattr(celery_module, "host_tool_process_state", state)
+    calls = []
+
+    async def run_pdf(self, source_pdf):
+        calls.append(source_pdf)
+        return MineruRawOutput(
+            markdown="# Parsed",
+            content_list=[
+                [
+                    {
+                        "type": "paragraph",
+                        "content": {
+                            "paragraph_content": [{"type": "text", "content": "Parsed"}]
+                        },
+                        "bbox": [10, 20, 300, 60],
+                    }
+                ]
+            ],
+        )
+
+    monkeypatch.setattr(HostMineruRawRunner, "run_pdf", run_pdf)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(
@@ -114,13 +99,10 @@ async def test_agent_composition_preserves_unavailable_provider_contract(
     )
     get_process_boot_ocr_preference.cache_clear()
     try:
-        provider = build_boot_ocr_provider(
-            _settings(tmp_path),
-            mineru_process_state=MineruProcessState(),
-            host_tool_process_state=state,
-        )
+        provider = build_boot_ocr_provider(_settings(tmp_path))
+        await provider.ensure_ready()
+        result = MineruProvider.normalize(await provider.parse_pdf(b"%PDF retry"))
     finally:
         get_process_boot_ocr_preference.cache_clear()
-
-    with pytest.raises(OcrProviderUnavailableError, match=message):
-        await provider.ensure_ready()
+    assert calls == [b"%PDF retry"]
+    assert result.content.markdown == "# Parsed"

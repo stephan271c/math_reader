@@ -79,6 +79,13 @@ def test_postgres_empty_database_to_current_head_matches_current_contracts(
 
         inspector = inspect(engine)
         assert set(Base.metadata.tables).issubset(inspector.get_table_names())
+        raw_column = next(
+            c
+            for c in inspector.get_columns("document_artifacts")
+            if c["name"] == "ocr_raw_result"
+        )
+        assert raw_column["nullable"] is True
+        assert str(raw_column["type"]) == "TEXT"
         assert {
             (tuple(constraint["column_names"]), constraint["name"])
             for constraint in inspector.get_unique_constraints("project_documents")

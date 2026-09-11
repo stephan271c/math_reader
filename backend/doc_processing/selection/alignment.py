@@ -1129,7 +1129,7 @@ def _build_alignment_shard_for_page(
             pdf_line_bboxes=[line.bbox_2d.to_list() for line in pdf_line_index.lines],
         )
         if bbox is None:
-            raise AlignmentBuildInvariantError(
+            raise AlignmentSourceUnsupportedError(
                 "Page-owned nonblank Markdown has no bounded OCR/PDF geometry "
                 f"for document_id={document_id!r}, page_index={page_index}."
             )

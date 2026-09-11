@@ -8,8 +8,8 @@ import pytest
 import app.ingestion.ocr_providers.glm as glm_module
 from app.core.config import Settings
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
-from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
+from app.ingestion.ocr_providers.contracts import OcrRawResult
 from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
 from app.settings.application_preferences import (
     GlmOcrPreference,
@@ -91,7 +91,12 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
     )
 
     provider = _glm_provider(settings)
-    result = await provider.parse_pdf(b"%PDF-1.4 fake")
+    raw = await provider.parse_pdf(b"%PDF-1.4 fake")
+    assert raw.markdown == r"# Parsed $\mathbb { C }$" + "\x00 OCR"
+    assert raw.blocks == canonical_ocr_payload(
+        r"Parsed $\mathbb { C }$" + "\x00 OCR", index=7
+    )
+    result = GlmOcrProvider.normalize(raw)
 
     assert constructor_kwargs == {
         "mode": "selfhosted",
@@ -110,6 +115,34 @@ async def test_glm_provider_preserves_invocation_and_canonical_output(
         index=7,
     )
     assert len(external_parse_calls) == 1
+
+
+def test_glm_conversion_keeps_valid_neighbors_and_ignores_extra_metadata(
+    caplog,
+) -> None:
+    before = canonical_ocr_payload("before")[0][0]
+    before["future_metadata"] = {"confidence": 0.9}
+    after = canonical_ocr_payload("after", index=2)[0][0]
+    raw = OcrRawResult(
+        markdown="before\nprivate text\nafter",
+        blocks=[
+            [
+                before,
+                {"content": "private text"},
+                after,
+            ]
+        ],
+    )
+    result = GlmOcrProvider.normalize(raw)
+    assert result.content.markdown == raw.markdown
+    assert [b["content"] for b in result.content.copy_blocks()[0]] == [
+        "before",
+        "after",
+    ]
+    assert "future_metadata" not in result.content.copy_blocks()[0][0]
+    assert "future_metadata" in raw.blocks[0][0]
+    assert "source_block=1" in caplog.text
+    assert "private text" not in caplog.text
 
 
 def test_glm_parser_maps_startup_budget_to_sdk_connect_timeout(
@@ -147,7 +180,7 @@ def test_glm_parser_maps_startup_budget_to_sdk_connect_timeout(
         ([[{"content": "missing fields"}]], "missing keys"),
     ],
 )
-async def test_glm_provider_rejects_malformed_raw_blocks(
+async def test_glm_provider_retains_markdown_with_malformed_raw_blocks(
     monkeypatch,
     raw_blocks: object,
     message: str,
@@ -171,15 +204,15 @@ async def test_glm_provider_rejects_malformed_raw_blocks(
         lambda **kwargs: _Parser(),
     )
 
-    with pytest.raises(ValueError, match=message):
-        settings = Settings(_env_file=None)
-        await _glm_provider(settings).parse_pdf(b"pdf")
+    settings = Settings(_env_file=None)
+    result = GlmOcrProvider.normalize(await _glm_provider(settings).parse_pdf(b"pdf"))
+    assert result.content.markdown == "# Parsed OCR"
+    assert result.content.block_count == 0
 
 
 def test_boot_ocr_composition_selects_glm() -> None:
     provider = build_boot_ocr_provider(
         Settings(_env_file=None),
-        mineru_process_state=MineruProcessState(),
     )
 
     assert isinstance(provider, GlmOcrProvider)
@@ -201,12 +234,10 @@ def test_worker_snapshot_remains_active_across_configured_file_edit(
     try:
         first = build_boot_ocr_provider(
             Settings(_env_file=None),
-            mineru_process_state=MineruProcessState(),
         )
         repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
         second = build_boot_ocr_provider(
             Settings(_env_file=None),
-            mineru_process_state=MineruProcessState(),
         )
     finally:
         get_process_boot_ocr_preference.cache_clear()

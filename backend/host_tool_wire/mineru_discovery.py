@@ -1,12 +1,12 @@
-"""Pure MinerU discovery and version-probe policy shared by both runtimes."""
+"""MinerU executable discovery shared by direct and host-agent execution."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
+import shutil
 from typing import Literal, Sequence
-
-from . import MAX_VERSION_OUTPUT_BYTES, version_from_output as _version_from_output
 
 
 MINERU_EXECUTABLE_NAME = "mineru"
@@ -56,7 +56,7 @@ _DIAGNOSTIC_REASONS: dict[MineruTerminalDiagnostic, str] = {
     "no_supported_candidate": (
         "Configured MinerU directory has no supported regular executable candidate."
     ),
-    "missing": "MinerU executable candidate disappeared before it could be probed.",
+    "missing": "MinerU executable candidate does not exist.",
     "not_regular_file": "MinerU executable candidate is not a regular file.",
     "not_executable": "MinerU executable candidate is not executable.",
     "probe_timed_out": "MinerU version probe timed out.",
@@ -65,7 +65,7 @@ _DIAGNOSTIC_REASONS: dict[MineruTerminalDiagnostic, str] = {
     "probe_failed": "MinerU version probe exited unsuccessfully.",
     "version_unrecognized": "MinerU version output was not recognized.",
     "probe_budget_exhausted": "MinerU boot probe budget was exhausted.",
-    "no_usable_candidate": "No supported MinerU candidate passed its version probe.",
+    "no_usable_candidate": "No supported MinerU candidate is executable.",
 }
 
 
@@ -143,29 +143,6 @@ def classify_candidate(
     return None
 
 
-def classify_probe_result(
-    *,
-    returncode: int | None,
-    output: bytes,
-    timed_out: bool = False,
-    output_limited: bool = False,
-) -> tuple[MineruProbeOutcome, str | None]:
-    """Classify topology-specific subprocess facts into one probe vocabulary."""
-
-    if timed_out:
-        return "probe_timed_out", None
-    if output_limited or len(output) > MAX_VERSION_OUTPUT_BYTES:
-        return "version_output_too_large", None
-    if returncode is None:
-        return "launch_error", None
-    if returncode != 0:
-        return "probe_failed", None
-    version = _version_from_output(output)
-    if version is None:
-        return "version_unrecognized", None
-    return "available", version
-
-
 def terminal_diagnostic(
     outcomes: Sequence[MineruProbeOutcome], *, directory_input: bool
 ) -> MineruTerminalDiagnostic:
@@ -188,3 +165,80 @@ def terminal_diagnostic(
 
 def diagnostic_reason(diagnostic: MineruTerminalDiagnostic) -> str:
     return _DIAGNOSTIC_REASONS[diagnostic]
+
+
+@dataclass(frozen=True, slots=True)
+class MineruDiscoveryResult:
+    configured_path: str | None
+    executable: str | None
+    discovery_source: MineruDiscoverySource
+    attempts: tuple[tuple[str, MineruProbeOutcome], ...]
+    diagnostic: MineruTerminalDiagnostic | None
+
+    def failure_reason(self) -> str:
+        if self.diagnostic is None:
+            raise ValueError("Successful MinerU discovery has no failure reason")
+        reason = diagnostic_reason(self.diagnostic)
+        if self.configured_path is not None:
+            reason += (
+                f" Configured path: {self.configured_path[:MAX_MINERU_PATH_LENGTH]!r}."
+            )
+        if self.attempts:
+            reason += (
+                " Candidates: "
+                + "; ".join(
+                    f"{path[:MAX_MINERU_PATH_LENGTH]!r} ({outcome})"
+                    for path, outcome in self.attempts
+                )
+                + "."
+            )
+        return reason
+
+
+def discover_mineru(
+    configured_path: str | None, *, search_path: str | None = None
+) -> MineruDiscoveryResult:
+    """Locate the first executable without launching it or caching availability.
+
+    Execution remains authoritative: a selected command may fail to launch or
+    process its input. Never try another candidate after submitting a job.
+    """
+    if configured_path is None:
+        plan = candidate_plan(
+            None, path_executable=shutil.which(MINERU_EXECUTABLE_NAME, path=search_path)
+        )
+    else:
+        configured = Path(configured_path)
+        plan = candidate_plan(
+            configured_path,
+            configured_exists=configured.exists(),
+            configured_is_file=configured.is_file(),
+            configured_is_directory=configured.is_dir(),
+        )
+    attempts: list[tuple[str, MineruProbeOutcome]] = []
+    for spelling in plan.candidates:
+        candidate = Path(spelling)
+        outcome = classify_candidate(
+            exists=candidate.exists(),
+            is_regular_file=candidate.is_file(),
+            is_executable=os.access(candidate, os.X_OK),
+        )
+        attempts.append((spelling, outcome or "available"))
+        if outcome is None:
+            return MineruDiscoveryResult(
+                plan.configured_path,
+                spelling,
+                plan.discovery_source,
+                tuple(attempts),
+                None,
+            )
+    return MineruDiscoveryResult(
+        plan.configured_path,
+        None,
+        plan.discovery_source,
+        tuple(attempts),
+        plan.diagnostic
+        or terminal_diagnostic(
+            [outcome for _, outcome in attempts], directory_input=plan.directory_input
+        ),
+    )

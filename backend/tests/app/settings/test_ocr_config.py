@@ -9,12 +9,6 @@ import pytest
 from pydantic import ValidationError
 
 import app.settings.application_preferences as application_preferences_module
-from app.host_tools.runtime import HostToolProcessState
-from app.ingestion.ocr_providers.mineru_runtime import (
-    AvailableMineruRuntime,
-    MineruProcessState,
-    UnavailableMineruRuntime,
-)
 from app.settings.application_preferences import (
     ApplicationPreferencesError,
     ApplicationPreferencesFile,
@@ -453,11 +447,6 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
         serialize_ocr_boot_preference(GlmOcrPreference(provider="glmocr")),
     )
     get_process_boot_ocr_preference.cache_clear()
-    monkeypatch.setattr(
-        celery_module,
-        "mineru_process_state",
-        MineruProcessState(),
-    )
     try:
         celery_module.celery_app.Worker(pool="solo")
         repository.write_ocr(MineruOcrPreference(provider="mineru", mineru_path=None))
@@ -465,101 +454,6 @@ def test_worker_initialization_captures_required_snapshot_before_first_task(
         assert get_process_boot_ocr_preference() == GlmOcrPreference(provider="glmocr")
     finally:
         get_process_boot_ocr_preference.cache_clear()
-
-
-def test_worker_initialization_captures_active_mineru_readiness_once(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import app.celery_app as celery_module
-
-    preference = MineruOcrPreference(
-        provider="mineru",
-        mineru_path="/opt/mineru/bin/mineru",
-    )
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-    calls: list[object] = []
-
-    class _Resolver:
-        async def resolve(self, active_preference):
-            calls.append(active_preference)
-            return UnavailableMineruRuntime(
-                reason="MinerU executable could not be started.",
-                discovery_source="configured",
-                configured_path=active_preference.mineru_path,
-            )
-
-    monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
-    monkeypatch.setattr(celery_module, "mineru_runtime_resolver", _Resolver())
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        celery_module.logger,
-        "warning",
-        lambda message, *args: warnings.append(message % args),
-    )
-    try:
-        celery_module.celery_app.Worker(pool="solo")
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert calls == [preference]
-    assert warnings == [
-        "MinerU OCR is unavailable for this worker: "
-        "MinerU executable could not be started."
-    ]
-
-
-def test_worker_initialization_reports_resolved_mineru_runtime(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    import app.celery_app as celery_module
-
-    preference = MineruOcrPreference(
-        provider="mineru",
-        mineru_path="/opt/mineru-project",
-    )
-    runtime = AvailableMineruRuntime(
-        configured_path=preference.mineru_path,
-        executable="/opt/mineru-project/.venv/bin/mineru",
-        version="3.4.2",
-        discovery_source="configured",
-    )
-    monkeypatch.setenv(
-        OCR_BOOT_PREFERENCE_ENV,
-        serialize_ocr_boot_preference(preference),
-    )
-    get_process_boot_ocr_preference.cache_clear()
-
-    class _Resolver:
-        async def resolve(self, active_preference):
-            assert active_preference == preference
-            return runtime
-
-    monkeypatch.setattr(celery_module, "mineru_process_state", MineruProcessState())
-    monkeypatch.setattr(
-        celery_module, "host_tool_process_state", HostToolProcessState()
-    )
-    monkeypatch.setattr(celery_module, "mineru_runtime_resolver", _Resolver())
-    messages: list[str] = []
-    monkeypatch.setattr(
-        celery_module.logger,
-        "info",
-        lambda message, *args: messages.append(message % args),
-    )
-    try:
-        celery_module.celery_app.Worker(pool="solo")
-    finally:
-        get_process_boot_ocr_preference.cache_clear()
-
-    assert messages == [
-        "MinerU OCR is available for this worker: version=3.4.2; "
-        "executable='/opt/mineru-project/.venv/bin/mineru'; "
-        "configured_path='/opt/mineru-project'; discovery_source=configured"
-    ]
 
 
 def test_worker_initialization_rejects_invalid_boot_snapshot(
@@ -610,3 +504,28 @@ def test_boot_preference_missing_environment_never_reads_configured_file(
         ApplicationPreferencesError, match="required for process startup"
     ):
         resolve_boot_ocr_preference(environ={})
+
+
+def test_worker_initialization_does_not_discover_or_execute_mineru(
+    tmp_path, monkeypatch
+):
+    import app.celery_app as celery_module
+    import app.ingestion.ocr_providers.mineru_runtime as runtime_module
+
+    preference = MineruOcrPreference(
+        provider="mineru", mineru_path=str(tmp_path / "not-installed")
+    )
+    monkeypatch.setenv(
+        OCR_BOOT_PREFERENCE_ENV, serialize_ocr_boot_preference(preference)
+    )
+    get_process_boot_ocr_preference.cache_clear()
+
+    def unexpected_discovery(*args, **kwargs):
+        pytest.fail("Worker startup must not discover or launch MinerU")
+
+    monkeypatch.setattr(runtime_module, "discover_mineru", unexpected_discovery)
+    try:
+        celery_module.celery_app.Worker(pool="solo")
+        assert get_process_boot_ocr_preference() == preference
+    finally:
+        get_process_boot_ocr_preference.cache_clear()

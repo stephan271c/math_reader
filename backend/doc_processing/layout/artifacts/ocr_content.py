@@ -9,7 +9,6 @@ from typing import cast
 from .ocr_blocks import (
     OcrBlocksPayload,
     OcrBlocksView,
-    iter_ocr_page_blocks,
 )
 
 
@@ -35,13 +34,6 @@ class CanonicalOcrContent:
 
         if not isinstance(markdown, str) or not markdown.strip():
             raise ValueError("OCR markdown output was empty.")
-        if not owned_blocks:
-            raise ValueError("OCR blocks output must contain at least one page.")
-        if not any(iter_ocr_page_blocks(owned_blocks)):
-            raise ValueError(
-                "OCR blocks output must contain at least one retained text block."
-            )
-
         object.__setattr__(self, "markdown", markdown)
         object.__setattr__(self, "_blocks", owned_blocks)
         object.__setattr__(self, "page_count", len(owned_blocks))

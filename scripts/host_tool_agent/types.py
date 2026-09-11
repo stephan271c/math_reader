@@ -49,10 +49,6 @@ class MineruCapability:
     attempts: tuple[tuple[str, MineruProbeOutcome], ...]
     diagnostic: MineruTerminalDiagnostic | None
 
-    def __post_init__(self) -> None:
-        if (self.executable is None) != (self.version is None):
-            raise ValueError("MinerU executable and version must agree")
-
     @property
     def available(self) -> bool:
         return self.executable is not None
@@ -82,3 +78,4 @@ class Configuration:
     pdflatex: ToolCapability
     lualatex: ToolCapability
     synctex: ToolCapability
+    mineru_search_path: str | None = None

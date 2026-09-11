@@ -88,8 +88,9 @@ Optional host-installed MinerU and TeX execution is delegated to the standalone
 host-tool agent through typed authenticated HTTP requests and the private
 `.runtime/host-tool-jobs` spool mounted only into the document worker. The agent
 is an execution bridge, not a sandbox, and admitted tools retain the installing
-user's host permissions. If it or a tool is absent, GLM remains available,
-MinerU uses its unavailable-provider contract, and failed or skipped AUX/SyncTeX
+user's host permissions. MinerU resolves and executes its command on each job
+attempt without a startup version probe or cached availability gate. If the agent
+or a tool is absent, GLM remains available, and failed or skipped AUX/SyncTeX
 enrichment preserves static TeX extraction and ordinary OCR/LLM processing. The
 bounded `-no-shell-escape` compiler policy likewise does not make hostile TeX safe.
 

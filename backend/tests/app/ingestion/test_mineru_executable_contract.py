@@ -11,16 +11,14 @@ import pytest
 
 from app.core.config import Settings
 from app.ingestion.ocr_providers.mineru_runtime import (
-    AvailableMineruRuntime,
-    MineruExecutableResolver,
     MineruExecutionContext,
     MineruRawRunner,
     MineruRuntimeTimeoutError,
-    UnavailableMineruRuntime,
+    MineruRuntimeError,
 )
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.ocr_providers.mineru import MineruProvider
-from app.ingestion.ocr_providers.mineru_runtime import MineruProcessState
+from host_tool_wire.mineru_discovery import discover_mineru
 from app.settings.application_preferences import MineruOcrPreference
 from app.settings.application_preferences import (
     get_process_boot_ocr_preference,
@@ -59,6 +57,8 @@ def _install_fake_mineru(
             import sys
             import time
 
+            with Path(__file__).with_suffix(".calls").open("a") as calls:
+                calls.write(json.dumps(sys.argv[1:]) + "\\n")
             if sys.argv[1:] == ["--version"]:
                 if {probe_behavior!r} == "hang":
                     time.sleep(60)
@@ -135,16 +135,10 @@ async def test_project_root_resolves_dot_venv_executable_and_preserves_spaces(
         relative_path=".venv/bin/mineru",
     )
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(project_root))
-    )
+    readiness = discover_mineru(str(project_root))
 
-    assert readiness == AvailableMineruRuntime(
-        configured_path=str(project_root),
-        executable=str(executable),
-        version="3.4.2",
-        discovery_source="configured",
-    )
+    assert readiness.configured_path == str(project_root)
+    assert readiness.executable == str(executable)
 
 
 @pytest.mark.asyncio
@@ -158,11 +152,9 @@ async def test_virtual_environment_root_resolves_bin_executable(
         relative_path="bin/mineru",
     )
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(environment_root))
-    )
+    readiness = discover_mineru(str(environment_root))
 
-    assert isinstance(readiness, AvailableMineruRuntime)
+    assert readiness.executable is not None
     assert readiness.configured_path == str(environment_root)
     assert readiness.executable == str(executable)
 
@@ -178,37 +170,10 @@ async def test_project_layout_precedence_is_deterministic(tmp_path: Path) -> Non
     _install_fake_mineru(project_root, relative_path="venv/bin/mineru")
     _install_fake_mineru(project_root, relative_path="bin/mineru")
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(project_root))
-    )
+    readiness = discover_mineru(str(project_root))
 
-    assert isinstance(readiness, AvailableMineruRuntime)
+    assert readiness.executable is not None
     assert readiness.executable == str(preferred)
-
-
-@pytest.mark.asyncio
-@pytest.mark.toolchain
-async def test_higher_precedence_probe_rejection_is_retained_on_success(
-    tmp_path: Path,
-) -> None:
-    project_root = tmp_path / "mineru-project"
-    rejected = _install_fake_mineru(
-        project_root,
-        relative_path=".venv/bin/mineru",
-        probe_behavior="nonzero",
-    )
-    resolved = _install_fake_mineru(
-        project_root,
-        relative_path="venv/bin/mineru",
-    )
-
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(project_root))
-    )
-
-    assert isinstance(readiness, AvailableMineruRuntime)
-    assert readiness.executable == str(resolved)
-    assert rejected != resolved
 
 
 @pytest.mark.asyncio
@@ -216,16 +181,10 @@ async def test_higher_precedence_probe_rejection_is_retained_on_success(
 async def test_exact_executable_does_not_derive_candidate_paths(tmp_path: Path) -> None:
     executable = _install_fake_mineru(tmp_path)
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(executable))
-    )
+    readiness = discover_mineru(str(executable))
 
-    assert readiness == AvailableMineruRuntime(
-        configured_path=str(executable),
-        executable=str(executable),
-        version="3.4.2",
-        discovery_source="configured",
-    )
+    assert readiness.configured_path == str(executable)
+    assert readiness.executable == str(executable)
 
 
 @pytest.mark.asyncio
@@ -236,15 +195,13 @@ async def test_directory_without_supported_candidate_has_bounded_diagnostics(
     installation = tmp_path / "empty-installation"
     installation.mkdir()
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(installation))
-    )
+    readiness = discover_mineru(str(installation))
 
-    assert isinstance(readiness, UnavailableMineruRuntime)
+    assert readiness.executable is None
     assert readiness.configured_path == str(installation)
-    assert "no supported regular executable candidate" in readiness.reason
+    assert "no supported regular executable candidate" in readiness.failure_reason()
     for relative in (".venv/bin/mineru", "venv/bin/mineru", "bin/mineru"):
-        assert str(installation / relative) in readiness.reason
+        assert str(installation / relative) in readiness.failure_reason()
 
 
 @pytest.mark.asyncio
@@ -257,13 +214,11 @@ async def test_non_executable_supported_candidate_is_distinct(tmp_path: Path) ->
     )
     executable.chmod(0o644)
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(installation))
-    )
+    readiness = discover_mineru(str(installation))
 
-    assert isinstance(readiness, UnavailableMineruRuntime)
-    assert "not_executable" in readiness.reason
-    assert str(executable) in readiness.reason
+    assert readiness.executable is None
+    assert "not_executable" in readiness.failure_reason()
+    assert str(executable) in readiness.failure_reason()
 
 
 @pytest.mark.asyncio
@@ -271,66 +226,19 @@ async def test_non_executable_supported_candidate_is_distinct(tmp_path: Path) ->
 async def test_missing_configured_path_is_distinct(tmp_path: Path) -> None:
     missing = tmp_path / "missing"
 
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(missing))
-    )
+    readiness = discover_mineru(str(missing))
 
-    assert isinstance(readiness, UnavailableMineruRuntime)
+    assert readiness.executable is None
     assert readiness.configured_path == str(missing)
-    assert repr(str(missing)) in readiness.reason
-
-
-@pytest.mark.parametrize(
-    ("probe_behavior", "expected_reason"),
-    [
-        pytest.param("hang", "version probe timed out", id="timeout"),
-        pytest.param("nonzero", "version probe exited unsuccessfully", id="nonzero"),
-        pytest.param(
-            "malformed", "version output was not recognized", id="malformed-output"
-        ),
-    ],
-)
-@pytest.mark.asyncio
-@pytest.mark.toolchain
-async def test_real_probe_failures_have_bounded_actionable_reasons(
-    tmp_path: Path,
-    probe_behavior: str,
-    expected_reason: str,
-) -> None:
-    executable = _install_fake_mineru(tmp_path, probe_behavior=probe_behavior)
-
-    readiness = await MineruExecutableResolver(version_timeout_seconds=0.1).resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(executable))
-    )
-
-    assert isinstance(readiness, UnavailableMineruRuntime)
-    assert expected_reason in readiness.reason
-    assert str(executable) in readiness.reason
-
-
-@pytest.mark.asyncio
-@pytest.mark.toolchain
-async def test_os_launch_failure_after_preflight_is_distinct(tmp_path: Path) -> None:
-    executable = tmp_path / "mineru"
-    executable.write_text("#!/definitely/missing/interpreter\n", encoding="utf-8")
-    executable.chmod(0o755)
-
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(executable))
-    )
-
-    assert isinstance(readiness, UnavailableMineruRuntime)
-    assert "could not be launched" in readiness.reason
-    assert str(executable) in readiness.reason
+    assert repr(str(missing)) in readiness.failure_reason()
 
 
 def _runner(executable: Path, *, timeout_seconds: int = 10) -> MineruRawRunner:
     return MineruRawRunner(
         MineruExecutionContext(
-            runtime=AvailableMineruRuntime(
-                executable=str(executable),
-                version="3.4.2",
-                discovery_source="configured",
+            preference=MineruOcrPreference(
+                provider="mineru",
+                mineru_path=str(executable),
             )
         ),
         settings=Settings(
@@ -363,16 +271,13 @@ async def _assert_process_not_running(pid: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.toolchain
-async def test_executable_fake_contract_probes_invokes_and_reads_output_tree(
+async def test_executable_fake_contract_invokes_and_reads_output_tree(
     tmp_path: Path,
 ) -> None:
     executable = _install_fake_mineru(tmp_path)
-    readiness = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(executable))
-    )
+    readiness = discover_mineru(str(executable))
 
-    assert isinstance(readiness, AvailableMineruRuntime)
-    assert readiness.version == "3.4.2"
+    assert readiness.executable is not None
     output = await _runner(executable).run_pdf(b"%PDF executable contract")
 
     invocation = json.loads(
@@ -384,6 +289,9 @@ async def test_executable_fake_contract_probes_invokes_and_reads_output_tree(
         "backend": "hybrid-engine",
         "effort": "medium",
     }
+    calls = executable.with_suffix(".calls").read_text().splitlines()
+    assert len(calls) == 1
+    assert "--version" not in json.loads(calls[0])
     assert output.markdown == "# Executable fake\n\nCanonical output."
     assert output.content_list == [
         [
@@ -411,10 +319,6 @@ async def test_executable_fake_runs_through_public_composition_to_canonical_resu
         provider="mineru",
         mineru_path=str(executable),
     )
-    readiness = await MineruExecutableResolver().resolve(preference)
-    assert isinstance(readiness, AvailableMineruRuntime)
-    process_state = MineruProcessState()
-    process_state.capture(readiness)
     monkeypatch.setenv(
         OCR_BOOT_PREFERENCE_ENV,
         serialize_ocr_boot_preference(preference),
@@ -423,10 +327,11 @@ async def test_executable_fake_runs_through_public_composition_to_canonical_resu
     try:
         provider = build_boot_ocr_provider(
             Settings(_env_file=None),
-            mineru_process_state=process_state,
         )
         assert isinstance(provider, MineruProvider)
-        result = await provider.parse_pdf(b"%PDF executable contract")
+        result = MineruProvider.normalize(
+            await provider.parse_pdf(b"%PDF executable contract")
+        )
     finally:
         get_process_boot_ocr_preference.cache_clear()
 
@@ -500,18 +405,10 @@ async def test_cancellation_settles_the_fake_cli_process_group_before_reraising(
 @pytest.mark.asyncio
 async def test_opt_in_live_mineru_provider_emits_reviewed_v2_boundary_shape() -> None:
     executable = Path(os.environ["MATH_READER_LIVE_MINERU_EXECUTABLE"])
-    preference = MineruOcrPreference(
-        provider="mineru",
-        mineru_path=str(executable),
-    )
-    readiness = await MineruExecutableResolver().resolve(preference)
-    assert isinstance(readiness, AvailableMineruRuntime)
-
-    result = await MineruProvider(_runner(executable)).parse_pdf(
-        default_ocr_source_pdf()
+    result = MineruProvider.normalize(
+        await MineruProvider(_runner(executable)).parse_pdf(default_ocr_source_pdf())
     )
 
-    assert readiness.version is not None
     assert result.content.markdown.strip()
     pages = result.content.copy_blocks()
     assert isinstance(pages, list)
@@ -522,3 +419,58 @@ async def test_opt_in_live_mineru_provider_emits_reviewed_v2_boundary_shape() ->
         for page in pages
         for block in page
     )
+
+
+@pytest.mark.toolchain
+async def test_retry_executes_again_after_command_failure(tmp_path: Path) -> None:
+    executable = _install_fake_mineru(tmp_path)
+    successful_script = executable.read_text()
+    executable.write_text(f"#!{sys.executable}\nraise SystemExit(9)\n")
+    provider = MineruProvider(_runner(executable))
+    with pytest.raises(MineruRuntimeError, match="exited with status 9"):
+        MineruProvider.normalize(await provider.parse_pdf(b"%PDF attempt one"))
+    executable.write_text(successful_script)
+    result = MineruProvider.normalize(await provider.parse_pdf(b"%PDF attempt two"))
+    assert "Canonical output." in result.content.markdown
+
+
+@pytest.mark.toolchain
+async def test_retry_rediscovers_installation_after_missing_executable(
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "MinerU Project"
+    provider = MineruProvider(_runner(project))
+    await provider.ensure_ready()
+    with pytest.raises(
+        MineruRuntimeError, match="Configured MinerU path does not exist"
+    ):
+        MineruProvider.normalize(await provider.parse_pdf(b"%PDF attempt one"))
+    executable = _install_fake_mineru(
+        project, relative_path=".venv/bin/mineru", probe_behavior="nonzero"
+    )
+    result = MineruProvider.normalize(await provider.parse_pdf(b"%PDF attempt two"))
+    assert "Canonical output." in result.content.markdown
+    calls = executable.with_suffix(".calls").read_text().splitlines()
+    assert len(calls) == 1
+    assert "--version" not in json.loads(calls[0])
+
+
+@pytest.mark.toolchain
+async def test_command_launch_failure_is_reported_by_job(tmp_path: Path) -> None:
+    executable = tmp_path / "mineru"
+    executable.write_text("#!/definitely/missing/interpreter\n")
+    executable.chmod(0o755)
+    with pytest.raises(MineruRuntimeError, match="could not be started"):
+        await _runner(executable).run_pdf(b"%PDF")
+
+
+@pytest.mark.toolchain
+async def test_failed_command_does_not_fall_back_to_another_installation(
+    tmp_path: Path,
+) -> None:
+    preferred = _install_fake_mineru(tmp_path, relative_path=".venv/bin/mineru")
+    fallback = _install_fake_mineru(tmp_path, relative_path="venv/bin/mineru")
+    preferred.write_text(f"#!{sys.executable}\nraise SystemExit(9)\n")
+    with pytest.raises(MineruRuntimeError, match="exited with status 9"):
+        await _runner(tmp_path).run_pdf(b"%PDF")
+    assert not fallback.with_suffix(".calls").exists()

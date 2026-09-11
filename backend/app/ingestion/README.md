@@ -57,8 +57,26 @@ Task runners in `app.document_pipeline.tasks` resolve it against the provider's 
 connection, endpoint, catalog facts, and credential immediately before invoking the
 services here.
 
-OCR loads the source PDF after a current-generation preflight. It admits provider
-output as `CanonicalOcrContent`, builds the PDF line index, and stores OCR artifacts
+Statement workers also coordinate actual provider requests in Redis, scoped to the
+provider, endpoint, credential, and model. Any HTTP 429 drops shared admission
+to one request while existing requests finish. Failed requests receive priority;
+successive recovery probes wait 3, 10, then 60 seconds with positive jitter, or the
+provider's longer `Retry-After`. A successful probe starts recovery with requests
+spaced at least one minute apart and a concurrency ceiling that increases by one per
+minute until the configured limit is restored. Another 429 restarts the slowdown.
+Each logical request has a 15-minute throttling wait budget, excluding execution
+time. All HTTP 429 responses follow this policy regardless of provider-specific
+error codes or response bodies, including billing and exhausted-quota responses.
+Persistent rejection exhausts the same waiting budget. Completed parts retain
+their checkpoints throughout recovery; progress includes the recovery mode, effective
+ceiling, and next-start wait. Redis unavailability stops requests instead of bypassing
+the shared limit. Dead workers' capacity leases expire after the request timeout
+plus 30 seconds.
+
+OCR loads the source PDF after a current-generation preflight. It commits the raw
+provider response before conversion and reuses it on retries for the same provider
+and source PDF. Best-effort conversion preserves Markdown with partial or absent
+geometry. It builds the PDF line index and stores canonical OCR artifacts
 and alignment from one `AlignmentSourceSnapshot`. Statement extraction loads a
 shared PDF-backed OCR layout, checkpoints normalized LLM chunks, optionally adds
 persisted arXiv TeX/AUX evidence, and stores final statements only while the pending

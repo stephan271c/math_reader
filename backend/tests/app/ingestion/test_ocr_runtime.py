@@ -39,8 +39,11 @@ class _FakeProbe:
         self.events.append(f"probe:{verify_generation}")
         return self.ready
 
-    def wait_for_ready(self, *, verify_generation: bool) -> None:
+    def check_ready(
+        self, *, verify_generation: bool, request_timeout: int
+    ) -> tuple[bool, str]:
         self.events.append(f"wait:{verify_generation}")
+        return True, "ready"
 
 
 class _FakeDockerRuntime:
@@ -188,7 +191,7 @@ def test_ocr_runtime_probe_reports_first_failed_readiness_stage(
     expected_error: str,
 ) -> None:
     """Readiness probes catch false-ready runtime diagnostics."""
-    probe = GlmOcrRuntimeProbe(_settings())
+    manager = GlmOcrRuntimeManager(_settings(ocr_manage_container=False))
 
     def fake_get(url: str, timeout: int):
         if failure == "health_non_200":
@@ -212,7 +215,7 @@ def test_ocr_runtime_probe_reports_first_failed_readiness_stage(
     )
 
     with pytest.raises(GlmOcrRuntimeError) as exc_info:
-        probe.wait_for_ready(verify_generation=True)
+        manager.wait_for_ready(verify_generation=True)
 
     assert str(exc_info.value) == (
         "OCR runtime at http://127.0.0.1:8080 was not ready within 1 seconds. "
@@ -245,7 +248,9 @@ def test_ocr_runtime_generation_probe_can_be_explicitly_enabled(monkeypatch) -> 
     def fake_get(url: str, timeout: int):
         if url.endswith("/health"):
             return _FakeResponse(200)
-        return _FakeResponse(200, {"data": [{"id": "glm-ocr"}]})
+        return _FakeResponse(
+            200, {"data": [{"id": "another-model"}, {"id": "glm-ocr"}]}
+        )
 
     def fake_post(url: str, *, json: dict, timeout: int):
         post_calls.append((url, json, timeout))

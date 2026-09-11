@@ -5,9 +5,6 @@ from pathlib import Path
 import re
 
 from app.ingestion.ocr_providers.mineru_runtime import (
-    AvailableMineruRuntime,
-    MineruExecutionContext,
-    MineruInvocationSettings,
     MineruRawOutput,
 )
 
@@ -173,15 +170,6 @@ def _paired_semantics_fixture() -> tuple[str, object]:
 
 
 class _RawOutputRunner:
-    execution_context = MineruExecutionContext(
-        runtime=AvailableMineruRuntime(
-            executable="/opt/mineru",
-            version="3.4.0",
-            discovery_source="configured",
-        ),
-        invocation=MineruInvocationSettings(),
-    )
-
     def __init__(self, *, content_list: object) -> None:
         self.content_list = content_list
 

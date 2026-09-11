@@ -68,9 +68,10 @@ indexes while retaining document-global block identifiers.
 - Retained OCR iteration skips images and blank textual blocks. Global retained
   block positions therefore differ from provider block indexes and raw page
   sequence positions.
-- `CanonicalOcrContent` requires non-blank Markdown, at least one page, and at
-  least one retained textual block. Its normal constructor deep-copies caller
-  data; `from_owned()` is reserved for a freshly constructed graph.
+- `CanonicalOcrContent` requires non-blank Markdown. Geometry may be partial or
+  absent; empty pages preserve known page positions, and an empty page list means
+  no usable page structure. Its normal constructor deep-copies caller data;
+  `from_owned()` is reserved for a freshly constructed graph.
 - PDF pages and lines use zero-based page indexes. Every line references a known
   page, has finite `PdfRect` geometry, and has a unique document-global line
   index; `page_to_lines` is derived rather than accepted from serialized input.

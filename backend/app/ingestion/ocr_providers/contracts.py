@@ -16,6 +16,14 @@ class OcrProviderUnavailableError(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
+class OcrRawResult:
+    """Unmodified provider response, saved before interpretation or normalization."""
+
+    markdown: str | None
+    blocks: object
+
+
+@dataclass(frozen=True, slots=True)
 class OcrParseResult:
     """OCR artifact data admitted through one provider-output canonical pass."""
 
@@ -34,6 +42,10 @@ class OcrParseResult:
 class OcrProvider(Protocol):
     """Small execution boundary used by the document OCR orchestrator."""
 
+    name: str
+
     async def ensure_ready(self, *, verify_generation: bool = True) -> None: ...
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult: ...
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult: ...
+
+    def normalize(self, result: OcrRawResult) -> OcrParseResult: ...

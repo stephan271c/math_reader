@@ -20,7 +20,6 @@ from app.celery_app import (
     celery_app,
     embedding_runtime,
     host_tool_process_state,
-    mineru_process_state,
 )
 from app.core.config import Settings, get_settings
 from app.db.session import task_session_factory_context
@@ -251,11 +250,7 @@ async def _run_document_ocr_task(
         service = DocumentOcrService(
             session_factory,
             settings=settings,
-            provider=build_boot_ocr_provider(
-                settings,
-                mineru_process_state=mineru_process_state,
-                host_tool_process_state=host_tool_process_state,
-            ),
+            provider=build_boot_ocr_provider(settings),
         )
         outcome = await service.process_document(
             document_id,

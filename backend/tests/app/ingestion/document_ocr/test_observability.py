@@ -64,6 +64,7 @@ async def test_document_ocr_service_records_success_stage_events(
         "document_pipeline.ocr.runtime_ensure.ready",
         "document_pipeline.ocr.parse.started",
         "document_pipeline.ocr.parse.succeeded",
+        "document_pipeline.ocr.normalize.succeeded",
         "document_pipeline.ocr.storage.started",
         "document_pipeline.ocr.storage.completed",
         "document_pipeline.ocr.alignment_build_or_replace.started",
@@ -130,6 +131,7 @@ async def test_document_ocr_service_standard_retains_terminal_stage_events(
     assert set(by_type) == {
         "document_pipeline.ocr.runtime_ensure.ready",
         "document_pipeline.ocr.parse.succeeded",
+        "document_pipeline.ocr.normalize.succeeded",
         "document_pipeline.ocr.alignment_build_or_replace.completed",
         "document_pipeline.ocr.storage.completed",
     }

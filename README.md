@@ -86,8 +86,8 @@ Production has exactly one document worker, the `document-worker` Compose
 service consuming `math_reader.ocr` with concurrency one. It uses private
 Compose-network addresses for PostgreSQL, Redis, and GLM-OCR. Changing the OCR
 provider or concrete embedding runtime in Settings still requires a complete
-`scripts/prod.sh restart`; the worker does not select hardware or executables
-independently for each task.
+`scripts/prod.sh restart`; the worker keeps that configuration for its lifetime.
+MinerU's executable is resolved when each OCR job runs.
 
 MinerU and optional TeX compilation are different from the default GLM path.
 When either capability is requested and the standalone host-tool agent is
@@ -95,10 +95,11 @@ available, the launcher starts it with a fresh authentication token and the
 private `.runtime/host-tool-jobs` spool. The container exchanges only admitted
 job artifacts through that spool and typed local HTTP operations through
 `host.docker.internal`. If the agent, MinerU, or TeX tools are unavailable,
-GLM-OCR and static TeX extraction continue; selecting MinerU reports the normal
-unavailable-provider result, and AUX/SyncTeX enrichment is skipped. The agent is
-an intentionally narrow execution bridge, not a security sandbox: admitted
-tools still run with the installing user's host permissions.
+GLM-OCR and static TeX extraction continue; MinerU jobs report execution failures,
+and AUX/SyncTeX enrichment is skipped. Each MinerU retry resolves and executes the
+command again, without a startup version probe or cached availability gate. The
+agent is an intentionally narrow execution bridge, not a security sandbox:
+admitted tools still run with the installing user's host permissions.
 
 Open <http://localhost:3000>, then add your model provider and credentials under **Settings → Language models**.
 

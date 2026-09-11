@@ -5,7 +5,6 @@ from io import BytesIO
 from pathlib import Path
 import shutil
 import signal
-import sys
 from typing import BinaryIO, cast
 
 import pytest
@@ -13,41 +12,24 @@ import pytest
 from app.core.config import Settings
 import app.ingestion.ocr_providers.mineru_runtime as runtime_module
 from app.ingestion.ocr_providers.mineru_runtime import (
-    AvailableMineruRuntime,
     MINERU_OUTPUT_TAIL_BYTES,
     MineruExecutionContext,
-    MineruExecutableResolver,
-    MineruProcessState,
     MineruRawRunner,
     MineruRuntimeError,
     MineruRuntimeTimeoutError,
-    UnavailableMineruRuntime,
     _run_process,
     _terminate_and_reap,
 )
 from app.settings.application_preferences import MineruOcrPreference
 
 
-def _ready_runtime(executable: str = "/opt/MinerU Install/bin/mineru"):
-    return AvailableMineruRuntime(
-        executable=executable,
-        version="2.7.1",
-        discovery_source="configured",
-        configured_path=executable,
-    )
-
-
-def _execution_context() -> MineruExecutionContext:
-    return MineruExecutionContext(runtime=_ready_runtime())
-
-
-@pytest.fixture
-def probe_target(tmp_path: Path) -> Path:
-    executable = tmp_path / "MinerU Install" / "bin" / "mineru"
-    executable.parent.mkdir(parents=True)
-    executable.write_text("probe placeholder", encoding="utf-8")
+def _execution_context(tmp_path: Path) -> MineruExecutionContext:
+    executable = tmp_path / "mineru"
+    executable.write_text("#!/bin/sh\nexit 0\n")
     executable.chmod(0o755)
-    return executable
+    return MineruExecutionContext(
+        preference=MineruOcrPreference(provider="mineru", mineru_path=str(executable))
+    )
 
 
 @pytest.mark.parametrize(
@@ -64,6 +46,7 @@ def probe_target(tmp_path: Path) -> Path:
     ],
 )
 def test_task_limits_bound_distinct_cleanup_phase_grace_windows(
+    tmp_path: Path,
     soft_limit_seconds: int,
     hard_limit_seconds: int,
     expected_termination_grace_seconds: float,
@@ -75,7 +58,7 @@ def test_task_limits_bound_distinct_cleanup_phase_grace_windows(
         ocr_task_time_limit_seconds=hard_limit_seconds,
     )
 
-    runner = MineruRawRunner(_execution_context(), settings=settings)
+    runner = MineruRawRunner(_execution_context(tmp_path), settings=settings)
 
     assert runner.timeout_seconds == float(soft_limit_seconds)
     assert runner.termination_grace_seconds == expected_termination_grace_seconds
@@ -84,287 +67,6 @@ def test_task_limits_bound_distinct_cleanup_phase_grace_windows(
         runner.termination_grace_seconds + runner.kill_grace_seconds
         <= hard_limit_seconds - soft_limit_seconds
     )
-
-
-async def test_configured_executable_wins_over_path_and_parses_version(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    calls: list[tuple[tuple[str, ...], dict[str, object]]] = []
-
-    def fail_which(name: str) -> str | None:
-        pytest.fail(f"PATH discovery called for configured executable: {name}")
-
-    async def fake_run(argv: tuple[str, ...], **kwargs: object):
-        calls.append((argv, kwargs))
-        return runtime_module._CommandResult(0, "mineru, version 2.7.1")
-
-    monkeypatch.setattr(runtime_module.shutil, "which", fail_which)
-    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(
-            provider="mineru",
-            mineru_path=str(probe_target),
-        )
-    )
-
-    assert status == _ready_runtime(str(probe_target))
-    assert calls == [
-        (
-            (str(probe_target), "--version"),
-            {
-                "timeout_seconds": 5.0,
-                "termination_grace_seconds": 30.0,
-                "kill_grace_seconds": 5.0,
-            },
-        )
-    ]
-
-
-async def test_version_probe_recognizes_version_output(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    async def fake_run(*args, **kwargs):
-        del args, kwargs
-        return runtime_module._CommandResult(0, "mineru, version 3.2.1")
-
-    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
-    )
-
-    assert isinstance(status, AvailableMineruRuntime)
-    assert status.version == "3.2.1"
-
-
-@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
-async def test_version_probe_recognizes_either_combined_output_stream(
-    tmp_path: Path,
-    stream_name: str,
-) -> None:
-    executable = tmp_path / "MinerU Install" / "mineru"
-    executable.parent.mkdir()
-    executable.write_text(
-        f"#!{sys.executable}\n"
-        "import sys\n"
-        f"print('mineru, version 3.2.1', file=sys.{stream_name})\n",
-        encoding="utf-8",
-    )
-    executable.chmod(0o755)
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(
-            provider="mineru",
-            mineru_path=str(executable),
-        )
-    )
-
-    assert isinstance(status, AvailableMineruRuntime)
-    assert status.version == "3.2.1"
-
-
-async def test_path_discovery_and_stable_missing_status(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    monkeypatch.setattr(
-        runtime_module.shutil,
-        "which",
-        lambda name: str(probe_target) if name == "mineru" else None,
-    )
-
-    async def version_run(*args, **kwargs):
-        del args, kwargs
-        return runtime_module._CommandResult(0, "MinerU version v3.1.0")
-
-    monkeypatch.setattr(runtime_module, "_run_process", version_run)
-
-    found = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=None)
-    )
-
-    assert found == AvailableMineruRuntime(
-        executable=str(probe_target),
-        version="3.1.0",
-        discovery_source="path",
-    )
-
-    monkeypatch.setattr(runtime_module.shutil, "which", lambda name: None)
-    missing = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=None)
-    )
-
-    assert missing == UnavailableMineruRuntime(
-        reason="MinerU executable was not found on PATH.",
-        discovery_source="path",
-    )
-
-
-async def test_configured_failure_never_falls_back_to_path(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    async def fail_start(argv: tuple[str, ...], **kwargs):
-        del argv, kwargs
-        raise FileNotFoundError("host detail must not escape")
-
-    monkeypatch.setattr(runtime_module, "_run_process", fail_start)
-    monkeypatch.setattr(
-        runtime_module.shutil,
-        "which",
-        lambda name: pytest.fail(f"unexpected PATH lookup: {name}"),
-    )
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(
-            provider="mineru",
-            mineru_path=str(probe_target),
-        )
-    )
-
-    assert isinstance(status, UnavailableMineruRuntime)
-    assert status.reason.startswith("MinerU executable could not be launched.")
-    assert repr(str(probe_target)) in status.reason
-    assert "host detail" not in status.reason
-
-
-async def test_path_candidate_disappearance_is_not_reported_as_configured_path(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    vanished = tmp_path / "vanished-mineru"
-    monkeypatch.setattr(runtime_module.shutil, "which", lambda _name: str(vanished))
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=None)
-    )
-
-    assert isinstance(status, UnavailableMineruRuntime)
-    assert status.discovery_source == "path"
-    assert status.configured_path is None
-    assert "candidate disappeared" in status.reason
-    assert "Configured MinerU path" not in status.reason
-
-
-async def test_direct_version_probe_rejects_oversized_output(
-    monkeypatch: pytest.MonkeyPatch, probe_target: Path
-) -> None:
-    async def oversized(*args, **kwargs):
-        del args, kwargs
-        return runtime_module._CommandResult(0, "MinerU 9.8.7", output_limited=True)
-
-    monkeypatch.setattr(runtime_module, "_run_process", oversized)
-
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
-    )
-
-    assert isinstance(status, UnavailableMineruRuntime)
-    assert "exceeded the capture limit" in status.reason
-
-
-@pytest.mark.parametrize(
-    ("returncode", "output", "reason"),
-    [
-        (
-            9,
-            b"private host failure",
-            "MinerU version probe exited unsuccessfully.",
-        ),
-        (
-            0,
-            b"MinerU development build",
-            "MinerU version output was not recognized.",
-        ),
-    ],
-)
-async def test_version_probe_failures_are_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-    returncode: int,
-    output: bytes,
-    reason: str,
-) -> None:
-    async def fake_run(*args, **kwargs):
-        del args, kwargs
-        return runtime_module._CommandResult(
-            returncode,
-            output.decode("utf-8"),
-        )
-
-    monkeypatch.setattr(runtime_module, "_run_process", fake_run)
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
-    )
-
-    assert isinstance(status, UnavailableMineruRuntime)
-    assert status.reason.startswith(reason)
-    assert "private host failure" not in status.reason
-
-
-async def test_version_probe_timeout_is_sanitized(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    async def timeout(*args, **kwargs):
-        del args, kwargs
-        raise MineruRuntimeTimeoutError("internal timeout detail")
-
-    monkeypatch.setattr(runtime_module, "_run_process", timeout)
-    status = await MineruExecutableResolver().resolve(
-        MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
-    )
-
-    assert isinstance(status, UnavailableMineruRuntime)
-    assert status.reason.startswith("MinerU version probe timed out.")
-
-
-async def test_version_probe_value_error_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-    probe_target: Path,
-) -> None:
-    async def invalid_argv(*args, **kwargs):
-        del args, kwargs
-        raise ValueError("internal argv defect")
-
-    monkeypatch.setattr(runtime_module, "_run_process", invalid_argv)
-
-    with pytest.raises(ValueError, match="internal argv defect"):
-        await MineruExecutableResolver().resolve(
-            MineruOcrPreference(provider="mineru", mineru_path=str(probe_target))
-        )
-
-
-def test_process_state_retains_directly_captured_inactive_glm_state() -> None:
-    process_state = MineruProcessState()
-    first = process_state.capture(None)
-    second = process_state.capture(_ready_runtime())
-
-    assert first is None
-    assert second is None
-
-
-def test_independent_process_states_do_not_share_captured_readiness() -> None:
-    readiness = _ready_runtime()
-    first_state = MineruProcessState()
-    second_state = MineruProcessState()
-
-    assert first_state.capture(readiness) is readiness
-    assert second_state.capture(readiness) is readiness
-    assert first_state.readiness() is readiness
-    assert second_state.readiness() is readiness
-
-
-def test_process_state_retains_first_available_readiness() -> None:
-    first = _ready_runtime("/first/mineru")
-    second = _ready_runtime("/second/mineru")
-    process_state = MineruProcessState()
-
-    assert process_state.capture(first) is first
-    assert process_state.capture(second) is first
-    assert process_state.readiness() is first
 
 
 class _ControlledProcess:
@@ -920,7 +622,7 @@ async def test_raw_runner_reads_exact_expected_artifacts(
 
     monkeypatch.setattr(runtime_module, "_run_process", fake_run)
     runner = MineruRawRunner(
-        _execution_context(),
+        _execution_context(tmp_path),
         settings=Settings(_env_file=None),
     )
 
@@ -931,7 +633,7 @@ async def test_raw_runner_reads_exact_expected_artifacts(
     assert output.content_list == [[{"type": "text", "nested": {"names": ["one"]}}]]
     assert commands == [
         (
-            "/opt/MinerU Install/bin/mineru",
+            str(tmp_path / "mineru"),
             "-p",
             str(job_root / "source.pdf"),
             "-o",
@@ -970,7 +672,7 @@ async def test_raw_runner_requires_exact_expected_artifact_paths(
 
     with pytest.raises(MineruRuntimeError, match="expected output files"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1002,7 +704,7 @@ async def test_raw_runner_rejects_malformed_json(
 
     with pytest.raises(MineruRuntimeError, match="malformed output"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1033,7 +735,7 @@ async def test_raw_runner_rejects_invalid_utf8_markdown(
 
     with pytest.raises(MineruRuntimeError, match="malformed output"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1069,7 +771,7 @@ async def test_runner_failure_still_cleans_job_directory(
 
     with pytest.raises(MineruRuntimeError, match=r"status 4\.$"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1099,7 +801,7 @@ async def test_runner_spawn_failure_is_wrapped_and_cleans_job_directory(
         match=r"^MinerU executable could not be started\.$",
     ):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1125,7 +827,7 @@ async def test_runner_value_error_propagates_and_cleans_job_directory(
 
     with pytest.raises(ValueError, match="internal argv defect"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 
@@ -1151,7 +853,7 @@ async def test_runner_timeout_still_cleans_job_directory(
 
     with pytest.raises(MineruRuntimeTimeoutError, match="exceeded"):
         await MineruRawRunner(
-            _execution_context(),
+            _execution_context(tmp_path),
             settings=Settings(_env_file=None),
         ).run_pdf(b"pdf")
 

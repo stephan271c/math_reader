@@ -13,6 +13,9 @@ import requests
 from app.core.config import Settings
 
 
+GLM_OCR_MODEL = "glm-ocr"
+
+
 class GlmOcrRuntimeError(RuntimeError):
     pass
 
@@ -21,54 +24,23 @@ class GlmOcrRuntimeProbe:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def wait_for_ready(self, *, verify_generation: bool = True) -> None:
-        api_base = self._api_base_url
-        health_url = f"{api_base}/health"
-        models_url = f"{api_base}/v1/models"
-        chat_url = f"{api_base}/v1/chat/completions"
-        timeout_seconds = self.settings.ocr_startup_timeout_seconds
-        poll_interval = self.settings.ocr_startup_poll_interval_seconds
-        deadline = time.monotonic() + timeout_seconds
-        last_error = "OCR service did not respond successfully."
-
-        while time.monotonic() < deadline:
-            ready, last_error = self._probe_ready(
-                health_url,
-                models_url,
-                chat_url,
-                request_timeout=5,
-                verify_generation=verify_generation,
-            )
-            if ready:
-                return
-
-            time.sleep(poll_interval)
-
-        raise GlmOcrRuntimeError(
-            f"OCR runtime at {api_base} was not ready within {timeout_seconds} seconds. "
-            f"Last error: {last_error}"
-        )
-
     def is_runtime_ready(self, *, verify_generation: bool) -> bool:
-        api_base = self._api_base_url
-        ready, _last_error = self._probe_ready(
-            f"{api_base}/health",
-            f"{api_base}/v1/models",
-            f"{api_base}/v1/chat/completions",
+        ready, _last_error = self.check_ready(
             request_timeout=2,
             verify_generation=verify_generation,
         )
         return ready
 
-    def _probe_ready(
+    def check_ready(
         self,
-        health_url: str,
-        models_url: str,
-        chat_url: str,
         *,
         request_timeout: int,
         verify_generation: bool,
     ) -> tuple[bool, str]:
+        api_base = self._api_base_url
+        health_url = f"{api_base}/health"
+        models_url = f"{api_base}/v1/models"
+        chat_url = f"{api_base}/v1/chat/completions"
         try:
             health_response = requests.get(health_url, timeout=request_timeout)
             if health_response.status_code != 200:
@@ -84,14 +56,19 @@ class GlmOcrRuntimeProbe:
                     f"{models_url} returned HTTP {models_response.status_code}",
                 )
 
-            model_name = self._extract_model_name(models_response.json())
-            if not model_name:
+            model_names = self._served_model_names(models_response.json())
+            if not model_names:
                 return False, f"{models_url} did not return a served model"
+            if GLM_OCR_MODEL not in model_names:
+                raise GlmOcrRuntimeError(
+                    f"OCR runtime at {api_base} does not serve the expected model "
+                    f"'{GLM_OCR_MODEL}'."
+                )
 
             if verify_generation:
                 generation_ready, generation_error = self._probe_generation_ready(
                     chat_url,
-                    model_name=model_name,
+                    model_name=GLM_OCR_MODEL,
                     request_timeout=30,
                 )
                 if not generation_ready:
@@ -134,14 +111,17 @@ class GlmOcrRuntimeProbe:
         return f"http://{self.settings.ocr_api_host}:{self.settings.ocr_api_port}"
 
     @staticmethod
-    def _extract_model_name(payload: dict[str, Any]) -> str | None:
+    def _served_model_names(payload: object) -> list[str]:
+        if not isinstance(payload, dict):
+            return []
         data = payload.get("data")
         if not isinstance(data, list):
-            return None
-        for item in data:
-            if isinstance(item, dict) and item.get("id"):
-                return str(item["id"])
-        return None
+            return []
+        return [
+            item["id"]
+            for item in data
+            if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]
+        ]
 
 
 class GlmOcrDockerRuntime:
@@ -152,6 +132,32 @@ class GlmOcrDockerRuntime:
         self._ensure_docker_available()
         self._ensure_image_available()
         self._ensure_container_running()
+
+    def raise_if_failed(self) -> None:
+        """Stop a readiness wait when Docker reports a definite failure."""
+        container_name = self.settings.ocr_container_name
+        state = json.loads(
+            self._run_command(
+                [
+                    "docker",
+                    "container",
+                    "inspect",
+                    container_name,
+                    "--format",
+                    "{{json .State}}",
+                ],
+                error_prefix=f"Failed to inspect OCR container '{container_name}'",
+            )
+        )
+        if state["OOMKilled"]:
+            raise GlmOcrRuntimeError(
+                f"OCR container '{container_name}' was killed because it ran out of memory."
+            )
+        if state["Status"] in {"exited", "dead"}:
+            raise GlmOcrRuntimeError(
+                f"OCR container '{container_name}' is {state['Status']} "
+                f"(exit code {state['ExitCode']})."
+            )
 
     def _ensure_docker_available(self) -> None:
         self._run_command(
@@ -324,4 +330,24 @@ class GlmOcrRuntimeManager:
         self.wait_for_ready(verify_generation=verify_generation)
 
     def wait_for_ready(self, *, verify_generation: bool = True) -> None:
-        self.probe.wait_for_ready(verify_generation=verify_generation)
+        timeout_seconds = self.settings.ocr_startup_timeout_seconds
+        poll_interval = self.settings.ocr_startup_poll_interval_seconds
+        deadline = time.monotonic() + timeout_seconds
+        last_error = "OCR service did not respond successfully."
+
+        while time.monotonic() < deadline:
+            ready, last_error = self.probe.check_ready(
+                request_timeout=5,
+                verify_generation=verify_generation,
+            )
+            if ready:
+                return
+            if self.settings.ocr_manage_container:
+                self.docker_runtime.raise_if_failed()
+            time.sleep(poll_interval)
+
+        api_base = f"http://{self.settings.ocr_api_host}:{self.settings.ocr_api_port}"
+        raise GlmOcrRuntimeError(
+            f"OCR runtime at {api_base} was not ready within {timeout_seconds} seconds. "
+            f"Last error: {last_error}"
+        )

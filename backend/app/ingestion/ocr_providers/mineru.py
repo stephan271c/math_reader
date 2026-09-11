@@ -4,19 +4,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import html
+import logging
 import re
 from typing import Literal, Protocol, TypeAlias, cast
 
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
-    OcrProviderUnavailableError,
+    OcrRawResult,
 )
 from app.ingestion.ocr_providers.mineru_runtime import (
     MINERU_CONTENT_LIST_VERSION,
     MineruRawOutput,
     MineruRuntimeError,
-    UnavailableMineruRuntime,
 )
 from doc_processing.layout.artifacts.ocr_blocks import (
     OcrBlocksPayload,
@@ -57,8 +57,8 @@ _TEMP_IMAGE_ONLY_LINE_RE = re.compile(
     r"[ \t]*(?P<line_end>\r?\n|$)"
 )
 _UNESCAPED_MARKDOWN_CHAR_RE = re.compile(r"(?<!\\)([_*])")
-_LEADING_MARKDOWN_LIST_MARKER_RE = re.compile(r"(?m)^([ \t]*)([-+])(?=\s)")
-_ALIGNMENT_PREVIEW_CHARS = 120
+_LEADING_MARKDOWN_LIST_MARKER_RE = re.compile(r"^([ \t]{0,3})(#{1,6}|[-+])(?=[ \t])")
+logger = logging.getLogger(__name__)
 
 
 class _MineruRunner(Protocol):
@@ -122,26 +122,16 @@ def _bbox(value: object, *, context: str) -> list[int]:
     return list(bbox)
 
 
-def _markdown_text(content: str, *, initial_line_start: bool) -> str:
+def _markdown_text(content: str, *, initial_block_start: bool) -> str:
     escaped = _UNESCAPED_MARKDOWN_CHAR_RE.sub(r"\\\1", content)
-    if initial_line_start:
+    if initial_block_start:
         return _LEADING_MARKDOWN_LIST_MARKER_RE.sub(r"\1\\\2", escaped)
-    # A provider text span can start in the middle of a rendered paragraph,
-    # commonly immediately after an inline equation. Prefix it with a non-line
-    # character while applying the multiline rule so only real later line starts
-    # are escaped.
-    return _LEADING_MARKDOWN_LIST_MARKER_RE.sub(
-        r"\1\\\2",
-        f"\x01{escaped}",
-    )[1:]
+    return escaped
 
 
-def _line_start_after(fragment: str, *, initially: bool) -> bool:
-    if "\n" in fragment:
-        return not fragment.rsplit("\n", 1)[-1].strip(" \t\r")
-    if not initially:
-        return False
-    return not fragment.strip(" \t\r")
+def _block_start_after(fragment: str, *, initially: bool) -> bool:
+    # MinerU escapes the assembled paragraph prefix, not each physical line.
+    return initially and not fragment.strip(" \t")
 
 
 def _render_spans(
@@ -150,13 +140,13 @@ def _render_spans(
     context: str,
     escape_markdown_text: bool = True,
     html_escape_equations: bool = False,
-    initial_line_start: bool = True,
+    initial_block_start: bool = True,
     separate_text_spans: bool = False,
     space_equation_boundaries: bool = True,
 ) -> str:
     rendered: list[str] = []
     previous_span_type: str | None = None
-    at_line_start = initial_line_start
+    at_block_start = initial_block_start
 
     def append(
         fragment: str,
@@ -164,7 +154,7 @@ def _render_spans(
         span_type: str,
         escape_text: bool = False,
     ) -> None:
-        nonlocal at_line_start, previous_span_type
+        nonlocal at_block_start, previous_span_type
         if not fragment:
             return
         needs_separator = (
@@ -178,7 +168,7 @@ def _render_spans(
             and span_type == previous_span_type == "text"
         ):
             rendered.append("\n")
-            at_line_start = True
+            at_block_start = True
         elif needs_separator and (
             span_type == previous_span_type == "equation_inline"
             or space_equation_boundaries
@@ -188,14 +178,14 @@ def _render_spans(
             )
         ):
             rendered.append(" ")
-            at_line_start = False
+            at_block_start = False
         if escape_text:
             fragment = _markdown_text(
                 fragment,
-                initial_line_start=at_line_start,
+                initial_block_start=at_block_start,
             )
         rendered.append(fragment)
-        at_line_start = _line_start_after(fragment, initially=at_line_start)
+        at_block_start = _block_start_after(fragment, initially=at_block_start)
         previous_span_type = span_type
 
     for span_index, raw_span in enumerate(_as_list(value, context=context)):
@@ -232,12 +222,12 @@ def _render_spans(
                 context=f"{span_context}.content",
                 strip_nuls=True,
             )
-            label = _markdown_text(content, initial_line_start=False)
+            label = _markdown_text(content, initial_block_start=False)
             if "children" in span:
                 label = _render_spans(
                     span["children"],
                     context=f"{span_context}.children",
-                    initial_line_start=False,
+                    initial_block_start=False,
                 )
             if not label.strip():
                 continue
@@ -291,7 +281,7 @@ def _render_simple_block(
         rendered = _render_spans(
             content["title_content"],
             context=f"{context}.title_content",
-            initial_line_start=False,
+            initial_block_start=False,
         )
         if not rendered.strip():
             return None
@@ -431,71 +421,64 @@ def _render_block(
 
 
 def _convert_v2(payload: object) -> list[list[_BlockCandidate]]:
-    raw_pages = _as_list(payload, context="MinerU v2 content list")
-    if not raw_pages:
-        raise MineruRuntimeError(
-            "MinerU v2 content list must contain at least one page."
-        )
+    if not isinstance(payload, list):
+        logger.warning("MinerU geometry omitted: invalid content-list shape.")
+        return []
+    raw_pages = payload
     pages: list[list[_BlockCandidate]] = []
     # In v2 the outer array position is the page index; paired block objects do
     # not need a redundant page_idx field.
     for page_index, raw_page in enumerate(raw_pages):
-        entries = _as_list(raw_page, context=f"MinerU v2 page [{page_index}]")
+        if not isinstance(raw_page, list):
+            logger.warning(
+                "MinerU geometry omitted: page=%d reason=invalid_page", page_index
+            )
+            pages.append([])
+            continue
+        entries = raw_page
         page: list[_BlockCandidate] = []
         for source_index, raw_entry in enumerate(entries):
             context = f"MinerU v2 block [{page_index}][{source_index}]"
-            block = _as_block(raw_entry, context=context)
-            native_label = _as_string(block["type"], context=f"{context}.type")
-            if native_label in _DISCARDED_DECORATION_TYPES:
-                # Paired Markdown omits page numbers, footnotes, and asides, so
-                # they cannot provide geometry or advance the alignment cursor.
-                continue
-            if native_label not in _SUPPORTED_BLOCK_TYPES:
-                raise MineruRuntimeError(
-                    f"{context}.type has unsupported value: {native_label!r}."
+            try:
+                block = _as_block(raw_entry, context=context)
+                native_label = _as_string(block["type"], context=f"{context}.type")
+                if native_label in _DISCARDED_DECORATION_TYPES:
+                    # Paired Markdown omits page numbers, footnotes, and asides, so
+                    # they cannot provide geometry or advance the alignment cursor.
+                    continue
+                if native_label not in _SUPPORTED_BLOCK_TYPES:
+                    raise MineruRuntimeError(
+                        f"{context}.type has unsupported value: {native_label!r}."
+                    )
+                rendered_body = _render_block(
+                    block,
+                    native_label=native_label,
+                    context=context,
                 )
-            rendered_body = _render_block(
-                block,
-                native_label=native_label,
-                context=context,
-            )
-            if rendered_body is None:
-                continue
-            bbox = _bbox(block["bbox"], context=f"{context}.bbox")
-            label, body_native_label, body_context, expected_content = rendered_body
-            page.append(
-                _BlockCandidate(
-                    page_index=page_index,
-                    source_index=source_index,
-                    label=label,
-                    native_label=body_native_label,
-                    member_context=body_context,
-                    bbox=bbox,
-                    expected_content=expected_content,
+                if rendered_body is None:
+                    continue
+                bbox = _bbox(block["bbox"], context=f"{context}.bbox")
+                label, body_native_label, body_context, expected_content = rendered_body
+                page.append(
+                    _BlockCandidate(
+                        page_index=page_index,
+                        source_index=source_index,
+                        label=label,
+                        native_label=body_native_label,
+                        member_context=body_context,
+                        bbox=bbox,
+                        expected_content=expected_content,
+                    )
                 )
-            )
+            except (MineruRuntimeError, KeyError, IndexError, TypeError) as exc:
+                logger.warning(
+                    "MinerU geometry omitted: page=%d source_block=%d reason=invalid_block error_type=%s",
+                    page_index,
+                    source_index,
+                    type(exc).__name__,
+                )
         pages.append(page)
     return pages
-
-
-def _safe_preview(content: str) -> str:
-    bounded = content[:_ALIGNMENT_PREVIEW_CHARS]
-    suffix = "..." if len(content) > _ALIGNMENT_PREVIEW_CHARS else ""
-    return f"{bounded!r}{suffix}"
-
-
-def _alignment_context(
-    candidate: _BlockCandidate,
-    *,
-    content_list_version: str,
-) -> str:
-    return (
-        f"content_list_version={content_list_version}, "
-        f"page={candidate.page_index}, "
-        f"source_block={candidate.source_index}, "
-        f"native_label={candidate.native_label!r}, "
-        f"member={candidate.member_context!r}"
-    )
 
 
 def _canonical_block(
@@ -532,11 +515,14 @@ def _canonical_pages(
                 start_at=cursor,
             )
             if span is None:
-                raise MineruRuntimeError(
-                    "MinerU textual member did not align monotonically: "
-                    f"{_alignment_context(candidate, content_list_version=content_list_version)}, "
-                    f"content_preview={_safe_preview(candidate.expected_content)}."
+                logger.warning(
+                    "MinerU geometry omitted: content_list_version=%s page=%d source_block=%d member=%s reason=unaligned_text",
+                    content_list_version,
+                    candidate.page_index,
+                    candidate.source_index,
+                    candidate.member_context,
                 )
+                continue
             start, cursor = span
             page.append(
                 _canonical_block(
@@ -596,6 +582,7 @@ class MineruProvider:
     """Run MinerU and admit its selected v2 output as canonical OCR data."""
 
     __slots__ = ("_runner",)
+    name = "mineru"
 
     _runner: _MineruRunner
 
@@ -608,28 +595,13 @@ class MineruProvider:
     async def ensure_ready(self, *, verify_generation: bool = True) -> None:
         del verify_generation
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         output = await self._runner.run_pdf(source_pdf)
+        return OcrRawResult(markdown=output.markdown, blocks=output.content_list)
+
+    @staticmethod
+    def normalize(result: OcrRawResult) -> OcrParseResult:
         return normalize_mineru_output(
-            markdown=output.markdown,
-            content_list=output.content_list,
-        )
-
-
-class UnavailableMineruProvider:
-    """Expose one captured operational MinerU failure at the readiness boundary."""
-
-    def __init__(self, readiness: UnavailableMineruRuntime) -> None:
-        self.readiness = readiness
-
-    async def ensure_ready(self, *, verify_generation: bool = True) -> None:
-        del verify_generation
-        raise OcrProviderUnavailableError(
-            f"MinerU OCR execution is unavailable: {self.readiness.reason}"
-        )
-
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
-        del source_pdf
-        raise OcrProviderUnavailableError(
-            f"MinerU OCR execution is unavailable: {self.readiness.reason}"
+            markdown=result.markdown or "",
+            content_list=result.blocks,
         )

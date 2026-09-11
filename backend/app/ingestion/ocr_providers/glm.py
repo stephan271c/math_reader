@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import TracebackType
@@ -12,14 +13,56 @@ from app.core.config import Settings
 from app.db.sanitization import strip_nul_chars_from_string
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
+    OcrRawResult,
 )
-from app.ingestion.ocr_providers.glm_runtime import GlmOcrRuntimeManager
-from doc_processing.layout.artifacts.ocr_blocks import parse_external_ocr_blocks_payload
+from app.ingestion.ocr_providers.glm_runtime import GLM_OCR_MODEL, GlmOcrRuntimeManager
+from doc_processing.layout.artifacts.ocr_blocks import (
+    OcrBlocksPayload,
+    parse_external_ocr_blocks_payload,
+)
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 
-GLM_OCR_MODEL = "glm-ocr"
-_GLM_PROVIDER_ONLY_BLOCK_KEYS = frozenset({"image_path"})
+logger = logging.getLogger(__name__)
+
+
+def normalize_glm_output(result: OcrRawResult) -> OcrParseResult:
+    """Retain Markdown even when individual provider geometry cannot be used."""
+    blocks: OcrBlocksPayload = []
+    if not isinstance(result.blocks, list):
+        logger.warning("GLM geometry omitted: invalid page-list shape.")
+    else:
+        for page_index, raw_page in enumerate(result.blocks):
+            blocks.append([])
+            if not isinstance(raw_page, list):
+                logger.warning(
+                    "GLM geometry omitted: page=%d reason=invalid_page", page_index
+                )
+                continue
+            for block_index, raw_block in enumerate(raw_page):
+                try:
+                    page = parse_external_ocr_blocks_payload(
+                        [[raw_block]],
+                        # Extra provider metadata does not invalidate geometry.
+                        discard_block_keys=raw_block.keys()
+                        if isinstance(raw_block, dict)
+                        else (),
+                        normalize_text=strip_nul_chars_from_string,
+                    )[0]
+                except ValueError:
+                    logger.warning(
+                        "GLM geometry omitted: page=%d source_block=%d reason=invalid_block",
+                        page_index,
+                        block_index,
+                    )
+                    continue
+                blocks[-1].extend(page)
+    return OcrParseResult(
+        content=CanonicalOcrContent.from_owned(
+            markdown=strip_nul_chars_from_string(result.markdown or ""),
+            blocks=blocks,
+        )
+    )
 
 
 class _GlmOcrResponse(Protocol):
@@ -77,6 +120,9 @@ def _build_glm_ocr_parser(
 class GlmOcrProvider:
     """Invoke GLM-OCR and admit its raw response into canonical OCR data."""
 
+    name = "glmocr"
+    normalize = staticmethod(normalize_glm_output)
+
     def __init__(
         self,
         settings: Settings,
@@ -91,16 +137,16 @@ class GlmOcrProvider:
             verify_generation=verify_generation
         )
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         return await asyncio.to_thread(self._parse_pdf_sync, source_pdf)
 
-    def _parse_pdf_sync(self, source_pdf: bytes) -> OcrParseResult:
+    def _parse_pdf_sync(self, source_pdf: bytes) -> OcrRawResult:
         with TemporaryDirectory(prefix="math-reader-ocr-") as temp_dir:
             input_pdf_path = Path(temp_dir) / "source.pdf"
             input_pdf_path.write_bytes(source_pdf)
             return self._parse_path(input_pdf_path)
 
-    def _parse_path(self, input_pdf_path: Path) -> OcrParseResult:
+    def _parse_path(self, input_pdf_path: Path) -> OcrRawResult:
         with _build_glm_ocr_parser(
             mode="selfhosted",
             model=GLM_OCR_MODEL,
@@ -117,15 +163,6 @@ class GlmOcrProvider:
                 save_layout_visualization=False,
             )
 
-        markdown = strip_nul_chars_from_string(response.markdown_result or "")
-        blocks = parse_external_ocr_blocks_payload(
-            response.json_result,
-            discard_block_keys=_GLM_PROVIDER_ONLY_BLOCK_KEYS,
-            normalize_text=strip_nul_chars_from_string,
-        )
-        return OcrParseResult(
-            content=CanonicalOcrContent.from_owned(
-                markdown=markdown,
-                blocks=blocks,
-            ),
+        return OcrRawResult(
+            markdown=response.markdown_result, blocks=response.json_result
         )

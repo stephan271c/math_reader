@@ -131,7 +131,15 @@ class MineruProbeAttempt(_StrictModel):
     diagnostic: MineruProbeOutcome
 
 
-class MineruCapability(ToolCapability):
+class MineruCapability(_StrictModel):
+    # Discovery does not launch MinerU; older agents may still supply a version.
+    available: bool
+    version: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_TOOL_VERSION_LENGTH,
+        pattern=r"^[^\r\n]*\S[^\r\n]*$",
+    )
     configured_path: str | None = Field(min_length=1, max_length=MAX_MINERU_PATH_LENGTH)
     executable: str | None = Field(min_length=1, max_length=MAX_MINERU_PATH_LENGTH)
     discovery_source: MineruDiscoverySource
@@ -147,6 +155,8 @@ class MineruCapability(ToolCapability):
 
     @model_validator(mode="after")
     def _require_coherent_resolution(self) -> Self:
+        if not self.available and self.version is not None:
+            raise ValueError("unavailable MinerU cannot report a version")
         if self.discovery_source == "configured" and self.configured_path is None:
             raise ValueError("configured MinerU discovery requires its input path")
         if self.discovery_source == "path" and self.configured_path is not None:

@@ -17,13 +17,12 @@ from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifa
 from app.documents.repositories.documents import DocumentsRepository
 from app.ingestion.ingest import DocumentIngestService, DocumentWorkAdmission
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.ocr_providers.contracts import OcrParseResult
+from app.ingestion.ocr_providers.contracts import OcrRawResult
 from app.observability.pipeline import PipelineTaskOutcome
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
     build_pdf_line_index,
 )
-from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.alignment_fixtures import alignment_source_fixture
 from tests.app.documents.routes.document_enqueue_scenarios import (
     _document_status,
@@ -301,13 +300,11 @@ async def test_retry_document_ocr_repairs_complete_older_line_index_in_same_gene
     assert call.expected_generation_id == str(generation_id)
 
     class _RepairProvider(_FakeProvider):
-        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
             assert source_pdf == source_fixture.source_pdf
-            return OcrParseResult(
-                content=CanonicalOcrContent(
-                    markdown=source_fixture.markdown_text,
-                    blocks=source_fixture.ocr_blocks,
-                )
+            return OcrRawResult(
+                markdown=source_fixture.markdown_text,
+                blocks=source_fixture.ocr_blocks,
             )
 
     outcome = await DocumentOcrService(

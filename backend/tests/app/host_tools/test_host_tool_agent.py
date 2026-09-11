@@ -33,7 +33,6 @@ from host_tool_agent.http import (  # noqa: E402
 from host_tool_agent.process import (  # noqa: E402
     ActiveJob,
     JobRegistry,
-    ProcessOutcome,
     ProcessReapError,
     _run_process,
     _terminate_and_reap,
@@ -104,16 +103,6 @@ def test_agent_imports_shared_wire_limits_and_paths() -> None:
         ),
         (tools_module, "FIXED_TEX_ARTIFACT_ROOT", "FIXED_TEX_ARTIFACT_ROOT"),
         (tools_module, "FIXED_TEX_QUERY_ROOT", "FIXED_TEX_QUERY_ROOT"),
-        (
-            tools_module,
-            "MINERU_BOOT_PROBE_BUDGET_SECONDS",
-            "MINERU_BOOT_PROBE_BUDGET_SECONDS",
-        ),
-        (
-            tools_module,
-            "MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS",
-            "MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS",
-        ),
     )
     for module, local_name, wire_name in shared_facts:
         assert getattr(module, local_name) == getattr(host_tool_wire, wire_name)
@@ -181,15 +170,16 @@ def test_agent_capability_value_objects_have_fixed_coherent_shapes() -> None:
     }
     with pytest.raises(ValueError, match="executable and version"):
         ToolCapability("/usr/bin/pdflatex", None)
-    with pytest.raises(ValueError, match="executable and version"):
-        ProducedMineruCapability(
-            configured_path="/opt/mineru",
-            executable="/opt/mineru/bin/mineru",
-            version=None,
-            discovery_source="configured",
-            attempts=(("/opt/mineru/bin/mineru", "available"),),
-            diagnostic=None,
-        )
+    capability = ProducedMineruCapability(
+        configured_path="/opt/mineru",
+        executable="/opt/mineru/bin/mineru",
+        version=None,
+        discovery_source="configured",
+        attempts=(("/opt/mineru/bin/mineru", "available"),),
+        diagnostic=None,
+    )
+    assert capability.available
+    assert MineruCapability.model_validate(capability.response()).version is None
 
 
 @pytest.fixture
@@ -775,9 +765,9 @@ def test_process_group_cleanup_honors_absolute_deadline(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group regression")
-def test_sigterm_during_boot_probe_reaps_probe_group(tmp_path: Path) -> None:
+def test_sigterm_during_tex_boot_probe_reaps_probe_group(tmp_path: Path) -> None:
     installation = tmp_path / "installation"
-    candidate = installation / ".venv" / "bin" / "mineru"
+    candidate = installation / "bin" / "pdflatex"
     candidate.parent.mkdir(parents=True)
     probe_pid_path = tmp_path / "probe.pid"
     _executable(
@@ -796,7 +786,7 @@ time.sleep(60)
         "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
         "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(spool),
         "MATH_READER_HOST_TOOL_MINERU_PATH": str(installation),
-        "PATH": "",
+        "PATH": str(candidate.parent),
     }
     agent = subprocess.Popen(
         [sys.executable, "-S", str(AGENT_PATH)],
@@ -1167,11 +1157,11 @@ print('MinerU version 3.4.2')
         "MATH_READER_HOST_TOOL_MINERU_PATH": str(project),
     }
     configuration = load_configuration(valid_environment)
-    assert configuration.mineru.version == "3.4.2"
+    assert configuration.mineru.version is None
     assert configuration.mineru.executable == str(mineru)
     assert configuration.mineru.response() == {
         "available": True,
-        "version": "3.4.2",
+        "version": None,
         "configured_path": str(project),
         "executable": str(mineru),
         "discovery_source": "configured",
@@ -1205,141 +1195,9 @@ def test_configured_mineru_directory_uses_bounded_candidate_precedence(
         }
     )
 
-    assert configuration.mineru.executable == str(accepted)
-    assert configuration.mineru.attempts == (
-        (str(rejected), "version_unrecognized"),
-        (str(accepted), "available"),
-    )
-
-
-def test_hung_first_mineru_candidate_leaves_budget_for_later_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    installation = tmp_path / "installation"
-    installation.mkdir()
-    now = [10.0]
-    deadlines: list[float] = []
-
-    def probe(candidate: Path, *, environment: dict[str, str], deadline: float):
-        deadlines.append(deadline)
-        if len(deadlines) == 1:
-            now[0] = deadline
-            return "probe_timed_out", None
-        return "available", "8.9.0"
-
-    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", probe)
-    capability = tools_module._resolve_mineru(
-        str(installation),
-        search_path="",
-        environment={},
-        deadline=12.0,
-        monotonic=lambda: now[0],
-    )
-
-    expected = installation / "venv" / "bin" / "mineru"
-    assert capability.executable == str(expected)
-    assert capability.version == "8.9.0"
-    assert capability.attempts == (
-        (str(installation / ".venv" / "bin" / "mineru"), "probe_timed_out"),
-        (str(expected), "available"),
-    )
-    assert MineruCapability.model_validate(capability.response()).available is True
-    assert deadlines == pytest.approx([10.0 + 2.0 / 3.0, 11.0 + 1.0 / 3.0])
-    assert deadlines[-1] < 12.0
-
-
-def test_mineru_candidate_loop_cannot_exceed_total_boot_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    installation = tmp_path / "installation"
-    installation.mkdir()
-    now = [20.0]
-    deadlines: list[float] = []
-
-    def hang(candidate: Path, *, environment: dict[str, str], deadline: float):
-        deadlines.append(deadline)
-        now[0] = deadline
-        return "probe_timed_out", None
-
-    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", hang)
-    capability = tools_module._resolve_mineru(
-        str(installation),
-        search_path="",
-        environment={},
-        deadline=22.0,
-        monotonic=lambda: now[0],
-    )
-
-    assert deadlines == pytest.approx([20.0 + 2.0 / 3.0, 21.0 + 1.0 / 3.0, 22.0])
-    assert now[0] == 22.0
-    assert capability.executable is None
-    assert capability.version is None
-    assert capability.diagnostic == "probe_budget_exhausted"
-    assert len(capability.attempts) == 3
-    assert MineruCapability.model_validate(capability.response()).available is False
-
-
-def test_configured_mineru_directory_plan_survives_path_mutation_during_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    installation = tmp_path / "installation"
-    installation.mkdir()
-    moved = tmp_path / "installation-moved"
-    probes = 0
-
-    def mutate_then_miss(
-        candidate: Path, *, environment: dict[str, str], deadline: float
-    ) -> tuple[str, None]:
-        nonlocal probes
-        probes += 1
-        if probes == 1:
-            installation.rename(moved)
-        return "missing", None
-
-    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", mutate_then_miss)
-
-    capability = tools_module._resolve_mineru(
-        str(installation),
-        search_path="",
-        environment={},
-        deadline=time.monotonic() + 1.0,
-    )
-
-    assert probes == 3
-    assert capability.diagnostic == "no_supported_candidate"
-    assert capability.attempts == tuple(
-        (str(installation / relative), "missing")
-        for relative in host_tool_wire.mineru_discovery.MINERU_RELATIVE_LAYOUTS
-    )
-
-
-def test_configured_mineru_exact_file_plan_survives_path_mutation_during_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    executable = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
-    probes = 0
-
-    def mutate_then_miss(
-        candidate: Path, *, environment: dict[str, str], deadline: float
-    ) -> tuple[str, None]:
-        nonlocal probes
-        probes += 1
-        executable.unlink()
-        executable.mkdir()
-        return "missing", None
-
-    monkeypatch.setattr(tools_module, "_probe_mineru_candidate", mutate_then_miss)
-
-    capability = tools_module._resolve_mineru(
-        str(executable),
-        search_path="",
-        environment={},
-        deadline=time.monotonic() + 1.0,
-    )
-
-    assert probes == 1
-    assert capability.diagnostic == "missing"
-    assert capability.attempts == ((str(executable), "missing"),)
+    assert configuration.mineru.executable == str(rejected)
+    assert configuration.mineru.attempts == ((str(rejected), "available"),)
+    assert accepted != rejected
 
 
 def test_configured_mineru_venv_root_and_exact_file_are_supported(
@@ -1394,7 +1252,7 @@ def test_null_mineru_path_discovers_exact_executable_from_path(
     )
 
     assert configuration.mineru.executable == str(executable)
-    assert configuration.mineru.version == "4.5.6"
+    assert configuration.mineru.version is None
     assert configuration.mineru.configured_path is None
     assert configuration.mineru.discovery_source == "path"
 
@@ -1443,57 +1301,6 @@ def test_mineru_missing_empty_and_non_executable_paths_have_distinct_diagnostics
     assert missing.diagnostic == "configured_path_missing"
     assert empty.diagnostic == "no_supported_candidate"
     assert non_executable.diagnostic == "not_executable"
-
-
-@pytest.mark.parametrize(
-    ("outcome", "expected"),
-    [
-        (ProcessOutcome(None, timed_out=True), "probe_timed_out"),
-        (ProcessOutcome(9, output=b"MinerU 1.2.3"), "probe_failed"),
-        (ProcessOutcome(0, output=b"unknown"), "version_unrecognized"),
-        (ProcessOutcome(None), "launch_error"),
-    ],
-)
-def test_mineru_probe_failures_have_distinct_diagnostics(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    outcome: ProcessOutcome,
-    expected: str,
-) -> None:
-    mineru = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
-    monkeypatch.setattr(tools_module, "_run_process", lambda *args, **kwargs: outcome)
-
-    diagnostic, version = tools_module._probe_mineru_candidate(
-        mineru, environment={}, deadline=time.monotonic() + 1.0
-    )
-
-    assert diagnostic == expected
-    assert version is None
-
-
-def test_mineru_probe_reserves_cleanup_inside_candidate_deadline(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    mineru = _executable(tmp_path / "mineru", "#!/usr/bin/python3\n")
-    calls: list[dict[str, object]] = []
-    monkeypatch.setattr(tools_module.time, "monotonic", lambda: 10.0)
-
-    def run_process(*args: object, **kwargs: object) -> ProcessOutcome:
-        calls.append(kwargs)
-        return ProcessOutcome(0, output=b"MinerU 1.2.3")
-
-    monkeypatch.setattr(tools_module, "_run_process", run_process)
-
-    diagnostic, version = tools_module._probe_mineru_candidate(
-        mineru, environment={}, deadline=12.0
-    )
-
-    reserve = host_tool_wire.MINERU_BOOT_PROBE_SETTLEMENT_RESERVE_SECONDS
-    assert (diagnostic, version) == ("available", "1.2.3")
-    assert calls[0]["deadline"] == 12.0 - reserve
-    assert calls[0]["cleanup_deadline"] == 12.0
-    assert calls[0]["termination_grace_seconds"] == reserve / 2.0
-    assert calls[0]["kill_grace_seconds"] == reserve / 2.0
 
 
 @pytest.mark.parametrize(
@@ -1558,3 +1365,66 @@ def test_result_member_budget_counts_manifest_and_directories(
             {"artifacts/main.aux": b"aux"},
             {"operation": "tex", "status": "succeeded"},
         )
+
+
+@pytest.mark.parametrize("discovery", ["configured", "path"])
+def test_mineru_job_recovers_after_installation_without_agent_restart(
+    tmp_path, discovery
+):
+    executable = tmp_path / "mineru"
+    configuration = load_configuration(
+        {
+            "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool"),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(executable)
+            if discovery == "configured"
+            else "",
+            "PATH": str(tmp_path),
+        }
+    )
+    assert not configuration.mineru.available
+    first_id = "1" * 32
+    _publish_mineru_job(configuration.spool_root, first_id)
+    assert _run_mineru(configuration, _mineru_request(first_id), ActiveJob(first_id))[
+        :2
+    ] == ("unavailable", "mineru_unavailable")
+    _executable(
+        executable,
+        f"""#!{sys.executable}
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+assert '--version' not in args
+output = Path(args[args.index('-o') + 1]) / 'source' / 'hybrid_auto'
+output.mkdir(parents=True)
+(output / 'source.md').write_text('# Recovered')
+(output / 'source_content_list_v2.json').write_text('[[]]')
+""",
+    )
+    # Loading agent configuration must not invoke even a now-installed MinerU.
+    assert configuration.mineru.executable is None
+    second_id = "2" * 32
+    second = _publish_mineru_job(configuration.spool_root, second_id)
+    assert (
+        _run_mineru(configuration, _mineru_request(second_id), ActiveJob(second_id))[0]
+        == "succeeded"
+    )
+    assert (second / "result" / "source.md").read_text() == "# Recovered"
+
+
+def test_mineru_configuration_does_not_launch_version_probe(tmp_path):
+    marker = tmp_path / "launched"
+    executable = _executable(
+        tmp_path / "mineru",
+        f"#!{sys.executable}\nfrom pathlib import Path\nPath({str(marker)!r}).touch()\nraise SystemExit(9)\n",
+    )
+    configuration = load_configuration(
+        {
+            "MATH_READER_HOST_TOOL_TOKEN": "t" * 32,
+            "MATH_READER_HOST_TOOL_SPOOL_ROOT": str(tmp_path / "spool"),
+            "MATH_READER_HOST_TOOL_MINERU_PATH": str(executable),
+            "PATH": "",
+        }
+    )
+    assert configuration.mineru.executable == str(executable)
+    assert not marker.exists()

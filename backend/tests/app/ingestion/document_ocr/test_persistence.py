@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,18 +14,18 @@ from app.documents.alignment.rebuild import (
     AlignmentBuildOrReplaceResult,
     AlignmentIndexRebuilder,
 )
-from app.documents.alignment.sources import AlignmentPageBuildSource
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
 from app.documents.ocr_source import load_pdf_backed_ocr_layout_source
 from app.documents.repositories.artifacts import DocumentArtifactRepository
 from app.documents.repositories.documents import DocumentsRepository
-from app.ingestion.ocr import DocumentOcrService, OcrSourcePdf
+from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.contracts import (
-    OcrParseResult,
+    OcrRawResult,
 )
 from app.ingestion.ocr_providers.glm import GlmOcrProvider
-from app.ingestion.ocr_providers.mineru import normalize_mineru_output
+from app.ingestion.ocr_providers.mineru import MineruProvider, normalize_mineru_output
+from app.ingestion.ocr_providers.mineru_runtime import MineruRawOutput
 from app.observability.pipeline import PipelineTaskOutcome
 from doc_processing.layout.artifacts.ocr_blocks import OcrBlocksPayload
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
@@ -82,12 +81,20 @@ sys.meta_path.insert(0, BlockGlmImports())
 
 from app.core.config import PipelineDiagnosticDetail, Settings
 from app.ingestion.ocr import DocumentOcrService
-from app.ingestion.ocr_providers.contracts import OcrParseResult
+from app.ingestion.ocr_providers.contracts import OcrParseResult, OcrRawResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 
 assert BLOCKED_IMPORTS.isdisjoint(sys.modules)
 
 class FakeProvider:
+    name = "fixture"
+
+    @staticmethod
+    def normalize(result: OcrRawResult) -> OcrParseResult:
+        return OcrParseResult(content=CanonicalOcrContent(
+            markdown=result.markdown, blocks=result.blocks,
+        ))
+
     def __init__(self):
         self.ready_calls = 0
         self.parse_calls = 0
@@ -99,8 +106,7 @@ class FakeProvider:
     async def parse_pdf(self, source_pdf):
         assert source_pdf == b"%PDF-1.4 isolated"
         self.parse_calls += 1
-        return OcrParseResult(
-            content=CanonicalOcrContent(
+        return OcrRawResult(
                 markdown="# Isolated OCR",
                 blocks=[
                     [
@@ -114,8 +120,7 @@ class FakeProvider:
                         }
                     ]
                 ],
-            ),
-        )
+            )
 
 class FakeRecorder:
     detail = PipelineDiagnosticDetail.VERBOSE
@@ -145,8 +150,8 @@ async def exercise_service_paths():
         b"%PDF-1.4 isolated",
         recorder,
     )
-    assert result.content.markdown == "# Isolated OCR"
-    assert result.content.copy_blocks()[0][0]["content"] == "Isolated OCR"
+    assert result.markdown == "# Isolated OCR"
+    assert result.blocks[0][0]["content"] == "Isolated OCR"
     assert recorder.events == [
         ("runtime_ensure", "started"),
         ("runtime_ensure", "ready"),
@@ -231,14 +236,12 @@ async def test_document_ocr_service_persists_only_normalized_ocr_offsets(
     )
 
     class _SpacedMathProvider(_FakeProvider):
-        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
             assert source_pdf == b"%PDF-1.4 fake"
             self.parse_calls += 1
-            return OcrParseResult(
-                content=CanonicalOcrContent(
-                    markdown=raw_text,
-                    blocks=canonical_ocr_payload(raw_text, index=3),
-                )
+            return OcrRawResult(
+                markdown=raw_text,
+                blocks=canonical_ocr_payload(raw_text, index=3),
             )
 
     class _SpacedMathAlignmentIndexRebuilder:
@@ -328,13 +331,11 @@ async def test_successful_ocr_alignment_replaces_stale_pages_with_exact_rebuilt_
     )
 
     class _FixtureProvider(_FakeProvider):
-        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+        async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
             assert source_pdf == source_fixture.source_pdf
-            return OcrParseResult(
-                content=CanonicalOcrContent(
-                    markdown=source_fixture.markdown_text,
-                    blocks=source_fixture.ocr_blocks,
-                )
+            return OcrRawResult(
+                markdown=source_fixture.markdown_text,
+                blocks=source_fixture.ocr_blocks,
             )
 
     generation_id = await _generation(session_factory, document_id)
@@ -474,10 +475,11 @@ async def test_glm_provider_service_preserves_artifacts_and_alignment_fixture(
 
 
 async def test_mineru_provider_service_preserves_canonical_persistence(
-    monkeypatch,
+    session_factory,
+    app_factory,
     _use_readable_pdf_line_index_for_fake_pdf_bytes: PdfLineIndex,
 ) -> None:
-    document_id = uuid4()
+    document_id = await app_factory.create_ocr_pending_document()
     source_pdf = b"%PDF-1.4 fake"
     raw_markdown = (
         "# MinerU OCR\n\nTable caption\n\n"
@@ -507,7 +509,7 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
             },
         ]
     ]
-    normalized_result = normalize_mineru_output(
+    raw_result = MineruRawOutput(
         markdown=raw_markdown,
         content_list=[
             [
@@ -534,127 +536,32 @@ async def test_mineru_provider_service_preserves_canonical_persistence(
         ],
     )
 
-    class _MineruFixtureProvider(_FakeProvider):
-        async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
-            assert source_pdf == b"%PDF-1.4 fake"
-            self.parse_calls += 1
-            return normalized_result
+    class _Runner:
+        async def run_pdf(self, pdf: bytes) -> MineruRawOutput:
+            assert pdf == source_pdf
+            return raw_result
 
-    class _Session:
-        commit_calls = 0
-
-        async def scalar(self, statement: object) -> int:
-            del statement
-            return 1
-
-        async def commit(self) -> None:
-            self.commit_calls += 1
-
-    session = _Session()
-
-    @asynccontextmanager
-    async def session_factory():
-        yield session
-
-    stored_inputs: dict[str, Any] = {}
-
-    class _StateService:
-        def __init__(self, received_session: object) -> None:
-            assert received_session is session
-
-        async def store_ocr_success(self, **kwargs) -> None:
-            stored_inputs.update(kwargs)
-
-    class _Recorder:
-        detail = PipelineDiagnosticDetail.VERBOSE
-
-        def event_enabled(self, *, status: str) -> bool:
-            del status
-            return True
-
-        async def record(self, **kwargs) -> None:
-            del kwargs
-
-    recorder = _Recorder()
-    alignment_inputs: dict[str, object] = {}
-
-    async def stub_alignment_build(self, **kwargs):
-        del self
-        alignment_inputs.update(
-            {
-                "source": kwargs["source"],
-                "commit_on_success": kwargs["commit_on_success"],
-            }
-        )
-        return AlignmentBuildOrReplaceResult(cache_replaced=True, page_count=1)
-
-    monkeypatch.setattr(
-        AlignmentIndexRebuilder,
-        "rebuild_alignment_from_source",
-        stub_alignment_build,
-    )
-    monkeypatch.setattr(
-        "app.ingestion.ocr.DocumentPipelineStateService",
-        _StateService,
-    )
-    provider = _MineruFixtureProvider()
-    expected_generation_id = uuid4()
+    provider = MineruProvider(_Runner())
     service = DocumentOcrService(
-        session_factory,
-        settings=Settings(_env_file=None),
-        provider=provider,
+        session_factory, settings=get_settings(), provider=provider
     )
-
-    async def load_source_pdf(
-        loaded_document_id: UUID,
-        received_pipeline_generation_id: UUID,
-    ) -> OcrSourcePdf:
-        assert loaded_document_id == document_id
-        assert received_pipeline_generation_id == expected_generation_id
-        return OcrSourcePdf(payload=source_pdf)
-
-    def stage_recorder(recorded_document_id: UUID, correlation: object) -> _Recorder:
-        assert recorded_document_id == document_id
-        assert correlation is None
-        return recorder
-
-    monkeypatch.setattr(service, "_load_source_pdf", load_source_pdf)
-    monkeypatch.setattr(service, "_stage_recorder", stage_recorder)
-
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        generation = document.pipeline_generation_id
     outcome = await service.process_document(
-        document_id,
-        expected_generation_id=expected_generation_id,
-    )
-
-    expected_source = AlignmentSourceSnapshot(
-        pipeline_generation_id=expected_generation_id,
-        content=CanonicalOcrContent(
-            markdown=expected_markdown,
-            blocks=expected_blocks,
-        ),
+        document_id, expected_generation_id=generation
     )
     assert outcome == PipelineTaskOutcome.COMPLETED
-    assert provider.ready_calls == 1
-    assert provider.parse_calls == 1
-    assert stored_inputs == {
-        "document_id": document_id,
-        "source": expected_source,
-        "pdf_line_index": _use_readable_pdf_line_index_for_fake_pdf_bytes,
-        "expected_generation_id": expected_generation_id,
-    }
-    assert alignment_inputs == {
-        "source": AlignmentPageBuildSource(
-            document_id=document_id,
-            ocr_revision=1,
-            source=expected_source,
-            pdf_line_index=_use_readable_pdf_line_index_for_fake_pdf_bytes,
-        ),
-        "commit_on_success": False,
-    }
-    assert stored_inputs["source"].content is normalized_result.content
-    assert alignment_inputs["source"].source.content is normalized_result.content
-    assert stored_inputs["source"].pipeline_generation_id == (expected_generation_id)
-    assert session.commit_calls == 1
+    async with session_factory() as session:
+        artifact = await session.get(DocumentArtifact, document_id)
+        document = await session.get(Document, document_id)
+        assert document.status == DocumentStatus.ocr_ready
+        assert artifact.ocr_markdown == expected_markdown
+        assert artifact.ocr_blocks_json == expected_blocks
+        assert (
+            artifact.pdf_line_index_json
+            == _use_readable_pdf_line_index_for_fake_pdf_bytes.to_payload()
+        )
 
 
 async def test_mineru_admitted_values_survive_exact_sql_round_trip(

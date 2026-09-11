@@ -223,6 +223,38 @@ class DocumentArtifactRepository:
     async def get_artifact(self, document_id: UUID) -> DocumentArtifact | None:
         return await self.session.get(DocumentArtifact, document_id)
 
+    async def get_raw_ocr_result(self, document_id: UUID) -> str | None:
+        return await self.session.scalar(
+            select(DocumentArtifact.ocr_raw_result).where(
+                DocumentArtifact.document_id == document_id
+            )
+        )
+
+    async def store_raw_ocr_result(
+        self,
+        *,
+        document_id: UUID,
+        expected_generation_id: UUID,
+        source_pdf: bytes,
+        payload: str,
+    ) -> bool:
+        """Checkpoint paid output independently of canonical artifact publication."""
+        result = await self.session.execute(
+            update(DocumentArtifact)
+            .where(
+                DocumentArtifact.document_id == document_id,
+                DocumentArtifact.source_pdf == source_pdf,
+                exists(
+                    select(Document.id).where(
+                        Document.id == document_id,
+                        Document.pipeline_generation_id == expected_generation_id,
+                    )
+                ),
+            )
+            .values(ocr_raw_result=payload)
+        )
+        return dml_rowcount(result) == 1
+
     async def get_required_ocr_markdown_artifact(
         self,
         document_id: UUID,

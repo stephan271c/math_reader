@@ -21,6 +21,7 @@ from app.ingestion.ocr import (
 )
 from app.ingestion.ocr_providers.contracts import (
     OcrParseResult,
+    OcrRawResult,
 )
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from tests.ocr_fixtures import canonical_ocr_payload
@@ -97,6 +98,17 @@ def _parser_returning_json_result(json_result: object) -> type[_SuccessfulGlmPar
 
 
 class _FakeProvider:
+    name = "fixture"
+
+    @staticmethod
+    def normalize(result: OcrRawResult) -> OcrParseResult:
+        return OcrParseResult(
+            content=CanonicalOcrContent(
+                markdown=result.markdown,
+                blocks=result.blocks,
+            )
+        )
+
     def __init__(self) -> None:
         self.ready_calls = 0
         self.parse_calls = 0
@@ -105,14 +117,12 @@ class _FakeProvider:
         assert verify_generation is False
         self.ready_calls += 1
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
-        return OcrParseResult(
-            content=CanonicalOcrContent(
-                markdown="# Parsed OCR",
-                blocks=canonical_ocr_payload("Parsed OCR", index=1),
-            ),
+        return OcrRawResult(
+            markdown="# Parsed OCR",
+            blocks=canonical_ocr_payload("Parsed OCR", index=1),
         )
 
 
@@ -122,7 +132,7 @@ class _PausedParseProvider(_FakeProvider):
         self.parse_started = asyncio.Event()
         self.resume_parse = asyncio.Event()
 
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         self.parse_started.set()
         await self.resume_parse.wait()
         return await super().parse_pdf(source_pdf)
@@ -135,20 +145,18 @@ class _FailingReadyProvider(_FakeProvider):
 
 
 class _FailingParseProvider(_FakeProvider):
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         del source_pdf
         raise RuntimeError("ocr failed")
 
 
 class _BlocklessProvider(_FakeProvider):
-    async def parse_pdf(self, source_pdf: bytes) -> OcrParseResult:
+    async def parse_pdf(self, source_pdf: bytes) -> OcrRawResult:
         assert source_pdf == b"%PDF-1.4 fake"
         self.parse_calls += 1
-        return OcrParseResult(
-            content=CanonicalOcrContent(
-                markdown="Caption remains in Markdown",
-                blocks=[[]],
-            ),
+        return OcrRawResult(
+            markdown="Caption remains in Markdown",
+            blocks=[[]],
         )
 
 

@@ -5,7 +5,6 @@ from copy import deepcopy
 import pytest
 
 from app.ingestion.ocr_providers.mineru import normalize_mineru_output
-from app.ingestion.ocr_providers.mineru_runtime import MineruRuntimeError
 from tests.app.ingestion.mineru_provider_scenarios import (
     _block,
     _paired_semantics_fixture,
@@ -300,87 +299,59 @@ def test_known_decorations_are_discarded_by_explicit_policy(
     ]
 
 
-def test_unknown_v2_block_type_fails_with_source_context() -> None:
-    with pytest.raises(
-        MineruRuntimeError,
-        match=r"block \[0\]\[0\]\.type has unsupported value: 'future_block'",
-    ):
-        normalize_mineru_output(
-            markdown="body",
-            content_list=[[_block("future_block", {})]],
-        )
+@pytest.mark.parametrize(
+    "bad_block",
+    [
+        _block("future_block", {}),
+        _block(
+            "paragraph",
+            _spans(
+                "paragraph_content", {"type": "future_token", "content": "private-body"}
+            ),
+        ),
+        _block(
+            "paragraph", _spans("paragraph_content", _text("unmatched private-body"))
+        ),
+        {"type": "paragraph", "content": {}},
+    ],
+)
+def test_bad_geometry_preserves_markdown_and_later_blocks(bad_block, caplog) -> None:
+    markdown = "before\n\nprivate-body\n\nafter"
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block("paragraph", _spans("paragraph_content", _text("before"))),
+                bad_block,
+                _block("paragraph", _spans("paragraph_content", _text("after"))),
+            ]
+        ],
+    )
+    assert result.content.markdown == markdown
+    assert [b["content"] for b in result.content.copy_blocks()[0]] == [
+        "before",
+        "after",
+    ]
+    assert [b["index"] for b in result.content.copy_blocks()[0]] == [0, 1]
+    assert "source_block=1" in caplog.text
+    assert "private-body" not in caplog.text
 
 
-def test_unknown_v2_span_type_fails_with_span_context() -> None:
-    with pytest.raises(
-        MineruRuntimeError,
-        match=r"paragraph_content\[0\]\.type has unsupported value: 'future_token'",
-    ):
-        normalize_mineru_output(
-            markdown="body",
-            content_list=[
-                [
-                    _block(
-                        "paragraph",
-                        _spans(
-                            "paragraph_content",
-                            {"type": "future_token", "content": "body"},
-                        ),
-                    )
-                ]
-            ],
-        )
-
-
-def test_unknown_nested_span_type_fails_even_when_hyperlink_parent_is_blank() -> None:
-    with pytest.raises(MineruRuntimeError, match=r"children\[0\].*future_span"):
-        normalize_mineru_output(
-            markdown="kept",
-            content_list=[
-                [
-                    _block(
-                        "paragraph",
-                        _spans(
-                            "paragraph_content",
-                            {
-                                "type": "hyperlink",
-                                "content": "",
-                                "url": "https://example.test",
-                                "children": [
-                                    {"type": "future_span", "content": "kept"}
-                                ],
-                            },
-                        ),
-                    )
-                ]
-            ],
-        )
-
-
-def test_unalignable_text_fails_with_safe_bounded_source_context() -> None:
-    missing = "private-host-detail-" + ("x" * 300)
-
-    with pytest.raises(MineruRuntimeError) as exc_info:
-        normalize_mineru_output(
-            markdown="unrelated Markdown",
-            content_list=[
-                [
-                    _block(
-                        "paragraph",
-                        _spans("paragraph_content", _text(missing)),
-                    )
-                ]
-            ],
-        )
-
-    message = str(exc_info.value)
-    assert "content_list_version=v2" in message
-    assert "page=0" in message
-    assert "source_block=0" in message
-    assert "native_label='paragraph'" in message
-    assert "private-host-detail-" in message
-    assert len(message) < 400
-    assert missing not in message
+def test_multiline_dash_puzzle_matches_mineru_paragraph_prefix() -> None:
+    # Minimal structural reproduction from the live MinerU 3.4 output. Text is synthetic.
+    raw = "- - - A B C\n- - - D E F"
+    markdown = "\\" + raw
+    result = normalize_mineru_output(
+        markdown=markdown,
+        content_list=[
+            [
+                _block("paragraph", _spans("paragraph_content", _text(raw))),
+            ]
+        ],
+    )
+    assert result.content.markdown == markdown
+    assert result.content.copy_blocks()[0][0]["content"] == markdown
+    assert result.content.copy_blocks()[0][0]["bbox_2d"] == [10, 20, 300, 60]
 
 
 def test_empty_simple_blocks_are_omitted_and_blank_pages_remain() -> None:
@@ -532,27 +503,23 @@ def test_empty_compound_bodies_ignore_caption_and_footnote_shapes_without_geomet
     ]
 
 
-def test_blockless_visual_output_fails_canonical_mineru_admission() -> None:
-    with pytest.raises(
-        MineruRuntimeError,
-        match="canonical OCR conversion failed.*at least one retained text block",
-    ):
-        normalize_mineru_output(
-            markdown="![](images/temporary.png)\nFigure caption remains in Markdown\n",
-            content_list=[
-                [
-                    _block(
-                        "image",
-                        {
-                            "image_source": {"path": "images/temporary.png"},
-                            "image_caption": [
-                                _text("Figure caption remains in Markdown")
-                            ],
-                        },
-                    )
-                ]
-            ],
-        )
+def test_blockless_visual_output_retains_markdown() -> None:
+    result = normalize_mineru_output(
+        markdown="![](images/temporary.png)\nFigure caption remains in Markdown\n",
+        content_list=[
+            [
+                _block(
+                    "image",
+                    {
+                        "image_source": {"path": "images/temporary.png"},
+                        "image_caption": [_text("Figure caption remains in Markdown")],
+                    },
+                )
+            ]
+        ],
+    )
+    assert result.content.markdown.strip()
+    assert result.content.block_count == 0
 
 
 @pytest.mark.parametrize(
@@ -704,30 +671,24 @@ def test_omitted_compounds_are_reindexed_around_retained_bodies() -> None:
     ]
 
 
-def test_missing_compound_body_fails_with_bounded_member_context() -> None:
+def test_missing_compound_body_retains_markdown() -> None:
     missing = "missing-table-body-" + "x" * 300
-    with pytest.raises(MineruRuntimeError) as exc_info:
-        normalize_mineru_output(
-            markdown="unrelated Markdown",
-            content_list=[
-                [
-                    _block(
-                        "table",
-                        {
-                            "html": missing,
-                            "table_caption": [{"type": "ignored_unknown_span"}],
-                        },
-                    )
-                ]
-            ],
-        )
-
-    message = str(exc_info.value)
-    assert "page=0" in message
-    assert "source_block=0" in message
-    assert ".html" in message
-    assert len(message) < 500
-    assert missing not in message
+    result = normalize_mineru_output(
+        markdown="unrelated Markdown",
+        content_list=[
+            [
+                _block(
+                    "table",
+                    {
+                        "html": missing,
+                        "table_caption": [{"type": "ignored_unknown_span"}],
+                    },
+                )
+            ]
+        ],
+    )
+    assert result.content.markdown.strip()
+    assert result.content.block_count == 0
 
 
 def test_extra_provider_fields_and_unused_nested_values_are_ignored() -> None:
@@ -778,9 +739,12 @@ def test_extra_provider_fields_and_unused_nested_values_are_ignored() -> None:
         ),
     ],
 )
-def test_v2_rejects_malformed_used_values(payload: object, message: str) -> None:
-    with pytest.raises(MineruRuntimeError, match=message):
-        normalize_mineru_output(
-            markdown="body",
-            content_list=payload,
-        )
+def test_v2_retains_markdown_with_malformed_geometry(
+    payload: object, message: str
+) -> None:
+    result = normalize_mineru_output(
+        markdown="body",
+        content_list=payload,
+    )
+    assert result.content.markdown.strip()
+    assert result.content.block_count == 0

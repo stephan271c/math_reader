@@ -15,7 +15,6 @@ from host_tool_wire.mineru_discovery import (
     MINERU_RELATIVE_LAYOUTS,
     candidate_plan,
     classify_candidate,
-    classify_probe_result,
     terminal_diagnostic,
 )
 
@@ -174,43 +173,10 @@ def test_candidate_fact_classification_is_shared(
     assert classify_candidate(**facts) == expected
 
 
-@pytest.mark.parametrize(
-    ("facts", "expected_outcome", "expected_version"),
-    [
-        (
-            {"returncode": None, "output": b"", "timed_out": True},
-            "probe_timed_out",
-            None,
-        ),
-        (
-            {"returncode": 0, "output": b"MinerU 1.2.3", "output_limited": True},
-            "version_output_too_large",
-            None,
-        ),
-        ({"returncode": None, "output": b""}, "launch_error", None),
-        ({"returncode": 9, "output": b"MinerU 1.2.3"}, "probe_failed", None),
-        (
-            {"returncode": 0, "output": b"development build"},
-            "version_unrecognized",
-            None,
-        ),
-        ({"returncode": 0, "output": b"MinerU v3.4.2"}, "available", "3.4.2"),
-    ],
-)
-def test_probe_result_classification_is_shared(
-    facts: dict[str, object], expected_outcome: str, expected_version: str | None
-) -> None:
-    assert classify_probe_result(**facts) == (expected_outcome, expected_version)
-
-
 def test_version_parser_rejects_oversized_output_instead_of_parsing_its_tail() -> None:
     oversized = b"x" * MAX_VERSION_OUTPUT_BYTES + b"\nMinerU 9.8.7"
 
     assert version_from_output(oversized) is None
-    assert classify_probe_result(returncode=0, output=oversized) == (
-        "version_output_too_large",
-        None,
-    )
 
 
 @pytest.mark.parametrize(
@@ -225,10 +191,6 @@ def test_neutral_version_parser_preserves_bounded_wire_spellings(
     output: bytes, expected: str
 ) -> None:
     assert version_from_output(output) == expected
-    assert classify_probe_result(returncode=0, output=output) == (
-        "available",
-        expected,
-    )
 
 
 def test_neutral_version_parser_truncates_the_admitted_version() -> None:

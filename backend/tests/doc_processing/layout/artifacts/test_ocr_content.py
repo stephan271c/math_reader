@@ -16,17 +16,17 @@ def test_canonical_ocr_content_rejects_blank_markdown() -> None:
         )
 
 
-def test_canonical_ocr_content_rejects_empty_outer_page_payload() -> None:
-    with pytest.raises(ValueError, match="at least one page"):
-        CanonicalOcrContent(markdown="Parsed OCR", blocks=[])
-
-
-@pytest.mark.parametrize("blocks", [[[]], [[], []]])
-def test_canonical_ocr_content_rejects_pages_without_retained_text(
+@pytest.mark.parametrize("blocks", [[], [[]], [[], []]])
+def test_canonical_ocr_content_preserves_text_without_geometry(
     blocks: OcrBlocksPayload,
 ) -> None:
-    with pytest.raises(ValueError, match="retained text block"):
-        CanonicalOcrContent(markdown="Parsed OCR", blocks=blocks)
+    content = CanonicalOcrContent(markdown="Parsed OCR", blocks=blocks)
+    restored = CanonicalOcrContent.from_persisted(
+        markdown=content.markdown, blocks=content.copy_blocks()
+    )
+    assert restored.markdown == "Parsed OCR"
+    assert restored.block_count == 0
+    assert restored.page_count == len(blocks)
 
 
 def test_canonical_ocr_content_preserves_empty_pages_and_counts() -> None:
