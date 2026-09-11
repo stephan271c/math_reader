@@ -1109,6 +1109,8 @@ async def test_cancelled_statement_task_stops_heartbeat_and_releases_lease(
             del reference, document_id
             return SimpleNamespace(
                 api_key="test-key",
+                provider_slug="openai",
+                concurrency=7,
                 model="test-model",
                 provider="openai",
                 base_url="https://example.test/v1",
@@ -1368,6 +1370,8 @@ async def test_stale_statement_completion_is_skipped_without_overwriting_newer_s
             del reference, document_id
             return SimpleNamespace(
                 api_key="test-key",
+                provider_slug="openai",
+                concurrency=7,
                 model="test-model",
                 provider="openai",
                 base_url="https://example.test/v1",

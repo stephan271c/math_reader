@@ -74,6 +74,17 @@ export function documentStatusLabelForDocument(
         : "Embedding interrupted";
     return progress ? `${label} after ${progress}` : label;
   }
+  const recovery = status.provider_recovery;
+  if (recovery) {
+    const label =
+      recovery.mode === "throttled"
+        ? "Provider rate limited"
+        : "Recovering from rate limit";
+    const wait = recovery.retry_after_seconds
+      ? ` · waiting ${recovery.retry_after_seconds}s`
+      : "";
+    return `${label}${wait} · concurrency ${recovery.concurrency}/${recovery.limit}${progress ? ` · ${progress}` : ""}`;
+  }
   if (isPhaseComplete(status)) {
     if (status.phase === "ocr") return "OCR complete";
     if (status.phase === "statement_extraction") return "Statements ready";

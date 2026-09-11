@@ -2332,6 +2332,16 @@
             "title": "Phase",
             "type": "string"
           },
+          "provider_recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProviderRecoveryProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "total": {
             "anyOf": [
               {
@@ -2693,6 +2703,48 @@
           "remoteModelId"
         ],
         "title": "ProviderModelRefSchema",
+        "type": "object"
+      },
+      "ProviderRecoveryProgress": {
+        "description": "Current provider slowdown, retained alongside completed chunk counts.",
+        "properties": {
+          "concurrency": {
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "type": "integer"
+          },
+          "limit": {
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "throttled",
+              "recovering"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Seconds"
+          }
+        },
+        "required": [
+          "mode",
+          "concurrency",
+          "limit"
+        ],
+        "title": "ProviderRecoveryProgress",
         "type": "object"
       },
       "ProviderSummaryRead": {

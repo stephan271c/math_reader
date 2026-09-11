@@ -501,99 +501,12 @@ export const zProjectCreate = z.strictObject({
 });
 
 /**
- * ProjectDocumentProcessingStatusRead
- *
- * Bounded product presentation of one document's processing state.
- */
-export const zProjectDocumentProcessingStatusRead = z.strictObject({
-    completed: z.int().gte(0),
-    failure: z.enum(['failed', 'interrupted']).nullable(),
-    phase: z.enum([
-        'uploaded',
-        'ocr',
-        'statement_extraction',
-        'embedding',
-        'ready'
-    ]),
-    total: z.int().gte(0).nullable()
-});
-
-/**
- * ProjectDocumentSearchResultRead
- */
-export const zProjectDocumentSearchResultRead = z.strictObject({
-    arxiv_id: z.string().nullish(),
-    id: z.uuid(),
-    metadata_status: z.enum([
-        'pending',
-        'running',
-        'succeeded',
-        'failed'
-    ]).nullish(),
-    original_filename: z.string(),
-    processing_status: zProjectDocumentProcessingStatusRead,
-    title: z.string()
-});
-
-/**
- * ProjectDocumentSearchPageRead
- */
-export const zProjectDocumentSearchPageRead = z.object({
-    items: z.array(zProjectDocumentSearchResultRead).max(100),
-    next_cursor: z.string().nullish()
-});
-
-/**
- * ProjectDocumentStatusRead
- *
- * Mutable processing fields used to patch cached project summaries.
- */
-export const zProjectDocumentStatusRead = z.strictObject({
-    id: z.uuid(),
-    metadata_status: z.enum([
-        'pending',
-        'running',
-        'succeeded',
-        'failed'
-    ]).nullish(),
-    processing_status: zProjectDocumentProcessingStatusRead,
-    title: z.string()
-});
-
-/**
  * ProjectDocumentStatusRequest
  *
  * Bounded document identities whose mutable processing state is requested.
  */
 export const zProjectDocumentStatusRequest = z.strictObject({
     document_ids: z.array(z.uuid()).min(1).max(100)
-});
-
-/**
- * ProjectDocumentSummaryRead
- *
- * Stable identity and display state for one project-owned document.
- */
-export const zProjectDocumentSummaryRead = z.strictObject({
-    id: z.uuid(),
-    metadata_status: z.enum([
-        'pending',
-        'running',
-        'succeeded',
-        'failed'
-    ]).nullish(),
-    processing_status: zProjectDocumentProcessingStatusRead,
-    title: z.string()
-});
-
-/**
- * ProjectDocumentSummaryPageRead
- *
- * One bounded keyset page of project document summaries.
- */
-export const zProjectDocumentSummaryPageRead = z.object({
-    items: z.array(zProjectDocumentSummaryRead).max(100),
-    next_cursor: z.uuid().nullish()
 });
 
 /**
@@ -717,6 +630,106 @@ export const zChatStreamRequest = z.discriminatedUnion('command', [
     zChatStreamEditRequest,
     zChatStreamRegenerateRequest
 ]);
+
+/**
+ * ProviderRecoveryProgress
+ *
+ * Current provider slowdown, retained alongside completed chunk counts.
+ */
+export const zProviderRecoveryProgress = z.object({
+    concurrency: z.int().gte(1),
+    limit: z.int().gte(1),
+    mode: z.enum(['throttled', 'recovering']),
+    retry_after_seconds: z.int().gte(0).nullish()
+});
+
+/**
+ * ProjectDocumentProcessingStatusRead
+ *
+ * Bounded product presentation of one document's processing state.
+ */
+export const zProjectDocumentProcessingStatusRead = z.strictObject({
+    completed: z.int().gte(0),
+    failure: z.enum(['failed', 'interrupted']).nullable(),
+    phase: z.enum([
+        'uploaded',
+        'ocr',
+        'statement_extraction',
+        'embedding',
+        'ready'
+    ]),
+    provider_recovery: zProviderRecoveryProgress.nullish(),
+    total: z.int().gte(0).nullable()
+});
+
+/**
+ * ProjectDocumentSearchResultRead
+ */
+export const zProjectDocumentSearchResultRead = z.strictObject({
+    arxiv_id: z.string().nullish(),
+    id: z.uuid(),
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
+    original_filename: z.string(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
+});
+
+/**
+ * ProjectDocumentSearchPageRead
+ */
+export const zProjectDocumentSearchPageRead = z.object({
+    items: z.array(zProjectDocumentSearchResultRead).max(100),
+    next_cursor: z.string().nullish()
+});
+
+/**
+ * ProjectDocumentStatusRead
+ *
+ * Mutable processing fields used to patch cached project summaries.
+ */
+export const zProjectDocumentStatusRead = z.strictObject({
+    id: z.uuid(),
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
+});
+
+/**
+ * ProjectDocumentSummaryRead
+ *
+ * Stable identity and display state for one project-owned document.
+ */
+export const zProjectDocumentSummaryRead = z.strictObject({
+    id: z.uuid(),
+    metadata_status: z.enum([
+        'pending',
+        'running',
+        'succeeded',
+        'failed'
+    ]).nullish(),
+    processing_status: zProjectDocumentProcessingStatusRead,
+    title: z.string()
+});
+
+/**
+ * ProjectDocumentSummaryPageRead
+ *
+ * One bounded keyset page of project document summaries.
+ */
+export const zProjectDocumentSummaryPageRead = z.object({
+    items: z.array(zProjectDocumentSummaryRead).max(100),
+    next_cursor: z.uuid().nullish()
+});
 
 /**
  * ProviderSummaryRead

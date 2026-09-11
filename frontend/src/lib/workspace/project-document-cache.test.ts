@@ -25,6 +25,61 @@ function summaryFixture(
   };
 }
 
+test("recovery updates reach cached rows without a completed-count change", () => {
+  const document = summaryFixture("limited", "statement_extraction");
+  const update = {
+    ...document,
+    processing_status: {
+      ...document.processing_status,
+      provider_recovery: {
+        mode: "throttled" as const,
+        concurrency: 1,
+        limit: 7,
+        retry_after_seconds: 60,
+      },
+    },
+  };
+  const patched = patchProjectDocumentStatuses([document], [update])!;
+  assert.deepEqual(
+    patched[0].processing_status.provider_recovery,
+    update.processing_status.provider_recovery,
+  );
+  assert.deepEqual(activeProjectDocumentIds(patched), [document.id]);
+  const tick = {
+    ...update,
+    processing_status: {
+      ...update.processing_status,
+      provider_recovery: {
+        ...update.processing_status.provider_recovery,
+        retry_after_seconds: 55,
+      },
+    },
+  };
+  const next = patchProjectDocumentStatuses(patched, [tick])!;
+  assert.equal(
+    next[0].processing_status.provider_recovery?.retry_after_seconds,
+    55,
+  );
+  assert.equal(patchProjectDocumentStatuses(next, [tick]), next);
+  const cleared = patchProjectDocumentStatuses(next, [document])!;
+  assert.equal(cleared[0].processing_status.provider_recovery, undefined);
+});
+
+test("interrupted extraction remains observable after an external resume", () => {
+  const document = summaryFixture("interrupted", "statement_extraction");
+  document.processing_status.failure = "interrupted";
+  assert.deepEqual(activeProjectDocumentIds([document]), [document.id]);
+  const running = {
+    ...document,
+    processing_status: {
+      ...document.processing_status,
+      failure: null,
+    },
+  };
+  const resumed = patchProjectDocumentStatuses([document], [running])!;
+  assert.deepEqual(activeProjectDocumentIds(resumed), [document.id]);
+});
+
 test("active document status polling IDs are deduplicated and capped at 100", () => {
   const documents = Array.from({ length: 102 }, (_, index) =>
     summaryFixture(`document-${index}`, "statement_extraction"),
@@ -36,6 +91,17 @@ test("active document status polling IDs are deduplicated and capped at 100", ()
     activeProjectDocumentIds(documents),
     Array.from({ length: 100 }, (_, index) => `document-${index}`),
   );
+});
+
+test("completed phase counts keep polling through publication and indexing", () => {
+  const document = summaryFixture("finishing", "statement_extraction");
+  document.processing_status.completed = 16;
+  document.processing_status.total = 16;
+  assert.deepEqual(activeProjectDocumentIds([document]), [document.id]);
+  document.processing_status.phase = "embedding";
+  assert.deepEqual(activeProjectDocumentIds([document]), [document.id]);
+  document.processing_status.phase = "ready";
+  assert.deepEqual(activeProjectDocumentIds([document]), []);
 });
 
 test("status patches update only matching mutable summary fields", () => {

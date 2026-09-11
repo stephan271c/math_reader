@@ -20,6 +20,40 @@ function status(
   };
 }
 
+test("provider recovery shows waiting and concurrency while remaining active", () => {
+  const processing_status = status({
+    phase: "statement_extraction",
+    completed: 14,
+    total: 16,
+    provider_recovery: {
+      mode: "throttled",
+      concurrency: 1,
+      limit: 7,
+      retry_after_seconds: 60,
+    },
+  });
+  assert.equal(isDocumentProcessing({ processing_status }), true);
+  assert.equal(isDocumentRetryableFailure({ processing_status }), false);
+  assert.equal(
+    documentStatusLabelForDocument({ processing_status }),
+    "Provider rate limited · waiting 60s · concurrency 1/7 · 14/16 parts",
+  );
+  processing_status.provider_recovery = {
+    mode: "recovering",
+    concurrency: 3,
+    limit: 7,
+  };
+  assert.equal(
+    documentStatusLabelForDocument({ processing_status }),
+    "Recovering from rate limit · concurrency 3/7 · 14/16 parts",
+  );
+  processing_status.failure = "failed";
+  assert.equal(
+    documentStatusLabelForDocument({ processing_status }),
+    "Statement extraction failed after 14/16 parts",
+  );
+});
+
 test("document status helpers classify compact processing states", () => {
   const cases = [
     [status(), false, false],

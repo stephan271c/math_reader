@@ -1254,6 +1254,7 @@ export type ProjectDocumentProcessingStatusRead = {
      * Phase
      */
     phase: 'uploaded' | 'ocr' | 'statement_extraction' | 'embedding' | 'ready';
+    provider_recovery?: ProviderRecoveryProgress | null;
     /**
      * Total
      */
@@ -1439,6 +1440,30 @@ export type ProviderModelRefSchema = {
      * Remotemodelid
      */
     remoteModelId: string;
+};
+
+/**
+ * ProviderRecoveryProgress
+ *
+ * Current provider slowdown, retained alongside completed chunk counts.
+ */
+export type ProviderRecoveryProgress = {
+    /**
+     * Concurrency
+     */
+    concurrency: number;
+    /**
+     * Limit
+     */
+    limit: number;
+    /**
+     * Mode
+     */
+    mode: 'throttled' | 'recovering';
+    /**
+     * Retry After Seconds
+     */
+    retry_after_seconds?: number | null;
 };
 
 /**

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from dataclasses import asdict
 from datetime import timedelta
 import logging
+from time import monotonic
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -18,6 +21,7 @@ from app.document_pipeline.state import (
     StatementPublicationSourceStaleError,
     statement_extraction_progress,
 )
+from app.documents.progress import ProviderRecoveryProgress
 from app.documents.ocr_source import load_pdf_backed_ocr_layout_source
 from app.ingestion.extraction_checkpoint import (
     DocumentStatementExtractionCheckpointStore,
@@ -48,6 +52,11 @@ from doc_processing.extraction.statement_pipeline import (
     StatementPipelineResult,
     run_statement_pipeline_async,
 )
+from doc_processing.llm_io.request_scheduling import (
+    RequestAdmissionStore,
+    RequestScheduler,
+    RequestSchedulingStatus,
+)
 from doc_processing.reconciliation import ReconciliationPolicy
 from doc_processing.tex_source.compiler_execution import TexExecutionBackend
 
@@ -74,6 +83,7 @@ class StatementExtractionService:
         config: StatementPipelineConfig,
         expected_task_id: str | None = None,
         correlation: CorrelationSnapshot | None = None,
+        request_admission: RequestAdmissionStore | None = None,
     ) -> int:
         """Run extraction from PDF-backed OCR and store app-valid statements."""
 
@@ -173,41 +183,76 @@ class StatementExtractionService:
                 tex_result=tex_result,
             )
 
-        async def report_progress(completed: int, total: int) -> None:
-            # The state row is the user-visible progress authority. Milestones
-            # commit independently of final storage, while ordinary database
-            # failures remain best effort so a durable checkpoint part is not paid
-            # for twice. A deleted document is still a typed task failure.
-            progress = statement_extraction_progress(
-                completed=completed,
-                total=total,
-            )
+        progress_lock = asyncio.Lock()
+        current_progress = statement_extraction_progress(completed=0, total=None)
+        last_recovery_write = 0.0
+
+        async def persist_progress() -> None:
             try:
                 async with self.session_factory() as progress_session:
                     await DocumentPipelineStateService(
                         progress_session
                     ).update_processing_progress(
                         document_id=document_id,
-                        expected_generation_id=(expected_generation_id),
-                        progress=progress,
+                        expected_generation_id=expected_generation_id,
+                        progress=current_progress,
                         expected_task_id=expected_task_id,
                     )
                     await progress_session.commit()
-            except DocumentPipelineDocumentMissing:
-                raise
-            except DocumentPipelineGenerationStaleError:
-                raise
-            except StatementExtractionOwnershipLostError:
+            except (
+                DocumentPipelineDocumentMissing,
+                DocumentPipelineGenerationStaleError,
+                StatementExtractionOwnershipLostError,
+            ):
                 raise
             except Exception:
                 logger.warning(
                     "Failed to persist statement extraction progress milestone.",
-                    extra={
-                        "document_id": str(document_id),
-                        "completed": completed,
-                        "total": total,
-                    },
+                    extra={"document_id": str(document_id)},
                 )
+
+        async def report_progress(completed: int, total: int) -> None:
+            nonlocal current_progress
+            async with progress_lock:
+                updated = statement_extraction_progress(
+                    completed=completed, total=total
+                )
+                if completed != total:
+                    updated.provider_recovery = current_progress.provider_recovery
+                current_progress = updated
+                await persist_progress()
+
+        async def report_scheduling(status: RequestSchedulingStatus) -> None:
+            nonlocal last_recovery_write
+            recovery = (
+                None
+                if status.mode == "normal"
+                else ProviderRecoveryProgress.model_validate(asdict(status))
+            )
+            async with progress_lock:
+                previous = current_progress.provider_recovery
+                if recovery == previous:
+                    return
+                important = (
+                    previous is None
+                    or recovery is None
+                    or previous.mode != recovery.mode
+                    or previous.concurrency != recovery.concurrency
+                )
+                if not important and monotonic() - last_recovery_write < 5:
+                    return
+                current_progress.provider_recovery = recovery
+                await persist_progress()
+                last_recovery_write = monotonic()
+
+        request_scheduler = None
+        if request_admission is not None:
+            request_scheduler = RequestScheduler(
+                store=request_admission,
+                request_timeout_seconds=config.extraction.timeout_seconds,
+                retries_after_initial=config.extraction.retries_after_initial,
+                on_status=report_scheduling,
+            )
 
         # The extraction runner is framework-neutral. Cache, progress, and
         # diagnostic adapters are the only app side effects during the run.
@@ -231,6 +276,7 @@ class StatementExtractionService:
                 ),
             ),
             progress_callback=report_progress,
+            request_scheduler=request_scheduler,
             observer=pipeline_observer,
             usage_observer=usage_recorder,
             tex_result=tex_result,

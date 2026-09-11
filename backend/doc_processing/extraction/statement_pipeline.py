@@ -17,6 +17,7 @@ from doc_processing.reconciliation.observability import (
 )
 from doc_processing.tex_source.contracts import TexExtractionResult
 from doc_processing.llm_io.telemetry import LlmUsageObserver
+from doc_processing.llm_io.request_scheduling import RequestScheduler
 from doc_processing.llm_io.api_protocol import ApiProtocol, admit_api_protocol
 
 from .chunks import build_markdown_chunks
@@ -174,6 +175,7 @@ async def run_statement_pipeline_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    request_scheduler: RequestScheduler | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
@@ -223,6 +225,7 @@ async def run_statement_pipeline_async(
             markdown_text=markdown_text,
             chunk_limit=config.extraction_chunk_limit,
             extraction_checkpoint=extraction_checkpoint,
+            request_scheduler=request_scheduler,
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,
@@ -359,6 +362,7 @@ def run_statement_pipeline(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    request_scheduler: RequestScheduler | None = None,
     tex_result: TexExtractionResult | None = None,
     reconciliation_policy: ReconciliationPolicy | None = None,
     collect_matcher_diagnostics: bool = False,
@@ -372,6 +376,7 @@ def run_statement_pipeline(
             layout_context=layout_context,
             config=config,
             extraction_checkpoint=extraction_checkpoint,
+            request_scheduler=request_scheduler,
             progress_callback=progress_callback,
             observer=observer,
             usage_observer=usage_observer,

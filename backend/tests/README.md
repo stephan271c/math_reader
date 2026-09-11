@@ -73,6 +73,10 @@ filesystem behavior, while `component` owns in-process application behavior with
 production persistence. PostgreSQL, concurrency, migration, toolchain, research, and
 network contracts use their named lanes; pass paths after the lane to focus a run.
 
+Admission-controller and full worker/provider tests use `redis_support.py`, which
+starts a disposable `redis-server` on a temporary Unix socket. Install the Redis
+server executable to run these contracts; they never connect to the app's broker.
+
 ## Key invariants
 
 - Host credentials and selector files are unavailable before test modules import.

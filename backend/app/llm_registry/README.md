@@ -65,12 +65,15 @@ current capability resolver as configured models; safe published metadata and ex
 provider policy precede the bounded provisional Chat fallback. An unsupported rowless
 default must be configured through model settings instead of guessing a protocol.
 
-Each non-streaming request leg receives the bounded `LLM_RETRIES_AFTER_INITIAL`
+Non-streaming requests outside queued statement extraction receive the bounded `LLM_RETRIES_AFTER_INITIAL`
 setting (default `2`) and delegates failure classification and backoff to its one
 owning library. OpenAI-client-backed LiteLLM adapters receive SDK-owned `max_retries`;
 custom-HTTP adapters receive wrapper-owned `num_retries` with the provider-client
 layer disabled. No application retry-policy mapping overrides LiteLLM's decision.
-The Responses adapter configures the OpenAI client directly. Streaming disables both
+The Responses adapter configures the OpenAI client directly. Queued statement
+extraction disables both library retry layers and uses Redis-coordinated admission
+and application-owned retries; see `app/ingestion/README.md` for recovery policy.
+Streaming disables both
 LiteLLM retry layers and retains only the application-owned pre-output gate,
 which may retry setup or iteration failure before any text, reasoning, tool call, or
 other usable chunk is exposed. A structured protocol correction starts one alternate

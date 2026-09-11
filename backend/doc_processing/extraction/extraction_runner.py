@@ -20,6 +20,7 @@ from doc_processing.llm_io.telemetry import LlmUsageObserver
 from core.digests import canonical_json_sha256, sha256_hex
 from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
+from doc_processing.llm_io.request_scheduling import RequestScheduler
 from doc_processing.llm_io.text_generation import (
     TextGenerationResponseError,
     generate_text as send_llm_request,
@@ -264,6 +265,7 @@ async def _run_llm_extraction(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    request_scheduler: RequestScheduler | None = None,
     include_diagnostic_details: bool = True,
 ) -> list[ExtractionPart]:
     checkpointed_count = len(checkpointed_payloads)
@@ -339,6 +341,7 @@ async def _run_llm_extraction(
         adapter_family=config.adapter_family,
         timeout=config.timeout_seconds,
         retries_after_initial=config.retries_after_initial,
+        request_scheduler=request_scheduler,
         reasoning_effort=config.reasoning_effort,
         reasoning_control_kind=config.reasoning_control_kind,
         thinking_enabled=config.thinking_enabled,
@@ -362,7 +365,9 @@ async def _run_llm_extraction(
                 include_diagnostic_details=include_diagnostic_details,
             ),
             concurrency=config.concurrency,
-            delay_between_starts=config.delay_seconds,
+            delay_between_starts=0
+            if request_scheduler is not None
+            else config.delay_seconds,
             success_cooldown_seconds=config.success_cooldown_seconds,
             required_on_result=(
                 report_chunk_progress if progress_callback is not None else None
@@ -410,6 +415,7 @@ async def run_live_extraction_async(
     progress_callback: ProgressCallback | None = None,
     observer: StatementPipelineObserver | None = None,
     usage_observer: LlmUsageObserver | None = None,
+    request_scheduler: RequestScheduler | None = None,
     include_diagnostic_details: bool = True,
 ) -> ExtractionStageResult:
     """Run live provider extraction, allowing credential-free full checkpoint replay."""
@@ -443,6 +449,7 @@ async def run_live_extraction_async(
         system_prompt=system_prompt,
         checkpointed_payloads=checkpointed_payloads,
         checkpoint_context=checkpoint_context,
+        request_scheduler=request_scheduler,
         progress_callback=progress_callback,
         observer=observer,
         usage_observer=usage_observer,

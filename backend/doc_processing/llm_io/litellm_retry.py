@@ -29,6 +29,7 @@ def litellm_retry_options(
     custom_llm_provider: str,
     retries_after_initial: int,
     streaming: bool,
+    externally_scheduled: bool = False,
 ) -> dict[str, object]:
     """Select exactly one active retry layer for pinned LiteLLM 1.98."""
 
@@ -39,6 +40,13 @@ def litellm_retry_options(
         raise ValueError(
             f"Unsupported LiteLLM retry provider: {custom_llm_provider!r}."
         )
+    if externally_scheduled:
+        options: dict[str, object] = {"max_retries": 0, "num_retries": 0}
+        if provider in _OPENAI_SDK_RETRY_PROVIDERS:
+            # LiteLLM 1.98's Z.ai mapping otherwise drops max_retries, leaving
+            # the SDK default of two retries. The adapter consumes it locally.
+            options["allowed_openai_params"] = ["max_retries"]
+        return options
     if streaming:
         return {"max_retries": 0, "num_retries": 0}
     if provider in _OPENAI_SDK_RETRY_PROVIDERS:

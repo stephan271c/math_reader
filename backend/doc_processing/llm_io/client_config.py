@@ -8,12 +8,16 @@ to know which options belong in LiteLLM ``extra_body`` versus model kwargs.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TYPE_CHECKING
 from urllib.parse import urlparse
 
 from doc_processing.llm_io.api_protocol import ApiProtocol, admit_api_protocol
 from doc_processing.llm_io.reasoning import ReasoningControlKind
 from doc_processing.llm_io.reasoning import validate_reasoning_effort
+
+
+if TYPE_CHECKING:
+    from .request_scheduling import RequestScheduler
 
 
 @dataclass(slots=True)
@@ -28,6 +32,7 @@ class LiteLLMClientConfig:
     adapter_family: str | None = None
     timeout: float = 1200.0
     retries_after_initial: int = 0
+    request_scheduler: RequestScheduler | None = None
     reasoning_effort: str | None = None
     reasoning_control_kind: ReasoningControlKind | None = None
     thinking_enabled: bool = False
@@ -47,6 +52,7 @@ def build_client_config(
     adapter_family: str | None = None,
     timeout: float = 1200.0,
     retries_after_initial: int = 0,
+    request_scheduler: RequestScheduler | None = None,
     reasoning_effort: str | None = None,
     reasoning_control_kind: ReasoningControlKind | None = None,
     thinking_enabled: bool = False,
@@ -70,7 +76,10 @@ def build_client_config(
         api_protocol=resolved_protocol,
         adapter_family=adapter_family or resolved_custom_provider,
         timeout=timeout,
-        retries_after_initial=retries_after_initial,
+        retries_after_initial=0
+        if request_scheduler is not None
+        else retries_after_initial,
+        request_scheduler=request_scheduler,
         reasoning_effort=reasoning_effort,
         reasoning_control_kind=reasoning_control_kind,
         thinking_enabled=thinking_enabled,

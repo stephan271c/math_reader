@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from app.documents.progress import ProviderRecoveryProgress
+
 import base64
 import binascii
 import json
@@ -286,6 +288,9 @@ class ProjectDocumentProcessingStatusRead(BaseModel):
     completed: int = Field(ge=0)
     total: int | None = Field(ge=0)
     failure: Literal["failed", "interrupted"] | None
+    provider_recovery: ProviderRecoveryProgress | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_bounded_progress(self) -> "ProjectDocumentProcessingStatusRead":

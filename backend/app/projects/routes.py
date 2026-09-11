@@ -137,6 +137,11 @@ def _processing_status(
         completed=completed,
         total=total,
         failure=failure,
+        provider_recovery=(
+            progress.provider_recovery
+            if progress is not None and progress.phase == phase and failure is None
+            else None
+        ),
     )
 
 

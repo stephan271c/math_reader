@@ -26,6 +26,8 @@ adapters respectively.
 - `jobs.py` loads required prompts and runs independent async workers with bounded
   concurrency, optional start/success delays, cooperative stop checks, ordered
   results, and orchestration-critical result callbacks.
+- `request_scheduling.py` admits individual provider attempts through a shared
+  capacity store and owns retries when adaptive scheduling is enabled.
 - `payloads.py` extracts JSON from provider message text and normalizes either an
   explicit raw completion or an already-canonical artifact into the common envelope
   whose `response` field is a list.
@@ -75,8 +77,12 @@ validation.
   efforts fail before provider work begins.
 - Z.AI routes receive `thinking` controls in `extra_body`; other supported routes use
   LiteLLM model kwargs only for enabled, non-default reasoning effort.
-- Ordinary failure classification and backoff belong to the selected LiteLLM wrapper
-  or provider SDK layer; the application supplies only the bounded retry count.
+- Application extraction uses `RequestScheduler` with the Redis store in
+  `app.llm_request_admission`. SDK and LiteLLM retries are disabled for these
+  requests, including both Chat Completions and Responses. The scheduler owns
+  recovery for every HTTP 429 and the existing bounded connection/server-error
+  retries. Provider-specific error codes and bodies do not change the 429 policy.
+  Research callers without a scheduler retain library-owned retries.
   Streaming keeps both library retry layers disabled beneath its bounded pre-output
   gate, and local completion-conversion failures preserve their original exception.
 - An exact structured wrong-endpoint response may start one alternate protocol leg.

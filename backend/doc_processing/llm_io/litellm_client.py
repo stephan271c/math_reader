@@ -85,6 +85,7 @@ async def send_llm_request(
             custom_llm_provider=client.custom_llm_provider,
             retries_after_initial=client.retries_after_initial,
             streaming=False,
+            externally_scheduled=client.request_scheduler is not None,
         ),
     }
     try:

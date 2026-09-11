@@ -1,6 +1,5 @@
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import type { ProjectDocumentStatusRead } from "@/lib/api-client/types.gen";
-import { isDocumentProcessing } from "@/lib/document-status";
 
 const DOCUMENT_STATUS_REQUEST_MAX_IDS = 100;
 
@@ -10,8 +9,12 @@ export function activeProjectDocumentIds(
   if (!documents) return [];
   const ids = new Set<string>();
   for (const document of documents) {
+    const status = document.processing_status;
     if (
-      isDocumentProcessing(document) ||
+      (status.failure === null &&
+        status.phase !== "uploaded" &&
+        status.phase !== "ready") ||
+      status.failure === "interrupted" ||
       document.metadata_status === "pending" ||
       document.metadata_status === "running"
     )
@@ -49,7 +52,13 @@ function sameProcessingStatus(
     left.phase === right.phase &&
     left.completed === right.completed &&
     left.total === right.total &&
-    left.failure === right.failure
+    left.failure === right.failure &&
+    left.provider_recovery?.mode === right.provider_recovery?.mode &&
+    left.provider_recovery?.concurrency ===
+      right.provider_recovery?.concurrency &&
+    left.provider_recovery?.limit === right.provider_recovery?.limit &&
+    left.provider_recovery?.retry_after_seconds ===
+      right.provider_recovery?.retry_after_seconds
   );
 }
 

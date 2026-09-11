@@ -101,6 +101,36 @@ async def _generate_text_with_protocol(
     llm_call_id: str | None,
     usage_observer: LlmUsageObserver | None,
 ) -> TextGenerationResult:
+    if client.request_scheduler is not None:
+        return await client.request_scheduler.run(
+            lambda: _generate_text_once(
+                client,
+                content,
+                system_prompt,
+                model,
+                llm_call_id=llm_call_id,
+                usage_observer=usage_observer,
+            )
+        )
+    return await _generate_text_once(
+        client,
+        content,
+        system_prompt,
+        model,
+        llm_call_id=llm_call_id,
+        usage_observer=usage_observer,
+    )
+
+
+async def _generate_text_once(
+    client: LiteLLMClientConfig,
+    content: str,
+    system_prompt: str,
+    model: str,
+    *,
+    llm_call_id: str | None,
+    usage_observer: LlmUsageObserver | None,
+) -> TextGenerationResult:
     if client.api_protocol == "chat_completions":
         completion = await send_llm_request(
             client,

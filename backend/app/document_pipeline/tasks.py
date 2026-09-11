@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 import logging
 from uuid import UUID
 
+from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -53,6 +54,7 @@ from app.ingestion.ocr import DocumentOcrService
 from app.ingestion.ocr_providers.composition import build_boot_ocr_provider
 from app.ingestion.schemas import ResolvedExtractionPipelineConfig
 from app.ingestion.statements import StatementExtractionService
+from app.llm_request_admission import RedisRequestAdmission
 from app.observability.contracts import CorrelationSnapshot
 from app.observability.pipeline import (
     PipelineTaskOutcome,
@@ -443,16 +445,31 @@ async def process_document_statements(
             settings=settings,
             tex_execution_backend=tex_execution_backend,
         )
-        await statement_service.run_statement_extraction(
-            document_id=document_id,
-            expected_generation_id=expected_generation_id,
-            config=_build_statement_pipeline_config(
-                parsed_config,
-                settings=settings,
-            ),
-            expected_task_id=statement_task_id,
-            correlation=task_correlation,
-        )
+        async with Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=5,
+            socket_timeout=5,
+        ) as redis:
+            await statement_service.run_statement_extraction(
+                document_id=document_id,
+                expected_generation_id=expected_generation_id,
+                config=_build_statement_pipeline_config(
+                    parsed_config,
+                    settings=settings,
+                ),
+                expected_task_id=statement_task_id,
+                correlation=task_correlation,
+                request_admission=RedisRequestAdmission(
+                    redis,
+                    provider=parsed_config.provider_slug,
+                    base_url=parsed_config.base_url,
+                    api_key=parsed_config.api_key,
+                    model=parsed_config.model,
+                    concurrency=parsed_config.concurrency,
+                    delay_seconds=settings.app_extraction_delay_seconds,
+                    request_timeout_seconds=settings.llm_timeout_seconds,
+                ),
+            )
     except DocumentPipelineDocumentMissing:
         return PipelineTaskOutcome.SKIPPED
     except DocumentPipelineGenerationStaleError:

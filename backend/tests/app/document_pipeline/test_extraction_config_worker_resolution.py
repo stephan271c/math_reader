@@ -61,6 +61,7 @@ from doc_processing.extraction.normalization import ExtractionOutputContractErro
 from tests.app.apply_async_capture import ApplyAsyncCapture
 from tests.app.document_pipeline.document_seed_helpers import seed_ocr_ready_document
 from tests.ocr_fixtures import canonical_ocr_payload
+from tests.redis_support import redis_server_url as redis_server_url
 
 
 async def _generation(session_factory, document_id: UUID) -> UUID:
@@ -295,6 +296,7 @@ async def test_worker_preserves_captured_protocol_after_catalog_refresh(
 
 async def test_responses_selection_reaches_queue_worker_and_responses_endpoint(
     session_factory,
+    redis_server_url,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     document_id = uuid4()
@@ -322,6 +324,7 @@ async def test_responses_selection_reaches_queue_worker_and_responses_endpoint(
             "app_extraction_concurrency": 1,
             "app_extraction_delay_seconds": 0,
             "app_extraction_success_cooldown_seconds": 0,
+            "redis_url": redis_server_url,
         }
     )
     async with session_factory() as session:
@@ -513,6 +516,7 @@ async def test_run_document_statements_task_uses_task_scoped_session_factory(
             config,
             expected_task_id=None,
             correlation=None,
+            request_admission=None,
         ):
             captured["document_id"] = document_id
             captured["pipeline_generation_id"] = expected_generation_id
@@ -647,6 +651,7 @@ async def test_process_document_statements_task_delegates_config_and_continues_f
             config,
             expected_task_id=None,
             correlation=None,
+            request_admission=None,
         ):
             captured["document_id"] = document_id
             captured["pipeline_generation_id"] = expected_generation_id
@@ -763,6 +768,7 @@ async def test_process_document_statements_task_does_not_enqueue_rag_when_extrac
             config,
             expected_task_id=None,
             correlation=None,
+            request_admission=None,
         ):
             raise RuntimeError("statement extraction failed")
 
@@ -826,6 +832,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
             config,
             expected_task_id=None,
             correlation=None,
+            request_admission=None,
         ):
             async with self.session_factory() as session:
                 await DocumentPipelineStateService(session).update_processing_progress(
@@ -871,6 +878,7 @@ async def test_process_document_statements_task_preserves_failed_statement_progr
 
 async def test_output_contract_failure_is_resumable_with_fresh_missing_chunk_budget(
     session_factory,
+    redis_server_url,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     markdown = "Theorem 1. First statement.\n\nTheorem 2. Second statement."
@@ -953,6 +961,7 @@ async def test_output_contract_failure_is_resumable_with_fresh_missing_chunk_bud
             "app_extraction_concurrency": 1,
             "app_extraction_delay_seconds": 0,
             "app_extraction_success_cooldown_seconds": 0,
+            "redis_url": redis_server_url,
         }
     )
 
@@ -1108,6 +1117,7 @@ async def test_process_document_statements_task_marks_indexing_failed_when_flow_
             config,
             expected_task_id=None,
             correlation=None,
+            request_admission=None,
         ):
             payload = {"statements": [], "summary": {}}
             async with self.session_factory() as session:
