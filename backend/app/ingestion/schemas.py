@@ -22,6 +22,7 @@ class ExtractionPipelineConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     chunk_limit: int | None = Field(default=None, ge=1)
+    concurrency: int | None = Field(default=None, ge=1)
 
 
 class AdmittedExtractionPipelineConfig(BaseModel):
@@ -33,6 +34,7 @@ class AdmittedExtractionPipelineConfig(BaseModel):
     remote_model_id: str = Field(min_length=1, max_length=512)
     api_protocol: ApiProtocol
     chunk_limit: int = Field(ge=1)
+    concurrency: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
     reasoning_control_kind: ReasoningControlKind | None
 
@@ -77,6 +79,7 @@ class ResolvedExtractionPipelineConfig(BaseModel):
     base_url: str = Field(min_length=1)
     api_protocol: ApiProtocol
     chunk_limit: int = Field(ge=1)
+    concurrency: int = Field(ge=1)
     reasoning_effort: str | None = Field(default=None, min_length=1)
     reasoning_control_kind: ReasoningControlKind | None = Field(
         default=None, exclude=True

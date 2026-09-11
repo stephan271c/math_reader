@@ -44,6 +44,7 @@ def provider(monkeypatch):
             base_url="https://example.test",
             api_protocol=reference_arg["api_protocol"],
             chunk_limit=reference_arg["chunk_limit"],
+            concurrency=reference_arg.get("concurrency", 1),
             reasoning_effort=reference_arg["reasoning_effort"],
             reasoning_control_kind=reference_arg["reasoning_control_kind"],
         )

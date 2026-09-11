@@ -1210,10 +1210,20 @@ function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
     queryFn: () => getExtractionSettings(apiUrl),
   });
   const chunkLimit = useSettingsStore((state) => state.extractionChunkLimit);
+  const concurrency = useSettingsStore((state) => state.extractionConcurrency);
   const setExtractionSettings = useSettingsStore(
     (state) => state.setExtractionSettings,
   );
   const [draftValue, setDraftValue] = useState<string | null>(null);
+  const [draftConcurrency, setDraftConcurrency] = useState<string | null>(null);
+  const resolvedConcurrency = concurrency ?? backendSettings.data?.concurrency;
+  const displayedConcurrency =
+    draftConcurrency ??
+    (resolvedConcurrency === undefined ? "" : String(resolvedConcurrency));
+  const invalidConcurrency =
+    displayedConcurrency !== "" &&
+    (!Number.isSafeInteger(Number(displayedConcurrency)) ||
+      Number(displayedConcurrency) < 1);
   const resolvedChunkLimit =
     chunkLimit ?? backendSettings.data?.chunk_limit ?? null;
   const displayedValue =
@@ -1247,12 +1257,49 @@ function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
           if (!displayedValue) setDraftValue(null);
         }}
       />
+      <Label htmlFor="extractionConcurrency">Extraction concurrency</Label>
+      <Input
+        id="extractionConcurrency"
+        name="extraction-concurrency"
+        type="number"
+        min={1}
+        step={1}
+        value={displayedConcurrency}
+        placeholder={backendSettings.isPending ? "Loading…" : undefined}
+        aria-invalid={invalidConcurrency}
+        aria-describedby="extraction-concurrency-description"
+        onChange={(event) => {
+          const value = event.currentTarget.value;
+          setDraftConcurrency(value);
+          const parsed = Number(value);
+          if (value === "" || (Number.isSafeInteger(parsed) && parsed >= 1)) {
+            setExtractionSettings({
+              extractionConcurrency: value === "" ? undefined : parsed,
+            });
+          }
+        }}
+        onBlur={() => setDraftConcurrency(null)}
+      />
+      <p
+        id="extraction-concurrency-description"
+        className="text-xs text-muted-foreground"
+      >
+        Maximum extraction parts processed at once per document. Higher values
+        can speed up extraction but use more simultaneous model requests.
+        Applies to new imports and failed extraction retries. Clear to use the
+        server default.
+      </p>
+      {invalidConcurrency ? (
+        <p role="alert" className="text-xs text-destructive">
+          Enter a whole number of at least 1.
+        </p>
+      ) : null}
       {backendSettings.isError ? (
         <p
           id="extraction-chunk-size-error"
           className="text-xs text-destructive"
         >
-          Unable to load the backend extraction chunk size. Try reopening
+          Unable to load the backend extraction defaults. Try reopening
           settings.
         </p>
       ) : null}

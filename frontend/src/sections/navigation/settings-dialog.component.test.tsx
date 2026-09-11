@@ -44,7 +44,7 @@ function vectorEmbeddingStatus(device: "cpu" | "gpu" = "gpu") {
 }
 
 function extractionSettings(chunkLimit = 30_000) {
-  return { chunk_limit: chunkLimit };
+  return { chunk_limit: chunkLimit, concurrency: 3 };
 }
 
 function providerSummary(
@@ -174,7 +174,7 @@ function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
   );
 }
 
-test("settings dialog shows the backend extraction chunk size", async (t) => {
+test("settings dialog shows extraction defaults and saves concurrency overrides", async (t) => {
   const originalFetch = globalThis.fetch;
   const client = createQueryClient();
   t.after(() => {
@@ -271,9 +271,29 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     "Extraction chunk size",
   ) as HTMLInputElement;
   await waitFor(() => assert.equal(chunkLimit.value, "30000"));
+  const concurrency = within(languagePanel).getByLabelText(
+    "Extraction concurrency",
+  ) as HTMLInputElement;
+  await waitFor(() => assert.equal(concurrency.value, "3"));
+  assert.equal(useSettingsStore.getState().extractionConcurrency, undefined);
+  await user.clear(concurrency);
+  await user.type(concurrency, "4");
+  assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
   await user.clear(chunkLimit);
   await user.type(chunkLimit, "9000");
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
+  assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
+  await user.clear(concurrency);
+  await user.type(concurrency, "1.5");
+  assert.equal(concurrency.getAttribute("aria-invalid"), "true");
+  await user.tab();
+  assert.equal(concurrency.value, "1");
+  await user.clear(concurrency);
+  await user.tab();
+  assert.equal(concurrency.value, "3");
+  assert.equal(useSettingsStore.getState().extractionConcurrency, undefined);
+  await user.clear(concurrency);
+  await user.type(concurrency, "4");
 
   await user.click(
     within(languagePanel).getByRole("tab", { name: "Connections" }),
@@ -310,6 +330,10 @@ test("settings dialog shows the backend extraction chunk size", async (t) => {
     name: "Language models",
   });
   assert.equal(reopenedLanguageTab.getAttribute("aria-selected"), "true");
+  assert.equal(
+    (view.getByLabelText("Extraction concurrency") as HTMLInputElement).value,
+    "4",
+  );
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
   await user.click(view.getByRole("button", { name: "Close" }));
 });

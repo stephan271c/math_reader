@@ -331,7 +331,7 @@ def _build_statement_pipeline_config(
         reasoning_effort=config.reasoning_effort,
         reasoning_control_kind=config.reasoning_control_kind,
         thinking_enabled=settings.llm_thinking_enabled,
-        concurrency=settings.app_extraction_concurrency,
+        concurrency=config.concurrency,
         delay_seconds=settings.app_extraction_delay_seconds,
         success_cooldown_seconds=settings.app_extraction_success_cooldown_seconds,
     )

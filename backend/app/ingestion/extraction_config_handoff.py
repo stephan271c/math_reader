@@ -40,8 +40,18 @@ class ExtractionConfigReference:
     api_protocol: ApiProtocol
     reasoning_control_kind: ReasoningControlKind | None
     reasoning_effort: ReasoningEffort | None = None
+    # Older persisted references omit concurrency and use the worker default.
+    concurrency: int | None = None
 
     def __post_init__(self) -> None:
+        if self.concurrency is not None and (
+            not isinstance(self.concurrency, int)
+            or isinstance(self.concurrency, bool)
+            or self.concurrency <= 0
+        ):
+            raise ValueError(
+                "Extraction config reference concurrency must be positive."
+            )
         if (
             not isinstance(self.chunk_limit, int)
             or isinstance(self.chunk_limit, bool)
@@ -78,6 +88,11 @@ class ExtractionConfigReference:
             "reasoning_effort": self.reasoning_effort,
             "reasoning_control_kind": self.reasoning_control_kind,
             "chunk_limit": self.chunk_limit,
+            **(
+                {"concurrency": self.concurrency}
+                if self.concurrency is not None
+                else {}
+            ),
         }
 
     @staticmethod
@@ -104,6 +119,8 @@ def parse_extraction_config_reference(
         "reasoning_control_kind",
         "chunk_limit",
     }
+    if "concurrency" in value:
+        required_keys.add("concurrency")
     _require_exact_keys(value, required_keys)
     return ExtractionConfigReference(
         model_ref=ProviderModelRef(
@@ -111,6 +128,7 @@ def parse_extraction_config_reference(
             remote_model_id=value["remote_model_id"],
         ),
         chunk_limit=value["chunk_limit"],
+        concurrency=value.get("concurrency"),
         api_protocol=value["api_protocol"],
         reasoning_effort=value["reasoning_effort"],
         reasoning_control_kind=value["reasoning_control_kind"],
@@ -158,6 +176,11 @@ class ExtractionConfigResolver:
             base_url=route.base_url,
             api_protocol=route.api_protocol,
             chunk_limit=reference.chunk_limit,
+            concurrency=(
+                reference.concurrency
+                if reference.concurrency is not None
+                else self.settings.app_extraction_concurrency
+            ),
             reasoning_effort=route.reasoning_effort,
             reasoning_control_kind=route.reasoning_control_kind,
             adapter_family=route.adapter_family,
@@ -175,6 +198,7 @@ def reference_from_admitted_config(
             remote_model_id=config.remote_model_id,
         ),
         chunk_limit=config.chunk_limit,
+        concurrency=config.concurrency,
         api_protocol=config.api_protocol,
         reasoning_effort=cast(ReasoningEffort | None, config.reasoning_effort),
         reasoning_control_kind=config.reasoning_control_kind,

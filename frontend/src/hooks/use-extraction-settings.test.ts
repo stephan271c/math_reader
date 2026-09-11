@@ -14,7 +14,7 @@ beforeEach(() => {
   act(() => useSettingsStore.getState().reset());
 });
 
-test("useExtractionSettings exposes only the browser-owned chunk limit", () => {
+test("useExtractionSettings exposes browser-owned extraction overrides", () => {
   let latestSettings: ExtractionPipelineSettings | undefined;
 
   function Harness() {
@@ -33,8 +33,16 @@ test("useExtractionSettings exposes only the browser-owned chunk limit", () => {
   assert.deepEqual(latestSettings, { chunkLimit: 9000 });
 
   act(() => {
+    useSettingsStore
+      .getState()
+      .setExtractionSettings({ extractionConcurrency: 4 });
+  });
+  assert.deepEqual(latestSettings, { chunkLimit: 9000, concurrency: 4 });
+
+  act(() => {
     useSettingsStore.getState().setExtractionSettings({
       extractionChunkLimit: undefined,
+      extractionConcurrency: undefined,
     });
   });
   assert.deepEqual(latestSettings, {});

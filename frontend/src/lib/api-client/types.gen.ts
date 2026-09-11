@@ -969,6 +969,10 @@ export type ExtractionPipelineConfig = {
      * Chunk Limit
      */
     chunk_limit?: number | null;
+    /**
+     * Concurrency
+     */
+    concurrency?: number | null;
 };
 
 /**
@@ -979,6 +983,10 @@ export type ExtractionSettingsRead = {
      * Chunk Limit
      */
     chunk_limit: number;
+    /**
+     * Concurrency
+     */
+    concurrency: number;
 };
 
 /**
@@ -1385,6 +1393,10 @@ export type ProjectDocumentUploadRequest = {
      * Extraction Chunk Limit
      */
     extraction_chunk_limit?: number | null;
+    /**
+     * Extraction Concurrency
+     */
+    extraction_concurrency?: number | null;
     /**
      * File
      */

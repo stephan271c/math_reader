@@ -101,7 +101,10 @@ export function settingsHandlers(): MockApiHandler[] {
     async (context) => {
       if (context.method !== "GET") return false;
       if (context.path === "/api/v1/settings/extraction") {
-        await fulfillJson(context.route, { chunk_limit: 30_000 });
+        await fulfillJson(context.route, {
+          chunk_limit: 30_000,
+          concurrency: 1,
+        });
       } else if (context.path === "/api/v1/settings/vector-embeddings") {
         await fulfillJson(context.route, {
           active: { device: "cpu" },

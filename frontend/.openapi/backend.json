@@ -1739,6 +1739,18 @@
               }
             ],
             "title": "Chunk Limit"
+          },
+          "concurrency": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concurrency"
           }
         },
         "title": "ExtractionPipelineConfig",
@@ -1750,10 +1762,16 @@
             "minimum": 1.0,
             "title": "Chunk Limit",
             "type": "integer"
+          },
+          "concurrency": {
+            "minimum": 1.0,
+            "title": "Concurrency",
+            "type": "integer"
           }
         },
         "required": [
-          "chunk_limit"
+          "chunk_limit",
+          "concurrency"
         ],
         "title": "ExtractionSettingsRead",
         "type": "object"
@@ -2591,6 +2609,17 @@
               }
             ],
             "title": "Extraction Chunk Limit"
+          },
+          "extraction_concurrency": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Extraction Concurrency"
           },
           "file": {
             "contentMediaType": "application/octet-stream",

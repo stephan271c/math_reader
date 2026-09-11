@@ -245,6 +245,44 @@ test("changing one setting sends exactly that extraction override", async () => 
   );
 });
 
+test("concurrency override reaches upload, import, retry, and resume requests", async () => {
+  const calls: RecordedFetchRequest[] = [];
+  await withMockFetch(
+    async (input) => {
+      calls.push(await captureFetchRequest(input));
+      return jsonResponse({ id: "doc-1" });
+    },
+    async () => {
+      const settings = { concurrency: 4 };
+      await uploadProjectDocument(
+        "http://api.test",
+        "project-1",
+        new File(["pdf"], "paper.pdf", { type: "application/pdf" }),
+        settings,
+      );
+      await importArxivProjectDocument(
+        "http://api.test",
+        "project-1",
+        "2012.40013",
+        settings,
+      );
+      await retryDocumentOcr("http://api.test", "doc-1", settings);
+      await resumeDocumentStatements("http://api.test", "doc-1", settings);
+      assert.deepEqual(Array.from(calls[0].formData!.keys()), [
+        "file",
+        "extraction_concurrency",
+      ]);
+      assert.equal(calls[0].formData!.get("extraction_concurrency"), "4");
+      assert.deepEqual(calls[1].jsonBody, {
+        arxiv_identifier: "2012.40013",
+        extraction_config: { concurrency: 4 },
+      });
+      assert.deepEqual(calls[2].jsonBody, { concurrency: 4 });
+      assert.deepEqual(calls[3].jsonBody, { concurrency: 4 });
+    },
+  );
+});
+
 test("retryDocumentOcr applies the browser-owned chunk limit as JSON", async () => {
   const cases: Array<{
     name: string;

@@ -45,6 +45,7 @@ def _upload_extraction_form(api_key: str) -> dict[str, str]:
     del api_key
     return {
         "extraction_chunk_limit": str(_EXTRACTION_CHUNK_LIMIT),
+        "extraction_concurrency": "4",
     }
 
 
@@ -118,6 +119,10 @@ async def test_upload_persists_document_and_artifact(
     assert model_ref == f"openai:{_EXTRACTION_MODEL}"
     assert captured_document_tasks.ocr_calls[0].parent_request_id == "req_upload_parent"
     assert captured_document_tasks.ocr_payloads() == [(document["id"], model_ref)]
+    assert (
+        captured_document_tasks.ocr_calls[0].extraction_config_reference.concurrency
+        == 4
+    )
     assert _count_delta(
         before_counts, await _document_persistence_counts(session_factory)
     ) == (1, 1, 1)
@@ -327,6 +332,7 @@ async def test_untouched_upload_uses_current_environment_reference(
             "app_extraction_llm_provider": "openai",
             "app_extraction_llm_base_url": "https://env.test/v1",
             "app_extraction_chunk_max_chars": 41_000,
+            "app_extraction_concurrency": 3,
         }
     )
     project = (
@@ -350,6 +356,7 @@ async def test_untouched_upload_uses_current_environment_reference(
         "reasoning_effort": None,
         "reasoning_control_kind": None,
         "chunk_limit": 41_000,
+        "concurrency": 3,
     }
 
 

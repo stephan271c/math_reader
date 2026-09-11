@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.config import Settings
+from app.document_pipeline.tasks import _build_statement_pipeline_config
 from app.ingestion.extraction_config_handoff import (
     ExtractionConfigReference,
     ExtractionConfigResolver,
@@ -31,6 +32,7 @@ def test_handoff_contains_only_symbolic_pair_and_request_options() -> None:
             provider_slug="openai",
             api_protocol="chat_completions",
             chunk_limit=12_345,
+            concurrency=4,
             reasoning_effort="medium",
             reasoning_control_kind="effort",
         )
@@ -42,6 +44,7 @@ def test_handoff_contains_only_symbolic_pair_and_request_options() -> None:
             remote_model_id="remote-model-name",
         ),
         chunk_limit=12_345,
+        concurrency=4,
         api_protocol="chat_completions",
         reasoning_effort="medium",
         reasoning_control_kind="effort",
@@ -53,6 +56,7 @@ def test_handoff_contains_only_symbolic_pair_and_request_options() -> None:
         "reasoning_effort": "medium",
         "reasoning_control_kind": "effort",
         "chunk_limit": 12_345,
+        "concurrency": 4,
     }
     assert set(reference.to_task_arg()) == {
         "provider_slug",
@@ -61,6 +65,7 @@ def test_handoff_contains_only_symbolic_pair_and_request_options() -> None:
         "reasoning_effort",
         "reasoning_control_kind",
         "chunk_limit",
+        "concurrency",
     }
     assert parse_extraction_config_reference(reference.to_task_arg()) == reference
 
@@ -129,6 +134,22 @@ def test_task_reference_rejects_invalid_chunk_limits(chunk_limit: object) -> Non
         )
 
 
+@pytest.mark.parametrize("concurrency", [0, -1, True, 1.5, "4"])
+def test_task_reference_rejects_invalid_concurrency(concurrency: object) -> None:
+    with pytest.raises(ValueError, match="concurrency must be positive"):
+        parse_extraction_config_reference(
+            {
+                "provider_slug": "openai",
+                "remote_model_id": "model",
+                "api_protocol": "chat_completions",
+                "chunk_limit": 100,
+                "reasoning_effort": None,
+                "reasoning_control_kind": None,
+                "concurrency": concurrency,
+            }
+        )
+
+
 @pytest.mark.parametrize("reasoning_effort", ["future", True, [], 1])
 def test_task_reference_rejects_unknown_reasoning_effort(
     reasoning_effort: object,
@@ -156,6 +177,7 @@ def test_toggle_reference_round_trip_preserves_captured_effort(
             remote_model_id="toggle-model",
             api_protocol="responses",
             chunk_limit=100,
+            concurrency=1,
             reasoning_effort=reasoning_effort,
             reasoning_control_kind="toggle",
         )
@@ -213,6 +235,7 @@ def test_admitted_responses_reference_captures_protocol_before_dispatch() -> Non
             remote_model_id="responses/model",
             api_protocol="responses",
             chunk_limit=10_000,
+            concurrency=1,
             reasoning_control_kind=None,
         )
     )
@@ -220,9 +243,11 @@ def test_admitted_responses_reference_captures_protocol_before_dispatch() -> Non
     assert reference.api_protocol == "responses"
 
 
+@pytest.mark.parametrize("concurrency", [None, 4])
 async def test_responses_queue_reference_reaches_registry_resolution(
     session_factory,
     monkeypatch,
+    concurrency,
 ) -> None:
     captured: dict[str, object] = {}
 
@@ -249,7 +274,7 @@ async def test_responses_queue_reference_reaches_registry_resolution(
     )
     resolver = ExtractionConfigResolver(
         session_factory,
-        settings=Settings(_env_file=None),
+        settings=Settings(_env_file=None, app_extraction_concurrency=2),
     )
 
     resolved = await resolver.resolve_task_reference(
@@ -260,6 +285,7 @@ async def test_responses_queue_reference_reaches_registry_resolution(
             "reasoning_effort": None,
             "reasoning_control_kind": None,
             "chunk_limit": 10_000,
+            **({"concurrency": concurrency} if concurrency is not None else {}),
         },
         document_id=uuid4(),
     )
@@ -268,6 +294,11 @@ async def test_responses_queue_reference_reaches_registry_resolution(
     assert captured["captured_reasoning_control_kind"] is None
     assert resolved.api_protocol == "responses"
     assert resolved.provider == "custom_openai"
+    assert resolved.concurrency == (2 if concurrency is None else concurrency)
+    pipeline = _build_statement_pipeline_config(
+        resolved, settings=Settings(_env_file=None, app_extraction_concurrency=9)
+    )
+    assert pipeline.extraction.concurrency == resolved.concurrency
 
 
 async def test_captured_extraction_protocol_survives_manual_route_revalidation(
@@ -291,6 +322,7 @@ async def test_captured_extraction_protocol_survives_manual_route_revalidation(
             remote_model_id="captured-model",
             api_protocol="chat_completions",
             chunk_limit=10_000,
+            concurrency=1,
             reasoning_control_kind=None,
         )
     )

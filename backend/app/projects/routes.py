@@ -381,6 +381,7 @@ async def upload_project_document(
 
     extraction_config = await resolve_upload_extraction_config(
         chunk_limit=upload_request.extraction_chunk_limit,
+        concurrency=upload_request.extraction_concurrency,
         session=session,
         settings=request.app.state.settings,
     )

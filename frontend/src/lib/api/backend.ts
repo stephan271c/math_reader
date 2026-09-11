@@ -30,6 +30,7 @@ export type {
 };
 export type ExtractionPipelineSettings = {
   chunkLimit?: number;
+  concurrency?: number;
 };
 export type ResolvedSelection = ResolvedSelectionResponse;
 
@@ -46,6 +47,13 @@ function serializeExtractionOverrides(
     settings.chunkLimit >= 1
   ) {
     payload.chunk_limit = settings.chunkLimit;
+  }
+  if (
+    settings.concurrency !== undefined &&
+    Number.isSafeInteger(settings.concurrency) &&
+    settings.concurrency >= 1
+  ) {
+    payload.concurrency = settings.concurrency;
   }
   return Object.keys(payload).length > 0 ? payload : undefined;
 }
@@ -74,6 +82,9 @@ export async function uploadProjectDocument(
       ? {
           ...(extractionPayload.chunk_limit !== undefined
             ? { extraction_chunk_limit: extractionPayload.chunk_limit }
+            : {}),
+          ...(extractionPayload.concurrency !== undefined
+            ? { extraction_concurrency: extractionPayload.concurrency }
             : {}),
         }
       : {}),

@@ -15,7 +15,19 @@ def test_upload_form_preserves_browser_owned_chunk_limit(chunk_limit: int) -> No
     config = extraction_config_from_upload_form(chunk_limit=chunk_limit)
 
     assert config is not None
-    assert config.model_dump() == {"chunk_limit": chunk_limit}
+    assert config.model_dump() == {"chunk_limit": chunk_limit, "concurrency": None}
+
+
+def test_upload_form_accepts_concurrency_without_chunk_override() -> None:
+    config = extraction_config_from_upload_form(chunk_limit=None, concurrency=4)
+    assert config is not None
+    assert config.model_dump() == {"chunk_limit": None, "concurrency": 4}
+
+
+@pytest.mark.parametrize("concurrency", [0, -1, 1.5])
+def test_upload_form_rejects_invalid_concurrency(concurrency) -> None:
+    with pytest.raises(ValidationError):
+        extraction_config_from_upload_form(chunk_limit=None, concurrency=concurrency)
 
 
 @pytest.mark.parametrize("chunk_limit", [0, -1])

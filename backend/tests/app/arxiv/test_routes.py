@@ -139,6 +139,7 @@ async def test_arxiv_import_persists_exact_provenance_and_dispatches_ocr(
             remote_model_id="gpt-test",
             api_protocol="chat_completions",
             chunk_limit=30_000,
+            concurrency=1,
             reasoning_control_kind=None,
         )
 

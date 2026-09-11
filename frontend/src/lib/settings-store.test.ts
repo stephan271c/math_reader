@@ -25,11 +25,41 @@ test("settings migration preserves the current extraction chunk limit", () => {
     apiKey: "secret sentinel",
   }) as Record<string, unknown>;
 
-  assert.deepEqual(migrated, { extractionChunkLimit: 12000 });
+  assert.deepEqual(migrated, {
+    extractionChunkLimit: 12000,
+    extractionConcurrency: undefined,
+  });
 });
 
 test("settings migration rejects invalid chunk limits", () => {
   assert.deepEqual(migrateSettingsState({ extractionChunkLimit: 0 }), {
     extractionChunkLimit: undefined,
+    extractionConcurrency: undefined,
   });
+});
+
+test("concurrency updates preserve chunk size and reject invalid persisted values", () => {
+  const store = useSettingsStore.getState();
+  store.reset();
+  store.setExtractionSettings({ extractionChunkLimit: 12000 });
+  store.setExtractionSettings({ extractionConcurrency: 4 });
+  assert.equal(useSettingsStore.getState().extractionChunkLimit, 12000);
+  assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
+  store.setExtractionSettings({ extractionChunkLimit: 9000 });
+  assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
+  assert.deepEqual(migrateSettingsState(useSettingsStore.getState()), {
+    extractionChunkLimit: 9000,
+    extractionConcurrency: 4,
+  });
+
+  for (const value of [0, -1, 1.5, NaN, Infinity, "4", true]) {
+    const migrated = migrateSettingsState({
+      extractionConcurrency: value,
+    }) as Record<string, unknown>;
+    assert.equal(migrated.extractionConcurrency, undefined);
+  }
+  store.setExtractionSettings({ extractionConcurrency: undefined });
+  assert.equal(useSettingsStore.getState().extractionConcurrency, undefined);
+  assert.equal(useSettingsStore.getState().extractionChunkLimit, 9000);
+  store.reset();
 });

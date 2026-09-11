@@ -32,3 +32,4 @@ class ProjectDocumentUploadRequest(BaseModel):
 
     file: UploadFile
     extraction_chunk_limit: int | None = None
+    extraction_concurrency: int | None = None

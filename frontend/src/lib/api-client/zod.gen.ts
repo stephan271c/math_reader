@@ -378,7 +378,8 @@ export const zExternalSourceSettingUpdate = z.strictObject({
  * Browser-owned extraction options; routing is backend-owned.
  */
 export const zExtractionPipelineConfig = z.strictObject({
-    chunk_limit: z.int().gte(1).nullish()
+    chunk_limit: z.int().gte(1).nullish(),
+    concurrency: z.int().gte(1).nullish()
 });
 
 /**
@@ -393,7 +394,8 @@ export const zArxivDocumentImportRequest = z.strictObject({
  * ExtractionSettingsRead
  */
 export const zExtractionSettingsRead = z.object({
-    chunk_limit: z.int().gte(1)
+    chunk_limit: z.int().gte(1),
+    concurrency: z.int().gte(1)
 });
 
 /**
@@ -610,6 +612,7 @@ export const zProjectDocumentSummaryRequest = z.strictObject({
  */
 export const zProjectDocumentUploadRequest = z.strictObject({
     extraction_chunk_limit: z.int().nullish(),
+    extraction_concurrency: z.int().nullish(),
     file: z.string()
 });
 

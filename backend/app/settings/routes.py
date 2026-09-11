@@ -62,6 +62,7 @@ VectorEmbeddingSettingsServiceDependency = Annotated[
 
 class ExtractionSettingsRead(BaseModel):
     chunk_limit: int = Field(ge=1)
+    concurrency: int = Field(ge=1)
 
 
 @router.get(
@@ -73,6 +74,7 @@ def get_extraction_settings(request: Request) -> ExtractionSettingsRead:
     settings = cast(Settings, request.app.state.settings)
     return ExtractionSettingsRead(
         chunk_limit=settings.app_extraction_chunk_max_chars,
+        concurrency=settings.app_extraction_concurrency,
     )
 
 

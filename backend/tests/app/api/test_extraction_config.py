@@ -9,10 +9,17 @@ from app.ingestion.schemas import (
 )
 
 
-def test_extraction_request_accepts_only_browser_owned_chunk_limit() -> None:
-    assert ExtractionPipelineConfig(chunk_limit=12_000).model_dump() == {
-        "chunk_limit": 12_000
+def test_extraction_request_accepts_browser_owned_options() -> None:
+    assert ExtractionPipelineConfig(chunk_limit=12_000, concurrency=4).model_dump() == {
+        "chunk_limit": 12_000,
+        "concurrency": 4,
     }
+
+
+@pytest.mark.parametrize("concurrency", [0, -1, 1.5])
+def test_extraction_request_rejects_invalid_concurrency(concurrency) -> None:
+    with pytest.raises(ValidationError):
+        ExtractionPipelineConfig(concurrency=concurrency)
 
 
 @pytest.mark.parametrize(
@@ -36,6 +43,7 @@ def test_resolved_extraction_secret_is_execution_only_and_never_serialized() -> 
         base_url="https://provider.example/v1",
         api_protocol="chat_completions",
         chunk_limit=10_000,
+        concurrency=4,
     )
 
     assert config.api_key == sentinel

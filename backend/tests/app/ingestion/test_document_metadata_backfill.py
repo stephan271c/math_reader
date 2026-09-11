@@ -95,6 +95,7 @@ async def test_backfill_explicit_config_admission_and_broker_failure_report(
         reasoning_control_kind="effort",
         reasoning_effort="low",
         chunk_limit=4321,
+        concurrency=1,
     )
     resolve = AsyncMock(return_value=admitted)
     monkeypatch.setattr(backfill_module, "resolve_request_extraction_config", resolve)
@@ -130,4 +131,5 @@ async def test_backfill_explicit_config_admission_and_broker_failure_report(
         "reasoning_control_kind": "effort",
         "reasoning_effort": "low",
         "chunk_limit": 4321,
+        "concurrency": 1,
     }

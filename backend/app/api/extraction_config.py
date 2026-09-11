@@ -23,7 +23,10 @@ from app.llm_registry.task_routing import LlmTaskKind
 from app.projects.extraction_config_forms import extraction_config_from_upload_form
 
 
-_UPLOAD_FORM_FIELD_ALIASES = {"chunk_limit": "extraction_chunk_limit"}
+_UPLOAD_FORM_FIELD_ALIASES = {
+    "chunk_limit": "extraction_chunk_limit",
+    "concurrency": "extraction_concurrency",
+}
 _EMPTY_FIELD_ALIASES: Mapping[str, str] = {}
 
 
@@ -33,7 +36,7 @@ async def resolve_request_extraction_config(
     session: AsyncSession,
     settings: Settings,
 ) -> AdmittedExtractionPipelineConfig | None:
-    """Resolve the backend task route plus the browser-owned chunk option."""
+    """Resolve the backend task route plus browser-owned extraction options."""
     try:
         router = LlmTaskRouter(session)
         selection = await router.get_task_selection(
@@ -57,6 +60,11 @@ async def resolve_request_extraction_config(
                 if has_chunk_override
                 else settings.app_extraction_chunk_max_chars
             ),
+            concurrency=(
+                config.concurrency
+                if config is not None and config.concurrency is not None
+                else settings.app_extraction_concurrency
+            ),
             reasoning_effort=route.reasoning_effort,
             reasoning_control_kind=route.reasoning_control_kind,
         )
@@ -67,6 +75,7 @@ async def resolve_request_extraction_config(
 async def resolve_upload_extraction_config(
     *,
     chunk_limit: int | None,
+    concurrency: int | None = None,
     session: AsyncSession,
     settings: Settings,
 ) -> AdmittedExtractionPipelineConfig | None:
@@ -75,6 +84,7 @@ async def resolve_upload_extraction_config(
         return await resolve_request_extraction_config(
             extraction_config_from_upload_form(
                 chunk_limit=chunk_limit,
+                concurrency=concurrency,
             ),
             session=session,
             settings=settings,

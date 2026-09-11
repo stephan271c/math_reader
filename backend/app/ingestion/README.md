@@ -53,6 +53,12 @@ work should be enqueued. `ExtractionConfigHandoffDispatcher` lowers that resolut
 to a compact symbolic provider/model/protocol identity, then calls the pipeline
 publisher. The same closed reference shape is stored on a pending document and sent
 through Celery.
+The browser can override extraction chunk size and concurrency in Settings →
+Language models → Task routes. Each admitted job captures the effective values;
+concurrency limits simultaneous extraction parts per document. Omitted options use
+`APP_EXTRACTION_CHUNK_MAX_CHARS` and `APP_EXTRACTION_CONCURRENCY` (default `1`). Failed
+retries use current preferences, while interrupted pending jobs retain their saved
+reference. References saved before concurrency was exposed use the worker default.
 Task runners in `app.document_pipeline.tasks` resolve it against the provider's current
 connection, endpoint, catalog facts, and credential immediately before invoking the
 services here.

@@ -225,7 +225,7 @@ class DocumentMetadataService:
                 reasoning_effort=resolved.reasoning_effort,
                 reasoning_control_kind=resolved.reasoning_control_kind,
                 thinking_enabled=self.settings.llm_thinking_enabled,
-                concurrency=self.settings.app_extraction_concurrency,
+                concurrency=resolved.concurrency,
             )
             output = await extract_document_metadata(
                 chunk,

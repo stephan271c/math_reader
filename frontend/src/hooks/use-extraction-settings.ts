@@ -11,6 +11,9 @@ export function useExtractionSettings(): ExtractionPipelineSettings {
       ...(state.extractionChunkLimit !== undefined
         ? { chunkLimit: state.extractionChunkLimit }
         : {}),
+      ...(state.extractionConcurrency !== undefined
+        ? { concurrency: state.extractionConcurrency }
+        : {}),
     })),
   );
 }

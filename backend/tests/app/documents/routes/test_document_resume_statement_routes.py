@@ -50,13 +50,15 @@ async def test_resume_document_statements_enqueues_without_ocr(
     response = await client.post(
         f"/api/v1/documents/{document_id}/statements/resume",
         headers={REQUEST_ID_HEADER: "req_statement_parent"},
-        json=_request_extraction_config("resume-key"),
+        json={**_request_extraction_config("resume-key"), "concurrency": 4},
     )
 
     assert response.status_code == 202
     assert response.content == b""
     assert captured_document_tasks.ocr_calls == []
     assert len(captured_document_tasks.statement_calls) == 1
+    reference = captured_document_tasks.statement_calls[0].extraction_config_reference
+    assert reference.concurrency == 4
     model_ref = captured_document_tasks.statement_calls[0].extraction_model_ref
     assert model_ref == "openai:route-test-model"
     assert (
