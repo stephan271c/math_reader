@@ -21,6 +21,7 @@ import {
   type PdfViewerHighlightContextValue,
 } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
+import { useWorkspaceArtifact } from "@/sections/workspace/workspace-artifact-context";
 import { ensureBackendDocumentOpen as ensureBackendDocumentOpenById } from "./ensure-backend-document-open";
 import { useDocumentHighlightActions } from "./use-document-highlight-actions";
 import { useTransientHighlights } from "./use-transient-highlights";
@@ -44,6 +45,7 @@ export function PdfViewerHighlightRuntime({
   children: ReactNode;
 }) {
   const { apiUrl, activeProjectId: projectId, threadId } = useWorkspaceScope();
+  const { showPdf } = useWorkspaceArtifact();
   const pdfAdapter = usePdfAdapterHighlight();
   const documentFacade = usePdfViewerDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
@@ -87,12 +89,19 @@ export function PdfViewerHighlightRuntime({
     () => ({
       clearTransientHighlightOwner:
         transientHighlights.clearTransientHighlightOwner,
-      highlightBackendDocumentRegions,
-      reserveDocumentHighlightFocus,
+      highlightBackendDocumentRegions: (...args) => {
+        if (!args[2]?.focusReservation) showPdf();
+        return highlightBackendDocumentRegions(...args);
+      },
+      reserveDocumentHighlightFocus: () => {
+        showPdf();
+        return reserveDocumentHighlightFocus();
+      },
     }),
     [
       highlightBackendDocumentRegions,
       reserveDocumentHighlightFocus,
+      showPdf,
       transientHighlights.clearTransientHighlightOwner,
     ],
   );

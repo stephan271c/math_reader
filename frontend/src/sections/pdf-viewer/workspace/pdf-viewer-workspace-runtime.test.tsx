@@ -14,7 +14,7 @@ import {
 } from "react";
 import type { PDFViewerRef } from "@embedpdf/react-pdf-viewer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
 
@@ -38,6 +38,10 @@ import {
   useWorkspaceNavigation,
 } from "@/sections/workspace/workspace-navigation";
 import { WorkspaceScopeProvider } from "@/sections/workspace/workspace-scope-provider";
+import {
+  WorkspaceArtifactProvider,
+  useWorkspaceArtifact,
+} from "@/sections/workspace/workspace-artifact-context";
 import { PdfViewerWorkspaceRuntime } from "./pdf-viewer-workspace-runtime";
 
 type NuqsAdapterProps = Omit<
@@ -249,13 +253,29 @@ function RuntimeProbe({
 }) {
   const captureRef = useWorkspaceCaptureRef();
   const navigation = useWorkspaceNavigation();
+  const { openArtifact, selectedArtifact } = useWorkspaceArtifact();
 
   useLayoutEffect(() => {
     onCaptureRef(captureRef);
     onNavigation(navigation);
   }, [captureRef, navigation, onCaptureRef, onNavigation]);
 
-  return null;
+  return (
+    <>
+      <button
+        onClick={() =>
+          openArtifact({
+            projectId: PROJECT_ID,
+            artifactId: "notes",
+            filename: "notes.md",
+          })
+        }
+      >
+        Open artifact
+      </button>
+      <output>{selectedArtifact?.filename ?? "PDF"}</output>
+    </>
+  );
 }
 
 function RuntimeHarness({
@@ -293,14 +313,16 @@ function RuntimeHarness({
                   localUploadBackendDocumentIds={{}}
                   uploadFacade={UPLOAD_FACADE}
                 >
-                  <PdfViewerIdentityRuntime>
-                    <PdfViewerWorkspaceRuntime>
-                      <RuntimeProbe
-                        onCaptureRef={onCaptureRef}
-                        onNavigation={onNavigation}
-                      />
-                    </PdfViewerWorkspaceRuntime>
-                  </PdfViewerIdentityRuntime>
+                  <WorkspaceArtifactProvider projectId={PROJECT_ID}>
+                    <PdfViewerIdentityRuntime>
+                      <PdfViewerWorkspaceRuntime>
+                        <RuntimeProbe
+                          onCaptureRef={onCaptureRef}
+                          onNavigation={onNavigation}
+                        />
+                      </PdfViewerWorkspaceRuntime>
+                    </PdfViewerIdentityRuntime>
+                  </WorkspaceArtifactProvider>
                 </PdfViewerUploadRuntimeProviders>
               </FakePdfAdapterRuntime>
             </WorkspaceNavigationProvider>
@@ -407,6 +429,8 @@ test("runtime publishes capture only for its current hydrated workspace scope", 
     assert.equal(runtime.captureRef.current, null);
   });
 
+  fireEvent.click(view.getByRole("button", { name: "Open artifact" }));
+
   await act(async () => {
     initialAOpen.resolve();
     await initialAOpen.promise;
@@ -421,6 +445,7 @@ test("runtime publishes capture only for its current hydrated workspace scope", 
       },
     });
   });
+  assert.equal(view.getByRole("status").textContent, "notes.md");
 
   act(() => {
     queryClient.setQueryData(

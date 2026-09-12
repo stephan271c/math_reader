@@ -21,6 +21,148 @@ const artifact = {
 };
 const quote = "Inspect bold Unicode 🧮 carefully";
 
+test.describe("artifact source availability", () => {
+  test.use({
+    expectedBrowserErrors: {
+      entries: Array.from({ length: 4 }, () => ({
+        message:
+          "Failed to load resource: the server responded with a status of 503",
+        urlPath: `/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts/${artifact.id}`,
+      })),
+    },
+  });
+  test("saved artifact comments open during failed or pending cold loads and keep editor ownership", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await setupSidebarWorkflowMocks(page, { includeThreadRead: true });
+    let mode: "ready" | "failed" | "pending" = "ready";
+    let release: (() => void) | undefined;
+    let loaded = 0;
+    const response = {
+      ...artifact,
+      content: `# Reading notes\n\n${quote}.`,
+      citation_parts: [],
+    };
+    await page.route(
+      `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts**`,
+      async (route) => {
+        if (
+          !new URL(route.request().url()).pathname.endsWith(`/${artifact.id}`)
+        ) {
+          await fulfillJson(route, { items: [artifact], next_cursor: null });
+          return;
+        }
+        if (mode === "failed") {
+          await fulfillJson(
+            route,
+            { detail: "Artifact temporarily unavailable" },
+            503,
+          );
+          return;
+        }
+        if (mode === "pending")
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        await fulfillJson(route, response);
+        loaded += 1;
+      },
+    );
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+    );
+    await openSelectedProjectDetail(page, "Alpha Project");
+    await openProjectDocumentsView(page, "Alpha Project");
+    await page
+      .getByRole("button", { name: "Open Reading notes", exact: true })
+      .click();
+    const viewer = page.getByTestId("artifact-viewer");
+    const body = viewer.locator("[data-chat-annotation-source]");
+    await expect(body.locator(".markdown-content")).toBeVisible();
+    await selectText(page, body, quote);
+    await viewer
+      .getByRole("button", { name: "Add to context", exact: true })
+      .click();
+    const editor = page.getByPlaceholder("Add optional comment");
+    await editor.fill("Saved source-independent comment");
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    const badge = page.getByRole("button", {
+      name: "1 artifact annotation",
+      exact: true,
+    });
+    const pencil = page.getByRole("button", {
+      name: "Edit artifact annotation 1 comment",
+      exact: true,
+    });
+    mode = "failed";
+    await page.reload();
+    await badge.click();
+    await expect(page.getByText(quote, { exact: true })).toBeVisible();
+    await pencil.click();
+    await expect(viewer.getByText("Could not load this artifact.")).toBeVisible(
+      { timeout: 15_000 },
+    );
+    await expect(editor).toHaveValue("Saved source-independent comment");
+    await editor.fill("Edited despite failed source");
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+
+    mode = "pending";
+    await page.reload();
+    await badge.click();
+    await pencil.click();
+    await expect(viewer.getByText("Loading artifact…")).toBeVisible();
+    await expect(editor).toHaveValue("Edited despite failed source");
+    await editor.fill("Newer buffer while source waits");
+    const editorNode = await editor.elementHandle();
+    release!();
+    await expect(viewer.locator(".markdown-content")).toBeVisible();
+    await expect(editor).toHaveValue("Newer buffer while source waits");
+    await expect(editor).toBeFocused();
+    expect(await editorNode!.evaluate((element) => element.isConnected)).toBe(
+      true,
+    );
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await expect(editor).toHaveCount(0);
+
+    // With a matching visible source, review navigation anchors in that pane.
+    await badge.click();
+    await pencil.click();
+    await expect(editor).toBeFocused();
+    const sourceEditorBox = (await editor.boundingBox())!;
+    const viewerBox = (await viewer.boundingBox())!;
+    expect(sourceEditorBox.x).toBeGreaterThanOrEqual(viewerBox.x);
+    expect(sourceEditorBox.x + sourceEditorBox.width).toBeLessThanOrEqual(
+      viewerBox.x + viewerBox.width,
+    );
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+
+    // Dismissing the saved editor and leaving the project ends its ownership,
+    // even if its old source request subsequently completes.
+    await page.reload();
+    release = undefined;
+    await badge.click();
+    await pencil.click();
+    await expect(editor).toHaveValue("Newer buffer while source waits");
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    await openSelectedProjectDetail(page, "Beta Project");
+    const previousLoads = loaded;
+    await expect.poll(() => Boolean(release)).toBe(true);
+    release!();
+    await expect.poll(() => loaded).toBe(previousLoads + 1);
+    await expect(editor).toHaveCount(0);
+    await expect(viewer).toHaveCount(0);
+  });
+});
+
 test("artifact quotations survive reload, reopen for editing, and send as immutable attachments", async ({
   page,
 }) => {
@@ -128,9 +270,13 @@ test("artifact quotations survive reload, reopen for editing, and send as immuta
   await editor.fill("Explain the bold step");
   await page.getByRole("button", { name: "Save comment", exact: true }).click();
 
-  // A newer file must not inherit the old version's highlight, even when its
-  // visible words are unchanged. The quotation remains editable in review.
-  currentArtifact = { ...currentArtifact, updated_at: "2026-09-11T13:00:00Z" };
+  // A changed file must not inherit the old version's range. The stored
+  // quotation remains editable in review.
+  currentArtifact = {
+    ...currentArtifact,
+    updated_at: "2026-09-11T13:00:00Z",
+    content: `# Reading notes\n\nThe original paragraph has changed.\n\n${quote} again.`,
+  };
   await page.reload();
   await badge.click();
   await page

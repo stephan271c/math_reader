@@ -272,6 +272,85 @@ function submittedSelections(log: SidebarWorkflowRequestLog) {
   }));
 }
 
+test("PDF comment navigation reveals its pane and suspends unchecked edits across artifact tabs", async ({
+  page,
+}) => {
+  await setupSelectionFixture(page);
+  const artifact = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+    project_id: PROJECT_ALPHA_ID,
+    filename: "notes.md",
+    title: "Reading notes",
+    created_at: "2026-09-11T12:00:00Z",
+    updated_at: "2026-09-11T12:00:00Z",
+    content:
+      "# Reading notes\n\n" + "Keep this reading position.\n\n".repeat(80),
+    citation_parts: [],
+  };
+  await page.route(
+    `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts**`,
+    async (route) => {
+      await fulfillJson(
+        route,
+        new URL(route.request().url()).pathname.endsWith(`/${artifact.id}`)
+          ? artifact
+          : { items: [artifact], next_cursor: null },
+      );
+    },
+  );
+  await page.goto(
+    `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+  );
+  await enterFirstThread(page);
+  await showDocuments(page);
+  await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+  const selected = await addSelection(page, ALPHA_FIRST);
+  await selectionRow(page, selected)
+    .getByRole("button", { name: "Edit selection 1 comment", exact: true })
+    .click();
+  const editor = page.getByPlaceholder("Add optional comment");
+  await editor.fill("Saved PDF comment");
+  await page.getByRole("button", { name: "Save comment", exact: true }).click();
+  const host = await page.getByTestId("embedpdf-viewer-host").elementHandle();
+  const tabs = page.getByRole("navigation", { name: "Open documents" });
+  await page
+    .getByRole("button", { name: "Open Reading notes", exact: true })
+    .click();
+  const artifactViewer = page.getByTestId("artifact-viewer");
+  const scroller = artifactViewer.locator("[data-artifact-viewport]");
+  await expect(artifactViewer.locator(".markdown-content")).toBeVisible();
+  await scroller.evaluate((element) => {
+    element.scrollTop = 300;
+  });
+  await showSelectionReview(page);
+  await selectionRow(page, selected)
+    .getByRole("button", { name: "Edit selection 1 comment", exact: true })
+    .click();
+  await expect(page.getByTestId("embedpdf-viewer-host")).toBeVisible();
+  await expect(artifactViewer).toBeHidden();
+  await expect(editor).toHaveValue("Saved PDF comment");
+  await expect(editor).toBeFocused();
+  await editor.fill("Unchecked PDF buffer");
+  await tabs.getByRole("button", { name: "notes.md", exact: true }).click();
+  await expect(artifactViewer).toBeVisible();
+  await expect(editor).toHaveCount(0);
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(300);
+  // Layout activity in the hidden PDF must not restore its portal.
+  await page.setViewportSize({ width: 1250, height: 730 });
+  await expect(editor).toHaveCount(0);
+  await tabs
+    .getByRole("button", { name: "Indexed Paper", exact: true })
+    .click();
+  await expect(editor).toHaveValue("Unchecked PDF buffer");
+  await expect(editor).toBeFocused();
+  expect(await host!.evaluate((element) => element.isConnected)).toBe(true);
+  await page.getByRole("button", { name: "Save comment", exact: true }).click();
+  await showSelectionReview(page);
+  await expect(selectionRow(page, selected)).toContainText(
+    "Unchecked PDF buffer",
+  );
+});
+
 async function chooseThread(page: Page, title: string): Promise<void> {
   await page.getByRole("button", { name: "Chats" }).click();
   await page.getByText(title, { exact: true }).click();

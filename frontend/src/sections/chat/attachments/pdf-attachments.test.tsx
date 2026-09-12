@@ -18,6 +18,10 @@ import { PdfViewerDocumentContext } from "@/sections/pdf-viewer/pdf-viewer-docum
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
 import { PdfViewerSelectionContext } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import {
+  WorkspaceArtifactProvider,
+  useWorkspaceArtifact,
+} from "@/sections/workspace/workspace-artifact-context";
 import { useCommentEditor } from "./comment-editor";
 import {
   PendingPdfCommentMarkers,
@@ -99,7 +103,9 @@ function harness() {
   let selection!: ReturnType<typeof useSelection>;
   let actions!: ReturnType<typeof usePdfCommentActions>;
   let editor!: ReturnType<typeof useCommentEditor>;
+  let workspace!: ReturnType<typeof useWorkspaceArtifact>;
   function Probe() {
+    workspace = useWorkspaceArtifact();
     selection = useSelection();
     editor = useCommentEditor();
     const { removeCapturedPendingSelections } = selection;
@@ -128,42 +134,46 @@ function harness() {
   }
   const view = render(
     <SelectionProvider scope={{ projectId: "project-a" }}>
-      <PdfViewerAdapterProvider value={adapter}>
-        <PdfViewerDocumentContext.Provider
-          value={{
-            viewerState,
-            currentPageByDocument: snapshot.currentPageByDocument,
-            getViewerSnapshot: () => snapshot,
-            openDocument: async () => undefined,
-            openDocumentForHydration: async () => undefined,
-            activateDocument: () => undefined,
-            closeDocument: async () => undefined,
-            isDocumentOpen: () => true,
-            viewerIdentity: {
-              backendDocumentIdForViewerId: () => "backend-a",
-              openViewerDocumentIdForBackendId: () => "viewer-a",
-            },
-          }}
-        >
-          <PdfViewerHighlightContext.Provider
+      <WorkspaceArtifactProvider projectId="project-a">
+        <PdfViewerAdapterProvider value={adapter}>
+          <PdfViewerDocumentContext.Provider
             value={{
-              clearTransientHighlightOwner: () => true,
-              reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
-              highlightBackendDocumentRegions: async (id) => {
-                navigations.push(id);
-                source = {
-                  origin: { x: 100, y: 100 },
-                  size: { width: 100, height: 20 },
-                };
-                for (const listener of listeners) listener();
-                return true;
+              viewerState,
+              currentPageByDocument: snapshot.currentPageByDocument,
+              getViewerSnapshot: () => snapshot,
+              openDocument: async () => undefined,
+              openDocumentForHydration: async () => undefined,
+              activateDocument: () => undefined,
+              closeDocument: async () => undefined,
+              isDocumentOpen: () => true,
+              viewerIdentity: {
+                backendDocumentIdForViewerId: () => "backend-a",
+                openViewerDocumentIdForBackendId: () => "viewer-a",
               },
             }}
           >
-            <Probe />
-          </PdfViewerHighlightContext.Provider>
-        </PdfViewerDocumentContext.Provider>
-      </PdfViewerAdapterProvider>
+            <PdfViewerHighlightContext.Provider
+              value={{
+                clearTransientHighlightOwner: () => true,
+                reserveDocumentHighlightFocus: () => ({
+                  isCurrent: () => true,
+                }),
+                highlightBackendDocumentRegions: async (id) => {
+                  navigations.push(id);
+                  source = {
+                    origin: { x: 100, y: 100 },
+                    size: { width: 100, height: 20 },
+                  };
+                  for (const listener of listeners) listener();
+                  return true;
+                },
+              }}
+            >
+              <Probe />
+            </PdfViewerHighlightContext.Provider>
+          </PdfViewerDocumentContext.Provider>
+        </PdfViewerAdapterProvider>
+      </WorkspaceArtifactProvider>
     </SelectionProvider>,
   );
   return {
@@ -171,6 +181,7 @@ function harness() {
     navigations,
     actions: () => actions,
     editor: () => editor,
+    workspace: () => workspace,
     selection: () => selection,
     async add(text = "Original quotation") {
       let id = "";
@@ -240,6 +251,45 @@ test("missing page geometry keeps the unchecked editor and Send save cue reachab
     "Original quotation",
   );
   assert.equal(h.selection().getPendingSelection(id)?.commentBuffer, undefined);
+});
+
+test("artifact visibility suspends and restores the existing PDF comment buffer", async () => {
+  const h = harness();
+  const id = await h.add();
+  await act(async () => {
+    await h.actions().edit(id, false);
+  });
+  await userEvent.setup().type(h.view.getByRole("textbox"), "Preserved draft");
+  await act(async () => {
+    h.workspace().openArtifact({
+      projectId: "project-a",
+      artifactId: "artifact-a",
+      filename: "notes.md",
+    });
+    await flushLayout();
+  });
+  assert.equal(h.view.queryByRole("dialog"), null);
+  assert.equal(
+    h.selection().getPendingSelection(id)?.commentBuffer,
+    "Preserved draft",
+  );
+  assert.equal(h.selection().getPendingSelection(id)?.comment, undefined);
+  await h.setSource({
+    origin: { x: 100, y: 120 },
+    size: { width: 100, height: 20 },
+  });
+  assert.equal(h.view.queryByRole("dialog"), null);
+  await act(async () => {
+    h.workspace().showPdf();
+    await flushLayout();
+  });
+  assert.equal(
+    (h.view.getByRole("textbox") as HTMLTextAreaElement).value,
+    "Preserved draft",
+  );
+  await act(async () => {
+    assert.equal(h.editor().guardSend(), false);
+  });
 });
 
 test("the current entry pencil navigates despite its unchecked buffer while another entry stays guarded", async () => {

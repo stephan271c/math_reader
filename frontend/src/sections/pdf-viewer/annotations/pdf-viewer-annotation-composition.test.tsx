@@ -23,6 +23,7 @@ import type { PdfViewerUploadContextValue } from "@/sections/pdf-viewer/pdf-view
 import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import { PdfViewerUploadRuntimeProviders } from "@/sections/pdf-viewer/upload/pdf-viewer-upload-runtime";
 import { WorkspaceScopeHarness } from "@/sections/workspace/workspace-scope-test-support";
+import { WorkspaceArtifactProvider } from "@/sections/workspace/workspace-artifact-context";
 import type { AnnotationSnapshot } from "./annotation-snapshot";
 import { PdfViewerAnnotationRuntime } from "./pdf-viewer-annotation-runtime";
 
@@ -230,9 +231,13 @@ test("adapter annotation events and Close flush reach the coordinator network bo
               uploadFacade,
             },
             createElement(
-              PdfViewerIdentityRuntime,
-              null,
-              createElement(PdfViewerAnnotationRuntime),
+              WorkspaceArtifactProvider,
+              { projectId: PROJECT_ID },
+              createElement(
+                PdfViewerIdentityRuntime,
+                null,
+                createElement(PdfViewerAnnotationRuntime),
+              ),
             ),
           ),
         ),

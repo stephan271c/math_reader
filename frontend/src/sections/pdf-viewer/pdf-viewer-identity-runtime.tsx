@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, type ReactNode } from "react";
+import { useWorkspaceArtifact } from "@/sections/workspace/workspace-artifact-context";
 
 import {
   usePdfAdapterCurrent,
@@ -19,7 +20,9 @@ export function PdfViewerIdentityRuntime({
 }: {
   children: ReactNode;
 }) {
+  const { showPdf } = useWorkspaceArtifact();
   const pdfAdapter = usePdfAdapterDocument();
+  const { activateDocument, openDocument } = pdfAdapter.actions;
   const pdfAdapterCurrent = usePdfAdapterCurrent();
   const uploadRuntime = usePdfViewerUploadRuntime();
   const viewerIdentity = useViewerDocumentIdentityController({
@@ -36,27 +39,34 @@ export function PdfViewerIdentityRuntime({
   );
   const documentContextValue = useMemo<PdfViewerDocumentContextValue>(
     () => ({
-      activateDocument: pdfAdapter.actions.activateDocument,
+      activateDocument: (documentId) => {
+        showPdf();
+        activateDocument(documentId);
+      },
       closeDocument: pdfAdapter.actions.closeDocument,
       currentPageByDocument: pdfAdapter.snapshot.currentPageByDocument,
       getViewerSnapshot: pdfAdapterCurrent.getViewerSnapshot,
       isDocumentOpen: pdfAdapter.actions.isDocumentOpen,
-      openDocument: pdfAdapter.actions.openDocument,
+      openDocument: (...args) => {
+        showPdf();
+        return openDocument(...args);
+      },
       openDocumentForHydration:
         pdfAdapter.actions.openBackendDocumentForHydration,
       viewerIdentity: publicViewerIdentity,
       viewerState: pdfAdapter.snapshot.viewerState,
     }),
     [
-      pdfAdapter.actions.activateDocument,
+      activateDocument,
+      openDocument,
       pdfAdapter.actions.closeDocument,
       pdfAdapter.actions.isDocumentOpen,
       pdfAdapter.actions.openBackendDocumentForHydration,
-      pdfAdapter.actions.openDocument,
       pdfAdapter.snapshot.currentPageByDocument,
       pdfAdapter.snapshot.viewerState,
       pdfAdapterCurrent.getViewerSnapshot,
       publicViewerIdentity,
+      showPdf,
     ],
   );
 

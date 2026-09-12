@@ -7,6 +7,7 @@ import {
   type VisibleWorkspaceScope,
 } from "@/lib/workspace/visible-scope";
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import { usePdfAdapterDocument } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { usePdfViewerIdentityRuntime } from "@/sections/pdf-viewer/pdf-viewer-identity-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useWorkspaceNavigation } from "@/sections/workspace/workspace-navigation";
@@ -33,13 +34,15 @@ export function PdfViewerWorkspaceRuntime({
   const { setSelectedDocumentIds: setRouteDocumentIds } =
     useWorkspaceNavigation();
   const documentFacade = usePdfViewerDocument();
+  const { actions } = usePdfAdapterDocument();
   const viewerIdentity = usePdfViewerIdentityRuntime();
   const visibleScope = useMemo<VisibleWorkspaceScope>(
     () => ({ projectId, threadId: threadId ?? null }),
     [projectId, threadId],
   );
   const { restoredWorkspaceScope, hydrationFailure } = usePdfWorkspaceSync({
-    activateDocument: documentFacade.activateDocument,
+    // Hydration restores the underlying PDF without changing the selected pane.
+    activateDocument: actions.activateDocument,
     apiUrl,
     currentPageByDocument: documentFacade.currentPageByDocument,
     getViewerSnapshot: documentFacade.getViewerSnapshot,

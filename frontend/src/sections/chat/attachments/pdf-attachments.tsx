@@ -19,6 +19,7 @@ import { usePdfAdapterGeometry } from "@/sections/pdf-viewer/adapter/pdf-viewer-
 import { usePdfViewerDocument } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { usePdfViewerSelection } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-context";
+import { useWorkspaceArtifact } from "@/sections/workspace/workspace-artifact-context";
 import {
   useViewerLayoutObservation,
   type ViewerLayoutObservation,
@@ -46,10 +47,14 @@ export function usePdfCommentActions(
   const { geometry } = usePdfAdapterGeometry();
   const documents = usePdfViewerDocument();
   const highlights = usePdfViewerHighlights();
+  const { selectedArtifact } = useWorkspaceArtifact();
   const { activeKey, open, guardSend, suspend, getRevision } =
     useCommentEditor();
   const navigationRevision = useRef(0);
   const mounted = useRef(true);
+  useEffect(() => {
+    if (selectedArtifact) navigationRevision.current += 1;
+  }, [selectedArtifact]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -248,6 +253,7 @@ export function PendingPdfCommentMarkers() {
 }
 
 function PopulatedPdfCommentMarkers() {
+  const { selectedArtifact } = useWorkspaceArtifact();
   const { pendingSelections, scope } = useSelection();
   const { removePendingEntries } = usePdfViewerSelection();
   const { edit, sourceRects } = usePdfCommentActions(removePendingEntries);
@@ -340,19 +346,24 @@ function PopulatedPdfCommentMarkers() {
         (candidate) =>
           pdfCommentEditorKey(scope.projectId, candidate.id) === activeKey,
       );
-      if (!entry || entry.viewerDocumentId !== viewerState.activeDocumentId)
+      if (
+        selectedArtifact ||
+        !entry ||
+        entry.viewerDocumentId !== viewerState.activeDocumentId
+      )
         suspend(activeKey);
     }
   }, [
     activeKey,
     pendingSelections,
     scope.projectId,
+    selectedArtifact,
     suspend,
     viewerState.activeDocumentId,
   ]);
 
   useEffect(() => {
-    if (activeKey) return;
+    if (activeKey || selectedArtifact) return;
     const entry = pendingSelections.find(
       (candidate) =>
         candidate.commentBuffer !== undefined &&
@@ -366,6 +377,7 @@ function PopulatedPdfCommentMarkers() {
     edit,
     pendingSelections,
     positions,
+    selectedArtifact,
     viewerState.activeDocumentId,
   ]);
 

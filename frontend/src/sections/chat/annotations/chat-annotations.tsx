@@ -107,7 +107,6 @@ export function ChatAnnotationsProvider({
     request: number;
     editorRevision: number;
     layoutReady: boolean;
-    fallback?: HTMLElement;
   } | null>(null);
   const ownedEditor = useRef<string | null>(null);
   const ownedSource = useRef<string | null>(null);
@@ -145,7 +144,11 @@ export function ChatAnnotationsProvider({
       suspend(activeKey);
   }, [draft, activeKey, suspend]);
 
-  const openAtSource = (id: string, fallback?: HTMLElement): boolean => {
+  const openAtSource = (
+    id: string,
+    fallback?: HTMLElement,
+    navigate = false,
+  ): boolean => {
     const entry = draft.store
       .getSnapshot(draft.scope)
       .annotations.find((item) => item.id === id);
@@ -153,9 +156,23 @@ export function ChatAnnotationsProvider({
     const source = sources.current.get(
       sourceKey(entry, entry.locator.body_index),
     );
-    const anchoredSource = source && sourceRange(source, entry) ? source : null;
+    const range = source && sourceRange(source, entry);
+    const anchoredSource = source && range ? source : null;
     const root = anchoredSource?.root ?? fallback;
     if (!root) return false;
+    if (navigate && anchoredSource && range) {
+      const viewport = root.closest<HTMLElement>(
+        "[data-chat-transcript-viewport], [data-artifact-viewport]",
+      );
+      const boundary = paneBoundary(root);
+      viewport?.scrollBy({
+        top:
+          range.getBoundingClientRect().top -
+          boundary.top -
+          Math.min(100, boundary.height / 3),
+        behavior: "instant",
+      });
+    }
     const key = editorKey(draft, id);
     const opened = editor.open({
       key,
@@ -224,46 +241,16 @@ export function ChatAnnotationsProvider({
       sourceKey(entry, entry.locator.body_index),
     );
     const range = source && sourceRange(source, entry);
-    const artifactSource =
-      entry.source_role === "artifact"
-        ? [...sources.current.values()].find(
-            (candidate) =>
-              candidate.identity.source_role === "artifact" &&
-              candidate.identity.source_artifact_id ===
-                entry.source_artifact_id,
-          )
-        : undefined;
-    if (
-      !range &&
-      pending.fallback &&
-      artifactSource?.root.querySelector(".markdown-content") &&
-      !artifactSource.root.querySelector("[data-annotation-loading]")
-    ) {
-      // A changed artifact cannot restore this captured range. Its saved quote
-      // can still be edited from the review badge; loading bodies keep waiting.
-      pendingNavigation.current = null;
-      openAtSource(id, pending.fallback);
-      return;
-    }
     // The source's scoped layout observer will resume this intent after lazy
     // Markdown/code layout or history hydration. Never search another message.
     if (!source || !range) return;
     pendingNavigation.current = null;
-    const viewport = source.root.closest<HTMLElement>(
-      "[data-chat-transcript-viewport], [data-artifact-viewport]",
-    );
-    const rect = range.getBoundingClientRect();
-    const boundary = paneBoundary(source.root);
-    viewport?.scrollBy({
-      top: rect.top - boundary.top - Math.min(100, boundary.height / 3),
-      behavior: "instant",
-    });
     requestAnimationFrame(() => {
       if (
         request === navigation.current &&
         editorRevision === editor.getRevision()
       )
-        openAtSource(id);
+        openAtSource(id, undefined, true);
     });
   };
 
@@ -279,16 +266,20 @@ export function ChatAnnotationsProvider({
     const entry = draft.store
       .getSnapshot(draft.scope)
       .annotations.find((item) => item.id === id);
-    if (entry?.source_role === "artifact") {
+    if (!entry || entry.submissionId) return;
+    if (entry.source_role === "artifact") {
       openArtifact({
         projectId,
         artifactId: entry.source_artifact_id,
         filename: entry.source_filename,
       });
+      // The stored quotation owns its comment. Revealing/loading its source
+      // is best effort and never holds an editor intent across a fetch.
+      openAtSource(id, fallback, true);
+      return;
     }
     const pending = {
       id,
-      fallback,
       request,
       editorRevision: editor.getRevision(),
       layoutReady: false,
