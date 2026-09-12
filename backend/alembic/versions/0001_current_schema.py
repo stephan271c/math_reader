@@ -269,15 +269,10 @@ def upgrade() -> None:
         sa.Column("versioned_arxiv_id", sa.String(length=72), nullable=False),
         sa.Column("title", sa.Text(), nullable=False),
         sa.Column("markdown", sa.Text(), nullable=False),
-        sa.Column("content_hash", sa.String(length=64), nullable=False),
         sa.Column("renderer", sa.String(length=16), nullable=False),
         sa.Column("converter_fingerprint", sa.String(length=128), nullable=False),
         sa.Column("fetched_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("last_read_at", sa.DateTime(timezone=True), nullable=False),
-        sa.CheckConstraint(
-            "char_length(content_hash) = 64",
-            name="ck_arxiv_read_snapshots_content_hash_length",
-        ),
         sa.CheckConstraint(
             "last_read_at >= fetched_at",
             name="ck_arxiv_read_snapshots_read_after_fetch",
@@ -622,7 +617,6 @@ def upgrade() -> None:
         "document_tex_source_checkpoints",
         sa.Column("document_id", sa.Uuid(), nullable=False),
         sa.Column("pipeline_generation_id", sa.Uuid(), nullable=False),
-        sa.Column("input_fingerprint", sa.String(length=64), nullable=False),
         sa.Column("source_archive", sa.LargeBinary(), nullable=False),
         sa.Column("source_magic_type", sa.String(length=32), nullable=False),
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),

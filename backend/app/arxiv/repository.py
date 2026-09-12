@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import delete, exists, select
@@ -46,10 +45,6 @@ class ArxivReadSnapshotDraft:
             raise ValueError("arXiv converter fingerprint must not be blank.")
         if self.fetched_at.tzinfo is None or self.fetched_at.utcoffset() is None:
             raise ValueError("arXiv snapshot fetch time must be timezone-aware.")
-
-    @property
-    def content_hash(self) -> str:
-        return sha256(self.markdown.encode("utf-8")).hexdigest()
 
 
 class ArxivDocumentSourceRepository:
@@ -119,7 +114,6 @@ class ArxivReadSnapshotRepository:
                 versioned_arxiv_id=draft.versioned_arxiv_id,
                 title=draft.title,
                 markdown=draft.markdown,
-                content_hash=draft.content_hash,
                 renderer=draft.renderer.value,
                 converter_fingerprint=draft.converter_fingerprint,
                 fetched_at=fetched_at,

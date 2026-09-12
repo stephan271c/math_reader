@@ -117,7 +117,6 @@ class ArxivReadWindow:
     versioned_arxiv_id: str
     title: str
     renderer: ArxivRenderer
-    content_hash: str
     converter_fingerprint: str
     fetched_at: datetime
     text: str
@@ -361,7 +360,6 @@ class ArxivResearchService:
             versioned_arxiv_id=snapshot.versioned_arxiv_id,
             title=snapshot.title,
             renderer=ArxivRenderer(snapshot.renderer),
-            content_hash=snapshot.content_hash,
             converter_fingerprint=snapshot.converter_fingerprint,
             fetched_at=snapshot.fetched_at,
             text=window.text,

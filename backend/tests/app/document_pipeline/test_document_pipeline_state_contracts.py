@@ -152,7 +152,6 @@ async def test_statement_lease_claim_and_heartbeat_renew_checkpoint_expiry(
                 DocumentTexSourceCheckpoint(
                     document_id=document_id,
                     pipeline_generation_id=generation_id,
-                    input_fingerprint="b" * 64,
                     source_archive=b"source",
                     source_magic_type="tex",
                     expires_at=expired_at,

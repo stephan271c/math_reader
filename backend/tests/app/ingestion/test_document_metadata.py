@@ -254,7 +254,8 @@ async def test_metadata_success_authority_duplicate_and_retry_idempotency(
         assert document.original_filename == "1234.56789v2.pdf"
         assert metadata.status == "succeeded"
         assert metadata.extracted_title == "Yoneda Lemma"
-        assert metadata.provenance["first_chunk_sha256"]
+        assert metadata.provenance["first_chunk_start"] == 0
+        assert metadata.provenance["first_chunk_end"] > 0
         assert metadata.provenance["prompt_version"]
         assert await metadata_retry_reference(session, document_id) == (
             generation,

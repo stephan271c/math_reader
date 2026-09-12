@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 import logging
 from time import perf_counter
@@ -90,7 +89,7 @@ class DocumentOcrService:
                 expected_generation_id,
                 recorder,
             )
-            raw_result = await self._load_or_extract(
+            raw_result = await self._extract_and_store_raw(
                 document_id,
                 expected_generation_id,
                 source_pdf,
@@ -120,39 +119,20 @@ class DocumentOcrService:
             raise
         return PipelineTaskOutcome.COMPLETED
 
-    async def _load_or_extract(
+    async def _extract_and_store_raw(
         self,
         document_id: UUID,
         expected_generation_id: UUID,
         source_pdf: OcrSourcePdf,
         recorder: PipelineStageRecorder,
     ) -> OcrRawResult:
-        source_hash = sha256(source_pdf.payload).hexdigest()
-        async with self.session_factory() as session:
-            saved = await DocumentArtifactRepository(session).get_raw_ocr_result(
-                document_id
-            )
-        if saved is not None:
-            payload = json.loads(saved)
-            if (
-                payload["provider"] == self.provider.name
-                and payload["source_sha256"] == source_hash
-                and isinstance(payload["markdown"], str)
-                and payload["markdown"].strip()
-            ):
-                await recorder.record(stage="raw_output", status="reused")
-                return OcrRawResult(
-                    markdown=payload["markdown"], blocks=payload["blocks"]
-                )
-
         await self._ensure_runtime_observed(recorder)
         result = await self._parse_document_observed(source_pdf.payload, recorder)
         # Commit the unmodified response before normalization, alignment, or any
-        # downstream work. A retry can reprocess it without running OCR again.
+        # downstream work. Keep the previous response until OCR returns a new one.
         payload = json.dumps(
             {
                 "provider": self.provider.name,
-                "source_sha256": source_hash,
                 "markdown": result.markdown,
                 "blocks": result.blocks,
             },
@@ -166,12 +146,11 @@ class DocumentOcrService:
             stored = await DocumentArtifactRepository(session).store_raw_ocr_result(
                 document_id=document_id,
                 expected_generation_id=expected_generation_id,
-                source_pdf=source_pdf.payload,
                 payload=payload,
             )
             if not stored:
                 raise OcrPublicationSourceStaleError(
-                    "OCR source changed before raw-output storage."
+                    "OCR artifact is no longer available for raw-output storage."
                 )
             await session.commit()
         return result

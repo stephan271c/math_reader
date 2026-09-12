@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import hashlib
 from http import HTTPStatus
 from typing import Self
 
@@ -24,10 +23,9 @@ class ValidatedPdfUpload:
 
 @dataclass(frozen=True, slots=True)
 class ValidatedSourcePdf(ValidatedPdfUpload):
-    """Validated original PDF bytes used for document identity and provenance."""
+    """Validated original PDF bytes and document title."""
 
     title: str
-    sha256: str
     title_origin: str = "user"
 
     @property
@@ -44,7 +42,6 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
         filename: str,
         title: str,
         max_size_bytes: int,
-        trusted_sha256: str | None = None,
         title_origin: str = "user",
     ) -> Self:
         normalized_title = title.strip()
@@ -59,17 +56,11 @@ class ValidatedSourcePdf(ValidatedPdfUpload):
             max_size_bytes=max_size_bytes,
             purpose="Source",
         )
-        sha256 = (
-            hashlib.sha256(payload).hexdigest()
-            if trusted_sha256 is None
-            else _validated_sha256(trusted_sha256)
-        )
         return cls(
             filename=_normalized_filename(filename),
             payload=payload,
             page_count=page_count,
             title=normalized_title,
-            sha256=sha256,
             title_origin=title_origin,
         )
 
@@ -120,17 +111,6 @@ def _normalized_filename(filename: str | None) -> str:
     normalized = (filename or "").replace("\x00", "").strip()
     normalized = normalized.replace("\\", "/").rsplit("/", 1)[-1].strip()
     return (normalized or "document.pdf")[:255]
-
-
-def _validated_sha256(value: object) -> str:
-    if (
-        not isinstance(value, str)
-        or len(value) != 64
-        or value != value.lower()
-        or any(character not in "0123456789abcdef" for character in value)
-    ):
-        raise ValueError("Trusted source PDF digest must be lowercase SHA-256 hex.")
-    return value
 
 
 def _validated_page_count(

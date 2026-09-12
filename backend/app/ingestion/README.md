@@ -21,8 +21,8 @@ extraction algorithms belong to `doc_processing`; RAG execution and leases belon
 - `extraction_config_dispatcher.py`: generation-fenced lowering and publication of
   non-secret worker references.
 - `maintenance.py`: bounded expiry cleanup for temporary processing checkpoints.
-- `ocr.py`: `DocumentOcrService`, which runs the selected provider and atomically
-  stores canonical OCR, PDF line geometry, hashes, and alignment pages.
+- `ocr.py`: `DocumentOcrService`, which retains raw provider output before
+  atomically storing canonical OCR, PDF line geometry, and alignment pages.
 - `ocr_providers/`: GLM-OCR and MinerU adapters and runtime management. See
   `ocr_providers/README.md`.
 - `document_metadata.py`: independently admitted and source-fenced first-chunk title,
@@ -80,8 +80,9 @@ the shared limit. Dead workers' capacity leases expire after the request timeout
 plus 30 seconds.
 
 OCR loads the source PDF after a current-generation preflight. It commits the raw
-provider response before conversion and reuses it on retries for the same provider
-and source PDF. Best-effort conversion preserves Markdown with partial or absent
+provider response before conversion. Each OCR retry runs the provider again;
+the previous raw response is retained until its replacement is available.
+Best-effort conversion preserves Markdown with partial or absent
 geometry. It builds the PDF line index and stores canonical OCR artifacts
 and alignment from one `AlignmentSourceSnapshot`. Statement extraction loads a
 shared PDF-backed OCR layout, checkpoints normalized LLM chunks, optionally adds
@@ -123,7 +124,7 @@ their own sessions.
   may still be published or repaired. The reference is cleared when that pending work
   settles; there is no separate handoff row or handoff cleanup lifecycle.
 - OCR publication is conditional on the pipeline generation still being current and
-  the source PDF artifact still being present. OCR artifacts and alignment hashes
+  the source PDF artifact still being present. OCR artifacts and alignment pages
   must describe the same source snapshot; unsupported alignment may be omitted
   explicitly, not fabricated.
 - Statement publication is conditional on the pipeline generation and pending phase

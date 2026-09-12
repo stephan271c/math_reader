@@ -92,10 +92,10 @@ application is the principal runtime consumer.
   archive paths. Safe extraction remains the responsibility of
   `doc_processing.tex_source`.
 - `ArxivSourceFetch` must be created through a named outcome factory. Downloaded
-  outcomes require compilable TeX magic and carry bytes, size, and SHA-256;
+  outcomes require compilable TeX magic and carry bytes and size;
   unavailable and transient outcomes carry a bounded diagnostic instead.
-- `AcquiredArxivDocument` requires a PDF byte count matching its payload and a
-  lowercase SHA-256-shaped digest, while source absence remains a valid outcome.
+- `AcquiredArxivDocument` requires a PDF byte count matching its payload,
+  while source absence remains a valid outcome.
 - Research reads require a canonical versioned ID. One successful full Markdown
   conversion is the stable source for every later line offset; incomplete or
   failed conversions are never persisted.

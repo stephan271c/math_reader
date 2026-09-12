@@ -75,16 +75,6 @@
       "default": null,
       "generated": "",
       "identity": "",
-      "name": "content_hash",
-      "nullable": false,
-      "table": "arxiv_read_snapshots",
-      "type": "character varying(64)"
-    },
-    {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
       "name": "renderer",
       "nullable": false,
       "table": "arxiv_read_snapshots",
@@ -436,6 +426,16 @@
       "generated": "",
       "identity": "",
       "name": "ocr_markdown",
+      "nullable": true,
+      "table": "document_artifacts",
+      "type": "text"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ocr_raw_result",
       "nullable": true,
       "table": "document_artifacts",
       "type": "text"
@@ -1049,16 +1049,6 @@
       "nullable": false,
       "table": "document_tex_source_checkpoints",
       "type": "uuid"
-    },
-    {
-      "collation": "pg_catalog.default",
-      "default": null,
-      "generated": "",
-      "identity": "",
-      "name": "input_fingerprint",
-      "nullable": false,
-      "table": "document_tex_source_checkpoints",
-      "type": "character varying(64)"
     },
     {
       "collation": null,
@@ -2443,15 +2433,6 @@
       "definition": "PRIMARY KEY (versioned_arxiv_id)",
       "kind": "p",
       "name": "arxiv_read_snapshots_pkey",
-      "table": "arxiv_read_snapshots",
-      "validated": true
-    },
-    {
-      "deferrable": false,
-      "deferred": false,
-      "definition": "CHECK (char_length(content_hash::text) = 64)",
-      "kind": "c",
-      "name": "ck_arxiv_read_snapshots_content_hash_length",
       "table": "arxiv_read_snapshots",
       "validated": true
     },

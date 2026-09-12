@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-import hashlib
 
 from .identifier import ArxivIdentifier
 
@@ -62,7 +61,6 @@ class ArxivSourceFetch:
     diagnostic: str
     payload: bytes | None = None
     size_bytes: int | None = None
-    sha256: str | None = None
     magic_type: ArxivSourceMagicType | None = None
 
     def __init__(self) -> None:
@@ -76,7 +74,6 @@ class ArxivSourceFetch:
         diagnostic: str,
         payload: bytes | None = None,
         size_bytes: int | None = None,
-        sha256: str | None = None,
         magic_type: ArxivSourceMagicType | None = None,
     ) -> ArxivSourceFetch:
         if not isinstance(diagnostic, str) or not diagnostic:
@@ -91,7 +88,6 @@ class ArxivSourceFetch:
         object.__setattr__(result, "diagnostic", diagnostic)
         object.__setattr__(result, "payload", payload)
         object.__setattr__(result, "size_bytes", size_bytes)
-        object.__setattr__(result, "sha256", sha256)
         object.__setattr__(result, "magic_type", magic_type)
         return result
 
@@ -101,13 +97,11 @@ class ArxivSourceFetch:
     ) -> ArxivSourceFetch:
         if magic_type not in _DOWNLOADED_MAGIC:
             raise ValueError("downloaded arXiv source requires compilable TeX content")
-        digest = hashlib.sha256(payload).hexdigest()
         return cls._create(
             status=ArxivSourceStatus.downloaded,
             diagnostic="source_downloaded",
             payload=payload,
             size_bytes=len(payload),
-            sha256=digest,
             magic_type=magic_type,
         )
 
@@ -131,19 +125,11 @@ class AcquiredArxivDocument:
     metadata: ResolvedArxivMetadata
     pdf_bytes: bytes
     pdf_byte_count: int
-    pdf_sha256: str
     source: ArxivSourceFetch
 
     def __post_init__(self) -> None:
         if self.pdf_byte_count != len(self.pdf_bytes):
             raise ValueError("acquired arXiv PDF byte count does not match its payload")
-        if (
-            not isinstance(self.pdf_sha256, str)
-            or len(self.pdf_sha256) != 64
-            or self.pdf_sha256 != self.pdf_sha256.lower()
-            or any(character not in "0123456789abcdef" for character in self.pdf_sha256)
-        ):
-            raise ValueError("acquired arXiv PDF digest must be lowercase SHA-256 hex")
 
 
 @dataclass(frozen=True, slots=True)

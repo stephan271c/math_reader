@@ -7,7 +7,6 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from doc_processing.llm_io.telemetry import LlmUsageObserver
-from core.digests import sha256_hex
 from doc_processing.extraction.chunks import MarkdownChunk, build_markdown_chunks
 from doc_processing.extraction.contracts import ExtractionConfig
 from doc_processing.llm_io.client_config import build_client_config
@@ -70,18 +69,6 @@ class DocumentMetadataOutput(BaseModel):
 
 def first_metadata_chunk(markdown: str, *, chunk_limit: int) -> MarkdownChunk:
     return build_markdown_chunks(markdown, limit=chunk_limit)[0]
-
-
-def metadata_source_provenance(
-    markdown: str, chunk: MarkdownChunk
-) -> dict[str, object]:
-    return {
-        "ocr_sha256": sha256_hex(markdown),
-        "first_chunk_sha256": sha256_hex(chunk.source_text),
-        "first_chunk_start": chunk.start,
-        "first_chunk_end": chunk.end,
-        "prompt_version": METADATA_PROMPT_VERSION,
-    }
 
 
 async def extract_document_metadata(

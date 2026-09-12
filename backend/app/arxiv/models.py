@@ -75,10 +75,6 @@ class ArxivReadSnapshot(Base):
             name="ck_arxiv_read_snapshots_renderer",
         ),
         CheckConstraint(
-            "char_length(content_hash) = 64",
-            name="ck_arxiv_read_snapshots_content_hash_length",
-        ),
-        CheckConstraint(
             "last_read_at >= fetched_at",
             name="ck_arxiv_read_snapshots_read_after_fetch",
         ),
@@ -90,7 +86,6 @@ class ArxivReadSnapshot(Base):
     )
     title: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
     markdown: Mapped[str] = mapped_column(NulStrippingText(), nullable=False)
-    content_hash: Mapped[str] = mapped_column(NulStrippingString(64), nullable=False)
     renderer: Mapped[str] = mapped_column(NulStrippingString(16), nullable=False)
     converter_fingerprint: Mapped[str] = mapped_column(
         NulStrippingString(128), nullable=False

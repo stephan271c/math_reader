@@ -22,7 +22,6 @@ from app.arxiv.observability import (
 )
 from app.core.config import Settings
 from doc_processing.timing import duration_ms
-from core.digests import sha256_hex
 from doc_processing.arxiv import (
     AcquiredArxivDocument,
     ArtifactKind,
@@ -93,7 +92,7 @@ class ArxivClient:
         try:
             # Await the required artifact first so a PDF failure remains the
             # deterministic import failure even if optional source work also fails.
-            pdf_bytes, pdf_byte_count, pdf_sha256 = await pdf_task
+            pdf_bytes = await pdf_task
             source = await source_task
         finally:
             # Acquisition directly owns both tasks. A failed/cancelled required
@@ -106,8 +105,7 @@ class ArxivClient:
         return AcquiredArxivDocument(
             metadata=metadata,
             pdf_bytes=pdf_bytes,
-            pdf_byte_count=pdf_byte_count,
-            pdf_sha256=pdf_sha256,
+            pdf_byte_count=len(pdf_bytes),
             source=source,
         )
 
@@ -146,12 +144,11 @@ class ArxivClient:
         exact_identifier: ArxivIdentifier,
         *,
         observer: ArxivAcquisitionObserver | None,
-    ) -> tuple[bytes, int, str]:
+    ) -> bytes:
         """Download and observe the required exact-version PDF."""
 
         if observer is None:
-            pdf_bytes = await self._download_pdf(exact_identifier)
-            return pdf_bytes, len(pdf_bytes), sha256_hex(pdf_bytes)
+            return await self._download_pdf(exact_identifier)
 
         pdf_started_at = perf_counter()
         try:
@@ -166,15 +163,13 @@ class ArxivClient:
                 error_type=type(exc).__name__,
             )
             raise
-        pdf_byte_count = len(pdf_bytes)
-        pdf_sha256 = sha256_hex(pdf_bytes)
         await observe_arxiv_acquisition_best_effort(
             observer,
             stage="arxiv_pdf",
             status="downloaded",
             duration_ms=duration_ms(pdf_started_at, perf_counter()),
         )
-        return pdf_bytes, pdf_byte_count, pdf_sha256
+        return pdf_bytes
 
     async def _fetch_source_with_observation(
         self,

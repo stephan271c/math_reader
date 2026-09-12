@@ -25,7 +25,7 @@ from doc_processing.extraction.contracts import ExtractionConfig
 from doc_processing.extraction.document_metadata import (
     extract_document_metadata,
     first_metadata_chunk,
-    metadata_source_provenance,
+    METADATA_PROMPT_VERSION,
 )
 
 
@@ -259,7 +259,9 @@ class DocumentMetadataService:
                 metadata.concepts = output.concepts
                 metadata.provenance = {
                     "extraction_config_reference": reference.to_task_arg(),
-                    **metadata_source_provenance(markdown, chunk),
+                    "first_chunk_start": chunk.start,
+                    "first_chunk_end": chunk.end,
+                    "prompt_version": METADATA_PROMPT_VERSION,
                 }
                 metadata.status = "succeeded"
                 metadata.error = None

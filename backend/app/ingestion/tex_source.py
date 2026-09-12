@@ -23,7 +23,6 @@ from app.db.upsert import postgres_upsert_insert
 from app.document_pipeline.state import DocumentPipelineStateService
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentTexSourceCheckpoint
-from core.digests import canonical_json_sha256
 from doc_processing.arxiv import (
     ArxivIdentifier,
     ArxivSourceFetch,
@@ -221,7 +220,7 @@ async def stage_document_tex_source_checkpoint(
         raise ValueError("TeX checkpoint retention must be positive.")
     if source.status is not ArxivSourceStatus.downloaded:
         return False
-    if source.payload is None or source.magic_type is None or source.sha256 is None:
+    if source.payload is None or source.magic_type is None:
         raise ValueError("Downloaded TeX source outcome is incomplete.")
 
     document = await _require_checkpoint_authority(
@@ -234,13 +233,6 @@ async def stage_document_tex_source_checkpoint(
     if document.status not in _TEX_CHECKPOINT_ADMITTED_STATUSES:
         raise ValueError("TeX checkpoint requires an admitted processing generation.")
     values = {
-        "input_fingerprint": canonical_json_sha256(
-            {
-                "source_sha256": source.sha256,
-                "source_magic_type": source.magic_type.value,
-            },
-            ensure_ascii=False,
-        ),
         "source_archive": source.payload,
         "source_magic_type": source.magic_type.value,
         "expires_at": datetime.now(UTC) + retention,

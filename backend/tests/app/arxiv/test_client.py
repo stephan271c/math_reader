@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import asyncio
-import hashlib
 import threading
 
 import httpx
@@ -276,7 +275,6 @@ async def test_acquire_pins_latest_and_requests_one_exact_sequence() -> None:
     )
     assert acquired.source.status is ArxivSourceStatus.downloaded
     assert acquired.pdf_byte_count == len(b"%PDF-1.7 exact")
-    assert acquired.pdf_sha256 == hashlib.sha256(b"%PDF-1.7 exact").hexdigest()
     assert requested_urls == [
         "https://export.arxiv.org/api/query?id_list=2012.34567",
         "https://arxiv.org/pdf/2012.34567v2.pdf",

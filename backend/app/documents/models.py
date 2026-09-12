@@ -297,7 +297,7 @@ class DocumentArtifact(Base):
     )
     ocr_markdown: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # JSON text preserves the exact provider strings, including escaped NULs
-    # which PostgreSQL JSONB cannot represent. Load only for OCR recovery.
+    # which PostgreSQL JSONB cannot represent. Normal document reads omit it.
     ocr_raw_result: Mapped[str | None] = mapped_column(
         Text(), nullable=True, deferred=True
     )
@@ -370,9 +370,6 @@ class DocumentTexSourceCheckpoint(Base):
         primary_key=True,
     )
     pipeline_generation_id: Mapped[UUID] = mapped_column(Uuid, primary_key=True)
-    input_fingerprint: Mapped[str] = mapped_column(
-        NulStrippingString(64), nullable=False
-    )
     source_archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     source_magic_type: Mapped[str] = mapped_column(
         NulStrippingString(32), nullable=False

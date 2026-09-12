@@ -300,8 +300,8 @@ JSON_CONTRACTS: dict[str, JsonContract] = {
     ),
     "document_search_metadata.provenance": JsonContract(
         "document metadata extraction",
-        "captured extraction reference and OCR/first-chunk/prompt fingerprints",
-        "prompt version plus input fingerprints",
+        "captured extraction reference, first-chunk offsets, and prompt version",
+        "prompt version; source ownership uses the document generation and OCR revision",
     ),
     "chat_messages.parts_json": JsonContract(
         "app.chat.message_parts",

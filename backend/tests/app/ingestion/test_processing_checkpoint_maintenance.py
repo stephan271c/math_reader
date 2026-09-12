@@ -62,7 +62,6 @@ async def test_processing_checkpoint_prune_deletes_only_expired_rows(
                 DocumentTexSourceCheckpoint(
                     document_id=expired_document_id,
                     pipeline_generation_id=expired_document.pipeline_generation_id,
-                    input_fingerprint="c" * 64,
                     source_archive=b"expired",
                     source_magic_type="tex",
                     expires_at=cutoff - timedelta(seconds=1),
@@ -70,7 +69,6 @@ async def test_processing_checkpoint_prune_deletes_only_expired_rows(
                 DocumentTexSourceCheckpoint(
                     document_id=live_document_id,
                     pipeline_generation_id=live_document.pipeline_generation_id,
-                    input_fingerprint="d" * 64,
                     source_archive=b"live",
                     source_magic_type="tex",
                     expires_at=cutoff + timedelta(hours=1),
@@ -78,7 +76,6 @@ async def test_processing_checkpoint_prune_deletes_only_expired_rows(
                 DocumentTexSourceCheckpoint(
                     document_id=active_document_id,
                     pipeline_generation_id=active_document.pipeline_generation_id,
-                    input_fingerprint="f" * 64,
                     source_archive=b"active",
                     source_magic_type="tex",
                     expires_at=cutoff - timedelta(hours=1),

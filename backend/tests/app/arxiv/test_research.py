@@ -537,7 +537,6 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
     assert urls == ["https://arxiv.org/html/2012.40076v2"]
     assert snapshot is not None
     assert snapshot.markdown == f"# Introduction\n\n{('word ' * 100).strip()}"
-    assert snapshot.content_hash == first.content_hash
     assert first.renderer is ArxivRenderer.official
     assert first.text == "# Introduction"
     assert first.next_offset == 2
@@ -546,7 +545,6 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
     assert second.next_offset == 3
     assert third.text == ("word " * 100).strip()
     assert third.next_offset is None
-    assert first.content_hash == second.content_hash
 
 
 async def test_read_reports_whitespace_only_snapshot_as_unavailable(
@@ -559,7 +557,6 @@ async def test_read_reports_whitespace_only_snapshot_as_unavailable(
                 versioned_arxiv_id="2012.40076v2",
                 title="Empty paper",
                 markdown=" \n\t\n",
-                content_hash="a" * 64,
                 renderer="official",
                 converter_fingerprint="test-converter-v1",
                 fetched_at=now,
@@ -705,7 +702,6 @@ async def test_later_process_reads_persisted_fallback_without_body_request(
     ]
     assert first.renderer is ArxivRenderer.ar5iv
     assert second.renderer is ArxivRenderer.ar5iv
-    assert first.content_hash == second.content_hash
     assert second.text == ar5iv_body.strip()
 
 
@@ -741,7 +737,6 @@ async def test_concurrent_reads_in_one_process_acquire_the_body_once(
         first, second = await asyncio.gather(first_task, second_task)
 
     assert body_requests == 1
-    assert first.content_hash == second.content_hash
     assert first.text == second.text
 
 
@@ -793,7 +788,6 @@ async def test_cross_service_race_converges_on_one_immutable_snapshot(
         )
     assert body_requests == 2
     assert snapshot_count == 1
-    assert first.content_hash == second.content_hash
     assert first.canonical_text == second.canonical_text
 
 
@@ -1060,8 +1054,8 @@ async def test_current_read_resolves_base_identity_and_seeks_latest_snapshot(
     assert backward.next_offset == 3
     assert forward.text == "Latest body"
     assert forward.next_offset is None
-    assert {item.content_hash for item in (first, second, backward, forward)} == {
-        first.content_hash
+    assert {item.versioned_arxiv_id for item in (first, second, backward, forward)} == {
+        exact_id
     }
     async with session_factory() as session:
         assert await session.get(ArxivReadSnapshot, exact_id) is not None
@@ -1104,19 +1098,17 @@ async def test_current_read_refreshes_metadata_after_existing_cache_ttl(
         refreshed = await service.read_current("2012.40076v1", offset=3, limit=1)
 
     assert first.versioned_arxiv_id == cached.versioned_arxiv_id == "2012.40076v2"
-    assert first.content_hash == cached.content_hash
     assert cached.text == "/html/2012.40076v2"
     assert refreshed.versioned_arxiv_id == "2012.40076v3"
     assert refreshed.text == "/html/2012.40076v3"
-    assert refreshed.content_hash != cached.content_hash
     assert refreshed.renderer is ArxivRenderer.ar5iv
     assert len(requests) == 6
     async with session_factory() as session:
         previous = await session.get(ArxivReadSnapshot, "2012.40076v2")
         current = await session.get(ArxivReadSnapshot, "2012.40076v3")
         assert previous is not None and current is not None
-        assert previous.content_hash == first.content_hash
-        assert current.content_hash == refreshed.content_hash
+        assert previous.markdown == "# Introduction\n\n/html/2012.40076v2"
+        assert current.markdown == "# Introduction\n\n/html/2012.40076v3"
         assert current.renderer == "ar5iv"
 
 

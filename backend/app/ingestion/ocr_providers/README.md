@@ -54,13 +54,13 @@ snapshot. The agent resolves MinerU for each request as well. Its capability
 response reports filesystem discovery only, with an unknown (`null`) version;
 it does not guarantee that the next OCR execution will succeed.
 
-`DocumentOcrService` first checks for a saved raw response for the same provider
-and source PDF SHA-256. On a miss it calls `ensure_ready`, then `parse_pdf`, and
+`DocumentOcrService` calls `ensure_ready`, then `parse_pdf` for each OCR job, and
 commits the unmodified Markdown and structured response to the document artifact.
-Only then does it call `normalize`. Retries reuse the saved response without
-starting the runtime. Empty Markdown responses are retained for diagnosis but do
-not suppress a fresh OCR attempt. Raw responses follow document deletion and are
-loaded only for OCR recovery; normal document reads omit them.
+Only then does it call `normalize`. OCR retries run the provider again and replace
+the retained response. The previous response stays available until the provider
+returns a new one, including across fresh pipeline generations. Empty responses
+are also retained for diagnosis. Raw responses follow document deletion; normal
+document reads omit them.
 
 GLM writes the input to an isolated temporary file and runs its synchronous SDK
 in a worker thread. MinerU launches one process group and reads its paired

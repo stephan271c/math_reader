@@ -235,7 +235,6 @@ class DocumentArtifactRepository:
         *,
         document_id: UUID,
         expected_generation_id: UUID,
-        source_pdf: bytes,
         payload: str,
     ) -> bool:
         """Checkpoint paid output independently of canonical artifact publication."""
@@ -243,7 +242,7 @@ class DocumentArtifactRepository:
             update(DocumentArtifact)
             .where(
                 DocumentArtifact.document_id == document_id,
-                DocumentArtifact.source_pdf == source_pdf,
+                DocumentArtifact.source_pdf.is_not(None),
                 exists(
                     select(Document.id).where(
                         Document.id == document_id,

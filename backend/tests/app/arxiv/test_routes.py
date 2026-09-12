@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-import hashlib
 import json
 import logging
 from unittest.mock import AsyncMock, Mock
@@ -82,7 +81,6 @@ def _acquired(
         ),
         pdf_bytes=pdf_bytes,
         pdf_byte_count=len(pdf_bytes),
-        pdf_sha256=hashlib.sha256(pdf_bytes).hexdigest(),
         source=source
         or ArxivSourceFetch.downloaded(
             source_payload,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from uuid import uuid4
 
 from app.core.config import get_settings
@@ -13,7 +14,6 @@ from app.rag.models import DocumentChunk
 from app.statement_index.models import DocumentStatement
 from app.statement_index.sanitization import AppResolvedStatements
 from sqlalchemy import select
-from tests.app.factories import default_ocr_source_pdf
 from tests.app.ingestion.document_ocr.scenarios import (
     _FakeProvider,
     _PausedParseProvider,
@@ -97,7 +97,7 @@ async def test_document_ocr_service_clears_stale_statement_index(
         assert chunk is None
 
 
-async def test_document_ocr_service_suppresses_stale_source_publication(
+async def test_document_ocr_service_suppresses_stale_generation_publication(
     session_factory,
     app_factory,
 ) -> None:
@@ -121,8 +121,10 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     )
     await provider.parse_started.wait()
 
-    replacement_pdf = default_ocr_source_pdf()
     replacement_blocks = canonical_ocr_payload("Newer OCR", index=9)
+    replacement_raw = json.dumps(
+        {"provider": "fixture", "markdown": "# Newer OCR", "blocks": replacement_blocks}
+    )
     async with session_factory() as session:
         state = DocumentPipelineStateService(session)
         replacement_generation_id = await state.begin_fresh_pipeline_generation(
@@ -133,17 +135,25 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
             DocumentStatus.ocr_pending,
             expected_generation_id=replacement_generation_id,
         )
+        artifact = await session.get(DocumentArtifact, document_id)
+        assert artifact is not None
+        artifact.ocr_markdown = "# Newer OCR"
+        artifact.ocr_blocks_json = replacement_blocks
+        artifact.ocr_raw_result = replacement_raw
+        artifact.ocr_revision = 1
         await session.commit()
-    await app_factory.add_artifact(
-        document_id,
-        source_pdf=replacement_pdf,
-        ocr_markdown="# Newer OCR",
-        ocr_blocks_json=replacement_blocks,
-    )
     provider.resume_parse.set()
 
     assert await processing is PipelineTaskOutcome.SKIPPED_STALE_GENERATION
     async with session_factory() as session:
+        assert (
+            await session.scalar(
+                select(DocumentArtifact.ocr_raw_result).where(
+                    DocumentArtifact.document_id == document_id
+                )
+            )
+            == replacement_raw
+        )
         document = await session.get(Document, document_id)
         artifact = await session.get(DocumentArtifact, document_id)
         alignment_pages = list(
@@ -159,7 +169,7 @@ async def test_document_ocr_service_suppresses_stale_source_publication(
     assert document is not None
     assert artifact is not None
     assert document.status == DocumentStatus.ocr_pending
-    assert artifact.source_pdf == replacement_pdf
+    assert artifact.source_pdf == b"%PDF-1.4 fake"
     assert artifact.ocr_markdown == "# Newer OCR"
     assert artifact.ocr_blocks_json == replacement_blocks
     assert alignment_pages == []

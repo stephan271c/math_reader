@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-import app.arxiv.repository as repository_module
 from app.arxiv.repository import (
     ArxivReadSnapshotDraft,
     ArxivReadSnapshotRepository,
@@ -37,7 +36,7 @@ def _draft(
         ("converter_fingerprint", "converter\x00v1"),
     ],
 )
-def test_snapshot_draft_rejects_nul_before_hashing_or_persistence(
+def test_snapshot_draft_rejects_nul_before_persistence(
     field: str,
     value: str,
 ) -> None:
@@ -73,9 +72,7 @@ async def test_snapshot_publication_is_immutable_and_versions_are_independent(
             )
 
     assert first.markdown == winner.markdown == "version one"
-    assert first.content_hash == winner.content_hash
     assert second.markdown == "version two"
-    assert second.content_hash != first.content_hash
 
 
 async def test_snapshot_access_advances_only_the_retention_timestamp(
@@ -86,37 +83,12 @@ async def test_snapshot_access_advances_only_the_retention_timestamp(
     async with session_factory() as session:
         async with session.begin():
             repository = ArxivReadSnapshotRepository(session)
-            original = await repository.insert_if_absent(
+            await repository.insert_if_absent(
                 _draft("2012.40076v2", "stable bytes", fetched_at=fetched_at)
             )
-            content_hash = original.content_hash
             loaded = await repository.get("2012.40076v2", read_at=read_at)
 
     assert loaded is not None
     assert loaded.markdown == "stable bytes"
-    assert loaded.content_hash == content_hash
     assert loaded.fetched_at == fetched_at
     assert loaded.last_read_at == read_at
-
-
-async def test_snapshot_cache_hit_does_not_rehash_full_markdown(
-    session_factory: async_sessionmaker[AsyncSession],
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    fetched_at = datetime(2026, 1, 2, tzinfo=UTC)
-    async with session_factory() as session:
-        async with session.begin():
-            repository = ArxivReadSnapshotRepository(session)
-            await repository.insert_if_absent(
-                _draft("2012.40076v2", "stable bytes", fetched_at=fetched_at)
-            )
-
-    def reject_rehash(_value: bytes):
-        raise AssertionError("normal cache hits must not recompute the content hash")
-
-    monkeypatch.setattr(repository_module, "sha256", reject_rehash)
-    async with session_factory() as session:
-        loaded = await ArxivReadSnapshotRepository(session).get("2012.40076v2")
-
-    assert loaded is not None
-    assert loaded.markdown == "stable bytes"

@@ -77,7 +77,6 @@ class ArxivImportService:
                 title=title,
                 title_origin="arxiv" if acquired.metadata.title else "generated",
                 max_size_bytes=self.pdf_upload_max_bytes,
-                trusted_sha256=acquired.pdf_sha256,
             )
         except Exception as exc:
             if observer is not None:
