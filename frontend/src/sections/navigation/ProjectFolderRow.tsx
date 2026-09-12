@@ -61,27 +61,26 @@ export function ProjectFolderRow({
 }: ProjectFolderRowProps) {
   return (
     <div className="group">
-      <div
-        data-hover-scroll
-        className={cn(
-          "flex min-h-9 items-center gap-1 rounded-lg border pl-2 pr-0.5 transition-colors",
-          active
-            ? "border-brand/40 bg-brand/8"
-            : "border-transparent hover:border-border hover:bg-muted",
-          rename.renaming && "border-border bg-card",
-        )}
-      >
-        {rename.renaming ? (
-          <RenameProjectInlineForm
-            ariaLabel={`Rename project ${project.name}`}
-            inputClassName="h-8 rounded-lg bg-card pr-9 text-sm"
-            name={rename.name}
-            pending={rename.pending}
-            onCancel={rename.onCancel}
-            onNameChange={rename.onNameChange}
-            onSubmit={() => rename.onSubmit(project)}
-          />
-        ) : (
+      {rename.renaming ? (
+        <RenameProjectInlineForm
+          ariaLabel={`Rename project ${project.name}`}
+          inputClassName="h-9 rounded-lg bg-card pr-9 text-sm shadow-none focus-visible:border-brand"
+          name={rename.name}
+          pending={rename.pending}
+          onCancel={rename.onCancel}
+          onNameChange={rename.onNameChange}
+          onSubmit={() => rename.onSubmit(project)}
+        />
+      ) : (
+        <div
+          data-hover-scroll
+          className={cn(
+            "flex min-h-9 items-center gap-1 rounded-lg border pl-2 pr-0.5 transition-colors",
+            active
+              ? "border-brand/40 bg-brand/8"
+              : "border-transparent hover:border-border hover:bg-muted",
+          )}
+        >
           <button
             type="button"
             className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-1 text-left text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/35"
@@ -96,9 +95,6 @@ export function ProjectFolderRow({
             )}
             <HoverScrollText>{project.name}</HoverScrollText>
           </button>
-        )}
-
-        {!rename.renaming && (
           <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             <Button
               type="button"
@@ -122,8 +118,8 @@ export function ProjectFolderRow({
               onRename={() => rename.onStart(project)}
             />
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {expanded && (
         <ProjectFolderThreadList
