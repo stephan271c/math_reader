@@ -405,6 +405,48 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
   });
 });
 
+test("history preserves inherited checkpoint action restrictions", async () => {
+  const page = await withMockFetch(
+    async () =>
+      jsonResponse({
+        canonical_revision: 2,
+        has_more: false,
+        next_cursor: null,
+        messages: [
+          {
+            id: humanMessageId,
+            role: "human",
+            checkpoint_actions: "none",
+            parts: [
+              {
+                id: "human-text",
+                type: "text",
+                text: "Inherited question",
+                state: "done",
+              },
+            ],
+          },
+          {
+            id: assistantMessageId,
+            role: "ai",
+            checkpoint_actions: "fork",
+            parts: [
+              {
+                id: "seed-text",
+                type: "text",
+                text: "Seed answer",
+                state: "done",
+              },
+            ],
+          },
+        ],
+      }),
+    () => getChatThreadHistoryPageForApi(apiUrl, threadId),
+  );
+  assert.equal(page.messages[0].metadata?.checkpoint_actions, "none");
+  assert.equal(page.messages[1].metadata?.checkpoint_actions, "fork");
+});
+
 test("canonical reads reject an invalid server revision", async () => {
   await assert.rejects(
     withMockFetch(

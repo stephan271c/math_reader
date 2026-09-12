@@ -117,6 +117,9 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
       id: message.id,
       role: "user",
       metadata: {
+        ...(message.checkpoint_actions
+          ? { checkpoint_actions: message.checkpoint_actions }
+          : {}),
         ...(message.selections?.length
           ? { selections: message.selections }
           : {}),
@@ -136,6 +139,9 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
     id: message.id,
     role: "assistant",
     metadata: {
+      ...(message.checkpoint_actions
+        ? { checkpoint_actions: message.checkpoint_actions }
+        : {}),
       ...(message.activity_duration_ms !== undefined
         ? { activity_duration_ms: message.activity_duration_ms }
         : {}),

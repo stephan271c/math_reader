@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat import routes as chat_routes
@@ -17,7 +17,6 @@ from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     pdf_chat_agent_config,
 )
-from app.chat.context.assistant_metadata import assistant_metadata_from_storage
 from app.chat.enums import ChatMessageRole
 from app.chat.forking import ChatForkService
 from app.chat.models import ChatMessage, ChatThread
@@ -28,9 +27,12 @@ from app.documents.enums import DocumentChatAnchorSource
 from app.documents.models import DocumentChatAnchor
 from app.llm_registry.provenance import (
     model_execution_ref_from_message,
-    model_execution_refs_from_checkpoint_messages,
 )
-from tests.app.chat_agent_helpers import _pdf_chat_model_call_context
+from tests.app.chat_agent_helpers import (
+    EchoChatModel,
+    _pdf_chat_model_call_context,
+    create_test_pdf_chat_agent,
+)
 from tests.app.chat_message_test_support import list_persisted_chat_messages
 from tests.app.chat_streaming_helpers import (
     _ReasoningStreamingChatModel,
@@ -135,13 +137,13 @@ async def _checkpoint_contents(
         assert assistant_row is not None
         assert assistant_row.metadata_json is not None
         checkpoint_id = assistant_row.metadata_json["checkpoint_id"]
-    checkpoint = await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
+    checkpoint = await app.state.pdf_chat_agent.aget_state(
         pdf_chat_agent_config(thread_id, checkpoint_id=checkpoint_id)
     )
     assert checkpoint is not None
     return [
         message.content
-        for message in checkpoint.checkpoint["channel_values"]["messages"]
+        for message in checkpoint.values["messages"]
         if getattr(message, "type", None) in {"human", "ai"}
     ]
 
@@ -311,7 +313,7 @@ async def test_fork_creates_named_thread_with_history_through_target(
     assert failed_target_cleanup_calls == []
 
 
-async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
+async def test_fork_preserves_reasoning_and_provenance_and_owned_regeneration(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
@@ -321,271 +323,57 @@ async def test_fork_and_regeneration_keep_message_level_reasoning_semantics(
         await client.post("/api/v1/projects", json={"name": "Reasoning fork"})
     ).json()
     source = await _create_thread(client, project["id"], title="Reasoning source")
-    await _run(client, app, source["id"], "Trace this first")
-    await _run(client, app, source["id"], "Trace this second")
-    await _run(client, app, source["id"], "Later source suffix")
+    await _run(client, app, source["id"], "First reasoning")
+    await _run(client, app, source["id"], "Second reasoning")
     source_messages = await _messages(client, source["id"])
-    source_assistant = source_messages[-3]
-    source_selected_prefix = source_messages[:-2]
-    source_later_suffix = source_messages[-2:]
-    assert [message["content"] for message in source_later_suffix] == [
-        "Later source suffix",
-        "Answer with trace",
+    async with session_factory() as session:
+        source_rows = await list_persisted_chat_messages(session, UUID(source["id"]))
+        source_checkpoint_id = source_rows[-1].metadata_json["checkpoint_id"]
+    source_state = await app.state.pdf_chat_agent.aget_state(
+        pdf_chat_agent_config(source["id"], checkpoint_id=source_checkpoint_id)
+    )
+    source_provenance = [
+        model_execution_ref_from_message(message)
+        for message in source_state.values["messages"]
+        if isinstance(message, AIMessage)
     ]
-    expected_ui_parts = [
+    assert source_provenance and all(ref is not None for ref in source_provenance)
+    fork = await _fork(client, source["id"], source_messages[-1]["id"])
+    copied_messages = await _messages(client, fork["id"])
+    assert [message["metadata_json"] for message in copied_messages] == [
+        message["metadata_json"] for message in source_messages
+    ]
+    async with session_factory() as session:
+        copied_rows = await list_persisted_chat_messages(session, UUID(fork["id"]))
+        copied_checkpoint_id = copied_rows[-1].metadata_json["checkpoint_id"]
+    assert copied_checkpoint_id != source_checkpoint_id
+    copied_state = await app.state.pdf_chat_agent.aget_state(
+        pdf_chat_agent_config(fork["id"], checkpoint_id=copied_checkpoint_id)
+    )
+    assert [
+        model_execution_ref_from_message(message)
+        for message in copied_state.values["messages"]
+        if isinstance(message, AIMessage)
+    ] == source_provenance
+
+    await _run(client, app, fork["id"], "Owned reasoning")
+    owned = (await _messages(client, fork["id"]))[-1]
+    response = await client.post(
+        f"/api/v1/chat/threads/{fork['id']}/stream",
+        json={"command": "regenerate", "targetMessageId": owned["id"]},
+    )
+    assert response.status_code == 200, response.text
+    regenerated = await _messages(client, fork["id"])
+    assert regenerated[-1]["id"] != owned["id"]
+    assert [
+        {key: part[key] for key in ("type", "text", "state")}
+        for part in regenerated[-1]["parts"]
+    ] == [
         {"type": "reasoning", "text": "Plan exactly.", "state": "done"},
         {"type": "text", "text": "Answer with trace", "state": "done"},
     ]
-    assert all(
-        [
-            {key: part[key] for key in ("type", "text", "state")}
-            for part in assistant["metadata_json"]["ui_parts"]
-        ]
-        == expected_ui_parts
-        for assistant in source_messages[1::2]
-    )
-
-    async with session_factory() as session:
-        source_rows = await list_persisted_chat_messages(
-            session,
-            UUID(source["id"]),
-            include_turn_context=True,
-        )
-        source_metadata_before = [
-            deepcopy(row.metadata_json) for row in source_rows[1::2]
-        ]
-        source_target_assistant_row = source_rows[-3]
-        source_target_human_row = source_rows[-4]
-        source_target_metadata = assistant_metadata_from_storage(
-            source_target_assistant_row.metadata_json,
-            message_id=source_target_assistant_row.id,
-        )
-        source_latest_metadata = assistant_metadata_from_storage(
-            source_rows[-1].metadata_json,
-            message_id=source_rows[-1].id,
-        )
-    assert source_target_metadata.checkpoint_id is not None
-    assert source_latest_metadata.checkpoint_id is not None
-    source_checkpoint = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                source["id"],
-                checkpoint_id=source_target_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert source_checkpoint is not None
-    source_checkpoint_messages = deepcopy(
-        source_checkpoint.checkpoint["channel_values"]["messages"]
-    )
-    source_actual = model_execution_refs_from_checkpoint_messages(
-        source_checkpoint_messages,
-        after_human_message_id=source_target_human_row.id,
-    )
-    assert source_actual
-    source_latest_checkpoint = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                source["id"],
-                checkpoint_id=source_latest_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert source_latest_checkpoint is not None
-    source_latest_checkpoint_messages = deepcopy(
-        source_latest_checkpoint.checkpoint["channel_values"]["messages"]
-    )
-    source_provenance = [
-        (message.id, model_execution_ref_from_message(message))
-        for message in source_checkpoint_messages
-        if isinstance(message, AIMessage)
-    ]
-    source_latest_provenance = [
-        (message.id, model_execution_ref_from_message(message))
-        for message in source_latest_checkpoint_messages
-        if isinstance(message, AIMessage)
-    ]
-    assert source_latest_provenance[:-1] == source_provenance
-    assert source_latest_provenance[-1][0] not in {
-        message_id for message_id, _ in source_provenance
-    }
-    assert source_latest_provenance[-1][1] is not None
-
-    forked = await _fork(client, source["id"], source_assistant["id"])
-    fork_messages = await _messages(client, forked["id"])
-    copied_assistant = fork_messages[-1]
-    assert copied_assistant["id"] != source_assistant["id"]
-    assert [message["content"] for message in fork_messages] == [
-        message["content"] for message in source_selected_prefix
-    ]
-    assert all(message["content"] != "Later source suffix" for message in fork_messages)
-    assert [assistant["metadata_json"] for assistant in fork_messages[1::2]] == [
-        assistant["metadata_json"] for assistant in source_selected_prefix[1::2]
-    ]
-
-    async with session_factory() as session:
-        fork_rows = await list_persisted_chat_messages(
-            session,
-            UUID(forked["id"]),
-            include_turn_context=True,
-        )
-        copied_target_metadata = assistant_metadata_from_storage(
-            fork_rows[-1].metadata_json,
-            message_id=fork_rows[-1].id,
-        )
-    assert copied_target_metadata.checkpoint_id is not None
-    copied_checkpoint = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                forked["id"],
-                checkpoint_id=copied_target_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert copied_checkpoint is not None
-    copied_checkpoint_messages = copied_checkpoint.checkpoint["channel_values"][
-        "messages"
-    ]
-    assert [
-        (message.type, message.content)
-        for message in copied_checkpoint_messages
-        if isinstance(message, (HumanMessage, AIMessage))
-    ] == [
-        (message.type, message.content)
-        for message in source_checkpoint_messages
-        if isinstance(message, (HumanMessage, AIMessage))
-    ]
-    copied_refs = [
-        model_execution_ref_from_message(message)
-        for message in copied_checkpoint_messages
-        if isinstance(message, AIMessage)
-    ]
-    source_refs = [
-        model_execution_ref_from_message(message)
-        for message in source_checkpoint_messages
-        if isinstance(message, AIMessage)
-    ]
-    assert all(ref is not None for ref in copied_refs)
-    assert copied_refs == source_refs
-    assert len(copied_refs) + 1 == len(source_latest_provenance)
-    copied_actual = model_execution_refs_from_checkpoint_messages(
-        copied_checkpoint_messages,
-        after_human_message_id=fork_rows[-2].id,
-    )
-    assert copied_actual == source_actual
-
-    regenerated_response = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/stream",
-        json={
-            "command": "regenerate",
-            "targetMessageId": copied_assistant["id"],
-        },
-    )
-    assert regenerated_response.status_code == 200, regenerated_response.text
-    regenerated = await _messages(client, forked["id"])
-    assert regenerated[-1]["id"] != copied_assistant["id"]
-    assert [
-        {key: part[key] for key in ("type", "text", "state")}
-        for part in regenerated[-1]["metadata_json"]["ui_parts"]
-    ] == expected_ui_parts
-    assert [message["content"] for message in regenerated[:-1]] == [
-        message["content"] for message in source_selected_prefix[:-1]
-    ]
-    assert all(message["content"] != "Later source suffix" for message in regenerated)
-
-    async with session_factory() as session:
-        regenerated_rows = await list_persisted_chat_messages(
-            session,
-            UUID(forked["id"]),
-            include_turn_context=True,
-        )
-        regenerated_human = regenerated_rows[-2]
-        regenerated_assistant = regenerated_rows[-1]
-        regenerated_metadata = assistant_metadata_from_storage(
-            regenerated_assistant.metadata_json,
-            message_id=regenerated_assistant.id,
-        )
-    assert regenerated_metadata.checkpoint_id is not None
-    regenerated_checkpoint = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                forked["id"],
-                checkpoint_id=regenerated_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert regenerated_checkpoint is not None
-    regenerated_checkpoint_messages = regenerated_checkpoint.checkpoint[
-        "channel_values"
-    ]["messages"]
-    assert [
-        message.id
-        for message in regenerated_checkpoint_messages
-        if isinstance(message, HumanMessage)
-    ] == [str(fork_rows[0].id), str(regenerated_human.id)]
-    assert [
-        message.id
-        for message in regenerated_checkpoint_messages
-        if isinstance(message, AIMessage)
-    ][0] == next(
-        message.id
-        for message in copied_checkpoint_messages
-        if isinstance(message, AIMessage)
-    )
-    assert (
-        model_execution_ref_from_message(
-            next(
-                message
-                for message in regenerated_checkpoint_messages
-                if isinstance(message, AIMessage)
-            )
-        )
-        == copied_refs[0]
-    )
-    assert sum(
-        isinstance(message, AIMessage) for message in regenerated_checkpoint_messages
-    ) == len(copied_refs)
-    actual = model_execution_refs_from_checkpoint_messages(
-        regenerated_checkpoint_messages,
-        after_human_message_id=regenerated_human.id,
-    )
-    assert actual
-
+    assert regenerated[:-2] == copied_messages
     assert await _messages(client, source["id"]) == source_messages
-    async with session_factory() as session:
-        source_rows_after = await list_persisted_chat_messages(
-            session,
-            UUID(source["id"]),
-            include_turn_context=True,
-        )
-    assert [row.metadata_json for row in source_rows_after[1::2]] == (
-        source_metadata_before
-    )
-    source_checkpoint_after = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                source["id"],
-                checkpoint_id=source_target_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert source_checkpoint_after is not None
-    assert source_checkpoint_after.checkpoint["channel_values"]["messages"] == (
-        source_checkpoint_messages
-    )
-    source_latest_checkpoint_after = (
-        await app.state.pdf_chat_checkpoint_history.checkpointer.aget_tuple(
-            pdf_chat_agent_config(
-                source["id"],
-                checkpoint_id=source_latest_metadata.checkpoint_id,
-            )
-        )
-    )
-    assert source_latest_checkpoint_after is not None
-    assert (
-        source_latest_checkpoint_after.checkpoint["channel_values"]["messages"]
-        == source_latest_checkpoint_messages
-    )
 
 
 async def test_fork_rejects_active_source_then_succeeds_after_settlement(
@@ -780,7 +568,8 @@ async def test_fork_copies_only_relational_anchor_prefix(
             (ChatMessageRole.ai, "Echo: First question"),
         ]
         copied_assistant = fork_rows[1]
-        assert copied_assistant.metadata_json["checkpoint_id"] == source_checkpoint_id
+        assert copied_assistant.metadata_json["checkpoint_id"] != source_checkpoint_id
+        assert copied_assistant.metadata_json["fork_seed"] is True
 
         fork_anchors = await _anchors_for_thread(session, fork_thread_id)
         assert len(fork_anchors) == 2
@@ -828,64 +617,130 @@ async def test_fork_copies_only_relational_anchor_prefix(
         )
 
 
-async def test_fork_a5_regenerates_and_continues_without_mutating_a10(
+async def test_inherited_actions_match_seed_boundary_and_owned_turns_remain_editable(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    project = (await client.post("/api/v1/projects", json={"name": "Deep fork"})).json()
-    source = await _create_thread(client, project["id"], title="Ten turns")
-    for turn in range(1, 11):
+    project = (
+        await client.post("/api/v1/projects", json={"name": "Fork actions"})
+    ).json()
+    source = await _create_thread(client, project["id"], title="Three turns")
+    for turn in range(1, 4):
         await _run(client, app, source["id"], f"Question {turn}")
     source_messages = await _messages(client, source["id"])
-    source_a5 = source_messages[9]
-
-    forked = await _fork(client, source["id"], source_a5["id"])
-    fork_messages = await _messages(client, forked["id"])
-
-    assert [message["content"] for message in fork_messages] == [
-        content
-        for turn in range(1, 6)
-        for content in (f"Question {turn}", f"Echo: Question {turn}")
+    assert all("checkpoint_actions" not in message for message in source_messages)
+    fork = await _fork(client, source["id"], source_messages[3]["id"])
+    inherited = await _messages(client, fork["id"])
+    assert [message["content"] for message in inherited] == [
+        message["content"] for message in source_messages[:4]
     ]
-    assert len(fork_messages) == 10
-    assert {message["id"] for message in fork_messages}.isdisjoint(
-        {message["id"] for message in source_messages}
-    )
+    assert [message["checkpoint_actions"] for message in inherited] == [
+        "none",
+        "none",
+        "none",
+        "fork",
+    ]
     async with session_factory() as session:
-        fork_rows = await list_persisted_chat_messages(session, UUID(forked["id"]))
-        for assistant_row in fork_rows[1::2]:
-            assert assistant_row.metadata_json is not None
-            assert isinstance(assistant_row.metadata_json["checkpoint_id"], str)
+        rows = await list_persisted_chat_messages(session, UUID(fork["id"]))
+    assert all(
+        row.turn_id is None and row.input_checkpoint_id is None for row in rows[:-1]
+    )
+    assert not (rows[1].metadata_json or {}).get("checkpoint_id")
+    assert rows[-1].turn_id is not None
+    assert rows[-1].metadata_json["fork_seed"] is True
 
-    copied_a5_id = fork_messages[-1]["id"]
+    for target in inherited[1::2]:
+        response = await client.post(
+            f"/api/v1/chat/threads/{fork['id']}/stream",
+            json={"command": "regenerate", "targetMessageId": target["id"]},
+        )
+        assert response.status_code == 409, response.text
+    for target in inherited[::2]:
+        response = await client.post(
+            f"/api/v1/chat/threads/{fork['id']}/stream",
+            json={
+                "command": "edit",
+                "targetMessageId": target["id"],
+                "text": "Unavailable edit",
+                "workspaceState": _workspace_state(),
+            },
+        )
+        assert response.status_code == 409, response.text
+    response = await client.post(
+        f"/api/v1/chat/threads/{fork['id']}/messages/{inherited[1]['id']}/fork",
+        json={"workspaceState": _workspace_state()},
+    )
+    assert response.status_code == 409, response.text
+    assert await _messages(client, fork["id"]) == inherited
+
+    nested = await _fork(client, fork["id"], inherited[-1]["id"])
+    assert [
+        message["content"] for message in await _messages(client, nested["id"])
+    ] == [message["content"] for message in inherited]
+    await _run(client, app, fork["id"], "Owned question")
+    owned_messages = await _messages(client, fork["id"])
+    assert all("checkpoint_actions" not in message for message in owned_messages[-2:])
     regeneration = await client.post(
-        f"/api/v1/chat/threads/{forked['id']}/stream",
-        json={
-            "command": "regenerate",
-            "targetMessageId": copied_a5_id,
-        },
+        f"/api/v1/chat/threads/{fork['id']}/stream",
+        json={"command": "regenerate", "targetMessageId": owned_messages[-1]["id"]},
     )
     assert regeneration.status_code == 200, regeneration.text
-    regenerated = await _messages(client, forked["id"])
-    assert len(regenerated) == 10
-    assert regenerated[-1]["id"] != copied_a5_id
-    assert regenerated[-1]["content"] == "Echo: Question 5"
-
-    await _run(client, app, forked["id"], "Fork-only question")
-    continued = await _messages(client, forked["id"])
-    assert [message["content"] for message in continued[-2:]] == [
-        "Fork-only question",
-        "Echo: Fork-only question",
+    regenerated = await _messages(client, fork["id"])
+    assert regenerated[-1]["id"] != owned_messages[-1]["id"]
+    assert regenerated[:-2] == inherited
+    edit = await client.post(
+        f"/api/v1/chat/threads/{fork['id']}/stream",
+        json={
+            "command": "edit",
+            "targetMessageId": regenerated[-2]["id"],
+            "text": "Edited owned question",
+            "workspaceState": _workspace_state(),
+        },
+    )
+    assert edit.status_code == 200, edit.text
+    edited = await _messages(client, fork["id"])
+    assert [message["content"] for message in edited[-2:]] == [
+        "Edited owned question",
+        "Echo: Edited owned question",
     ]
+    assert edited[:-2] == inherited
 
-    copied_a3 = regenerated[5]
-    nested_fork = await _fork(client, forked["id"], copied_a3["id"])
-    nested_messages = await _messages(client, nested_fork["id"])
-    assert [message["content"] for message in nested_messages] == [
-        content
-        for turn in range(1, 4)
-        for content in (f"Question {turn}", f"Echo: Question {turn}")
+    class UnavailableModel(EchoChatModel):
+        def _generate(self, *args, **kwargs):
+            raise RuntimeError("Provider temporarily unavailable")
+
+    original_agent = app.state.pdf_chat_agent
+    app.state.pdf_chat_agent = create_test_pdf_chat_agent(
+        model=UnavailableModel(),
+        checkpointer=app.state.pdf_chat_checkpoint_history.checkpointer,
+        session_factory=session_factory,
+    )
+    try:
+        failed = await client.post(
+            f"/api/v1/chat/threads/{fork['id']}/stream",
+            json={
+                "command": "submit",
+                "text": "Retry owned question",
+                "workspaceState": _workspace_state(),
+                "selections": [],
+            },
+        )
+        assert failed.status_code == 200, failed.text
+    finally:
+        app.state.pdf_chat_agent = original_agent
+    unanswered = await _messages(client, fork["id"])
+    assert unanswered[-1]["role"] == "human"
+    retry = await client.post(
+        f"/api/v1/chat/threads/{fork['id']}/stream",
+        json={"command": "regenerate", "targetMessageId": unanswered[-1]["id"]},
+    )
+    assert retry.status_code == 200, retry.text
+    retried = await _messages(client, fork["id"])
+    assert retried[:-2] == edited
+    assert [message["content"] for message in retried[-2:]] == [
+        "Retry owned question",
+        "Echo: Retry owned question",
     ]
     assert await _messages(client, source["id"]) == source_messages
 
@@ -1175,7 +1030,7 @@ async def test_undecodable_earlier_assistant_rolls_back_fork_before_checkpoint_c
     assert [thread["id"] for thread in threads] == [source["id"]]
 
 
-async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespace(
+async def test_partial_seed_save_failure_removes_target_thread_and_namespace(
     client,
     app,
     monkeypatch,
@@ -1199,7 +1054,7 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
         nonlocal put_calls
         put_calls += 1
         if put_calls == 2:
-            raise RuntimeError("checkpoint copy failed")
+            raise RuntimeError("checkpoint seed save failed")
         return await original_aput(*args, **kwargs)
 
     async def record_delete_thread(thread_id: UUID) -> None:
@@ -1209,7 +1064,7 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
     monkeypatch.setattr(checkpointer, "aput", fail_after_one_checkpoint)
     monkeypatch.setattr(history, "delete_thread", record_delete_thread)
 
-    with pytest.raises(RuntimeError, match="checkpoint copy failed"):
+    with pytest.raises(RuntimeError, match="checkpoint seed save failed"):
         await client.post(
             f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
             json={"workspaceState": _workspace_state()},
@@ -1228,6 +1083,10 @@ async def test_partial_checkpoint_copy_failure_removes_target_thread_and_namespa
     ).json()
     assert [thread["id"] for thread in threads] == [source["id"]]
     assert await _messages(client, source["id"]) == source_messages
+    await _run(client, app, source["id"], "Source still works")
+    assert (await _messages(client, source["id"]))[-1]["content"] == (
+        "Echo: Source still works"
+    )
 
 
 async def test_failed_fork_cleanup_releases_chat_gates_after_sql_rollback(
@@ -1448,7 +1307,7 @@ async def test_invalid_fork_workspace_leaves_no_clone_or_checkpoint_residue(
     assert await _messages(client, source["id"]) == source_messages
 
 
-async def test_relational_failure_after_checkpoint_copy_cleans_both_stores(
+async def test_sql_commit_failure_after_seed_cleans_both_stores(
     client,
     app,
     monkeypatch,
@@ -1462,30 +1321,31 @@ async def test_relational_failure_after_checkpoint_copy_cleans_both_stores(
     assistant = source_messages[-1]
     history = app.state.pdf_chat_checkpoint_history
     original_delete_thread = history.delete_thread
-    original_workspace_read = ChatRepository.thread_workspace_read
     copied_target_ids = _capture_checkpoint_fork_targets(app, monkeypatch)
     deleted_thread_ids: list[UUID] = []
-    workspace_read_failed = False
 
-    async def fail_workspace_read(self, thread, **kwargs):
-        nonlocal workspace_read_failed
-        if not workspace_read_failed:
-            workspace_read_failed = True
+    def fail_fork_commit(session) -> None:
+        if any(
+            isinstance(row, ChatThread) and row.id in copied_target_ids
+            for row in session.identity_map.values()
+        ):
             raise RuntimeError("relational fork failed")
-        return await original_workspace_read(self, thread, **kwargs)
 
     async def record_delete_thread(thread_id: UUID) -> None:
         deleted_thread_ids.append(thread_id)
         await original_delete_thread(thread_id)
 
-    monkeypatch.setattr(ChatRepository, "thread_workspace_read", fail_workspace_read)
     monkeypatch.setattr(history, "delete_thread", record_delete_thread)
 
-    with pytest.raises(RuntimeError, match="relational fork failed"):
-        await client.post(
-            f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
-            json={"workspaceState": _workspace_state()},
-        )
+    event.listen(AsyncSession.sync_session_class, "before_commit", fail_fork_commit)
+    try:
+        with pytest.raises(RuntimeError, match="relational fork failed"):
+            await client.post(
+                f"/api/v1/chat/threads/{source['id']}/messages/{assistant['id']}/fork",
+                json={"workspaceState": _workspace_state()},
+            )
+    finally:
+        event.remove(AsyncSession.sync_session_class, "before_commit", fail_fork_commit)
 
     assert len(copied_target_ids) == 1
     copied_target_id = copied_target_ids[0]

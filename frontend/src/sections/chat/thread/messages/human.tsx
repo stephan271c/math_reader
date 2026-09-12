@@ -91,22 +91,24 @@ export const HumanMessage = memo(function HumanMessage({
               <RotateCcw className="size-4" />
             </TooltipIconButton>
           ) : null}
-          <ActionBarPrimitive.Edit
-            render={
-              <TooltipIconButton
-                variant="ghost"
-                className="size-8"
-                disabled={isLoading || !canEdit}
-                tooltip={
-                  canEdit
-                    ? "Edit"
-                    : "Send or remove draft annotations before editing"
-                }
-              />
-            }
-          >
-            <Pencil className="size-4" />
-          </ActionBarPrimitive.Edit>
+          {message.metadata?.checkpoint_actions === undefined ? (
+            <ActionBarPrimitive.Edit
+              render={
+                <TooltipIconButton
+                  variant="ghost"
+                  className="size-8"
+                  disabled={isLoading || !canEdit}
+                  tooltip={
+                    canEdit
+                      ? "Edit"
+                      : "Send or remove draft annotations before editing"
+                  }
+                />
+              }
+            >
+              <Pencil className="size-4" />
+            </ActionBarPrimitive.Edit>
+          ) : null}
         </ActionBarPrimitive.Root>
       </div>
     </MessagePrimitive.Root>

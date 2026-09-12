@@ -63,7 +63,9 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent | None:
             checkpoint_history = PdfChatCheckpointHistory(
                 agent=agent, checkpointer=checkpointer
             )
-            checkpoint_forker = PdfChatCheckpointForker(checkpointer=checkpointer)
+            checkpoint_forker = PdfChatCheckpointForker(
+                agent=agent, checkpoint_history=checkpoint_history
+            )
     except Exception:
         await exit_stack.aclose()
         raise

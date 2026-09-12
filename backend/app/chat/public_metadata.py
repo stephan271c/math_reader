@@ -391,6 +391,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
     context_snapshot: ChatContextSnapshot | MISSING = MISSING
+    checkpoint_actions: Literal["none", "fork"] | MISSING = MISSING
 
     @field_serializer("selections")
     def _serialize_projected_selections(
@@ -452,6 +453,10 @@ def project_public_assistant_metadata(
     """Project trusted typed assistant metadata without reparsing its structure."""
 
     values: dict[str, object] = {}
+    if metadata.checkpoint_id is None:
+        values["checkpoint_actions"] = "none"
+    elif metadata.fork_seed:
+        values["checkpoint_actions"] = "fork"
     if metadata.citation_context is not None:
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)

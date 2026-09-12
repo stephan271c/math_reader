@@ -56,6 +56,7 @@ type RuntimeHarnessProps = Readonly<{
   initialRunning?: boolean;
   onControls?: (controls: RuntimeHarnessControls) => void;
   reloads: Array<string | null>;
+  forks?: string[];
 }>;
 
 function assertSingleRespondingStatus(container: HTMLElement): void {
@@ -70,6 +71,7 @@ function RuntimeHarness({
   initialRunning = false,
   onControls,
   reloads,
+  forks,
 }: RuntimeHarnessProps) {
   const selectedLocalThreadId = useAuiState((state) => state.threadListItem.id);
   const selectedThreadPresentation = useMathReaderChatThreadPresentation(
@@ -143,7 +145,7 @@ function RuntimeHarness({
           chatStarted
           createEditRunContext={() => null}
           footer={null}
-          onFork={() => undefined}
+          onFork={(messageId) => forks?.push(messageId)}
           projectDocuments={[]}
         />
       </PdfViewerHighlightContext.Provider>
@@ -486,6 +488,96 @@ test("malformed assistant retries only its canonical user parent after settlemen
     .setup()
     .click(await view.findByRole("button", { name: "Retry" }));
   await waitFor(() => assert.deepEqual(reloads, ["retry-user"]));
+});
+
+test("inherited history permits another fork only at its seed and owned turns retain actions", async (t) => {
+  const reloads: Array<string | null> = [];
+  const forks: string[] = [];
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const inheritedHuman: PdfChatMessage = {
+    ...userMessage("inherited-user"),
+    metadata: { checkpoint_actions: "none" },
+  };
+  const inheritedAssistant: PdfChatMessage = {
+    ...assistantMessage("inherited-assistant", "Earlier inherited answer"),
+    metadata: { checkpoint_actions: "none" },
+  };
+  const seed: PdfChatMessage = {
+    ...assistantMessage("seed-assistant", "Inherited seed answer"),
+    metadata: { checkpoint_actions: "fork" },
+  };
+  const inherited = [inheritedHuman, inheritedAssistant, seed];
+  const view = renderMessageList(t, {
+    initialMessages: inherited,
+    onControls: (value) => {
+      controls.current = value;
+    },
+    reloads,
+    forks,
+  });
+  await view.findByText("Inherited seed answer");
+  assert.ok(view.getByText("Earlier inherited answer"));
+  assert.equal(view.queryByRole("button", { name: "Edit" }), null);
+  assert.equal(
+    view.queryByRole("button", { name: "Regenerate response" }),
+    null,
+  );
+  assert.equal(
+    view.getAllByRole("button", { name: "Fork conversation" }).length,
+    1,
+  );
+  await userEvent
+    .setup()
+    .click(view.getByRole("button", { name: "Fork conversation" }));
+  assert.deepEqual(forks, ["seed-assistant"]);
+
+  assert.ok(controls.current);
+  const mountedControls = controls.current;
+  await act(async () => {
+    mountedControls.updateMessages([
+      ...inherited,
+      userMessage("owned-user", "New question"),
+      assistantMessage("owned-assistant", "New answer"),
+    ]);
+  });
+  await view.findByText("New answer");
+  assert.equal(view.getAllByRole("button", { name: "Edit" }).length, 1);
+  assert.equal(
+    view.getAllByRole("button", { name: "Fork conversation" }).length,
+    2,
+  );
+  await userEvent
+    .setup()
+    .click(view.getByRole("button", { name: "Regenerate response" }));
+  await waitFor(() => assert.deepEqual(reloads, ["owned-user"]));
+});
+
+test("inherited human tail cannot retry even when an assistant payload is malformed", async (t) => {
+  const controls = { current: null as RuntimeHarnessControls | null };
+  const inherited: PdfChatMessage = {
+    ...userMessage("inherited-user"),
+    metadata: { checkpoint_actions: "none" },
+  };
+  const view = renderMessageList(t, {
+    initialMessages: [inherited],
+    onControls: (value) => {
+      controls.current = value;
+    },
+    reloads: [],
+  });
+  await view.findByText("Question");
+  assert.equal(view.queryByRole("button", { name: "Retry response" }), null);
+  assert.equal(view.queryByRole("button", { name: "Edit" }), null);
+
+  assert.ok(controls.current);
+  const mountedControls = controls.current;
+  await act(async () => {
+    mountedControls.updateMessages([
+      inherited,
+      userMessage("malformed-assistant"),
+    ]);
+  });
+  assert.equal(view.queryByRole("button", { name: "Retry" }), null);
 });
 
 test("thread action admission rechecks the live running state", () => {

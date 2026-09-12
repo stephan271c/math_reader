@@ -20,7 +20,7 @@ pipelines or exposing provider/LangGraph details in the HTTP contract.
 - `assistant_payloads.py`, `public_metadata.py`, and
   `statement_mention_annotations.py` separate trusted internal assistant values
   from the closed history response.
-- `forking.py` coordinates relational and checkpoint-history clones;
+- `forking.py` copies the visible transcript and seeds independent agent state;
   `observability.py` records correlated model usage and stream timing.
 - `context/` owns immutable context facts, versioned metadata codecs, bounded
   prompt rendering, and replay snapshots.
@@ -59,7 +59,18 @@ reports current activity and canonical revision rather than replaying events.
 
 History reads use one bounded keyset page whose messages and thread revision
 come from the same SQL statement. Edits and regeneration target persisted turn
-facts; forks copy a visible SQL prefix and validated checkpoint ancestry.
+facts. Forks copy a visible SQL prefix and the reconstructed agent state at its
+selected completed response. The new conversation has its own checkpoint thread,
+so deleting the source cannot remove its messages or internal working files.
+Project PDFs and saved Markdown remain shared project-owned documents.
+
+A fork begins its execution history at that seed. Earlier inherited messages
+remain readable context; their source checkpoint pointers are removed. The seed
+supports continuation and another fork, while edit, retry, and regeneration apply
+to turns executed in the new conversation. History exposes these capabilities so
+the UI offers only available actions. A fork is published only after both its
+state and transcript are saved; failure rolls back the new conversation and
+attempts cleanup of its partial checkpoint thread.
 
 ## Usage
 

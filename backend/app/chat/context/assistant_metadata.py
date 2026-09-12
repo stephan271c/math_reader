@@ -264,6 +264,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
     citation_context: AssistantCitationContext | None = None
     checkpoint_id: StrictStr | None = None
     # The initial fork owns a completed boundary, but no replayable input turn.
+    fork_seed: Literal[True] | None = None
     # Optional only for text-only responses and duration-free legacy rows.
     activity_duration_ms: AssistantDurationMs | None = None
     context_snapshot: ChatContextSnapshot | None = None
@@ -275,6 +276,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
             for name in (
                 "citation_context",
                 "checkpoint_id",
+                "fork_seed",
                 "activity_duration_ms",
                 "context_snapshot",
             ):

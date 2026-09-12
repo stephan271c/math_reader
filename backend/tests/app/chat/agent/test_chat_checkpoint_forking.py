@@ -1,341 +1,281 @@
-from __future__ import annotations
+"""Fork complete application graph state without retaining source execution history."""
 
 from copy import deepcopy
 from uuid import uuid4
 
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langgraph.checkpoint.base import CheckpointTuple
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from app.chat.checkpoints import CanonicalCheckpointError
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.runtime_config import (
-    CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
-    CHAT_THREAD_ID_METADATA_KEY,
-    CHAT_TURN_ID_METADATA_KEY,
-    pdf_chat_agent_config,
+from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.checkpoints import CanonicalCheckpointError
+from tests.app.chat_agent_helpers import (
+    ScriptedToolChatModel,
+    _pdf_chat_model_call_context,
+    create_test_pdf_chat_agent,
 )
 
 
-from tests.app.chat.agent.checkpoint_test_support import (
-    _checkpoint_messages,
-    _run_turn,
-)
+@pytest.fixture(autouse=True)
+def _allow_local_graph_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def allow_tools(tools, **kwargs):
+        return list(tools)
+
+    monkeypatch.setattr(
+        "app.chat.agent.external_source_authorization.authorized_model_tools",
+        allow_tools,
+    )
 
 
-def _pending_application_messages(checkpoint: CheckpointTuple) -> list[BaseMessage]:
-    messages: list[BaseMessage] = []
-    for _task_id, channel, value in checkpoint.pending_writes or ():
-        if channel != "messages" or not isinstance(value, list):
-            continue
-        messages.extend(item for item in value if isinstance(item, BaseMessage))
-    return messages
-
-
-async def test_fork_remaps_application_messages_and_head_identity(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
+async def test_fork_remaps_state_once_without_mutating_the_source() -> None:
+    source_id, target_id, turn_id = uuid4(), uuid4(), uuid4()
+    human_id, assistant_id = uuid4(), uuid4()
+    copied_human_id, copied_assistant_id = uuid4(), uuid4()
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
-    source_thread_id = uuid4()
-    target_thread_id = uuid4()
-    turn_id = uuid4()
-    source_human_id = uuid4()
-    source_assistant_id = uuid4()
-    target_human_id = uuid4()
-    target_assistant_id = uuid4()
-
-    await _run_turn(
-        checkpointer,
-        session_factory=session_factory,
-        thread_id=str(source_thread_id),
-        turn_id=str(turn_id),
-        content="Question",
-        message_id=str(source_human_id),
-        assistant_run_id=str(source_assistant_id),
+    model = ScriptedToolChatModel(
+        responses=[AIMessage(content="Answer", id=str(assistant_id))]
     )
-    source_ref = await history.canonical_ref_for_completed_assistant(
-        thread_id=source_thread_id,
-        turn_id=turn_id,
-        assistant_run_id=source_assistant_id,
-    )
-
-    copied_ref = await forker.fork_thread_at_assistant_turn(
-        source_thread_id=source_thread_id,
-        target_thread_id=target_thread_id,
-        canonical_ref=source_ref,
-        message_id_map={
-            source_human_id: target_human_id,
-            source_assistant_id: target_assistant_id,
+    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
+    await agent.ainvoke(
+        {
+            "messages": [
+                SystemMessage(
+                    content=(
+                        '<chat_annotations count="1">\n'
+                        f'<chat_annotation index="1" source_message_id="{assistant_id}" '
+                        'source_role="assistant" body_index="0">\n'
+                        "<selected_text>Evidence</selected_text>\n"
+                        "</chat_annotation>\n</chat_annotations>"
+                    ),
+                    id="annotation-context",
+                ),
+                HumanMessage(content="Question", id=str(human_id)),
+            ],
         },
-    )
-
-    copied_messages = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(target_thread_id),
-        checkpoint_id=copied_ref.checkpoint_id,
-    )
-    assert [(type(message), message.id) for message in copied_messages] == [
-        (HumanMessage, str(target_human_id)),
-        (AIMessage, str(target_assistant_id)),
-    ]
-    copied_head = await checkpointer.aget_tuple(
         pdf_chat_agent_config(
-            str(target_thread_id), checkpoint_id=copied_ref.checkpoint_id
-        )
-    )
-    assert copied_head is not None
-    assert {
-        key: copied_head.metadata[key]
-        for key in (
-            CHAT_THREAD_ID_METADATA_KEY,
-            CHAT_TURN_ID_METADATA_KEY,
-            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
-        )
-    } == {
-        CHAT_THREAD_ID_METADATA_KEY: str(target_thread_id),
-        CHAT_TURN_ID_METADATA_KEY: str(turn_id),
-        CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(target_assistant_id),
-    }
-
-
-async def test_fork_remaps_pending_application_message_ids(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
-    source_thread_id = uuid4()
-    target_thread_id = uuid4()
-    turn_id = uuid4()
-    source_human_id = uuid4()
-    source_assistant_id = uuid4()
-    target_human_id = uuid4()
-    target_assistant_id = uuid4()
-
-    await _run_turn(
-        checkpointer,
-        session_factory=session_factory,
-        thread_id=str(source_thread_id),
-        turn_id=str(turn_id),
-        content="Question",
-        message_id=str(source_human_id),
-        assistant_run_id=str(source_assistant_id),
-    )
-    source_ref = await history.canonical_ref_for_completed_assistant(
-        thread_id=source_thread_id,
-        turn_id=turn_id,
-        assistant_run_id=source_assistant_id,
-    )
-    await checkpointer.aput_writes(
-        pdf_chat_agent_config(
-            str(source_thread_id), checkpoint_id=source_ref.checkpoint_id
+            str(source_id), turn_id=str(turn_id), assistant_run_id=str(assistant_id)
         ),
-        [
-            (
-                "messages",
-                [
-                    HumanMessage(content="pending human", id=str(source_human_id)),
-                    AIMessage(
-                        content="pending assistant",
-                        id=str(source_assistant_id),
-                    ),
-                ],
-            )
-        ],
-        "pending-task",
+        context=_pdf_chat_model_call_context(project_id=str(uuid4())),
     )
-
-    copied_ref = await forker.fork_thread_at_assistant_turn(
-        source_thread_id=source_thread_id,
-        target_thread_id=target_thread_id,
+    source_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=source_id, turn_id=turn_id, assistant_run_id=assistant_id
+    )
+    source_before = deepcopy(
+        (await history.state_for_checkpoint(thread_id=source_id, ref=source_ref)).values
+    )
+    copied_ref = await PdfChatCheckpointForker(
+        agent=agent, checkpoint_history=history
+    ).fork_thread_at_assistant_turn(
+        source_thread_id=source_id,
+        target_thread_id=target_id,
         canonical_ref=source_ref,
-        message_id_map={
-            source_human_id: target_human_id,
-            source_assistant_id: target_assistant_id,
-        },
+        message_id_map={human_id: copied_human_id, assistant_id: copied_assistant_id},
     )
 
-    copied_head = await checkpointer.aget_tuple(
+    assert copied_ref.checkpoint_id != source_ref.checkpoint_id
+    assert copied_ref.turn_id == turn_id
+    assert copied_ref.producer_assistant_run_id == copied_assistant_id
+    copied_state = await history.state_for_checkpoint(
+        thread_id=target_id, ref=copied_ref
+    )
+    assert copied_state.next == ()
+    assert copied_state.tasks == ()
+    copied_messages = copied_state.values["messages"]
+    assert [(type(message), message.id) for message in copied_messages] == [
+        (SystemMessage, "annotation-context"),
+        (HumanMessage, str(copied_human_id)),
+        (AIMessage, str(copied_assistant_id)),
+    ]
+    assert f'source_message_id="{copied_assistant_id}"' in copied_messages[0].content
+    assert (
+        await history.state_for_checkpoint(thread_id=source_id, ref=source_ref)
+    ).values == source_before
+    source_checkpoint_ids = {
+        state.config["configurable"]["checkpoint_id"]
+        async for state in agent.aget_state_history(
+            pdf_chat_agent_config(str(source_id))
+        )
+    }
+    copied_states = [
+        state
+        async for state in agent.aget_state_history(
+            pdf_chat_agent_config(str(target_id))
+        )
+    ]
+    assert copied_states
+    assert all(
+        state.config["configurable"]["checkpoint_id"] not in source_checkpoint_ids
+        for state in copied_states
+    )
+    assert all(
+        state.parent_config is None
+        or state.parent_config["configurable"]["thread_id"]
+        == state.config["configurable"]["thread_id"]
+        for state in copied_states
+    )
+
+
+async def test_earlier_fork_and_fork_of_seed_keep_files_and_tools_after_source_deletion() -> (
+    None
+):
+    source_id, target_id, nested_id = uuid4(), uuid4(), uuid4()
+    human_id, assistant_id, turn_id = uuid4(), uuid4(), uuid4()
+    copied_human_id, copied_assistant_id = uuid4(), uuid4()
+    checkpointer = create_memory_checkpointer()
+    model = ScriptedToolChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                id="tool-request",
+                tool_calls=[
+                    {
+                        "name": "write_file",
+                        "args": {
+                            "file_path": "/scratch/work.md",
+                            "content": "Original evidence",
+                        },
+                        "id": "save-file",
+                    }
+                ],
+            ),
+            AIMessage(content="Saved", id=str(assistant_id)),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "edit_file",
+                        "args": {
+                            "file_path": "/scratch/work.md",
+                            "old_string": "Original evidence",
+                            "new_string": "Later source change",
+                        },
+                        "id": "change-file",
+                    }
+                ],
+            ),
+            AIMessage(content="Changed", id=str(uuid4())),
+        ]
+    )
+    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(agent=agent, checkpoint_history=history)
+    project_id = str(uuid4())
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Save evidence", id=str(human_id))]},
         pdf_chat_agent_config(
-            str(target_thread_id), checkpoint_id=copied_ref.checkpoint_id
-        )
+            str(source_id), turn_id=str(turn_id), assistant_run_id=str(assistant_id)
+        ),
+        context=_pdf_chat_model_call_context(project_id=project_id),
     )
-    assert copied_head is not None
-    assert [
-        (type(message), message.id)
-        for message in _pending_application_messages(copied_head)
-    ] == [
-        (HumanMessage, str(target_human_id)),
-        (AIMessage, str(target_assistant_id)),
+    selected_ref = await history.canonical_ref_for_completed_assistant(
+        thread_id=source_id, turn_id=turn_id, assistant_run_id=assistant_id
+    )
+    selected = await history.state_for_checkpoint(thread_id=source_id, ref=selected_ref)
+    assert (
+        selected.values["files"]["/scratch/work.md"]["content"] == "Original evidence"
+    )
+    await agent.ainvoke(
+        {"messages": [HumanMessage(content="Change the source")]},
+        selected.config,
+        context=_pdf_chat_model_call_context(project_id=project_id),
+    )
+    latest = await agent.aget_state(pdf_chat_agent_config(str(source_id)))
+    assert (
+        latest.values["files"]["/scratch/work.md"]["content"] == "Later source change"
+    )
+    calls_before_fork = model.i
+    copied_ref = await forker.fork_thread_at_assistant_turn(
+        source_thread_id=source_id,
+        target_thread_id=target_id,
+        canonical_ref=selected_ref,
+        message_id_map={human_id: copied_human_id, assistant_id: copied_assistant_id},
+    )
+    nested_ref = await forker.fork_thread_at_assistant_turn(
+        source_thread_id=target_id,
+        target_thread_id=nested_id,
+        canonical_ref=copied_ref,
+        message_id_map={copied_human_id: uuid4(), copied_assistant_id: uuid4()},
+    )
+    assert model.i == calls_before_fork
+    await history.delete_thread(source_id)
+    await history.delete_thread(target_id)
+    assert await checkpointer.aget_tuple(pdf_chat_agent_config(str(source_id))) is None
+    assert await checkpointer.aget_tuple(pdf_chat_agent_config(str(target_id))) is None
+
+    reopened_agent = create_test_pdf_chat_agent(
+        model=ScriptedToolChatModel(
+            responses=[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "read_file",
+                            "args": {"file_path": "/scratch/work.md"},
+                            "id": "reopen",
+                        }
+                    ],
+                ),
+                AIMessage(content="Recovered evidence"),
+            ]
+        ),
+        checkpointer=checkpointer,
+    )
+    reopened = await reopened_agent.aget_state(
+        pdf_chat_agent_config(str(nested_id), checkpoint_id=nested_ref.checkpoint_id)
+    )
+    assert reopened.next == ()
+    assert reopened.values["files"] == selected.values["files"]
+    assert "Change the source" not in [
+        message.content for message in reopened.values["messages"]
     ]
+    tool_response = next(
+        message
+        for message in reopened.values["messages"]
+        if isinstance(message, ToolMessage) and message.tool_call_id == "save-file"
+    )
+    assert tool_response.id == next(
+        message.id
+        for message in selected.values["messages"]
+        if isinstance(message, ToolMessage) and message.tool_call_id == "save-file"
+    )
+    result = await reopened_agent.ainvoke(
+        {"messages": [HumanMessage(content="Reopen the saved evidence")]},
+        reopened.config,
+        context=_pdf_chat_model_call_context(project_id=project_id),
+    )
+    reopened_tool = next(
+        message
+        for message in result["messages"]
+        if isinstance(message, ToolMessage) and message.tool_call_id == "reopen"
+    )
+    assert "Original evidence" in reopened_tool.content
+    assert "Later source change" not in reopened_tool.content
 
 
-async def test_fork_preserves_source_application_facts(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
+async def test_fork_rejects_missing_selected_state_before_creating_target() -> None:
+    from app.chat.checkpoints import CanonicalCheckpointRef
+
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
-    source_thread_id = uuid4()
-    target_thread_id = uuid4()
-    turn_id = uuid4()
-    source_human_id = uuid4()
-    source_assistant_id = uuid4()
-
-    await _run_turn(
-        checkpointer,
-        session_factory=session_factory,
-        thread_id=str(source_thread_id),
-        turn_id=str(turn_id),
-        content="Source question",
-        message_id=str(source_human_id),
-        assistant_run_id=str(source_assistant_id),
+    agent = create_test_pdf_chat_agent(
+        model=ScriptedToolChatModel(responses=[AIMessage(content="unused")]),
+        checkpointer=checkpointer,
     )
-    source_ref = await history.canonical_ref_for_completed_assistant(
-        thread_id=source_thread_id,
-        turn_id=turn_id,
-        assistant_run_id=source_assistant_id,
-    )
-    source_config = pdf_chat_agent_config(
-        str(source_thread_id), checkpoint_id=source_ref.checkpoint_id
-    )
-    await checkpointer.aput_writes(
-        source_config,
-        [
-            (
-                "messages",
-                [
-                    HumanMessage(content="pending human", id=str(source_human_id)),
-                    AIMessage(
-                        content="pending assistant",
-                        id=str(source_assistant_id),
-                    ),
-                ],
-            )
-        ],
-        "pending-task",
-    )
-    source_before = await checkpointer.aget_tuple(source_config)
-    assert source_before is not None
-    source_messages_before = [
-        (message.id, message.content)
-        for message in await _checkpoint_messages(
-            checkpointer,
-            thread_id=str(source_thread_id),
-            checkpoint_id=source_ref.checkpoint_id,
-        )
-    ]
-    source_pending_before = [
-        (message.id, message.content)
-        for message in _pending_application_messages(source_before)
-    ]
-    source_identity_before = {
-        key: source_before.metadata[key]
-        for key in (
-            CHAT_THREAD_ID_METADATA_KEY,
-            CHAT_TURN_ID_METADATA_KEY,
-            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
-        )
-    }
-    assert source_messages_before == [
-        (str(source_human_id), "Source question"),
-        (str(source_assistant_id), "Echo: Source question"),
-    ]
-    assert source_pending_before == [
-        (str(source_human_id), "pending human"),
-        (str(source_assistant_id), "pending assistant"),
-    ]
-    assert source_identity_before == {
-        CHAT_THREAD_ID_METADATA_KEY: str(source_thread_id),
-        CHAT_TURN_ID_METADATA_KEY: str(turn_id),
-        CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(source_assistant_id),
-    }
-
-    await forker.fork_thread_at_assistant_turn(
-        source_thread_id=source_thread_id,
-        target_thread_id=target_thread_id,
-        canonical_ref=source_ref,
-        message_id_map={
-            source_human_id: uuid4(),
-            source_assistant_id: uuid4(),
-        },
-    )
-
-    source_after = await checkpointer.aget_tuple(source_config)
-    assert source_after is not None
-    assert [
-        (message.id, message.content)
-        for message in await _checkpoint_messages(
-            checkpointer,
-            thread_id=str(source_thread_id),
-            checkpoint_id=source_ref.checkpoint_id,
-        )
-    ] == source_messages_before
-    assert [
-        (message.id, message.content)
-        for message in _pending_application_messages(source_after)
-    ] == source_pending_before
-    assert {
-        key: source_after.metadata[key]
-        for key in (
-            CHAT_THREAD_ID_METADATA_KEY,
-            CHAT_TURN_ID_METADATA_KEY,
-            CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
-        )
-    } == source_identity_before
-
-
-async def test_fork_rejects_checkpoint_id_changed_during_storage(
-    monkeypatch: pytest.MonkeyPatch,
-    session_factory: async_sessionmaker[AsyncSession],
-) -> None:
-    checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    source_thread_id = uuid4()
-    target_thread_id = uuid4()
-    source_human_id = uuid4()
-    source_assistant_id = uuid4()
-    target_human_id = uuid4()
-    target_assistant_id = uuid4()
-    turn_id = uuid4()
-    await _run_turn(
-        checkpointer,
-        session_factory=session_factory,
-        thread_id=str(source_thread_id),
-        turn_id=str(turn_id),
-        content="Question",
-        message_id=str(source_human_id),
-        assistant_run_id=str(source_assistant_id),
-    )
-    source_ref = await history.canonical_ref_for_completed_assistant(
-        thread_id=source_thread_id,
-        turn_id=turn_id,
-        assistant_run_id=source_assistant_id,
-    )
-    real_aput = checkpointer.aput
-
-    async def return_changed_checkpoint_id(*args, **kwargs):
-        stored_config = await real_aput(*args, **kwargs)
-        changed_config = deepcopy(stored_config)
-        changed_config["configurable"]["checkpoint_id"] = "changed-on-store"
-        return changed_config
-
-    monkeypatch.setattr(checkpointer, "aput", return_changed_checkpoint_id)
-
-    with pytest.raises(CanonicalCheckpointError, match="identity changed"):
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
+    assistant_id, target_id = uuid4(), uuid4()
+    with pytest.raises(CanonicalCheckpointError):
         await PdfChatCheckpointForker(
-            checkpointer=checkpointer
+            agent=agent, checkpoint_history=history
         ).fork_thread_at_assistant_turn(
-            source_thread_id=source_thread_id,
-            target_thread_id=target_thread_id,
-            canonical_ref=source_ref,
-            message_id_map={
-                source_human_id: target_human_id,
-                source_assistant_id: target_assistant_id,
-            },
+            source_thread_id=uuid4(),
+            target_thread_id=target_id,
+            canonical_ref=CanonicalCheckpointRef(
+                checkpoint_id="missing",
+                turn_id=uuid4(),
+                producer_assistant_run_id=assistant_id,
+            ),
+            message_id_map={assistant_id: uuid4()},
         )
+    assert await checkpointer.aget_tuple(pdf_chat_agent_config(str(target_id))) is None

@@ -1232,6 +1232,7 @@ export const zPublicTextPart = z.strictObject({
  */
 export const zChatHumanHistoryMessageRead = z.strictObject({
     chat_annotations: z.array(z.union([zChatAnnotation, zArtifactAnnotation])).optional(),
+    checkpoint_actions: z.literal('none').optional(),
     id: z.uuid(),
     parts: z.tuple([zPublicTextPart]),
     role: z.literal('human'),
@@ -1570,6 +1571,7 @@ export const zPublicStatementSearchSourcePart = z.strictObject({
  */
 export const zChatAssistantHistoryMessageRead = z.strictObject({
     activity_duration_ms: z.int().gte(0).lte(604800000).optional(),
+    checkpoint_actions: z.enum(['none', 'fork']).optional(),
     citation_context: zPublicCitationContext.optional(),
     context_snapshot: zChatContextSnapshot.optional(),
     id: z.uuid(),

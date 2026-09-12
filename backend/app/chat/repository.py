@@ -30,7 +30,6 @@ from app.arxiv.models import ArxivReadSnapshotChatReference
 from app.arxiv.repository import ArxivReadSnapshotRepository
 from app.chat.checkpoints import (
     CanonicalCheckpointError,
-    canonical_assistant_metadata,
 )
 from app.chat.models import ChatMessage, ChatThread, ChatThreadCreationRequest
 from app.chat.message_parts import (
@@ -56,8 +55,10 @@ from app.chat.context.message_metadata_types import (
     human_metadata_to_storage,
 )
 from app.chat.context.assistant_metadata import (
+    AssistantMetadataDecodeError,
     AssistantExternalSourceToolResultPart,
     AssistantMessageMetadata,
+    assistant_metadata_from_storage,
     assistant_metadata_to_storage,
 )
 from app.chat.context.selection_types import (
@@ -1290,8 +1291,8 @@ def _forked_message(
             message,
             message_id_map=message_id_map,
         ),
-        input_checkpoint_id=message.input_checkpoint_id,
-        turn_id=message.turn_id,
+        input_checkpoint_id=None,
+        turn_id=None,
     )
 
 
@@ -1300,7 +1301,7 @@ def _forked_message_metadata(
     *,
     message_id_map: Mapping[UUID, UUID],
 ) -> dict[str, Any] | None:
-    """Copy display metadata; the cloned row implies checkpoint ownership."""
+    """Copy display evidence without claiming the source's execution history."""
 
     if message.role == ChatMessageRole.human:
         try:
@@ -1327,21 +1328,19 @@ def _forked_message_metadata(
             f"Cannot fork message {message.id} with unsupported role {message.role!r}."
         )
     try:
-        assistant_metadata = canonical_assistant_metadata(
-            message,
-            thread_id=message.thread_id,
+        assistant_metadata = assistant_metadata_from_storage(
+            message.metadata_json,
+            message_id=message.id,
         )
-    except CanonicalCheckpointError as exc:
+    except AssistantMetadataDecodeError as exc:
         raise CanonicalCheckpointError(
             f"Cannot fork canonical assistant {message.id}: {exc}"
         ) from exc
-    if assistant_metadata.checkpoint_id is None:
-        raise CanonicalCheckpointError(
-            f"Cannot fork canonical assistant {message.id}: checkpoint reference is missing."
-        )
     storage = assistant_metadata_to_storage(assistant_metadata)
-    # A snapshot is keyed to the source thread and revision. The fork keeps the
-    # checkpoint and visible UI metadata, then reprojects context for its own key.
+    # Only the selected final assistant receives the new fork-owned seed after
+    # it is saved. Earlier inherited messages remain display/context values.
+    storage.pop("checkpoint_id", None)
+    storage.pop("fork_seed", None)
     storage.pop("context_snapshot", None)
     return storage
 

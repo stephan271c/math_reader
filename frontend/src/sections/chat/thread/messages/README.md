@@ -71,6 +71,13 @@ the parent decides whether retry, regenerate, edit, or fork is currently
 admissible; these renderers present those capabilities but do not own thread
 mutation or concurrency control.
 
+History carries an optional `checkpoint_actions` capability. Omission retains
+normal owned-turn actions; `none` keeps inherited messages readable while hiding
+edit, retry, regeneration, and fork controls. `fork` marks the inherited seed
+answer: it can start another fork but cannot regenerate its inherited turn.
+New turns after that boundary retain normal actions. These capabilities do not
+affect copy, citations, or attachment summaries.
+
 Assistant rendering depends on typed message parts from `lib/chat/types`,
 `MarkdownText`, citation projection/hydration, and the PDF viewer's highlight
 API. Human rendering additionally uses project document metadata to resolve

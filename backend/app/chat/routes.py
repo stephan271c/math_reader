@@ -949,6 +949,8 @@ def _serialize_public_message(
             "role": "human",
             "parts": parts,
         }
+        if message.turn_id is None:
+            values["checkpoint_actions"] = "none"
         if metadata is not None and "selections" in metadata.model_fields_set:
             values["selections"] = metadata.selections
         if metadata is not None and "chat_annotations" in metadata.model_fields_set:
@@ -956,6 +958,10 @@ def _serialize_public_message(
         return ChatHumanHistoryMessageRead.model_construct(**values)
 
     values = {"id": message.id, "role": "ai", "parts": parts}
+    if message.turn_id is None or message.metadata_json is None:
+        values["checkpoint_actions"] = "none"
+    elif metadata is not None and "checkpoint_actions" in metadata.model_fields_set:
+        values["checkpoint_actions"] = metadata.checkpoint_actions
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context
     if metadata is not None and "activity_duration_ms" in metadata.model_fields_set:

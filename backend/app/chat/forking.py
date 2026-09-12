@@ -28,7 +28,7 @@ from app.chat.schemas import ChatThreadWorkspaceStateUpdate
 
 
 class ChatForkService:
-    """Coordinate relational history cloning with LangGraph checkpoint copying.
+    """Publish a copied transcript only after its independent state is saved.
 
     The checkpoint API needs the target thread and cloned message ID mapping
     produced by the relational clone. The local chat mutation authority therefore
@@ -87,7 +87,7 @@ class ChatForkService:
             # boundaries have unwound.
             self.failed_checkpoint_cleanup_target_id = forked_thread_id
             try:
-                await checkpoint_forker.fork_thread_at_assistant_turn(
+                fork_ref = await checkpoint_forker.fork_thread_at_assistant_turn(
                     source_thread_id=source_thread_id,
                     target_thread_id=forked_thread_id,
                     canonical_ref=source_ref,
@@ -97,6 +97,16 @@ class ChatForkService:
                 raise ChatCheckpointUnavailableError(
                     "Cannot fork this response because its checkpoint history is unavailable."
                 ) from exc
+            seed_assistant = await self.session.get(
+                ChatMessage, clone.message_id_map[assistant_message_id]
+            )
+            assert seed_assistant is not None
+            seed_assistant.turn_id = fork_ref.turn_id
+            seed_assistant.metadata_json = {
+                **(seed_assistant.metadata_json or {}),
+                "checkpoint_id": fork_ref.checkpoint_id,
+                "fork_seed": True,
+            }
             read = await self.repository.thread_workspace_read(forked_thread)
             await self.session.commit()
             self.failed_checkpoint_cleanup_target_id = None

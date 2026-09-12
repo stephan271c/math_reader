@@ -33,6 +33,7 @@ export type ChatThreadRenameReceipt = Omit<ChatThreadRenameRead, "id"> & {
   id: CanonicalThreadId;
 };
 export interface PdfChatMetadata {
+  checkpoint_actions?: ChatAssistantHistoryMessageRead["checkpoint_actions"];
   activity_duration_ms?: number;
   edit_target_message_id?: string;
   local_submission_id?: string;

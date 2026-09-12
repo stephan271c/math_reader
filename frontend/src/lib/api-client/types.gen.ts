@@ -707,6 +707,12 @@ export type ChatAssistantHistoryMessageRead = {
      */
     activity_duration_ms?: number;
     /**
+     * Checkpoint Actions
+     *
+     * Omitted for owned turns; fork allows only another fork; none disables checkpoint actions.
+     */
+    checkpoint_actions?: 'none' | 'fork';
+    /**
      * Citation Context
      */
     citation_context?: PublicCitationContext;
@@ -914,6 +920,12 @@ export type ChatHumanHistoryMessageRead = {
      * Chat Annotations
      */
     chat_annotations?: Array<ChatAnnotation | ArtifactAnnotation>;
+    /**
+     * Checkpoint Actions
+     *
+     * Omitted for owned turns; none disables edit and retry.
+     */
+    checkpoint_actions?: 'none';
     /**
      * Id
      */

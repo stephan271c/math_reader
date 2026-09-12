@@ -185,6 +185,7 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
   const regenerationConfig = useCurrentRegenerationRunConfig();
   const sourceHasDrafts = useHasChatAnnotationDrafts();
   if (!message || message.role !== "user") return null;
+  const canReplay = message.metadata?.checkpoint_actions === undefined;
   return (
     <HumanMessage
       messageId={message.id}
@@ -192,7 +193,7 @@ function RuntimeHumanMessage({ isRunning }: { isRunning: boolean }) {
       isLoading={isRunning}
       canEdit={!sourceHasDrafts}
       onRetry={
-        isLast && !isRunning && !sourceHasDrafts
+        canReplay && isLast && !isRunning && !sourceHasDrafts
           ? () => {
               runThreadActionIfIdle(aui.thread(), () => {
                 const runConfig = regenerationConfig(message.id);
@@ -237,7 +238,12 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
       ) : null}
       <AssistantMessage
         annotationEligible={isLast && !isRunning}
-        canReload={isLast && !isRunning && !sourceHasDrafts}
+        canReload={
+          message.metadata?.checkpoint_actions === undefined &&
+          isLast &&
+          !isRunning &&
+          !sourceHasDrafts
+        }
         onReload={() => {
           runThreadActionIfIdle(aui.thread(), () => {
             const runConfig = regenerationConfig(message.id);
@@ -250,7 +256,11 @@ function RuntimeAssistantMessage({ isRunning }: { isRunning: boolean }) {
         messageId={message.id}
         message={message}
         isLoading={isLast && isRunning}
-        onFork={context.onFork}
+        onFork={
+          message.metadata?.checkpoint_actions === "none"
+            ? undefined
+            : context.onFork
+        }
         hydrateCitationTarget={hydrateStatementCitationTarget}
       />
     </>
@@ -264,12 +274,17 @@ function RuntimeAssistantMessageErrorFallback({
 }) {
   const aui = useAui();
   const regenerationConfig = useCurrentRegenerationRunConfig();
-  const retryTargetId = useAuiState((state) =>
-    canonicalAssistantRetryTarget(
+  const retryTargetId = useAuiState((state) => {
+    const targetId = canonicalAssistantRetryTarget(
       state.message.parentId,
       state.thread.messages,
-    ),
-  );
+    );
+    const parent = state.thread.messages.find((entry) => entry.id === targetId);
+    const source = parent
+      ? getExternalStoreMessages<PdfChatMessage>(parent)[0]
+      : null;
+    return source?.metadata?.checkpoint_actions ? null : targetId;
+  });
   if (isRunning) {
     return null;
   }

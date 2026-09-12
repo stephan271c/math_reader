@@ -1324,6 +1324,15 @@
             "title": "Activity Duration Ms",
             "type": "integer"
           },
+          "checkpoint_actions": {
+            "description": "Omitted for owned turns; fork allows only another fork; none disables checkpoint actions.",
+            "enum": [
+              "none",
+              "fork"
+            ],
+            "title": "Checkpoint Actions",
+            "type": "string"
+          },
           "citation_context": {
             "$ref": "#/components/schemas/PublicCitationContext",
             "title": "Citation Context"
@@ -1742,6 +1751,12 @@
             },
             "title": "Chat Annotations",
             "type": "array"
+          },
+          "checkpoint_actions": {
+            "const": "none",
+            "description": "Omitted for owned turns; none disables edit and retry.",
+            "title": "Checkpoint Actions",
+            "type": "string"
           },
           "id": {
             "format": "uuid",

@@ -141,6 +141,10 @@ class ChatHumanHistoryMessageRead(BaseModel):
 
     id: UUID
     role: Literal["human"]
+    checkpoint_actions: Literal["none"] | MISSING = Field(
+        default=MISSING,
+        description="Omitted for owned turns; none disables edit and retry.",
+    )
     parts: Annotated[list[PublicTextPart], Field(min_length=1, max_length=1)]
     selections: list[PublicChatSelection] | MISSING = MISSING
     chat_annotations: list[TextAnnotation] | MISSING = MISSING
@@ -153,6 +157,13 @@ class ChatAssistantHistoryMessageRead(BaseModel):
 
     id: UUID
     role: Literal["ai"]
+    checkpoint_actions: Literal["none", "fork"] | MISSING = Field(
+        default=MISSING,
+        description=(
+            "Omitted for owned turns; fork allows only another fork; "
+            "none disables checkpoint actions."
+        ),
+    )
     parts: list[PublicUiPart] = Field(min_length=1)
     citation_context: PublicCitationContext | MISSING = MISSING
     activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING

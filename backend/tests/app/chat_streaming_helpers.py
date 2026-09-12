@@ -101,7 +101,7 @@ def _install_test_pdf_chat_agent(app, *, model: BaseChatModel):
         agent=agent, checkpointer=checkpointer
     )
     app.state.pdf_chat_checkpoint_forker = PdfChatCheckpointForker(
-        checkpointer=checkpointer
+        agent=agent, checkpoint_history=app.state.pdf_chat_checkpoint_history
     )
     return agent
 

@@ -133,7 +133,7 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
     )
 
     history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
-    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(agent=agent, checkpoint_history=history)
 
     result = await agent.ainvoke(
         {"messages": messages},
