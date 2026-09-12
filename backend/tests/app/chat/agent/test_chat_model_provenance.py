@@ -8,7 +8,7 @@ from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, HumanMessage
 
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from tests.app.chat.agent.checkpoint_test_support import create_test_checkpoint_history
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.model_history_lowering import (
     model_routes_are_compatible,
@@ -253,7 +253,7 @@ async def test_every_model_output_is_annotated_before_checkpointing(
         ),
         context=context,
     )
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    history = create_test_checkpoint_history(checkpointer=checkpointer)
     checkpoint_ref = await history.canonical_ref_for_completed_assistant(
         thread_id=thread_id,
         turn_id=turn_id,

@@ -3,12 +3,11 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID, uuid4
 
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.checkpoint_history import (
-    CheckpointTurnReplay,
     PdfChatCheckpointHistory,
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
@@ -36,23 +35,17 @@ class _FakeCheckpointHistory:
     def __init__(
         self,
         *,
-        before_human_checkpoint_id: str | None = "cp-before-human",
+        checkpoint_id: str | None = "canonical-checkpoint",
         replay_human_content: str = "checkpoint human input",
         checkpoint_context: CheckpointContextResult | None = None,
     ) -> None:
-        self.before_human_checkpoint_id = before_human_checkpoint_id
-        self.before_human_checkpoint_ref = (
-            None
-            if before_human_checkpoint_id is None
-            else CanonicalCheckpointRef(
-                checkpoint_id=before_human_checkpoint_id,
-                turn_id=uuid4(),
-                producer_assistant_run_id=uuid4(),
-            )
-        )
-        self.before_turn_calls: list[tuple[UUID, UUID]] = []
-        self.replay_allow_clean_root_calls: list[bool] = []
-        self.input_checkpoint_calls: list[tuple[UUID, UUID, str]] = []
+        self.checkpoint_id = checkpoint_id
+        self.replay_calls: list[
+            tuple[UUID, UUID, UUID, CanonicalCheckpointRef | None]
+        ] = []
+        self.input_checkpoint_calls: list[
+            tuple[UUID, UUID, str, CanonicalCheckpointRef | None]
+        ] = []
         self.replay_human_content = replay_human_content
         self.resolved_head_ref: CanonicalCheckpointRef | None = None
         self.checkpoint_context = (
@@ -61,30 +54,21 @@ class _FakeCheckpointHistory:
             else CheckpointContextResult.pre_sidecar()
         )
 
-    async def latest_turn_replay_base(
-        self,
-        *,
-        thread_id: UUID,
-        canonical_final_assistant: ChatMessage,
-    ) -> CanonicalCheckpointRef | None:
-        turn_id = canonical_final_assistant.turn_id
-        assert turn_id is not None
-        self.before_turn_calls.append((thread_id, turn_id))
-        return self.before_human_checkpoint_ref
-
     async def resolve_canonical_head(
         self,
         *,
         thread_id: UUID,
         assistant_message: ChatMessage,
     ) -> CanonicalCheckpointRef:
-        del thread_id
+        assert assistant_message.thread_id == thread_id
+        if self.checkpoint_id is None:
+            raise CanonicalCheckpointError("Canonical checkpoint is missing.")
         turn_id = assistant_message.turn_id
         assert turn_id is not None
         self.resolved_head_ref = CanonicalCheckpointRef(
-            checkpoint_id=self.before_human_checkpoint_id or "cp-after-assistant",
-            turn_id=UUID(str(turn_id)),
-            producer_assistant_run_id=UUID(str(assistant_message.id)),
+            checkpoint_id=self.checkpoint_id,
+            turn_id=turn_id,
+            producer_assistant_run_id=assistant_message.id,
         )
         return self.resolved_head_ref
 
@@ -103,23 +87,21 @@ class _FakeCheckpointHistory:
         thread_id: UUID,
         canonical_final_assistant: ChatMessage,
         human_message_id: UUID,
+        expected_base: CanonicalCheckpointRef | None,
         replacement_human_content: str | None = None,
-        allow_clean_root: bool = False,
-    ) -> CheckpointTurnReplay:
-        turn_id = canonical_final_assistant.turn_id
-        assert turn_id is not None
-        self.before_turn_calls.append((thread_id, turn_id))
-        self.replay_allow_clean_root_calls.append(allow_clean_root)
-        if self.before_human_checkpoint_ref is None and not allow_clean_root:
-            raise CanonicalCheckpointError("Checkpoint ancestry is truncated.")
-        return CheckpointTurnReplay(
-            base=None if allow_clean_root else self.before_human_checkpoint_ref,
-            messages=(
-                SystemMessage(content="checkpoint context"),
-                HumanMessage(
-                    content=replacement_human_content or self.replay_human_content,
-                    id=str(human_message_id),
+    ) -> tuple[BaseMessage, ...]:
+        self.replay_calls.append(
+            (thread_id, canonical_final_assistant.id, human_message_id, expected_base)
+        )
+        return (
+            SystemMessage(content="checkpoint context"),
+            HumanMessage(
+                content=(
+                    self.replay_human_content
+                    if replacement_human_content is None
+                    else replacement_human_content
                 ),
+                id=str(human_message_id),
             ),
         )
 
@@ -130,20 +112,21 @@ class _FakeCheckpointHistory:
         human_message: ChatMessage,
         expected_base: CanonicalCheckpointRef | None,
         replacement_human_content: str | None = None,
-        allow_clean_root: bool = False,
-    ) -> CheckpointTurnReplay:
+    ) -> tuple[BaseMessage, ...]:
         checkpoint_id = human_message.input_checkpoint_id
         assert checkpoint_id is not None
-        self.input_checkpoint_calls.append((thread_id, human_message.id, checkpoint_id))
-        self.replay_allow_clean_root_calls.append(allow_clean_root)
-        return CheckpointTurnReplay(
-            base=expected_base,
-            messages=(
-                SystemMessage(content="checkpoint context"),
-                HumanMessage(
-                    content=replacement_human_content or self.replay_human_content,
-                    id=str(human_message.id),
+        self.input_checkpoint_calls.append(
+            (thread_id, human_message.id, checkpoint_id, expected_base)
+        )
+        return (
+            SystemMessage(content="checkpoint context"),
+            HumanMessage(
+                content=(
+                    self.replay_human_content
+                    if replacement_human_content is None
+                    else replacement_human_content
                 ),
+                id=str(human_message.id),
             ),
         )
 
@@ -189,7 +172,7 @@ async def seed_rich_checkpoint_turn(
         ),
     )
     return await PdfChatCheckpointHistory(
-        checkpointer=checkpointer
+        agent=agent, checkpointer=checkpointer
     ).canonical_ref_for_completed_assistant(
         thread_id=thread_id,
         turn_id=turn_id,

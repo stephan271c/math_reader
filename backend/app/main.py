@@ -27,7 +27,7 @@ from app.chat.agent.runtime import (
     close_pdf_chat_agent,
     start_pdf_chat_agent,
 )
-from app.chat.agent.checkpoint_retention import run_daily_langgraph_checkpoint_prune
+from app.chat.agent.checkpoint_retention import run_daily_langgraph_checkpoint_cleanup
 from app.chat.runs.mutation import ChatMutationAuthority
 from app.chat.runs.retained import RetainedChatRunManager
 from app.chat.initial_title import InitialChatTitleService
@@ -74,17 +74,19 @@ async def _run_startup_maintenance(app: FastAPI, *, run_at: datetime) -> None:
         ),
     )
     settings = app.state.settings
-    await _run_startup_maintenance_step(
-        "LangGraph checkpoint cleanup",
-        run_daily_langgraph_checkpoint_prune(
-            session_factory,
-            mutation_authority=app.state.chat_mutation_authority,
-            gate=app.state.langgraph_checkpoint_prune_gate,
-            run_at=run_at,
-            retention=timedelta(days=settings.langgraph_checkpoint_retention_days),
-            batch_size=settings.langgraph_checkpoint_cleanup_batch_size,
-        ),
-    )
+    checkpoint_history = app.state.pdf_chat_checkpoint_history
+    if checkpoint_history is not None:
+        await _run_startup_maintenance_step(
+            "LangGraph orphan checkpoint cleanup",
+            run_daily_langgraph_checkpoint_cleanup(
+                session_factory,
+                checkpointer=checkpoint_history.checkpointer,
+                mutation_authority=app.state.chat_mutation_authority,
+                gate=app.state.langgraph_checkpoint_cleanup_gate,
+                run_at=run_at,
+                batch_size=settings.langgraph_checkpoint_cleanup_batch_size,
+            ),
+        )
     await _run_startup_maintenance_step(
         "arXiv read snapshot cleanup",
         run_daily_arxiv_read_snapshot_prune(
@@ -186,7 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = session_factory
     app.state.embedding_runtime = EmbeddingModelCache(settings)
     app.state.processing_checkpoint_prune_gate = DailyRunGate()
-    app.state.langgraph_checkpoint_prune_gate = DailyRunGate()
+    app.state.langgraph_checkpoint_cleanup_gate = DailyRunGate()
     app.state.arxiv_read_snapshot_prune_gate = DailyRunGate()
     # Chat mutation correctness deliberately assumes one trusted local user and
     # exactly one chat-serving API process. Celery workers do not mutate

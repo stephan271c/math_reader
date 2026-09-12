@@ -190,9 +190,7 @@ async def test_prepare_edit_missing_checkpoint_rejects_without_mutation(
             await ChatRunService(
                 session,
                 checkpoint_history_dependency(
-                    checkpoint_history=_FakeCheckpointHistory(
-                        before_human_checkpoint_id=None
-                    )
+                    checkpoint_history=_FakeCheckpointHistory(checkpoint_id=None)
                 ),
                 settings=chat_run_settings(),
             ).prepare_edit_for_streaming(

@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.repository as chat_repository_module
 import app.chat.runs.service as chat_run_service_module
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from tests.app.chat.agent.checkpoint_test_support import create_test_checkpoint_history
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.enums import ChatMessageRole
 from app.chat.exceptions import (
@@ -150,9 +150,7 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
             (ChatMessageRole.ai, "old answer"),
         ],
     )
-    checkpoint_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="cp-before-edit"
-    )
+    checkpoint_history = _FakeCheckpointHistory(checkpoint_id="cp-before-edit")
 
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -173,7 +171,9 @@ async def test_prepare_edit_plans_turn_replacement_and_uses_checkpoint_replay(
     assert prepared.replacement_plan.delete_message_ids == (assistant_id,)
     assert prepared.replacement_plan.human_message_update.content == "new question"
     assert prepared.replacement_plan.human_message_update.selections == ()
-    assert checkpoint_history.before_turn_calls == [(thread_id, prepared.turn_id)]
+    assert checkpoint_history.replay_calls == [
+        (thread_id, assistant_id, human_id, None)
+    ]
     assert len(prepared.agent_input["messages"]) == 2
     assert isinstance(prepared.agent_input["messages"][0], SystemMessage)
     replacement = prepared.agent_input["messages"][1]
@@ -254,7 +254,13 @@ async def test_edit_duplicate_index_zero_is_not_treated_as_initial(
         )
 
     assert prepared.canonical_base.kind.value == "checkpoint"
-    assert checkpoint_history.replay_allow_clean_root_calls == [False]
+    assert (
+        prepared.canonical_base.checkpoint_ref == checkpoint_history.resolved_head_ref
+    )
+    assert (
+        prepared.canonical_base.checkpoint_ref.producer_assistant_run_id
+        == previous_assistant_id
+    )
 
 
 async def test_edit_selects_target_ancestry_not_raw_latest(
@@ -263,7 +269,7 @@ async def test_edit_selects_target_ancestry_not_raw_latest(
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    history = create_test_checkpoint_history(checkpointer=checkpointer)
 
     async with session_factory() as session:
         first = await ChatRunService(
@@ -416,7 +422,7 @@ async def test_edit_admission_atomically_replaces_workspace_snapshot(
             session,
             checkpoint_history_dependency(
                 checkpoint_history=_FakeCheckpointHistory(
-                    before_human_checkpoint_id="cp-before-edit"
+                    checkpoint_id="cp-before-edit"
                 )
             ),
             settings=chat_run_settings(),
@@ -524,7 +530,7 @@ async def test_prepare_edit_rejects_unanswered_human_without_input_checkpoint(
         [(ChatMessageRole.human, "question saved before a crash")],
     )
     checkpoint_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id=None,
+        checkpoint_id=None,
     )
 
     async with session_factory() as session:
@@ -539,7 +545,7 @@ async def test_prepare_edit_rejects_unanswered_human_without_input_checkpoint(
                 payload=chat_edit_command(message="edited after a crash"),
             )
 
-    assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.replay_calls == []
     assert checkpoint_history.input_checkpoint_calls == []
     async with session_factory() as session:
         [human] = await list_persisted_chat_messages(session, thread_id)
@@ -567,7 +573,7 @@ async def test_prepare_edit_uses_native_input_checkpoint_for_unanswered_human(
             checkpoint_id="native-input-checkpoint",
         )
         await session.commit()
-    checkpoint_history = _FakeCheckpointHistory(before_human_checkpoint_id=None)
+    checkpoint_history = _FakeCheckpointHistory(checkpoint_id=None)
 
     async with session_factory() as session:
         prepared = await ChatRunService(
@@ -583,9 +589,8 @@ async def test_prepare_edit_uses_native_input_checkpoint_for_unanswered_human(
     assert prepared.canonical_base == CanonicalRunBase.clean_root()
     assert prepared.agent_input["messages"][-1].content == "edited after crash"
     assert checkpoint_history.input_checkpoint_calls == [
-        (thread_id, human_id, "native-input-checkpoint")
+        (thread_id, human_id, "native-input-checkpoint", None)
     ]
-    assert checkpoint_history.replay_allow_clean_root_calls == [True]
 
 
 async def test_prepare_edit_reuses_ordered_historical_selections_after_unlink(

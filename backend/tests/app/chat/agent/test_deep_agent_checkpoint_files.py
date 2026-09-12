@@ -63,9 +63,8 @@ async def test_internal_files_survive_checkpoint_resume_and_subagent_context(
     assert all(not path.startswith("/notes/") for path in snapshot.values["files"])
     stored = await checkpointer.aget_tuple(snapshot.config)
     assert stored is not None
-    # The application's fork reader copies raw checkpoint values. Working files
-    # must be present there even before a framework periodic delta snapshot.
-    assert "/scratch/work.md" in stored.checkpoint["channel_values"]["files"]
+    # The framework reconstructs working files from deltas between snapshots.
+    assert "files" not in stored.checkpoint["channel_values"]
 
     result = await agent.ainvoke(
         {"messages": [HumanMessage(content="Read it again")]},

@@ -20,14 +20,14 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain.tools import tool
-from langgraph.checkpoint.base import CheckpointTuple
+from langgraph.types import StateSnapshot
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from langgraph.runtime import Runtime
 from litellm.exceptions import Timeout
 from sqlalchemy import select
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
-from app.chat.agent.checkpoint_ancestry import iter_checkpoint_ancestry
+from tests.app.chat.agent.checkpoint_test_support import create_test_checkpoint_history
 from app.chat.agent.chat_model import (
     OpenRouterChatLiteLLM,
     ProviderRetryChatLiteLLM,
@@ -224,15 +224,14 @@ async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
         input_checkpoint_id=input_checkpoint_id,
         turn_id=turn_id,
     )
-    replay = await PdfChatCheckpointHistory(
+    replay = await create_test_checkpoint_history(
         checkpointer=checkpointer
     ).replay_turn_input_checkpoint(
         thread_id=thread_id,
         human_message=human_message,
         expected_base=None,
-        allow_clean_root=True,
     )
-    assert [message.content for message in replay.messages] == ["question"]
+    assert [message.content for message in replay] == ["question"]
 
     outputs = []
     assistant_run_ids = []
@@ -259,7 +258,7 @@ async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
 
     checkpoints = [
         checkpoint
-        async for checkpoint in checkpointer.alist(
+        async for checkpoint in agent.aget_state_history(
             pdf_chat_agent_config(str(thread_id))
         )
     ]
@@ -273,24 +272,20 @@ async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
     assert child_count == 2
     assert len(outputs) == 2
 
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    history = create_test_checkpoint_history(checkpointer=checkpointer)
     for assistant_run_id in assistant_run_ids:
         ref = await history.canonical_ref_for_completed_assistant(
             thread_id=thread_id,
             turn_id=turn_id,
             assistant_run_id=assistant_run_id,
         )
-        ancestry = [
-            checkpoint
-            async for checkpoint in iter_checkpoint_ancestry(
-                checkpointer=checkpointer,
-                thread_id=thread_id,
-                head_checkpoint_id=ref.checkpoint_id,
-            )
+        state = await history.state_for_checkpoint(thread_id=thread_id, ref=ref)
+        assert [message.content for message in state.values["messages"][:-1]] == [
+            "question"
         ]
-        assert ancestry[0].assistant_ref() == ref
-        assert ancestry[-1].checkpoint_id == input_checkpoint_id
-        assert ancestry[-1].is_turn_input
+        assert state.metadata[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] == str(
+            assistant_run_id
+        )
 
 
 @pytest.mark.parametrize(
@@ -349,7 +344,12 @@ async def test_turn_input_checkpoint_rejects_state_after_owning_human(
         else message
         for message in suffix_messages
     )
-    checkpoint = CheckpointTuple(
+    checkpoint = StateSnapshot(
+        next=(),
+        interrupts=(),
+        created_at="2026-09-11T00:00:00+00:00",
+        parent_config=None,
+        tasks=(),
         config={
             "configurable": {
                 "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
@@ -357,14 +357,12 @@ async def test_turn_input_checkpoint_rejects_state_after_owning_human(
                 "checkpoint_id": checkpoint_id,
             }
         },
-        checkpoint={
-            "channel_values": {
-                "messages": [
-                    HumanMessage(content="question", id=str(human_message_id)),
-                    *suffix_messages,
-                ]
-            }
-        },  # type: ignore[arg-type]
+        values={
+            "messages": [
+                HumanMessage(content="question", id=str(human_message_id)),
+                *suffix_messages,
+            ]
+        },
         metadata={
             CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
             PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
@@ -374,8 +372,8 @@ async def test_turn_input_checkpoint_rejects_state_after_owning_human(
         },
     )
 
-    class _Checkpointer:
-        async def aget_tuple(self, config: object) -> CheckpointTuple:
+    class _Agent:
+        async def aget_state(self, config: object) -> StateSnapshot:
             del config
             return checkpoint
 
@@ -395,13 +393,13 @@ async def test_turn_input_checkpoint_rejects_state_after_owning_human(
 
     with pytest.raises(CanonicalCheckpointError, match="state is invalid"):
         await PdfChatCheckpointHistory(
-            checkpointer=_Checkpointer()  # type: ignore[arg-type]
+            agent=_Agent(),
+            checkpointer=create_memory_checkpointer(),  # type: ignore[arg-type]
         ).replay_turn_input_checkpoint(
             thread_id=thread_id,
             human_message=human_message,
             expected_base=None,
             replacement_human_content="edited question",
-            allow_clean_root=True,
         )
 
 

@@ -109,10 +109,15 @@ queue, subscriber registry, or disconnect cleanup state.
 - New reservations briefly take the destructive-admission gate. Delete and Fork
   hold it through their stable SQL boundary without cancelling unrelated active
   producers; the gate is always acquired before the manager condition.
-- An unanswered retry invokes the human-owned input checkpoint with `None`, so
-  every attempt is a sibling branch and failed output is never replayed. A
-  successful answered regeneration or edit moves that human's input pointer to
-  the winning branch in the same transaction as the assistant replacement.
+- Retry and answered regeneration invoke the human-owned input checkpoint with
+  `None`, preserving the same input pointer across attempts and rerunning the
+  full agent turn. Earlier assistant and tool output from that turn is not
+  replayed. An edit selects its new input checkpoint in the same transaction as
+  the successful assistant replacement.
+  Older answered turns without an input pointer reconstruct their input from
+  the accepted answer once; successful settlement saves the new pointer for
+  subsequent regeneration. An existing but invalid pointer rejects regeneration
+  instead of falling back to reconstruction.
   Historical unanswered humans without a native input pointer cannot be retried
   or edited; those operations fail closed instead of inferring input from failed
   assistant branches.

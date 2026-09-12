@@ -28,7 +28,6 @@ class RegenerationEligibility:
     preceding_message: ChatMessage | None
     target: RegenerationTarget
     turn_id: UUID
-    is_initial_turn: bool
 
 
 async def resolve_regeneration_eligibility(
@@ -98,7 +97,6 @@ async def resolve_regeneration_eligibility(
             ),
         ),
         turn_id=turn_id,
-        is_initial_turn=preceding_message is None,
     )
 
 

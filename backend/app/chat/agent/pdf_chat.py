@@ -37,7 +37,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings
 from app.chat.agent.chat_model import create_chat_model
 from app.chat.agent.artifact_middleware import ArtifactProvenanceMiddleware
-from app.chat.agent.checkpoint_state import PdfChatCheckpointState
 from app.chat.agent.compaction import DynamicPdfChatCompactionMiddleware
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.tool_call_safety import (
@@ -120,6 +119,22 @@ class PdfChatAgent(Protocol):
         *,
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
+
+    def aget_state_history(
+        self,
+        config: RunnableConfig,
+        *,
+        filter: dict[str, Any] | None = None,
+        before: RunnableConfig | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[StateSnapshot]: ...
+
+    async def aupdate_state(
+        self,
+        config: RunnableConfig,
+        values: dict[str, Any] | None,
+        as_node: str | None = None,
+    ) -> RunnableConfig: ...
 
     async def aseed_turn_input(
         self,
@@ -263,10 +278,19 @@ class _CompiledPdfChatGraph(Protocol):
         subgraphs: bool = False,
     ) -> StateSnapshot: ...
 
+    def aget_state_history(
+        self,
+        config: RunnableConfig,
+        *,
+        filter: dict[str, Any] | None = None,
+        before: RunnableConfig | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[StateSnapshot]: ...
+
     async def aupdate_state(
         self,
         config: RunnableConfig,
-        values: PdfTurnAgentInput,
+        values: PdfTurnAgentInput | dict[str, Any] | None,
         as_node: str | None = None,
     ) -> RunnableConfig: ...
 
@@ -341,6 +365,26 @@ class _PdfChatAgentAdapter:
     ) -> StateSnapshot:
         return await self._compiled_graph.aget_state(config, subgraphs=subgraphs)
 
+    def aget_state_history(
+        self,
+        config: RunnableConfig,
+        *,
+        filter: dict[str, Any] | None = None,
+        before: RunnableConfig | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[StateSnapshot]:
+        return self._compiled_graph.aget_state_history(
+            config, filter=filter, before=before, limit=limit
+        )
+
+    async def aupdate_state(
+        self,
+        config: RunnableConfig,
+        values: dict[str, Any] | None,
+        as_node: str | None = None,
+    ) -> RunnableConfig:
+        return await self._compiled_graph.aupdate_state(config, values, as_node)
+
     async def aseed_turn_input(
         self,
         input: PdfTurnAgentInput,
@@ -348,8 +392,14 @@ class _PdfChatAgentAdapter:
     ) -> RunnableConfig:
         """Persist an exact graph input boundary without executing the model."""
 
+        # Native state updates write deltas on their parent checkpoint. Give
+        # each admitted input its own parent before writing messages, so edits
+        # and retries from the same accepted state cannot mix sibling writes.
+        staged = await self._compiled_graph.aupdate_state(config, None, as_node=START)
+        staged_configurable = staged.get("configurable")
+        assert staged_configurable is not None
         return await self._compiled_graph.aupdate_state(
-            config,
+            {**config, "configurable": staged_configurable},
             input,
             as_node=START,
         )
@@ -506,7 +556,6 @@ def _compile_pdf_chat_agent(
             }
         ],
         context_schema=PdfChatModelCallContext,
-        state_schema=PdfChatCheckpointState,
         checkpointer=checkpointer,
         name="pdf_chat",
     )

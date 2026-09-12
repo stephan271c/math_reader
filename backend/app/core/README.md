@@ -52,6 +52,22 @@ stores settings in application state, and includes routers that advertise the sa
 error model. `DailyRunGate` is separately composed into startup maintenance; it is
 not a scheduler or a distributed lock.
 
+Chat checkpoint maintenance retains each live conversation's whole thread.
+`langgraph_checkpoint_cleanup_batch_size` (default 100, maximum 1,000) bounds
+orphan thread candidates per startup sweep; there is no chat checkpoint age
+setting. `checkpoint_retention.py` lists only thread IDs from the saver tables,
+rechecks missing conversation ownership under `ChatMutationAuthority`, and calls
+the lifespan saver's `adelete_thread()` once per candidate. It does not inspect
+checkpoint payloads, prune branches, or remove delta ancestors from live chats.
+Failed candidates are logged and leave other candidates eligible for cleanup;
+a later startup can retry remaining orphans. Normal deletion commits the
+conversation lifecycle independently of this best-effort checkpoint cleanup.
+
+The sweep starts in the cancellable background maintenance task after saver
+startup, and is skipped when the saver is unavailable. SQL history reads never
+wait for it. Document-ingestion processing checkpoints keep their separate
+`processing_checkpoint_retention_hours` policy and maintenance service.
+
 ## Usage
 
 Import the concrete contract from its module. Use `Settings` when explicitly

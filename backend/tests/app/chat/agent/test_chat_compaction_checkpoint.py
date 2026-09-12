@@ -18,6 +18,7 @@ from app.chat.agent.compaction import (
     is_compaction_memory,
 )
 from app.chat.agent.runtime_config import pdf_chat_agent_config
+from app.chat.checkpoints import CanonicalCheckpointError
 from app.chat.context.snapshot import ChatContextRunAccumulator
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.runs.agent_runtime import AgentRuntimeOverride
@@ -114,8 +115,6 @@ def _context(
 
 async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() -> None:
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
-    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     source_thread_id = uuid4()
     target_thread_id = uuid4()
     turn_id = uuid4()
@@ -132,6 +131,9 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
         context_schema=PdfChatModelCallContext,
         checkpointer=checkpointer,
     )
+
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
+    forker = PdfChatCheckpointForker(checkpointer=checkpointer)
 
     result = await agent.ainvoke(
         {"messages": messages},
@@ -201,7 +203,6 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
 
 async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() -> None:
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
     thread_id = uuid4()
     first_turn_id = uuid4()
     first_assistant_id = uuid4()
@@ -213,6 +214,7 @@ async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() ->
         context_schema=PdfChatModelCallContext,
         checkpointer=checkpointer,
     )
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
     initial_messages = [
         SystemMessage(content="base instructions"),
         HumanMessage(content="first request", id=str(uuid4())),
@@ -280,15 +282,12 @@ async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() ->
         )
         == canonical_ref
     )
-    failed_run_ref = await history.canonical_ref_for_completed_assistant(
-        thread_id=thread_id,
-        turn_id=second_turn_id,
-        assistant_run_id=second_assistant_id,
-    )
-    failed_run_messages = await _checkpoint_messages(
-        checkpointer,
-        thread_id=str(thread_id),
-        checkpoint_id=failed_run_ref.checkpoint_id,
-    )
-    assert failed_run_messages == canonical_before
+    with pytest.raises(
+        CanonicalCheckpointError, match="completed assistant checkpoint is unavailable"
+    ):
+        await history.canonical_ref_for_completed_assistant(
+            thread_id=thread_id,
+            turn_id=second_turn_id,
+            assistant_run_id=second_assistant_id,
+        )
     assert canonical_after == canonical_before

@@ -4,7 +4,9 @@ from collections.abc import Mapping, Sequence
 from typing import TypedDict
 from uuid import UUID
 
+from langchain_core.messages import BaseMessage
 from app.chat.checkpoints import CanonicalCheckpointRef
+from app.chat.context.checkpoint_context import CheckpointContextResult
 from app.core.config import Settings
 from app.chat.models import ChatMessage
 from app.chat.runs.service import ChatCheckpointHistory
@@ -41,15 +43,6 @@ def empty_workspace_state_payload() -> dict[str, object]:
 class NoopChatCheckpointHistory:
     """Typed test dependency that rejects unexpected checkpoint reads."""
 
-    async def latest_turn_replay_base(
-        self,
-        *,
-        thread_id: UUID,
-        canonical_final_assistant: ChatMessage,
-    ) -> CanonicalCheckpointRef | None:
-        del thread_id, canonical_final_assistant
-        raise AssertionError("This test did not configure checkpoint history reads.")
-
     async def resolve_canonical_head(
         self,
         *,
@@ -57,6 +50,35 @@ class NoopChatCheckpointHistory:
         assistant_message: ChatMessage,
     ) -> CanonicalCheckpointRef:
         del thread_id, assistant_message
+        raise AssertionError("This test did not configure checkpoint history reads.")
+
+    async def context_facts_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> CheckpointContextResult:
+        raise AssertionError("This test did not configure checkpoint history reads.")
+
+    async def replay_turn_input(
+        self,
+        *,
+        thread_id: UUID,
+        canonical_final_assistant: ChatMessage,
+        human_message_id: UUID,
+        expected_base: CanonicalCheckpointRef | None,
+        replacement_human_content: str | None = None,
+    ) -> tuple[BaseMessage, ...]:
+        raise AssertionError("This test did not configure checkpoint history reads.")
+
+    async def replay_turn_input_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        human_message: ChatMessage,
+        expected_base: CanonicalCheckpointRef | None,
+        replacement_human_content: str | None = None,
+    ) -> tuple[BaseMessage, ...]:
         raise AssertionError("This test did not configure checkpoint history reads.")
 
 

@@ -11,7 +11,7 @@ from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.chat.runs.service as chat_run_service_module
-from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from tests.app.chat.agent.checkpoint_test_support import create_test_checkpoint_history
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.runtime_config import PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID
 from app.chat.checkpoints import CanonicalCheckpointRef
@@ -367,7 +367,7 @@ async def test_later_new_run_uses_latest_canonical_assistant_base(
         ],
     )
     checkpoint_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="canonical-assistant-checkpoint"
+        checkpoint_id="canonical-assistant-checkpoint"
     )
 
     async with session_factory() as session:
@@ -392,7 +392,7 @@ async def test_later_submit_selects_canonical_rich_head_not_raw_latest(
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpointer = create_memory_checkpointer()
-    history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+    history = create_test_checkpoint_history(checkpointer=checkpointer)
 
     async with session_factory() as session:
         first = await ChatRunService(

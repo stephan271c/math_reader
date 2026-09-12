@@ -1,14 +1,17 @@
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langgraph.checkpoint.base import CheckpointTuple
+from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import app.db.models  # noqa: F401 - configure every ORM relationship
 
 from app.chat.checkpoints import CanonicalCheckpointError, canonical_ref_from_assistant
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.pdf_chat import PdfChatAgent
 from app.chat.agent.checkpoint_preflight import (
     RetainedCheckpointPreflightError,
     RetainedCheckpointStatus,
@@ -21,6 +24,7 @@ from app.chat.agent.runtime_config import (
     CHAT_TURN_ID_METADATA_KEY,
     PDF_CHAT_CHECKPOINT_NS,
     PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
+    pdf_chat_agent_config,
 )
 from app.chat.context.assistant_metadata import (
     AssistantMetadataDecodeError,
@@ -43,7 +47,10 @@ from app.chat.public_metadata import (
     CurrentChatMessageMetadataInvalidError,
     project_public_chat_message_metadata,
 )
-from tests.app.chat_message_test_support import stage_synthetic_chat_message
+from tests.app.chat_message_test_support import (
+    chat_message_text_parts,
+    stage_synthetic_chat_message,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -205,24 +212,12 @@ async def test_external_checkpoint_preflight_classifies_present_and_missing_head
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "corruption",
-    [
-        None,
-        "config_thread",
-        "metadata_thread",
-        "config_namespace",
-        "metadata_namespace",
-        "checkpoint_id",
-        "turn",
-        "producer",
-        "non_ai",
-    ],
-)
-async def test_checkpoint_preflight_enforces_canonical_head_semantics(
+@pytest.mark.parametrize("checkpoint_complete", [True, False])
+async def test_checkpoint_preflight_reports_native_state_without_losing_sql_history(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
-    corruption: str | None,
+    *,
+    checkpoint_complete: bool,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     assistant_id = uuid4()
@@ -234,71 +229,53 @@ async def test_checkpoint_preflight_enforces_canonical_head_semantics(
             message_id=assistant_id,
             thread_id=thread_id,
             role=ChatMessageRole.ai,
-            content="",
+            content="Retained SQL answer",
             turn_id=turn_id,
             metadata_json={"checkpoint_id": checkpoint_id},
         )
         await session.commit()
 
-    checkpoint = CheckpointTuple(
-        config={
-            "configurable": {
-                "thread_id": (
-                    "wrong-thread"
-                    if corruption == "config_thread"
-                    else f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}"
-                ),
-                "checkpoint_ns": ("wrong" if corruption == "config_namespace" else ""),
-                "checkpoint_id": (
-                    "wrong-checkpoint"
-                    if corruption == "checkpoint_id"
-                    else checkpoint_id
-                ),
-            }
+    snapshot = StateSnapshot(
+        values={
+            "messages": [
+                AIMessage(content="complete", id=str(assistant_id))
+                if checkpoint_complete
+                else HumanMessage(content="not complete")
+            ]
         },
-        checkpoint={
-            "channel_values": {
-                "messages": [
-                    (
-                        HumanMessage(content="not complete")
-                        if corruption == "non_ai"
-                        else AIMessage(content="complete", id=str(assistant_id))
-                    )
-                ]
-            }
-        },  # type: ignore[arg-type]
+        next=(),
+        config=pdf_chat_agent_config(str(thread_id), checkpoint_id=checkpoint_id),
         metadata={
-            CHAT_THREAD_ID_METADATA_KEY: (
-                str(uuid4()) if corruption == "metadata_thread" else str(thread_id)
-            ),
-            CHAT_TURN_ID_METADATA_KEY: str(
-                uuid4() if corruption == "turn" else turn_id
-            ),
-            CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(
-                uuid4() if corruption == "producer" else assistant_id
-            ),
-            PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: (
-                "wrong"
-                if corruption == "metadata_namespace"
-                else PDF_CHAT_CHECKPOINT_NS
-            ),
+            CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
+            CHAT_TURN_ID_METADATA_KEY: str(turn_id),
+            CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(assistant_id),
+            PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
         },
+        created_at="2026-09-12T00:00:00+00:00",
+        parent_config=None,
+        tasks=(),
+        interrupts=(),
     )
-
-    class _Checkpointer:
-        async def aget_tuple(self, config: object) -> CheckpointTuple:
-            del config
-            return checkpoint
+    agent = AsyncMock(spec=PdfChatAgent)
+    agent.aget_state.return_value = snapshot
 
     async with session_factory() as session:
         report = await audit_retained_checkpoint_heads(
             session=session,
             checkpoint_history=PdfChatCheckpointHistory(
-                checkpointer=_Checkpointer()  # type: ignore[arg-type]
+                agent=agent, checkpointer=create_memory_checkpointer()
             ),
         )
+        retained_assistant = await session.get(ChatMessage, assistant_id)
+        assert retained_assistant is not None
+        assert chat_message_text_parts(retained_assistant) == ("Retained SQL answer",)
+        assert retained_assistant.metadata_json == {"checkpoint_id": checkpoint_id}
 
-    if corruption is None:
+    assert len(report.entries) == 1
+    agent.aget_state.assert_awaited_once_with(
+        pdf_chat_agent_config(str(thread_id), checkpoint_id=checkpoint_id)
+    )
+    if checkpoint_complete:
         assert report.entries[0].status is RetainedCheckpointStatus.PRESENT
         require_retained_checkpoint_heads(report)
     else:
@@ -314,35 +291,29 @@ async def test_regeneration_input_is_loaded_from_checkpoint_messages() -> None:
     human_id = uuid4()
     assistant_id = uuid4()
     checkpoint_id = "checkpoint-1"
-    checkpoint = CheckpointTuple(
-        config={
-            "configurable": {
-                "thread_id": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
-                "checkpoint_ns": "",
-                "checkpoint_id": checkpoint_id,
-            }
+    snapshot = StateSnapshot(
+        values={
+            "messages": [
+                SystemMessage(content="generated page context"),
+                HumanMessage(content="original", id=str(human_id)),
+                AIMessage(content="answer", id=str(assistant_id)),
+            ]
         },
-        checkpoint={
-            "channel_values": {
-                "messages": [
-                    SystemMessage(content="generated page context"),
-                    HumanMessage(content="original", id=str(human_id)),
-                    AIMessage(content="answer", id=str(assistant_id)),
-                ]
-            }
-        },  # type: ignore[arg-type]
+        next=(),
+        config=pdf_chat_agent_config(str(thread_id), checkpoint_id=checkpoint_id),
         metadata={
             CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
             CHAT_TURN_ID_METADATA_KEY: str(turn_id),
             CHAT_ASSISTANT_RUN_ID_METADATA_KEY: str(assistant_id),
             PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
         },
+        created_at="2026-09-12T00:00:00+00:00",
+        parent_config=None,
+        tasks=(),
+        interrupts=(),
     )
-
-    class _Checkpointer:
-        async def aget_tuple(self, config: object) -> CheckpointTuple:
-            del config
-            return checkpoint
+    agent = AsyncMock(spec=PdfChatAgent)
+    agent.aget_state.return_value = snapshot
 
     assistant = ChatMessage(
         id=assistant_id,
@@ -366,25 +337,17 @@ async def test_regeneration_input_is_loaded_from_checkpoint_messages() -> None:
     )
 
     history = PdfChatCheckpointHistory(
-        checkpointer=_Checkpointer()  # type: ignore[arg-type]
+        agent=agent, checkpointer=create_memory_checkpointer()
     )
-    with pytest.raises(CanonicalCheckpointError, match="truncated"):
-        await history.replay_turn_input(
-            thread_id=thread_id,
-            canonical_final_assistant=assistant,
-            human_message_id=human_id,
-            replacement_human_content="edited",
-        )
-
     replay = await history.replay_turn_input(
         thread_id=thread_id,
         canonical_final_assistant=assistant,
         human_message_id=human_id,
         replacement_human_content="edited",
-        allow_clean_root=True,
+        expected_base=None,
     )
 
-    assert replay.base is None
-    assert isinstance(replay.messages[-1], HumanMessage)
-    assert replay.messages[-1].content == "edited"
-    assert all(not isinstance(message, AIMessage) for message in replay.messages)
+    assert isinstance(replay[-1], HumanMessage)
+    assert replay[-1].content == "edited"
+    assert all(not isinstance(message, AIMessage) for message in replay)
+    assert snapshot.values["messages"][1].content == "original"

@@ -5,10 +5,17 @@ from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 import pytest
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
+from app.chat.agent.checkpointer import create_memory_checkpointer
+from app.chat.agent.runtime_config import (
+    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+    pdf_chat_agent_config,
+    pdf_chat_turn_input_config,
+)
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
 from app.chat.exceptions import (
@@ -38,7 +45,15 @@ from tests.app.chat_request_helpers import (
     selection_requests,
     workspace_command_fields,
 )
-from tests.app.chat_run_service_helpers import _FakeCheckpointHistory
+from tests.app.chat_agent_helpers import (
+    EchoChatModel,
+    _pdf_chat_model_call_context,
+    create_test_pdf_chat_agent,
+)
+from tests.app.chat_run_service_helpers import (
+    _FakeCheckpointHistory,
+    seed_rich_checkpoint_turn,
+)
 from tests.app.factories import AppTestFactory
 
 
@@ -89,14 +104,14 @@ async def _admit_turn(
     )
 
 
-async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn(
+async def test_prepare_legacy_answered_regeneration_targets_resolve_same_canonical_turn(
     session_factory: async_sessionmaker[AsyncSession],
     app_factory: AppTestFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     checkpoint_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="cp-before-target-human",
+        checkpoint_id="cp-before-target-human",
         replay_human_content="Explain the theorem",
     )
     admitted = await _admit_turn(
@@ -143,6 +158,10 @@ async def test_prepare_answered_regeneration_targets_resolve_same_canonical_turn
     assert assistant_target_prepared.replacement_plan == prepared.replacement_plan
     assert prepared.canonical_base.kind == CanonicalRunBaseKind.CLEAN_ROOT
     assert prepared.canonical_base.checkpoint_ref is None
+    assert checkpoint_history.replay_calls == [
+        (thread_id, admitted.assistant_id, admitted.prepared.human_message_id, None),
+        (thread_id, admitted.assistant_id, admitted.prepared.human_message_id, None),
+    ]
     assert isinstance(
         prepared.replacement_plan,
         AnsweredRegenerationReplacementPlan,
@@ -212,15 +231,15 @@ async def test_prepare_unanswered_regeneration_reuses_human_without_duplication(
         prepared.replacement_plan,
         UnansweredRegenerationReplacementPlan,
     )
-    assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.replay_calls == []
     assert checkpoint_history.input_checkpoint_calls == [
         (
             thread_id,
             admitted.prepared.human_message_id,
             "canonical-input-checkpoint",
+            None,
         )
     ]
-    assert checkpoint_history.replay_allow_clean_root_calls == [True]
     retry_route = prepared.context.agent_runtime_override.resolved_route
     assert retry_route is not None
     assert retry_route.remote_model_id == "retry-model"
@@ -261,7 +280,7 @@ async def test_prepare_unanswered_regeneration_rejects_missing_input_checkpoint(
                 payload=chat_regenerate_command(),
             )
 
-    assert checkpoint_history.before_turn_calls == []
+    assert checkpoint_history.replay_calls == []
     assert checkpoint_history.input_checkpoint_calls == []
     async with session_factory() as session:
         [human] = await list_persisted_chat_messages(session, thread_id)
@@ -275,7 +294,7 @@ async def test_prepare_noninitial_unanswered_regeneration_uses_input_checkpoint_
 ) -> None:
     _, thread_id = await app_factory.create_thread()
     admission_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="canonical-first-assistant"
+        checkpoint_id="canonical-first-assistant"
     )
     first = await _admit_turn(
         session_factory=session_factory,
@@ -303,7 +322,7 @@ async def test_prepare_noninitial_unanswered_regeneration_uses_input_checkpoint_
         await session.commit()
 
     restarted_history = _FakeCheckpointHistory(
-        before_human_checkpoint_id="canonical-first-assistant"
+        checkpoint_id="canonical-first-assistant"
     )
     async with session_factory() as session:
         retried = await ChatRunService(
@@ -325,9 +344,198 @@ async def test_prepare_noninitial_unanswered_regeneration_uses_input_checkpoint_
             thread_id,
             second.prepared.human_message_id,
             "second-input-checkpoint",
+            second.prepared.canonical_base.checkpoint_ref,
         )
     ]
-    assert restarted_history.replay_allow_clean_root_calls == [False]
+
+
+@pytest.mark.parametrize("answer_kind", ["unanswered", "native", "legacy"])
+async def test_regeneration_selects_sql_predecessor_when_graph_branch_differs(
+    session_factory: async_sessionmaker[AsyncSession],
+    app_factory: AppTestFactory,
+    *,
+    answer_kind: str,
+) -> None:
+    project_id, thread_id = await app_factory.create_thread()
+    checkpointer = create_memory_checkpointer()
+    first_turn_id, first_human_id, first_assistant_id = (uuid4() for _ in range(3))
+    turn_id, human_id, assistant_id = (uuid4() for _ in range(3))
+    predecessor = await seed_rich_checkpoint_turn(
+        checkpointer,
+        session_factory=session_factory,
+        thread_id=thread_id,
+        turn_id=first_turn_id,
+        human_message_id=first_human_id,
+        assistant_message_id=first_assistant_id,
+        human_content="Accepted question",
+        assistant_message=AIMessage(content="Accepted answer"),
+    )
+    agent = create_test_pdf_chat_agent(
+        model=EchoChatModel(),
+        checkpointer=checkpointer,
+        session_factory=session_factory,
+    )
+    history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
+    accepted_messages = await history.messages_for_checkpoint(
+        thread_id=thread_id, ref=predecessor
+    )
+    input_config = await agent.aseed_turn_input(
+        {
+            "messages": [
+                *accepted_messages,
+                HumanMessage(content="Target question", id=str(human_id)),
+            ]
+        },
+        pdf_chat_turn_input_config(
+            str(thread_id),
+            checkpoint_id=PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+            turn_id=str(turn_id),
+            human_message_id=str(human_id),
+        ),
+    )
+    seeded_checkpoint_id = input_config["configurable"]["checkpoint_id"]
+    input_state = await agent.aget_state(input_config)
+    assert input_state.parent_config is not None
+    assert (
+        input_state.parent_config["configurable"]["checkpoint_id"]
+        != predecessor.checkpoint_id
+    )
+    assert [
+        message.content
+        for message in input_state.values["messages"]
+        if isinstance(message, HumanMessage)
+    ] == ["Accepted question", "Target question"]
+
+    input_checkpoint_id = seeded_checkpoint_id
+    target_ref = None
+    if answer_kind != "unanswered":
+        await agent.ainvoke(
+            None,
+            config=pdf_chat_agent_config(
+                str(thread_id),
+                checkpoint_id=seeded_checkpoint_id,
+                turn_id=str(turn_id),
+                assistant_run_id=str(assistant_id),
+            ),
+            context=_pdf_chat_model_call_context(
+                project_id=str(project_id),
+                correlation_thread_id=str(thread_id),
+                correlation_chat_message_id=str(assistant_id),
+                correlation_chat_turn_id=str(turn_id),
+            ),
+        )
+        target_ref = await history.canonical_ref_for_completed_assistant(
+            thread_id=thread_id, turn_id=turn_id, assistant_run_id=assistant_id
+        )
+        if answer_kind == "legacy":
+            input_checkpoint_id = None
+
+    abandoned = await seed_rich_checkpoint_turn(
+        checkpointer,
+        session_factory=session_factory,
+        thread_id=thread_id,
+        turn_id=uuid4(),
+        human_message_id=uuid4(),
+        assistant_message_id=uuid4(),
+        human_content="Unaccepted graph branch",
+        assistant_message=AIMessage(content="Unaccepted answer"),
+        checkpoint_ref=predecessor,
+    )
+    latest = await agent.aget_state(pdf_chat_agent_config(str(thread_id)))
+    assert [
+        message.content
+        for message in latest.values["messages"]
+        if isinstance(message, HumanMessage)
+    ] == ["Accepted question", "Unaccepted graph branch"]
+
+    async with session_factory() as session:
+        stage_synthetic_chat_message(
+            session,
+            message_id=first_human_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Accepted question",
+            turn_id=first_turn_id,
+            canonical_index=0,
+        )
+        stage_synthetic_chat_message(
+            session,
+            message_id=first_assistant_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.ai,
+            content="Accepted answer",
+            turn_id=first_turn_id,
+            canonical_index=1,
+            metadata_json={"checkpoint_id": predecessor.checkpoint_id},
+        )
+        human = stage_synthetic_chat_message(
+            session,
+            message_id=human_id,
+            thread_id=thread_id,
+            role=ChatMessageRole.human,
+            content="Target question",
+            turn_id=turn_id,
+            canonical_index=2,
+        )
+        human.input_checkpoint_id = input_checkpoint_id
+        if target_ref is not None:
+            stage_synthetic_chat_message(
+                session,
+                message_id=assistant_id,
+                thread_id=thread_id,
+                role=ChatMessageRole.ai,
+                content="Target answer",
+                turn_id=turn_id,
+                canonical_index=3,
+                metadata_json={"checkpoint_id": target_ref.checkpoint_id},
+            )
+        await session.commit()
+
+    async with session_factory() as session:
+        prepared = await ChatRunService(
+            session, history, settings=chat_run_settings()
+        ).prepare_regeneration_for_streaming_target(
+            thread_id=thread_id,
+            target_message_id=human_id,
+            payload=chat_regenerate_command(),
+        )
+
+    assert prepared.canonical_base.checkpoint_ref == predecessor
+    assert prepared.canonical_base.checkpoint_ref is not None
+    assert prepared.canonical_base.checkpoint_ref != abandoned
+    assert prepared.human_message_id == human_id
+    assert prepared.turn_id == turn_id
+    assert prepared.input_checkpoint_id == input_checkpoint_id
+    assert [message.content for message in prepared.agent_input["messages"]] == [
+        "Target question"
+    ]
+
+    replay_assistant_id = uuid4()
+    continued = await agent.ainvoke(
+        None if prepared.input_checkpoint_id is not None else prepared.agent_input,
+        config=pdf_chat_agent_config(
+            str(thread_id),
+            checkpoint_id=(
+                prepared.input_checkpoint_id
+                if prepared.input_checkpoint_id is not None
+                else prepared.canonical_base.checkpoint_ref.checkpoint_id
+            ),
+            turn_id=str(prepared.turn_id),
+            assistant_run_id=str(replay_assistant_id),
+        ),
+        context=_pdf_chat_model_call_context(
+            project_id=str(project_id),
+            correlation_thread_id=str(thread_id),
+            correlation_chat_message_id=str(replay_assistant_id),
+            correlation_chat_turn_id=str(prepared.turn_id),
+        ),
+    )
+    assert [
+        message.content
+        for message in continued["messages"]
+        if isinstance(message, HumanMessage)
+    ] == ["Accepted question", "Target question"]
+    assert continued["messages"][-1].content == "Echo: Target question"
 
 
 async def test_regeneration_duplicate_index_zero_is_not_treated_as_initial(
@@ -385,7 +593,20 @@ async def test_regeneration_duplicate_index_zero_is_not_treated_as_initial(
         )
 
     assert prepared.canonical_base.kind is CanonicalRunBaseKind.CHECKPOINT
-    assert checkpoint_history.replay_allow_clean_root_calls == [False]
+    assert checkpoint_history.replay_calls == [
+        (
+            thread_id,
+            target_assistant_id,
+            target_human_id,
+            prepared.canonical_base.checkpoint_ref,
+        )
+    ]
+    assert prepared.canonical_base.checkpoint_ref is not None
+    assert prepared.canonical_base.checkpoint_ref.turn_id == preceding_turn_id
+    assert (
+        prepared.canonical_base.checkpoint_ref.producer_assistant_run_id
+        == preceding_assistant_id
+    )
 
 
 async def test_regeneration_reuses_frozen_context_after_workspace_and_unlink_changes(
@@ -687,9 +908,7 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
             )
             for message in canonical_messages
         ]
-        checkpoint_calls_before_stale_target = list(
-            checkpoint_history.before_turn_calls
-        )
+        checkpoint_calls_before_stale_target = list(checkpoint_history.replay_calls)
         for rejected_target in (
             uuid4(),
             foreign.assistant_id,
@@ -704,9 +923,7 @@ async def test_regeneration_rejects_missing_foreign_and_stale_targets(
                     target_message_id=rejected_target,
                     payload=chat_regenerate_command(),
                 )
-        assert (
-            checkpoint_history.before_turn_calls == checkpoint_calls_before_stale_target
-        )
+        assert checkpoint_history.replay_calls == checkpoint_calls_before_stale_target
         assert [
             (
                 message.id,
@@ -755,7 +972,7 @@ async def test_noninitial_regeneration_rejects_missing_canonical_predecessor(
         answer=True,
     )
     assert second.assistant_id is not None
-    missing_history = _FakeCheckpointHistory(before_human_checkpoint_id=None)
+    missing_history = _FakeCheckpointHistory(checkpoint_id=None)
 
     async with session_factory() as session:
         with pytest.raises(ChatCheckpointUnavailableError):

@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 import logging
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 from uuid import uuid4
@@ -226,7 +227,7 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
 
     monkeypatch.setattr(
         main_module,
-        "run_daily_langgraph_checkpoint_prune",
+        "run_daily_langgraph_checkpoint_cleanup",
         no_other_cleanup,
     )
     monkeypatch.setattr(
@@ -248,8 +249,9 @@ async def test_startup_maintenance_logs_and_swallows_step_failures(
     app.state.session_factory = object()
     app.state.settings = Settings(_env_file=None)
     app.state.chat_mutation_authority = object()
+    app.state.pdf_chat_checkpoint_history = SimpleNamespace(checkpointer=object())
     app.state.processing_checkpoint_prune_gate = DailyRunGate()
-    app.state.langgraph_checkpoint_prune_gate = DailyRunGate()
+    app.state.langgraph_checkpoint_cleanup_gate = DailyRunGate()
     app.state.arxiv_read_snapshot_prune_gate = DailyRunGate()
 
     with capture_app_logger(caplog, logging.WARNING, "app.main"):
@@ -361,8 +363,10 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
     assert shutdown_order == ["producer-settled", "retained-runs", "agent"]
 
 
-async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
+@pytest.mark.parametrize("checkpoint_available", [True, False])
+async def test_startup_maintenance_calls_checkpoint_cleanup_with_app_dependencies(
     monkeypatch,
+    checkpoint_available: bool,
 ) -> None:
     session_factory = object()
     run_at = datetime(2026, 2, 1, 0, 0, tzinfo=UTC)
@@ -384,24 +388,24 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
 
     langgraph_gate = DailyRunGate()
 
-    async def prune_langgraph_checkpoints_once_per_day(
+    async def cleanup_langgraph_orphans_once_per_day(
         received_session_factory,
         *,
+        checkpointer,
         mutation_authority,
         gate,
         run_at,
-        retention,
         batch_size,
     ) -> None:
-        assert retention == timedelta(days=30)
+        assert checkpointer is app.state.pdf_chat_checkpoint_history.checkpointer
         assert batch_size == 100
         assert mutation_authority is app.state.chat_mutation_authority
         calls.append(("langgraph", received_session_factory, gate, run_at))
 
     monkeypatch.setattr(
         main_module,
-        "run_daily_langgraph_checkpoint_prune",
-        prune_langgraph_checkpoints_once_per_day,
+        "run_daily_langgraph_checkpoint_cleanup",
+        cleanup_langgraph_orphans_once_per_day,
     )
 
     arxiv_gate = DailyRunGate()
@@ -439,16 +443,21 @@ async def test_startup_maintenance_calls_checkpoint_prune_with_app_dependencies(
     settings = Settings(_env_file=None)
     app.state.settings = settings
     app.state.chat_mutation_authority = object()
+    app.state.pdf_chat_checkpoint_history = SimpleNamespace(checkpointer=object())
     checkpoint_gate = DailyRunGate()
     app.state.processing_checkpoint_prune_gate = checkpoint_gate
-    app.state.langgraph_checkpoint_prune_gate = langgraph_gate
+    app.state.langgraph_checkpoint_cleanup_gate = langgraph_gate
     app.state.arxiv_read_snapshot_prune_gate = arxiv_gate
+    if not checkpoint_available:
+        app.state.pdf_chat_checkpoint_history = None
 
     await main_module._run_startup_maintenance(app, run_at=run_at)
 
-    assert calls == [
+    expected = [
         ("context", session_factory, None, run_at),
         ("checkpoints", session_factory, checkpoint_gate, run_at),
-        ("langgraph", session_factory, langgraph_gate, run_at),
-        ("arxiv", session_factory, arxiv_gate, run_at),
     ]
+    if checkpoint_available:
+        expected.append(("langgraph", session_factory, langgraph_gate, run_at))
+    expected.append(("arxiv", session_factory, arxiv_gate, run_at))
+    assert calls == expected

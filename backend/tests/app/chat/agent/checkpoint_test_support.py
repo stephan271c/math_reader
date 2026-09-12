@@ -1,17 +1,17 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any
 from uuid import UUID, uuid4
 
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.outputs import ChatResult
-from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.runtime_config import (
     pdf_chat_agent_config,
 )
+from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage
@@ -23,48 +23,17 @@ from tests.app.chat_agent_helpers import (
 from tests.app.chat_message_test_support import synthetic_chat_message_storage_fields
 
 
-class _CheckpointReadProxy:
-    def __init__(
-        self,
-        delegate: BaseCheckpointSaver,
-        transform: Callable[[CheckpointTuple], CheckpointTuple],
-    ) -> None:
-        self.delegate = delegate
-        self.transform = transform
-        self.get_tuple_checkpoint_ids: list[str | None] = []
-        self.list_calls = 0
-        self.list_filters: list[object] = []
+def create_test_checkpoint_history(
+    *, checkpointer: BaseCheckpointSaver
+) -> PdfChatCheckpointHistory:
+    """Read persisted state with the same compiled schema as test invocations."""
 
-    async def aget_tuple(self, config) -> CheckpointTuple | None:
-        self.get_tuple_checkpoint_ids.append(
-            config.get("configurable", {}).get("checkpoint_id")
-        )
-        checkpoint = await self.delegate.aget_tuple(config)
-        return None if checkpoint is None else self.transform(checkpoint)
-
-    async def alist(self, config, *, filter=None, before=None, limit=None):
-        self.list_calls += 1
-        self.list_filters.append(filter)
-        async for checkpoint in self.delegate.alist(
-            config,
-            filter=filter,
-            before=before,
-            limit=limit,
-        ):
-            yield self.transform(checkpoint)
-
-    async def aput(self, *_args: object, **_kwargs: object) -> None:
-        raise AssertionError(
-            "checkpoint-history read fake received an unexpected write"
-        )
-
-    async def aput_writes(self, *_args: object, **_kwargs: object) -> None:
-        raise AssertionError("checkpoint-history read fake received unexpected writes")
-
-    async def adelete_thread(self, *_args: object, **_kwargs: object) -> None:
-        raise AssertionError(
-            "checkpoint-history read fake received an unexpected delete"
-        )
+    return PdfChatCheckpointHistory(
+        agent=create_test_pdf_chat_agent(
+            model=EchoChatModel(), checkpointer=checkpointer
+        ),
+        checkpointer=checkpointer,
+    )
 
 
 class _ApplicationIdentityEchoChatModel(EchoChatModel):
@@ -140,11 +109,10 @@ async def _checkpoint_messages(
     thread_id: str,
     checkpoint_id: str,
 ) -> list[BaseMessage]:
-    checkpoint = await checkpointer.aget_tuple(
-        pdf_chat_agent_config(thread_id, checkpoint_id=checkpoint_id)
-    )
-    assert checkpoint is not None
-    messages = checkpoint.checkpoint["channel_values"].get("messages", [])
+    state = await create_test_checkpoint_history(
+        checkpointer=checkpointer
+    ).agent.aget_state(pdf_chat_agent_config(thread_id, checkpoint_id=checkpoint_id))
+    messages = state.values["messages"]
     assert isinstance(messages, list)
     return [message for message in messages if isinstance(message, BaseMessage)]
 

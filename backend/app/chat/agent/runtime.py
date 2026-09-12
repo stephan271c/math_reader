@@ -45,8 +45,6 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent | None:
             checkpoint_preflight_failure.__cause__ = exc
             checkpointer = None
         settings = app.state.settings
-        if checkpointer is not None:
-            checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
         if checkpoint_preflight_failure is None:
             assert checkpointer is not None
             arxiv_research_service = ArxivResearchService(
@@ -61,6 +59,9 @@ async def start_pdf_chat_agent(app: FastAPI) -> PdfChatAgent | None:
                 settings=settings,
                 embedding_runtime=app.state.embedding_runtime,
                 arxiv_research_service=arxiv_research_service,
+            )
+            checkpoint_history = PdfChatCheckpointHistory(
+                agent=agent, checkpointer=checkpointer
             )
             checkpoint_forker = PdfChatCheckpointForker(checkpointer=checkpointer)
     except Exception:

@@ -11,9 +11,9 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import ClientDisconnect
 
-from app.chat.agent.checkpoint_ancestry import iter_checkpoint_ancestry
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
+    pdf_chat_agent_config,
     pdf_chat_turn_input_config,
 )
 from app.chat.context.assistant_metadata import AssistantUiPart
@@ -291,17 +291,10 @@ async def test_initial_submit_seeds_from_clean_root_despite_orphan_checkpoint(
     async with session_factory() as session:
         human, _assistant = await list_persisted_chat_messages(session, thread_id)
     assert human.input_checkpoint_id is not None
-    ancestry = [
-        checkpoint
-        async for checkpoint in iter_checkpoint_ancestry(
-            checkpointer=app.state.pdf_chat_checkpoint_history.checkpointer,
-            thread_id=thread_id,
-            head_checkpoint_id=human.input_checkpoint_id,
-        )
-    ]
-    assert len(ancestry) == 1
-    assert ancestry[0].parent_checkpoint_id is None
-    messages = ancestry[0].value.checkpoint["channel_values"]["messages"]
+    state = await agent.aget_state(
+        pdf_chat_agent_config(str(thread_id), checkpoint_id=human.input_checkpoint_id)
+    )
+    messages = state.values["messages"]
     assert [
         message.content for message in messages if isinstance(message, HumanMessage)
     ] == ["fresh prompt"]
@@ -533,11 +526,14 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
     }
 
 
+@pytest.mark.parametrize("legacy_input", [False, True])
 async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
+    legacy_input: bool,
 ) -> None:
-    _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    agent = _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Direct actions")
     initial = await client.post(
         f"/api/v1/chat/threads/{thread['id']}/stream",
@@ -566,19 +562,96 @@ async def test_edit_uses_original_target_and_reload_sends_stable_assistant_id(
     assert initial_assistant_id not in {message["id"] for message in edited_messages}
     edited_assistant_id = edited_messages[-1]["id"]
 
-    reloaded = await client.post(
-        f"/api/v1/chat/threads/{thread['id']}/stream",
-        json=_regenerate_body(edited_assistant_id),
+    thread_id = UUID(thread["id"])
+    async with session_factory() as session:
+        human, _ = await list_persisted_chat_messages(session, thread_id)
+        input_checkpoint_id = human.input_checkpoint_id
+        assert input_checkpoint_id is not None
+        if legacy_input:
+            human.input_checkpoint_id = None
+            await session.commit()
+    input_state = await agent.aget_state(
+        pdf_chat_agent_config(str(thread_id), checkpoint_id=input_checkpoint_id)
     )
-    assert reloaded.status_code == 200, reloaded.text
-    reloaded_messages = await _messages(client, thread["id"])
-    assert [message["id"] for message in reloaded_messages[:-1]] == [human_id]
-    assert reloaded_messages[-1]["id"] != edited_assistant_id
+
+    for attempt in range(2):
+        reloaded = await client.post(
+            f"/api/v1/chat/threads/{thread_id}/stream",
+            json=_regenerate_body(edited_assistant_id),
+        )
+        assert reloaded.status_code == 200, reloaded.text
+        assert "error" not in _chunk_types(reloaded.text)
+        reloaded_messages = await _messages(client, str(thread_id))
+        assert [message["id"] for message in reloaded_messages[:-1]] == [human_id]
+        assert reloaded_messages[-1]["id"] != edited_assistant_id
+        edited_assistant_id = reloaded_messages[-1]["id"]
+        async with session_factory() as session:
+            human, assistant = await list_persisted_chat_messages(session, thread_id)
+        if legacy_input and attempt == 0:
+            # Successful compatibility replay establishes a native input pointer.
+            assert human.input_checkpoint_id != input_checkpoint_id
+            input_checkpoint_id = human.input_checkpoint_id
+            assert input_checkpoint_id is not None
+            input_state = await agent.aget_state(
+                pdf_chat_agent_config(str(thread_id), checkpoint_id=input_checkpoint_id)
+            )
+        else:
+            assert human.input_checkpoint_id == input_checkpoint_id
+        assert (await agent.aget_state(input_state.config)).values == input_state.values
+        final = await agent.aget_state(
+            pdf_chat_agent_config(
+                str(thread_id), checkpoint_id=assistant.metadata_json["checkpoint_id"]
+            )
+        )
+        assert final.values["messages"][:-1] == input_state.values["messages"]
+        assert final.values["messages"][-1].content == f"Answer {attempt + 3}: Edited"
 
 
-async def test_failed_edit_generation_preserves_the_original_transcript(
+@pytest.mark.parametrize("invalid_input", ["missing", "assistant_output"])
+async def test_regeneration_rejects_invalid_saved_input_without_legacy_fallback(
     client,
     app,
+    session_factory: async_sessionmaker[AsyncSession],
+    invalid_input: str,
+) -> None:
+    agent = _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
+    thread = await _new_thread(client, "Invalid regeneration input")
+    initial = await client.post(
+        f"/api/v1/chat/threads/{thread['id']}/stream",
+        json=_submit_body("Original"),
+    )
+    assert initial.status_code == 200, initial.text
+    original = await _messages(client, thread["id"])
+    thread_id = UUID(thread["id"])
+    async with session_factory() as session:
+        human, assistant = await list_persisted_chat_messages(session, thread_id)
+        human.input_checkpoint_id = (
+            str(uuid4())
+            if invalid_input == "missing"
+            else assistant.metadata_json["checkpoint_id"]
+        )
+        await session.commit()
+    before = await agent.aget_state(pdf_chat_agent_config(str(thread_id)))
+
+    rejected = await client.post(
+        f"/api/v1/chat/threads/{thread_id}/stream",
+        json=_regenerate_body(original[-1]["id"]),
+    )
+
+    assert rejected.status_code == 409, rejected.text
+    assert rejected.json()["error"]["code"] == "chat_checkpoint_unavailable"
+    assert await _messages(client, str(thread_id)) == original
+    assert (await agent.aget_state(pdf_chat_agent_config(str(thread_id)))).config == (
+        before.config
+    )
+
+
+@pytest.mark.parametrize("action", ["edit", "regenerate"])
+async def test_failed_replacement_preserves_the_original_transcript(
+    client,
+    app,
+    session_factory: async_sessionmaker[AsyncSession],
+    action: str,
 ) -> None:
     _install_test_pdf_chat_agent(app, model=_CountingStreamingChatModel())
     thread = await _new_thread(client, "Failed edit")
@@ -589,13 +662,20 @@ async def test_failed_edit_generation_preserves_the_original_transcript(
     assert initial.status_code == 200
     original_messages = await _messages(client, thread["id"])
     human_id = original_messages[0]["id"]
+    async with session_factory() as session:
+        human, _ = await list_persisted_chat_messages(session, UUID(thread["id"]))
+        input_checkpoint_id = human.input_checkpoint_id
 
     original_agent = app.state.pdf_chat_agent
     app.state.pdf_chat_agent = _FailingAgent("private edit failure")
     try:
         failed = await client.post(
             f"/api/v1/chat/threads/{thread['id']}/stream",
-            json=_edit_body(human_id, "Edited"),
+            json=(
+                _edit_body(human_id, "Edited")
+                if action == "edit"
+                else _regenerate_body(original_messages[-1]["id"])
+            ),
         )
     finally:
         app.state.pdf_chat_agent = original_agent
@@ -606,6 +686,9 @@ async def test_failed_edit_generation_preserves_the_original_transcript(
         "[DONE]",
     ]
     assert await _messages(client, thread["id"]) == original_messages
+    async with session_factory() as session:
+        human, _ = await list_persisted_chat_messages(session, UUID(thread["id"]))
+        assert human.input_checkpoint_id == input_checkpoint_id
 
 
 async def test_post_header_failure_emits_error_then_done_without_leaking_diagnostics(

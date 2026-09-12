@@ -1,40 +1,27 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-import json
-from uuid import UUID, uuid4
+import asyncio
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
+from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.conninfo import make_conninfo
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.chat.agent.checkpoint_retention import (
-    LangGraphCheckpointRetentionService,
-)
-from app.chat.agent.runtime_config import (
-    CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
-    CHAT_CHECKPOINT_KIND_METADATA_KEY,
-    CHAT_HUMAN_MESSAGE_ID_METADATA_KEY,
-    CHAT_THREAD_ID_METADATA_KEY,
-    CHAT_TURN_ID_METADATA_KEY,
-    PDF_CHAT_CHECKPOINT_NS,
-    PDF_CHAT_CHECKPOINT_NS_METADATA_KEY,
-    PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
-    PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
-)
-from app.chat.enums import ChatMessageRole
-from app.chat.models import ChatMessage
+import app.chat.agent.checkpoint_retention as retention_module
+from app.chat.agent.checkpoint_retention import LangGraphCheckpointRetentionService
+from app.chat.agent.runtime_config import PDF_CHAT_CHECKPOINT_NS
+from app.chat.models import ChatThread
 from app.chat.runs.mutation import ChatMutationAuthority
 from tests.app.factories import AppTestFactory
 
 
 pytestmark = pytest.mark.postgres
-
-
-def _factory(postgres_database) -> async_sessionmaker[AsyncSession]:
-    return async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+_TABLES = ("checkpoints", "checkpoint_writes", "checkpoint_blobs")
 
 
 def _checkpointer_conninfo(postgres_database) -> str:
@@ -46,258 +33,237 @@ def _checkpointer_conninfo(postgres_database) -> str:
     )
 
 
-async def _insert_checkpoint(
-    session: AsyncSession,
-    *,
-    thread_id: UUID,
-    checkpoint_id: str,
-    parent_checkpoint_id: str | None,
-    activity_at: datetime,
-    turn_id: UUID,
-    producer_id: UUID | None = None,
-    human_id: UUID | None = None,
-    channel_versions: dict[str, str] | None = None,
-) -> None:
-    metadata: dict[str, str] = {
-        CHAT_THREAD_ID_METADATA_KEY: str(thread_id),
-        PDF_CHAT_CHECKPOINT_NS_METADATA_KEY: PDF_CHAT_CHECKPOINT_NS,
-        CHAT_TURN_ID_METADATA_KEY: str(turn_id),
-    }
-    if human_id is not None:
-        metadata.update(
-            {
-                CHAT_CHECKPOINT_KIND_METADATA_KEY: PDF_CHAT_TURN_INPUT_CHECKPOINT_KIND,
-                CHAT_HUMAN_MESSAGE_ID_METADATA_KEY: str(human_id),
-            }
-        )
-    else:
-        assert producer_id is not None
-        metadata[CHAT_ASSISTANT_RUN_ID_METADATA_KEY] = str(producer_id)
-    checkpoint = {
-        "id": checkpoint_id,
-        "ts": activity_at.isoformat(),
-        "channel_versions": channel_versions or {},
-    }
-    await session.execute(
-        text(
-            """
-            INSERT INTO checkpoints (
-                thread_id, checkpoint_ns, checkpoint_id, parent_checkpoint_id,
-                checkpoint, metadata
-            ) VALUES (
-                :thread_key, '', :checkpoint_id, :parent_checkpoint_id,
-                CAST(:checkpoint AS JSONB), CAST(:metadata AS JSONB)
-            )
-            """
-        ),
-        {
-            "thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
-            "checkpoint_id": checkpoint_id,
-            "parent_checkpoint_id": parent_checkpoint_id,
-            "checkpoint": json.dumps(checkpoint),
-            "metadata": json.dumps(metadata),
-        },
-    )
-
-
-async def _namespace_rows(
-    session: AsyncSession,
-    table: str,
-    thread_id: UUID,
-) -> list[tuple[object, ...]]:
-    assert table in {"checkpoints", "checkpoint_writes", "checkpoint_blobs"}
-    result = await session.execute(
-        text(f"SELECT * FROM {table} WHERE thread_id = :thread_key"),
-        {"thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}"},
-    )
-    return [tuple(row) for row in result]
-
-
-async def test_postgres_retention_deletes_exact_live_branch_and_orphan_namespace(
-    postgres_database,
-) -> None:
-    factory = _factory(postgres_database)
-    app_factory = AppTestFactory(factory)
-    _, live_thread_id = await app_factory.create_thread(title="Live retention")
-    orphan_thread_id = uuid4()
-    recent_orphan_thread_id = uuid4()
-    turn_id = uuid4()
-    human_id = uuid4()
-    canonical_id = uuid4()
-    failed_id = uuid4()
-    old = datetime(2026, 7, 1, tzinfo=UTC)
-    cutoff = old + timedelta(days=31)
-
+@pytest.fixture(autouse=True)
+async def _reset_framework_tables(postgres_database):
+    # The application's per-test reset excludes externally owned saver tables.
+    # This schema belongs to the explicit disposable PostgreSQL test database.
     async with AsyncPostgresSaver.from_conn_string(
         _checkpointer_conninfo(postgres_database)
-    ) as checkpointer:
-        await checkpointer.setup()
+    ) as saver:
+        await saver.setup()
+    factory = async_sessionmaker(postgres_database.engine)
+    async with factory() as session, session.begin():
+        await session.execute(
+            text("TRUNCATE checkpoints, checkpoint_writes, checkpoint_blobs")
+        )
+    try:
+        yield
+    finally:
+        async with factory() as session, session.begin():
+            await session.execute(
+                text("TRUNCATE checkpoints, checkpoint_writes, checkpoint_blobs")
+            )
 
-    async with factory() as session:
-        session.add_all(
-            [
-                ChatMessage(
-                    id=human_id,
-                    thread_id=live_thread_id,
-                    role=ChatMessageRole.human,
-                    parts_json={"parts": []},
-                    search_text="question",
-                    canonical_index=0,
-                    input_checkpoint_id="input",
-                    turn_id=turn_id,
-                ),
-                ChatMessage(
-                    id=canonical_id,
-                    thread_id=live_thread_id,
-                    role=ChatMessageRole.ai,
-                    parts_json={"parts": []},
-                    search_text="answer",
-                    canonical_index=1,
-                    metadata_json={"checkpoint_id": "canonical"},
-                    turn_id=turn_id,
-                ),
+
+async def _seed_checkpoint(
+    saver: AsyncPostgresSaver,
+    thread_key: str,
+    *,
+    namespace: str = "",
+    parent: RunnableConfig | None = None,
+) -> RunnableConfig:
+    checkpoint = empty_checkpoint()
+    checkpoint["ts"] = "2020-01-01T00:00:00+00:00"
+    checkpoint["channel_values"] = {"value": [thread_key]}
+    checkpoint["channel_versions"] = {"value": "1"}
+    config: RunnableConfig = {
+        "configurable": {"thread_id": thread_key, "checkpoint_ns": namespace}
+    }
+    saved = await saver.aput(parent or config, checkpoint, {}, {"value": "1"})
+    await saver.aput_writes(saved, [("value", "pending delta")], "task")
+    return saved
+
+
+async def _rows(session: AsyncSession, thread_key: str) -> dict[str, list[tuple]]:
+    rows = {}
+    for table in _TABLES:
+        result = await session.execute(
+            text(f"SELECT * FROM {table} WHERE thread_id = :key"),
+            {"key": thread_key},
+        )
+        rows[table] = sorted((tuple(row) for row in result), key=repr)
+    return rows
+
+
+async def test_orphan_cleanup_is_bounded_and_preserves_complete_live_threads(
+    postgres_database,
+) -> None:
+    factory = async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+    app_factory = AppTestFactory(factory)
+    _, live_id = await app_factory.create_thread(title="Live conversation")
+    _, fork_id = await app_factory.create_thread(title="Independent fork")
+    live_keys = [f"{PDF_CHAT_CHECKPOINT_NS}:{value}" for value in (live_id, fork_id)]
+    orphan_keys = sorted(f"{PDF_CHAT_CHECKPOINT_NS}:{uuid4()}" for _ in range(3))
+    other_keys = [f"processing:{uuid4()}", f"{PDF_CHAT_CHECKPOINT_NS}:malformed"]
+    conninfo = _checkpointer_conninfo(postgres_database)
+
+    async with AsyncPostgresSaver.from_conn_string(conninfo) as saver:
+        await saver.setup()
+        for key in live_keys + orphan_keys + other_keys:
+            root = await _seed_checkpoint(saver, key)
+            # Include an abandoned sibling and subagent namespace. Their age,
+            # ancestry and pending writes must not affect live retention.
+            await _seed_checkpoint(saver, key, parent=root)
+            await _seed_checkpoint(saver, key, parent=root)
+            await _seed_checkpoint(saver, key, namespace="worker:subagent")
+
+        async with factory() as session:
+            preserved = {
+                key: await _rows(session, key) for key in live_keys + other_keys
+            }
+
+        native_delete = AsyncMock(wraps=saver.adelete_thread)
+        saver.adelete_thread = native_delete
+        service = LangGraphCheckpointRetentionService(
+            factory,
+            checkpointer=saver,
+            mutation_authority=ChatMutationAuthority(factory),
+        )
+        first = await service.cleanup_orphans(batch_size=2)
+        assert first.candidates_scanned == first.orphan_threads_deleted == 2
+        assert first.failed_threads == 0
+        assert [call.args[0] for call in native_delete.await_args_list] == orphan_keys[
+            :2
+        ]
+        async with factory() as session:
+            for key in orphan_keys[:2]:
+                assert all(not rows for rows in (await _rows(session, key)).values())
+            assert all((await _rows(session, orphan_keys[2])).values())
+            for key, expected in preserved.items():
+                assert await _rows(session, key) == expected
+
+        second = await service.cleanup_orphans(batch_size=2)
+        assert second.candidates_scanned == second.orphan_threads_deleted == 1
+        assert second.failed_threads == 0
+        assert [call.args[0] for call in native_delete.await_args_list] == orphan_keys
+
+    # Saver reopen does not need cleanup to reconstruct retained checkpoints.
+    async with AsyncPostgresSaver.from_conn_string(conninfo) as saver:
+        for key in live_keys:
+            retained = [
+                item async for item in saver.alist({"configurable": {"thread_id": key}})
             ]
-        )
-        await _insert_checkpoint(
-            session,
-            thread_id=live_thread_id,
-            checkpoint_id="input",
-            parent_checkpoint_id=PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
-            activity_at=old,
-            turn_id=turn_id,
-            human_id=human_id,
-        )
-        await _insert_checkpoint(
-            session,
-            thread_id=live_thread_id,
-            checkpoint_id="canonical",
-            parent_checkpoint_id="input",
-            activity_at=old,
-            turn_id=turn_id,
-            producer_id=canonical_id,
-            channel_versions={"messages": "shared"},
-        )
-        await _insert_checkpoint(
-            session,
-            thread_id=live_thread_id,
-            checkpoint_id="failed",
-            parent_checkpoint_id="input",
-            activity_at=old,
-            turn_id=turn_id,
-            producer_id=failed_id,
-            channel_versions={"messages": "shared", "scratch": "failed-only"},
-        )
-        await session.execute(
-            text(
-                """
-                INSERT INTO checkpoint_blobs
-                    (thread_id, checkpoint_ns, channel, version, type, blob)
-                VALUES
-                    (:thread_key, '', 'messages', 'shared', 'bytes', :blob),
-                    (:thread_key, '', 'scratch', 'failed-only', 'bytes', :blob)
-                """
-            ),
-            {
-                "thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{live_thread_id}",
-                "blob": b"value",
-            },
-        )
-        await session.execute(
-            text(
-                """
-                INSERT INTO checkpoint_writes
-                    (thread_id, checkpoint_ns, checkpoint_id, task_id, idx,
-                     channel, type, blob)
-                VALUES (:thread_key, '', 'failed', 'task', 0, 'messages',
-                        'bytes', :blob)
-                """
-            ),
-            {
-                "thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{live_thread_id}",
-                "blob": b"pending",
-            },
-        )
-        for thread_id, activity_at in (
-            (orphan_thread_id, old),
-            (recent_orphan_thread_id, cutoff + timedelta(seconds=1)),
-        ):
-            await _insert_checkpoint(
-                session,
-                thread_id=thread_id,
-                checkpoint_id="orphan",
-                parent_checkpoint_id=None,
-                activity_at=activity_at,
-                turn_id=uuid4(),
-                producer_id=uuid4(),
-                channel_versions={"messages": "orphan"},
+            assert len(retained) == 4
+            assert all(
+                item.checkpoint["channel_values"]["value"] == [key] for item in retained
             )
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO checkpoint_blobs
-                        (thread_id, checkpoint_ns, channel, version, type, blob)
-                    VALUES (:thread_key, '', 'messages', 'orphan', 'bytes', :blob)
-                    """
-                ),
-                {
-                    "thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
-                    "blob": b"orphan",
-                },
-            )
-            await session.execute(
-                text(
-                    """
-                    INSERT INTO checkpoint_writes
-                        (thread_id, checkpoint_ns, checkpoint_id, task_id, idx,
-                         channel, type, blob)
-                    VALUES (:thread_key, '', 'orphan', 'task', 0, 'messages',
-                            'bytes', :blob)
-                    """
-                ),
-                {
-                    "thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{thread_id}",
-                    "blob": b"pending",
-                },
-            )
-        await session.commit()
 
-    result = await LangGraphCheckpointRetentionService(
-        factory,
-        mutation_authority=ChatMutationAuthority(factory),
-    ).prune(
-        cutoff=cutoff,
-        batch_size=100,
+
+async def test_orphan_cleanup_finds_dangling_writes_and_blobs_without_checkpoints(
+    postgres_database,
+) -> None:
+    factory = async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+    keys = [f"{PDF_CHAT_CHECKPOINT_NS}:{uuid4()}" for _ in range(2)]
+    async with AsyncPostgresSaver.from_conn_string(
+        _checkpointer_conninfo(postgres_database)
+    ) as saver:
+        await saver.setup()
+        for key in keys:
+            await _seed_checkpoint(saver, key)
+        async with factory() as session, session.begin():
+            # Simulate interrupted external cleanup leaving only one physical
+            # table for each orphan. No timestamp or payload reconstruction exists.
+            for key, retained_table in zip(
+                keys, ("checkpoint_writes", "checkpoint_blobs")
+            ):
+                for table in _TABLES:
+                    if table != retained_table:
+                        await session.execute(
+                            text(f"DELETE FROM {table} WHERE thread_id = :key"),
+                            {"key": key},
+                        )
+        service = LangGraphCheckpointRetentionService(
+            factory,
+            checkpointer=saver,
+            mutation_authority=ChatMutationAuthority(factory),
+        )
+        result = await service.cleanup_orphans(batch_size=5)
+        assert result.candidates_scanned == result.orphan_threads_deleted == 2
+        assert result.failed_threads == 0
+        async with factory() as session:
+            for key in keys:
+                assert all(not rows for rows in (await _rows(session, key)).values())
+
+
+async def test_orphan_cleanup_rechecks_fork_ownership_after_waiting_for_mutation(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+    project_id, _ = await AppTestFactory(factory).create_thread(title="Source")
+    fork_id = uuid4()
+    key = f"{PDF_CHAT_CHECKPOINT_NS}:{fork_id}"
+    authority = ChatMutationAuthority(factory)
+    candidates_selected = asyncio.Event()
+    select_candidates = retention_module._select_orphan_thread_keys
+
+    async def observe_candidates(session, *, limit):
+        candidates = await select_candidates(session, limit=limit)
+        assert candidates == (key,)
+        candidates_selected.set()
+        return candidates
+
+    monkeypatch.setattr(
+        retention_module, "_select_orphan_thread_keys", observe_candidates
     )
+    async with AsyncPostgresSaver.from_conn_string(
+        _checkpointer_conninfo(postgres_database)
+    ) as saver:
+        await saver.setup()
+        service = LangGraphCheckpointRetentionService(
+            factory, checkpointer=saver, mutation_authority=authority
+        )
+        async with authority.local_chat_mutation():
+            config = await _seed_checkpoint(saver, key)
+            cleanup = asyncio.create_task(service.cleanup_orphans(batch_size=2))
+            try:
+                await asyncio.wait_for(candidates_selected.wait(), timeout=5)
+                assert not cleanup.done()
+                async with factory() as session, session.begin():
+                    session.add(
+                        ChatThread(id=fork_id, project_id=project_id, title="Fork")
+                    )
+            except BaseException:
+                cleanup.cancel()
+                await asyncio.gather(cleanup, return_exceptions=True)
+                raise
+        result = await asyncio.wait_for(cleanup, timeout=5)
+        assert result.candidates_scanned == 1
+        assert result.orphan_threads_deleted == result.failed_threads == 0
+        assert await saver.aget_tuple(config) is not None
 
-    assert result.namespaces_scanned == 3
-    assert result.orphan_namespaces_deleted == 1
-    assert result.abandoned_checkpoints_deleted == 2
-    assert result.checkpoint_writes_deleted == 2
-    assert result.unreferenced_blobs_deleted == 2
-    async with factory() as session:
-        live_checkpoints = await session.execute(
-            text(
-                """
-                SELECT checkpoint_id FROM checkpoints
-                WHERE thread_id = :thread_key
-                ORDER BY checkpoint_id
-                """
-            ),
-            {"thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{live_thread_id}"},
+
+async def test_orphan_cleanup_attempts_each_candidate_once_and_isolates_failure(
+    postgres_database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = async_sessionmaker(postgres_database.engine, expire_on_commit=False)
+    keys = sorted(f"{PDF_CHAT_CHECKPOINT_NS}:{uuid4()}" for _ in range(2))
+    async with AsyncPostgresSaver.from_conn_string(
+        _checkpointer_conninfo(postgres_database)
+    ) as saver:
+        await saver.setup()
+        for key in keys:
+            await _seed_checkpoint(saver, key)
+        delete = saver.adelete_thread
+        attempts = []
+
+        async def fail_first(key):
+            attempts.append(key)
+            if key == keys[0]:
+                raise RuntimeError("checkpoint database unavailable")
+            await delete(key)
+
+        monkeypatch.setattr(saver, "adelete_thread", fail_first)
+        service = LangGraphCheckpointRetentionService(
+            factory,
+            checkpointer=saver,
+            mutation_authority=ChatMutationAuthority(factory),
         )
-        assert tuple(live_checkpoints.scalars()) == ("canonical", "input")
-        live_blobs = await session.execute(
-            text(
-                """
-                SELECT channel, version FROM checkpoint_blobs
-                WHERE thread_id = :thread_key
-                ORDER BY channel, version
-                """
-            ),
-            {"thread_key": f"{PDF_CHAT_CHECKPOINT_NS}:{live_thread_id}"},
-        )
-        assert tuple(live_blobs) == (("messages", "shared"),)
-        assert await _namespace_rows(session, "checkpoint_writes", live_thread_id) == []
-        for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs"):
-            assert await _namespace_rows(session, table, orphan_thread_id) == []
-            assert await _namespace_rows(session, table, recent_orphan_thread_id)
+        result = await service.cleanup_orphans(batch_size=2)
+        assert attempts == keys
+        assert result.candidates_scanned == 2
+        assert result.orphan_threads_deleted == result.failed_threads == 1
+        async with factory() as session:
+            assert all((await _rows(session, keys[0])).values())
+            assert all(not rows for rows in (await _rows(session, keys[1])).values())

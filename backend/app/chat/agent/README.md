@@ -29,27 +29,31 @@ indexes are dependencies, not responsibilities of this package.
   repairs interrupted tool-call history, and stops repeated-call loops.
 - `runtime_config.py` defines the versioned checkpoint namespace and constructs
   LangGraph configuration with application thread, turn, and assistant IDs.
-- `checkpoint_retention.py` owns bounded PostgreSQL-table retention for expired
-  abandoned execution branches and delayed orphan-namespace reconciliation.
-- The `checkpoint_*` modules validate canonical chains, select replay bases,
-  delete thread history, and copy a validated ancestry prefix into a fork while
-  remapping message IDs.
+- `checkpoint_history.py` validates SQL-selected references and reads native
+  reconstructed state. `checkpoint_forking.py` seeds independent destination
+  state while remapping copied SQL message identities.
+- `checkpoint_retention.py` lists a bounded batch of orphan thread IDs and uses
+  the saver to delete each whole thread after rechecking SQL ownership.
 - `tool/` owns the model-visible, project-scoped document tools and their source
   artifacts; see its README for the tool boundary and extension rules.
 - `project_files/` implements Deep Agents backends over application data. The
   composite backend routes `/documents/` to read-only PDF Markdown,
   `/notes/` to durable project Markdown artifacts, and `/external/` to enabled
   source readers. Its default `StateBackend` keeps framework working files and
-  offloaded tool results in checkpoints, outside the visible artifact collection.
+  offloaded conversation context in checkpoints, outside the visible artifact
+  collection. Automatic tool-result eviction is disabled to preserve structured
+  results and evidence identity.
 
 ## How it works
 
 1. FastAPI startup calls `start_pdf_chat_agent()`, which opens the configured
    saver, compiles the graph, and stores the agent and checkpoint adapters on
    `app.state` for the same lifespan.
-2. `ChatRunService` prepares a normalized `PdfTurnAgentInput`. Admission applies
-   it at LangGraph `START` with `aupdate_state`; new and unanswered humans record
-   the returned checkpoint ID before provider work, while successful structural
+2. `ChatRunService` prepares a normalized `PdfTurnAgentInput`. Admission creates
+   an empty native `START` staging checkpoint before applying the input at
+   `START`. This gives sibling attempts separate delta-write parents while
+   preserving native snapshot cadence. New and unanswered humans record the
+   returned input checkpoint ID before provider work; successful structural
    replacements select their winning input checkpoint during settlement.
 3. The streaming layer invokes `PdfChatAgent.astream(None, ...)` from that exact
    input checkpoint with a fresh assistant-run identity. The adapter resolves one
@@ -75,8 +79,8 @@ Production routes should obtain the lifespan-owned interfaces through
    uses `pdf_chat_agent_config()` to invoke that exact checkpoint.
 
 `create_pdf_chat_agent()` is the explicit infrastructure-level builder used by
-the runtime and focused tests. Provider adapters, middleware helpers, ancestry
-parsers, and the internal graph compiler are implementation details rather than
+the runtime and focused tests. Provider adapters, middleware helpers, and the
+internal graph compiler are implementation details rather than
 alternate route-level entry points. The package root intentionally exports
 nothing.
 
@@ -90,32 +94,40 @@ nothing.
   not duplicate the base prompt.
 - Checkpoints are isolated by the versioned PDF-chat namespace. Canonical heads
   must match the SQL-selected checkpoint, turn, and producing assistant IDs and
-  must end in an assistant message; malformed or cyclic ancestry fails closed.
-  `checkpoint_state.py` retains full message and working-file snapshots instead
-  of the framework's default delta channels, preserving the existing replay and
-  fork readers and compatibility with already stored conversations.
+  must end in an assistant message. SQL selects the preceding accepted assistant
+  as the replay base; an explicit absent base means a clean root. No application
+  parent traversal or raw checkpoint reconstruction is used.
+- Parent and subagent messages and internal files use the framework's default
+  delta channels. Exact `aget_state` reads reconstruct intermediate checkpoints;
+  existing full-value conversations reopen through built-in compatibility.
+  Snapshot cadence, writes, and serialization remain framework-owned.
 - Every attempt starts from an input checkpoint containing its exact
   model-visible messages. The human row selects the current canonical input;
-  explicit retries reuse that checkpoint and become sibling branches rather
-  than descendants of a failed attempt. Historical unanswered humans without
-  this native pointer fail closed on Retry and Edit.
+  retries and answered regeneration reuse that checkpoint and become sibling
+  branches. Older answered turns without an input pointer reconstruct their
+  input from the completed history; success saves a pointer for future replay.
+  Historical unanswered humans without this native pointer fail closed on Retry
+  and Edit.
 - The all-zero checkpoint ID is a reserved clean-root selector, not a stored
   canonical checkpoint. Omitting a checkpoint ID means LangGraph's raw latest
   state and must not substitute for SQL-selected canonical history.
-- LangGraph persistence has no implicit TTL. Every SQL-selected assistant head
-  and its replay ancestry remain durable, as do all attempts descended from the
-  current unanswered human turn. Execution branches that become unreachable
-  after a successful retry, regeneration, or edit receive a configurable 30-day
-  investigation window before bounded best-effort cleanup.
-- Chat and project deletion still attempt immediate namespace removal. The daily
-  retention sweep reconciles old namespaces left when that cleanup failed, while
-  forked chats remain independent live histories and never expire their source.
+- Live SQL conversations retain their complete checkpoint namespaces, including
+  abandoned attempts. There is no live-history TTL or per-checkpoint pruning.
+  Chat and project deletion attempt whole-thread saver removal after the existing
+  execution/mutation boundary. The daily bounded sweep retries orphan namespaces
+  left by failed cleanup; it never changes live history or ingestion maintenance.
+- Forks seed the selected reconstructed conversation state and working files in
+  a distinct namespace. Source deletion and saver restart leave them usable.
+  Copied turns are inherited context without local replay pointers; the final
+  seed supports another fork, and new destination turns support normal editing,
+  retries, and regeneration. Project `/notes/` artifacts remain independent of
+  both source and destination checkpoint lifetimes.
 - Provider streams retry transient failures only before usable content,
   reasoning, or tool-call output is emitted. Once output begins, retrying could
   duplicate a logical model round and is therefore forbidden.
 - Safety tools are registered for internal recovery but hidden from the model.
-  Repeated-call tracking is process-local and relies on chat runs being
-  serialized per thread by the retained-run manager.
+  Repeated-call accounting derives from the current invocation's messages, so
+  parent and delegated work have separate limits and retries start fresh.
 - Deep Agents 0.7.13 was selected against current Context7 documentation and the
   published package, and is locked with the existing LangChain dependencies.
   Its middleware replacement-by-name keeps a single tool-call repair handler.

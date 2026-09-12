@@ -30,6 +30,7 @@ from app.arxiv.research import ArxivResearchService
 from app.chat.agent.chat_model import create_chat_model
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import generate_checkpointer
+from app.chat.agent.pdf_chat import create_pdf_chat_agent
 from app.chat.agent.tool.registration import (
     build_pdf_chat_tools,
     canonicalize_pdf_chat_tool_input,
@@ -959,8 +960,26 @@ async def verify_case(
                 assistant.parts_json, message_id=assistant.id
             )
 
-        async with generate_checkpointer() as checkpointer:
-            checkpoint_history = PdfChatCheckpointHistory(checkpointer=checkpointer)
+        settings = get_settings()
+        async with (
+            generate_checkpointer() as checkpointer,
+            build_httpx_client(settings) as client,
+        ):
+            agent = create_pdf_chat_agent(
+                checkpointer=checkpointer,
+                session_factory=session_factory,
+                settings=settings,
+                embedding_runtime=EmbeddingModelCache(settings),
+                arxiv_research_service=ArxivResearchService(
+                    client,
+                    request_gate=ArxivRequestGate(),
+                    session_factory=session_factory,
+                    metadata_max_bytes=settings.arxiv_metadata_max_bytes,
+                ),
+            )
+            checkpoint_history = PdfChatCheckpointHistory(
+                agent=agent, checkpointer=checkpointer
+            )
             ref = await checkpoint_history.resolve_canonical_head(
                 thread_id=thread_id, assistant_message=assistant
             )

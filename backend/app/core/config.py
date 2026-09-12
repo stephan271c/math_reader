@@ -112,9 +112,8 @@ class Settings(BaseSettings):
     app_extraction_llm_base_url: str | None = None
     app_extraction_llm_reasoning_effort: str | None = None
     processing_checkpoint_retention_hours: int = Field(default=24, ge=1)
-    # Investigation window for abandoned execution branches; canonical chat
-    # history is retained independently and has no age-based expiry.
-    langgraph_checkpoint_retention_days: int = Field(default=30, ge=1)
+    # Live conversations retain their complete checkpoint threads. Only orphan
+    # thread deletion is bounded by this startup maintenance batch size.
     langgraph_checkpoint_cleanup_batch_size: int = Field(
         default=100,
         ge=1,
