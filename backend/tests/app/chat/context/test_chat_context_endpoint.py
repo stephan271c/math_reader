@@ -172,7 +172,7 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
     async def resolve_canonical_head(**_kwargs):
         return checkpoint_ref
 
-    async def messages_for_checkpoint(**_kwargs):
+    async def model_messages_for_checkpoint(**_kwargs):
         return canonical_messages
 
     checkpoint_history = app.state.pdf_chat_checkpoint_history
@@ -183,8 +183,8 @@ async def test_context_endpoint_reprojects_canonical_checkpoint_not_stored_snaps
     )
     monkeypatch.setattr(
         checkpoint_history,
-        "messages_for_checkpoint",
-        messages_for_checkpoint,
+        "model_messages_for_checkpoint",
+        model_messages_for_checkpoint,
     )
     tool_description = "short schema"
 

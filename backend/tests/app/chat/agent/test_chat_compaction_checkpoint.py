@@ -4,8 +4,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
-from langchain.agents import create_agent
-from langchain_core.language_models.chat_models import BaseChatModel
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+from tests.app.chat_agent_helpers import create_test_pdf_chat_agent, EchoChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
@@ -13,7 +13,6 @@ from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
 from app.chat.agent.checkpoint_history import PdfChatCheckpointHistory
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.agent.compaction import (
-    DynamicPdfChatCompactionMiddleware,
     PdfChatCompactionLimitError,
     is_compaction_memory,
 )
@@ -29,8 +28,20 @@ from app.llm_registry.task_routing import ResolvedLlmRoute
 from tests.app.chat.agent.checkpoint_test_support import _checkpoint_messages
 
 
-class _CheckpointCompactionModel(BaseChatModel):
+@pytest.fixture(autouse=True)
+def authorize(monkeypatch):
+    async def authorized(tools, **kwargs):
+        return list(tools)
+
+    monkeypatch.setattr(
+        "app.chat.agent.external_source_authorization.authorized_model_tools",
+        authorized,
+    )
+
+
+class _CheckpointCompactionModel(EchoChatModel):
     assistant_id: str
+    calls: list[list[BaseMessage]] = []
 
     @property
     def _llm_type(self) -> str:
@@ -44,6 +55,7 @@ class _CheckpointCompactionModel(BaseChatModel):
         **kwargs: Any,
     ) -> ChatResult:
         del stop, run_manager, kwargs
+        self.calls.append(messages)
         if messages and messages[0].text.startswith("You compact older PDF-chat"):
             output = AIMessage(content="durable summary")
         else:
@@ -55,7 +67,7 @@ def _history() -> list[BaseMessage]:
     return [
         SystemMessage(content="base PDF/tool/citation instructions"),
         HumanMessage(content="old one " + "a" * 500, id=str(uuid4())),
-        AIMessage(content="answer one " + "b" * 500, id=str(uuid4())),
+        AIMessage(content="answer one " + "b" * 60_000, id=str(uuid4())),
         HumanMessage(content="old two " + "c" * 500, id=str(uuid4())),
         AIMessage(content="answer two " + "d" * 500, id=str(uuid4())),
         HumanMessage(content="old three " + "e" * 500, id=str(uuid4())),
@@ -124,13 +136,7 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
     current_human_id = UUID(str(messages[-1].id))
     target_human_id = uuid4()
     model = _CheckpointCompactionModel(assistant_id=str(assistant_id))
-    agent = create_agent(
-        model=model,
-        tools=[],
-        middleware=[DynamicPdfChatCompactionMiddleware()],
-        context_schema=PdfChatModelCallContext,
-        checkpointer=checkpointer,
-    )
+    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
 
     history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
     forker = PdfChatCheckpointForker(agent=agent, checkpoint_history=history)
@@ -181,24 +187,55 @@ async def test_compacted_checkpoint_reloads_and_forks_without_mutating_source() 
     )
 
     assert result["messages"] == source_before_fork
-    assert sum(is_compaction_memory(message) for message in source_before_fork) == 1
-    assert all(
-        not message.text.startswith(("answer one", "answer two", "answer three"))
-        for message in source_before_fork
-    )
-    current_index = next(
-        index
-        for index, message in enumerate(source_before_fork)
-        if message.id == str(current_human_id)
-    )
-    assert all(
-        isinstance(message, HumanMessage)
-        for message in source_before_fork[2:current_index]
-    )
+    assert source_before_fork[:-1] == messages
     assert source_after_fork == source_before_fork
-    assert sum(is_compaction_memory(message) for message in copied) == 1
     assert copied[-2].id == str(target_human_id)
     assert copied[-1].id == str(target_assistant_id)
+    source_state = await history.state_for_checkpoint(
+        thread_id=source_thread_id, ref=source_ref
+    )
+    target_state = await history.state_for_checkpoint(
+        thread_id=target_thread_id, ref=copied_ref
+    )
+    assert (
+        source_state.values[SUMMARIZATION_EVENT_KEY]
+        == target_state.values[SUMMARIZATION_EVENT_KEY]
+    )
+    assert source_state.values["files"] == target_state.values["files"]
+    effective = await history.model_messages_for_checkpoint(
+        thread_id=target_thread_id, ref=copied_ref
+    )
+    assert sum(is_compaction_memory(message) for message in effective) == 1
+    assert all(not m.text.startswith("answer one") for m in effective)
+    assert effective[0] == messages[0]
+    # A fresh graph can continue the independent fork after source deletion.
+    await checkpointer.adelete_thread(str(source_thread_id))
+    reopened = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
+    reopened_history = PdfChatCheckpointHistory(
+        agent=reopened, checkpointer=checkpointer
+    )
+    assert (
+        await reopened_history.model_messages_for_checkpoint(
+            thread_id=target_thread_id, ref=copied_ref
+        )
+        == effective
+    )
+    assert (await reopened.aget_state(target_state.config)).values[
+        "files"
+    ] == target_state.values["files"]
+    await reopened.ainvoke(
+        {"messages": [HumanMessage("Continue the fork.")]},
+        target_state.config,
+        context=_context(
+            thread_id=target_thread_id,
+            turn_id=uuid4(),
+            assistant_id=uuid4(),
+            messages=[],
+            threshold=1_000_000,
+        ),
+    )
+    assert any(is_compaction_memory(message) for message in model.calls[-1])
+    assert all(not message.text.startswith("answer one") for message in model.calls[-1])
 
 
 async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() -> None:
@@ -207,13 +244,7 @@ async def test_oversized_current_turn_leaves_canonical_checkpoint_unchanged() ->
     first_turn_id = uuid4()
     first_assistant_id = uuid4()
     model = _CheckpointCompactionModel(assistant_id=str(first_assistant_id))
-    agent = create_agent(
-        model=model,
-        tools=[],
-        middleware=[DynamicPdfChatCompactionMiddleware()],
-        context_schema=PdfChatModelCallContext,
-        checkpointer=checkpointer,
-    )
+    agent = create_test_pdf_chat_agent(model=model, checkpointer=checkpointer)
     history = PdfChatCheckpointHistory(agent=agent, checkpointer=checkpointer)
     initial_messages = [
         SystemMessage(content="base instructions"),

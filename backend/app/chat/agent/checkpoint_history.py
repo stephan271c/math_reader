@@ -6,10 +6,12 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import StateSnapshot
 
+from app.chat.agent.compaction import effective_compaction_messages
 from app.chat.agent.runtime_config import (
     CHAT_ASSISTANT_RUN_ID_METADATA_KEY,
     CHAT_CHECKPOINT_KIND_METADATA_KEY,
@@ -163,6 +165,22 @@ class PdfChatCheckpointHistory:
         state = await self.state_for_checkpoint(thread_id=thread_id, ref=ref)
         return tuple(
             message.model_copy(deep=True) for message in _state_messages(state)
+        )
+
+    async def model_messages_for_checkpoint(
+        self,
+        *,
+        thread_id: UUID,
+        ref: CanonicalCheckpointRef,
+    ) -> tuple[BaseMessage, ...]:
+        """Return the summary and recent tail used for model context accounting."""
+        state = await self.state_for_checkpoint(thread_id=thread_id, ref=ref)
+        return tuple(
+            message.model_copy(deep=True)
+            for message in effective_compaction_messages(
+                _state_messages(state),
+                state.values.get(SUMMARIZATION_EVENT_KEY),
+            )
         )
 
     async def replay_turn_input(

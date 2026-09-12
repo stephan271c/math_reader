@@ -526,13 +526,15 @@ def _compile_pdf_chat_agent(
                 # projection intact; routed app compaction owns their budget.
                 tool_token_limit_before_evict=None,
             ),
-            _ApplicationOwnedSummarization(),
+            _RoutedSummarizationSlot(),
             SelectPdfChatModelMiddleware(settings=settings),
             *build_tool_call_safety_middleware(),
             ArtifactProvenanceMiddleware(),
             *extra_middleware,
             ExternalSourceToolAuthorizationMiddleware(session_factory=session_factory),
-            DynamicPdfChatCompactionMiddleware(is_subagent=is_subagent),
+            DynamicPdfChatCompactionMiddleware(
+                backend=backend, is_subagent=is_subagent
+            ),
             RecordPdfChatModelCallMiddleware(),
         ]
 
@@ -571,13 +573,13 @@ def _compile_pdf_chat_agent(
     )
 
 
-class _ApplicationOwnedSummarization(AgentMiddleware):
-    """Replace Deep Agents' summary slot; routed app compaction runs later.
+class _RoutedSummarizationSlot(AgentMiddleware):
+    """Reserve the summary slot; the native engine runs after model routing.
 
     Deep Agents replaces middleware by name. Its fixed-model summarizer must
     not run before SelectPdfChatModelMiddleware installs the admitted model.
-    Keeping this slot empty lets the existing dynamic compactor retain its
-    ordering after model routing and source authorization. The app's existing
+    Keeping this slot empty lets the request-local native summarizer run
+    after model routing and source authorization. The app's existing
     PatchToolCallsMiddleware likewise replaces the framework's matching slot.
     """
 

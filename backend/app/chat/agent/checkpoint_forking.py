@@ -6,6 +6,10 @@ from collections.abc import Mapping
 from copy import deepcopy
 from uuid import UUID
 
+from deepagents.middleware.summarization import (
+    SUMMARIZATION_EVENT_KEY,
+    SUMMARIZATION_SESSION_ID_KEY,
+)
 from langchain_core.messages import BaseMessage, SystemMessage
 from langgraph.graph import END, START
 
@@ -68,6 +72,23 @@ class PdfChatCheckpointForker:
         # private execution counters behind. END consumes the scheduled work
         # without executing a model, tool, or middleware hook.
         seeded = await self.agent.aupdate_state(config, values, as_node=START)
+        # Native summary state is private, so START intentionally omits it.
+        # Seed only these continuity fields through the model writer; copying
+        # execution counters would make a new fork inherit spent run limits.
+        if values.get(SUMMARIZATION_EVENT_KEY) is not None:
+            summary = values[SUMMARIZATION_EVENT_KEY]["summary_message"]
+            if isinstance(summary.content, str):
+                summary.content = remap_annotation_context_sources(
+                    summary.content, message_id_map
+                )
+            seeded = await self.agent.aupdate_state(
+                {**config, **seeded},
+                {
+                    SUMMARIZATION_EVENT_KEY: values[SUMMARIZATION_EVENT_KEY],
+                    SUMMARIZATION_SESSION_ID_KEY: values[SUMMARIZATION_SESSION_ID_KEY],
+                },
+                as_node="model",
+            )
         completed = await self.agent.aupdate_state(
             {**config, **seeded}, None, as_node=END
         )

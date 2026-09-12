@@ -268,3 +268,82 @@ async def test_delegated_tool_windows_belong_to_each_invocation(scenario):
         assert delegated["repeater"] == REPEATED_TOOL_CALL_STOP_MESSAGE
         assert delegated["finisher"] == "Sibling finished."
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("delegated", [False, True], ids=["parent", "child"])
+async def test_single_turn_tool_history_compacts_and_preserves_citations(delegated):
+    from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
+    from tests.app.chat.agent.test_delegated_context_accounting import _context
+    from app.chat.agent.compaction import effective_compaction_messages
+
+    payload = "Exact research evidence. " * 30_000
+    tool_executions = []
+
+    @tool(response_format="content_and_artifact")
+    def large_research_result(query: str) -> tuple[str, dict]:
+        """Return synthetic research evidence."""
+        tool_executions.append(query)
+        return payload, {"citation": "source-17"}
+
+    snapshots = []
+
+    class ObserveCompaction(AgentMiddleware):
+        async def aafter_model(self, state, runtime):
+            if state.get(SUMMARIZATION_EVENT_KEY) is not None:
+                snapshots.append(dict(state))
+
+    responses = [
+        AIMessage(
+            "",
+            tool_calls=[
+                _call("large_research_result", {"query": "evidence"}, "research")
+            ],
+        ),
+        AIMessage("Research summary preserving source-17."),
+        AIMessage("Evidence inspected."),
+    ]
+    if delegated:
+        responses.insert(
+            0,
+            AIMessage(
+                "",
+                tool_calls=[
+                    _call(
+                        "task",
+                        {
+                            "description": "Research this topic",
+                            "subagent_type": "general-purpose",
+                        },
+                        "delegate",
+                    )
+                ],
+            ),
+        )
+        responses.append(AIMessage("Done."))
+    model = ScriptedToolChatModel(responses=responses)
+    agent = _agent(model, [large_research_result], [ObserveCompaction()])
+    result = await agent.ainvoke(
+        {"messages": [HumanMessage("Research this topic")]},
+        {"configurable": {"thread_id": str(uuid4())}},
+        context=_context(model, threshold=30_000),
+    )
+    assert result["messages"][-1].text == (
+        "Done." if delegated else "Evidence inspected."
+    )
+    assert tool_executions == ["evidence"]
+    assert snapshots
+    state = snapshots[-1]
+    event = state[SUMMARIZATION_EVENT_KEY]
+    original = next(
+        m
+        for m in state["messages"]
+        if isinstance(m, ToolMessage) and m.tool_call_id == "research"
+    )
+    assert original.content == payload
+    assert original.artifact == {"citation": "source-17"}
+    assert payload in state["files"][event["file_path"]]["content"]
+    effective = effective_compaction_messages(state["messages"], event)
+    assert not any(
+        isinstance(m, ToolMessage) and m.content == payload for m in effective
+    )
+    assert any("source-17" in m.text for m in effective)

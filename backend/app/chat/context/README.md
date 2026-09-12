@@ -77,6 +77,9 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
 
 ## Key invariants
 
+- Context accounting uses the checkpoint's native summary event plus recent
+  messages, rather than counting the full retained raw log. The event and
+  internal history files survive reloads and independent conversation forks.
 - Core admitted values are frozen; storage conversion owns UUID/string and
   tuple/list transformations and must not leak mutable aliases.
 - Persisted message shapes are compact current-baseline contracts. Canonical codecs

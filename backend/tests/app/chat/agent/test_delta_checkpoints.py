@@ -15,7 +15,11 @@ from psycopg.conninfo import make_conninfo
 import pytest
 
 import app.chat.agent.pdf_chat as pdf_chat
-from app.chat.agent.compaction import is_compaction_memory
+from app.chat.agent.compaction import (
+    is_compaction_memory,
+    effective_compaction_messages,
+)
+from deepagents.middleware.summarization import SUMMARIZATION_EVENT_KEY
 from app.chat.agent.runtime_config import (
     PDF_CHAT_CLEAN_ROOT_CHECKPOINT_ID,
     pdf_chat_agent_config,
@@ -336,9 +340,14 @@ async def test_compacted_delta_messages_and_files_survive_postgres_reopen(
         )
         compacted = await agent.aget_state(config)
         assert context["contextAccumulator"].last_compaction is not None
-        assert sum(is_compaction_memory(m) for m in compacted.values["messages"]) == 1
-        assert all(m.id != "long-answer" for m in compacted.values["messages"])
-        assert compacted.values["files"] == before.values["files"]
+        event = compacted.values[SUMMARIZATION_EVENT_KEY]
+        effective = effective_compaction_messages(compacted.values["messages"], event)
+        assert sum(is_compaction_memory(m) for m in effective) == 1
+        assert all(m.id != "long-answer" for m in effective)
+        assert any(m.id == "long-answer" for m in compacted.values["messages"])
+        assert compacted.values["files"][event["file_path"]]["content"]
+        for path, content in before.values["files"].items():
+            assert compacted.values["files"][path] == content
         raw = await saver.aget_tuple(compacted.config)
         assert raw is not None
         assert "messages" not in raw.checkpoint["channel_values"]

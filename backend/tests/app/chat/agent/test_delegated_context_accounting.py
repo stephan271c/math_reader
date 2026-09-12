@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import replace
 from typing import Any
 from uuid import uuid4
+from deepagents.backends import StateBackend, FilesystemBackend
 
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -90,7 +91,9 @@ async def test_concurrent_child_calls_preserve_parent_and_matching_usage_anchors
     )
     parent_anchor = parent.export_provider_anchor()
     selector = SelectPdfChatModelMiddleware()
-    compactor = DynamicPdfChatCompactionMiddleware(is_subagent=True)
+    compactor = DynamicPdfChatCompactionMiddleware(
+        backend=StateBackend(), is_subagent=True
+    )
     recorder = RecordPdfChatModelCallMiddleware()
     barrier = asyncio.Barrier(2)
     requests: list[ModelRequest[PdfChatModelCallContext | None]] = []
@@ -159,14 +162,14 @@ class _ConcurrentSummaryModel(ScriptedToolChatModel):
         )
 
 
-async def test_concurrent_child_compactions_have_independent_active_attempts():
+async def test_concurrent_child_compactions_have_independent_active_attempts(tmp_path):
     model = _ConcurrentSummaryModel(responses=[])
-    context = _context(model, threshold=600)
+    context = _context(model, threshold=12_000)
     parent = context["contextAccumulator"]
     history = [
         SystemMessage("base instructions"),
         HumanMessage("old question " + "q" * 500, id=str(uuid4())),
-        AIMessage("old answer " + "a" * 4000, id=str(uuid4())),
+        AIMessage("old answer " + "a" * 60_000, id=str(uuid4())),
         HumanMessage("current request", id=str(uuid4())),
     ]
     request = ModelRequest(
@@ -176,7 +179,10 @@ async def test_concurrent_child_compactions_have_independent_active_attempts():
         runtime=Runtime(context=context),
     )
     selector = SelectPdfChatModelMiddleware()
-    compactor = DynamicPdfChatCompactionMiddleware(is_subagent=True)
+    compactor = DynamicPdfChatCompactionMiddleware(
+        backend=FilesystemBackend(root_dir=tmp_path, virtual_mode=True),
+        is_subagent=True,
+    )
     recorder = RecordPdfChatModelCallMiddleware()
     child_accumulators = []
 
@@ -318,7 +324,9 @@ async def test_child_accounting_isolation_preserves_protocol_correction_between_
 
     monkeypatch.setattr("app.chat.agent.pdf_chat.create_chat_model", correct_model)
     selector = SelectPdfChatModelMiddleware(settings=get_settings())
-    compactor = DynamicPdfChatCompactionMiddleware(is_subagent=True)
+    compactor = DynamicPdfChatCompactionMiddleware(
+        backend=StateBackend(), is_subagent=True
+    )
     recorder = RecordPdfChatModelCallMiddleware()
     downstream_protocols = []
 

@@ -461,7 +461,7 @@ async def get_chat_thread_context(
         thread_id=thread_id,
         assistant_message=canonical_tail,
     )
-    messages = await checkpoint_history.messages_for_checkpoint(
+    messages = await checkpoint_history.model_messages_for_checkpoint(
         thread_id=thread_id,
         ref=checkpoint_ref,
     )

@@ -32,6 +32,9 @@ indexes are dependencies, not responsibilities of this package.
 - `checkpoint_history.py` validates SQL-selected references and reads native
   reconstructed state. `checkpoint_forking.py` seeds independent destination
   state while remapping copied SQL message identities.
+- `compaction.py` configures a request-local Deep Agents summarizer for the
+  admitted model. Native summary events select the model-visible history,
+  while the raw message log and archived history files remain checkpointed.
 - `checkpoint_retention.py` lists a bounded batch of orphan thread IDs and uses
   the saver to delete each whole thread after rechecking SQL ownership.
 - `tool/` owns the model-visible, project-scoped document tools and their source
@@ -118,6 +121,8 @@ nothing.
   left by failed cleanup; it never changes live history or ingestion maintenance.
 - Forks seed the selected reconstructed conversation state and working files in
   a distinct namespace. Source deletion and saver restart leave them usable.
+  Native summary events and their archive-file identity are copied through the
+  model writer because the input writer excludes private state fields.
   Copied turns are inherited context without local replay pointers; the final
   seed supports another fork, and new destination turns support normal editing,
   retries, and regeneration. Project `/notes/` artifacts remain independent of
@@ -131,8 +136,17 @@ nothing.
 - Deep Agents 0.7.13 was selected against current Context7 documentation and the
   published package, and is locked with the existing LangChain dependencies.
   Its middleware replacement-by-name keeps a single tool-call repair handler.
-  The framework summarization slot is disabled so application compaction still
-  runs after model routing and external-source authorization. The explicit
-  general-purpose subagent receives the same model routing, filesystem tool
+  The default fixed-model summarization slot is reserved; a request-local native
+  `SummarizationMiddleware` runs after routing and external-source authorization.
+  It uses `keep=("tokens", 8000)` for recent user, assistant, and tool messages,
+  preceded by the summary and the unchanged application base instructions.
+  Complete oversized tool groups are summarized together; generated PDF context
+  stays with its human message. The configured compaction threshold remains
+  application-owned, with native model-profile defaults when it is unavailable.
+  Summary generation uses the admitted model, a 4096-token output bound and a
+  60-second timeout. Native history offloading writes to the composite backend's
+  internal `StateBackend`. Raw tool results and citation artifacts remain intact
+  for UI/history consumers; overflow clipping changes only the model projection.
+  The explicit general-purpose subagent receives the same model routing, filesystem tool
   allowlist, compaction, and service restrictions. No host filesystem backend,
   execution, deletion, or glob tool is installed.
