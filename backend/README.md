@@ -70,13 +70,6 @@ uv run uvicorn app.main:app --port 8000
 uv run celery -A app.celery_app worker --queues=math_reader.ocr --concurrency=1
 ```
 
-The application has no declared deployment boundary yet. Until one is declared,
-`0001_current_schema` is a rewriteable clean-install baseline rather than a promise
-to preserve transient development revisions. If an existing local database was
-created from an older baseline or is stamped at a deleted revision, drop and recreate
-it before the next launch. Do not restamp it or apply partial repair SQL; those states
-and their data-conversion paths are unsupported.
-
 In production, document orchestration and the `math_reader.ocr` Celery queue belong
 to one concurrency-one `document-worker` Compose service for both OCR providers.
 It shares the API image revision and reaches PostgreSQL, Redis, and GLM-OCR through
