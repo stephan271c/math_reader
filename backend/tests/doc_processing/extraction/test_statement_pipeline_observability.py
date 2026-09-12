@@ -351,6 +351,9 @@ async def test_llm_extraction_emits_safe_standard_attempt_without_chunk_details(
         async def clear_parts(self, *, run_key, chunks):
             return None
 
+        async def store_raw_response(self, *, run_key, chunk, completion):
+            return None
+
         async def store_part(self, *, run_key, chunk, payload):
             stored_chunks.append(chunk.chunk_id)
 
@@ -435,6 +438,9 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
             }
 
         async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_raw_response(self, *, run_key, chunk, completion):
             return None
 
         async def store_part(self, *, run_key, chunk, payload):
@@ -861,6 +867,9 @@ async def test_completed_chunk_survives_diagnostic_event_failure(
         async def clear_parts(self, *, run_key, chunks):
             return None
 
+        async def store_raw_response(self, *, run_key, chunk, completion):
+            return None
+
         async def store_part(self, *, run_key, chunk, payload):
             stored_chunks.append(chunk.chunk_id)
 
@@ -920,6 +929,9 @@ async def test_output_attempt_telemetry_failure_does_not_mask_contract_failure(
                 raise RuntimeError("diagnostic database unavailable")
 
     class _FakeCheckpoint:
+        async def store_raw_response(self, *, run_key, chunk, completion):
+            return None
+
         async def store_part(self, *, run_key, chunk, payload):
             del run_key, payload
             stored_chunks.append(chunk.chunk_id)
@@ -1474,6 +1486,9 @@ async def test_cache_failure_records_accepted_attempt_before_aggregate_failure(
             return {}
 
         async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_raw_response(self, *, run_key, chunk, completion):
             return None
 
         async def store_part(self, *, run_key, chunk, payload):

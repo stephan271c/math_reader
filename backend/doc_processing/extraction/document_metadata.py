@@ -31,7 +31,7 @@ keywords. Empty lists and a null title are valid. Do not write a summary or desc
 
 
 class DocumentMetadataOutput(BaseModel):
-    """The sole strictly admitted metadata response, including successful emptiness."""
+    """Strict canonical metadata after provider-boundary normalization."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     title: Annotated[str, Field(min_length=1, max_length=255)] | None
@@ -65,6 +65,25 @@ class DocumentMetadataOutput(BaseModel):
                 seen.add(cleaned.casefold())
                 result.append(cleaned)
         return result
+
+
+def normalize_document_metadata_output(payload: object) -> DocumentMetadataOutput:
+    """Clean model variations before enforcing the unchanged canonical schema."""
+    fields = {"title", "key_terms", "concepts"}
+    if not isinstance(payload, dict) or not fields.intersection(payload):
+        return DocumentMetadataOutput.model_validate(payload)
+
+    normalized = {name: payload[name] for name in fields if name in payload}
+    title = normalized.get("title")
+    if isinstance(title, str):
+        normalized["title"] = " ".join(title.split()) or None
+    for name, limit in (("key_terms", 24), ("concepts", 16)):
+        values = normalized.setdefault(name, [])
+        if isinstance(values, list):
+            normalized[name] = DocumentMetadataOutput.clean_terms(
+                [value for value in values if isinstance(value, str) and value.strip()]
+            )[:limit]
+    return DocumentMetadataOutput.model_validate(normalized)
 
 
 def first_metadata_chunk(markdown: str, *, chunk_limit: int) -> MarkdownChunk:
@@ -102,6 +121,6 @@ async def extract_document_metadata(
         parsed = parse_text_generation_json(completion.text)
         if parsed.provenance == ProviderJsonProvenance.INNER_CANDIDATE:
             raise ValueError("Metadata completion must contain only a JSON object.")
-        return DocumentMetadataOutput.model_validate(parsed.value)
+        return normalize_document_metadata_output(parsed.value)
     finally:
         await client.close()

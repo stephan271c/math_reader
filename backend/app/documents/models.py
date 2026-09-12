@@ -320,8 +320,9 @@ class DocumentArtifact(Base):
 class DocumentStatementExtractionCheckpoint(Base):
     """Temporary generation-owned result for one paid extraction chunk.
 
-    These rows store the per-chunk ``NormalizedExtractionPayload`` produced
-    immediately after LLM completion normalization. They are not final
+    Raw paid responses are stored before validation. Successful normalization
+    adds a ``NormalizedExtractionPayload``; raw-only rows cannot resume. These
+    rows expire or are discarded after successful publication. They are not final
     app-valid statement-index payloads; app validation happens downstream only
     after all chunks are collected, enriched, and reference-resolved.
     """
@@ -346,10 +347,13 @@ class DocumentStatementExtractionCheckpoint(Base):
     input_fingerprint: Mapped[str] = mapped_column(
         NulStrippingString(64), nullable=False
     )
-    normalized_result_json: Mapped[dict[str, Any]] = mapped_column(
+    normalized_result_json: Mapped[dict[str, Any] | None] = mapped_column(
         NulStrippingJSON(),
-        nullable=False,
+        nullable=True,
     )
+    # JSON encoded as text preserves invalid provider escapes and escaped NULs.
+    # Keep paid attempts even when no normalized result can be checkpointed.
+    raw_responses: Mapped[str | None] = mapped_column(Text(), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False
     )

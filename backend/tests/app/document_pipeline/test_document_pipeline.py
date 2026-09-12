@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from dataclasses import asdict
+import json
 from uuid import uuid4
 
 import doc_processing.extraction.extraction_runner as extraction_runner_module
@@ -41,6 +43,8 @@ from doc_processing.extraction.contracts import (
     StatementPipelineConfig,
 )
 from doc_processing.extraction.extraction_runner import build_extraction_run_key
+from doc_processing.extraction.normalization import ExtractionOutputContractError
+from doc_processing.llm_io.text_generation import TextGenerationResult
 from doc_processing.layout.artifacts.ocr_content import CanonicalOcrContent
 from doc_processing.layout.artifacts.pdf_line_index import build_pdf_line_index
 from doc_processing.selection.alignment_source import AlignmentSourceSnapshot
@@ -488,6 +492,94 @@ async def test_statement_extraction_checkpoint_persists_and_loads_matching_parts
     assert cached["chunk_001"]["usage"] == {}
 
 
+async def test_raw_response_survives_validation_failure_and_missing_chunk_retry(
+    session_factory,
+    app_factory,
+    monkeypatch,
+) -> None:
+    document_id = await app_factory.create_ocr_ready_document(
+        ocr_markdown="Statement text.",
+        ocr_blocks_json=canonical_ocr_payload("Statement text.", index=1),
+    )
+    checkpoint = await _statement_extraction_checkpoint(
+        session_factory,
+        document_id=document_id,
+    )
+    chunk = MarkdownChunk("chunk_001", "Statement text.", 0, 15, {})
+    rejected = TextGenerationResult(
+        text="Not JSON.\x00",
+        model="test-model",
+        usage={},
+        finish_reason="stop",
+        reasoning=[],
+    )
+    response = _normalized_extraction_payload("Statement text.")["response"]
+    accepted = TextGenerationResult(
+        text="Here are the statements: " + json.dumps(response),
+        model="test-model",
+        usage={},
+        finish_reason="stop",
+        reasoning=[],
+    )
+    completions = iter([rejected, accepted])
+
+    async def generate(*args, **kwargs):
+        return next(completions)
+
+    monkeypatch.setattr(extraction_runner_module, "send_llm_request", generate)
+    context = extraction_runner_module.ExtractionCheckpointContext(
+        checkpoint=checkpoint,
+        run_key="raw-retention-test",
+    )
+    with pytest.raises(ExtractionOutputContractError):
+        await extraction_runner_module._extract_markdown_chunk(
+            client=None,
+            chunk=chunk,
+            system_prompt="Extract statements.",
+            model="test-model",
+            idx=1,
+            total=1,
+            checkpoint_context=context,
+        )
+
+    assert await checkpoint.load_parts(run_key=context.run_key, chunks=[chunk]) == {}
+    async with session_factory() as session:
+        row = await session.get(
+            DocumentStatementExtractionCheckpoint,
+            (
+                document_id,
+                checkpoint.expected_generation_id,
+                chunk.chunk_id,
+            ),
+        )
+        assert row is not None and row.raw_responses is not None
+        assert json.loads(row.raw_responses) == [asdict(rejected)]
+        assert row.normalized_result_json is None
+
+    await extraction_runner_module._extract_markdown_chunk(
+        client=None,
+        chunk=chunk,
+        system_prompt="Extract statements.",
+        model="test-model",
+        idx=1,
+        total=1,
+        checkpoint_context=context,
+    )
+    saved = await checkpoint.load_parts(run_key=context.run_key, chunks=[chunk])
+    assert saved[chunk.chunk_id]["response"] == response
+    async with session_factory() as session:
+        row = await session.get(
+            DocumentStatementExtractionCheckpoint,
+            (
+                document_id,
+                checkpoint.expected_generation_id,
+                chunk.chunk_id,
+            ),
+        )
+        assert row is not None and row.raw_responses is not None
+        assert json.loads(row.raw_responses) == [asdict(rejected), asdict(accepted)]
+
+
 async def test_statement_extraction_checkpoint_keeps_version_one_row_unreachable(
     session_factory,
     app_factory,
@@ -681,6 +773,18 @@ async def test_statement_extraction_checkpoint_fences_stale_generation_load_and_
             run_key="e" * 64,
             chunk=chunk,
             payload=_normalized_extraction_payload("Statement text."),
+        )
+    with pytest.raises(DocumentPipelineGenerationStaleError):
+        await stale_cache.store_raw_response(
+            run_key="e" * 64,
+            chunk=chunk,
+            completion=TextGenerationResult(
+                text="[]",
+                model="test-model",
+                usage={},
+                finish_reason="stop",
+                reasoning=[],
+            ),
         )
 
     async with session_factory() as session:

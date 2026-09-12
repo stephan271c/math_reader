@@ -104,6 +104,9 @@ class _RecordingExtractionCheckpoint:
         del run_key, chunks
         return dict(self.stored)
 
+    async def store_raw_response(self, *, run_key, chunk, completion):
+        return None
+
     async def store_part(self, *, run_key, chunk, payload):
         del run_key
         self.writes.append(chunk.chunk_id)
@@ -667,6 +670,9 @@ def test_extraction_checkpoint_context_requires_complete_checkpoint_pair() -> No
         async def load_parts(self, *, run_key, chunks):
             return {}
 
+        async def store_raw_response(self, *, run_key, chunk, completion):
+            return None
+
         async def store_part(self, *, run_key, chunk, payload):
             return None
 
@@ -792,6 +798,7 @@ async def test_llm_extraction_passes_custom_provider_to_client(monkeypatch) -> N
         "adapter_family": None,
         "timeout": 1200.0,
         "retries_after_initial": 7,
+        "request_scheduler": None,
         "reasoning_effort": "none",
         "reasoning_control_kind": None,
         "thinking_enabled": False,
@@ -877,6 +884,9 @@ async def test_invalid_provider_candidates_fail_without_retry_or_caching(
             return {}
 
         async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_raw_response(self, *, run_key, chunk, completion):
             return None
 
         async def store_part(self, *, run_key, chunk, payload):
@@ -965,6 +975,16 @@ async def test_adapter_output_failure_is_not_retried_by_extraction(
     [
         pytest.param([], [], id="bare-empty-array"),
         pytest.param(
+            _statement_payload(statement="Complete singleton statement."),
+            [_statement_payload(statement="Complete singleton statement.")],
+            id="singleton",
+        ),
+        pytest.param(
+            {"response": [_statement_payload(statement="Wrapped statement.")]},
+            [_statement_payload(statement="Wrapped statement.")],
+            id="response-envelope",
+        ),
+        pytest.param(
             [_statement_payload(statement="Valid first-attempt statement.")],
             [_statement_payload(statement="Valid first-attempt statement.")],
             id="one-element-array",
@@ -1027,18 +1047,18 @@ async def test_valid_output_caches_without_retry(
     ("provider_output", "expected_reason"),
     [
         pytest.param(
-            _statement_payload(statement="Only the visible prefix."),
+            "A string instead of statements.",
             ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL,
-            id="singleton",
+            id="string",
         ),
         pytest.param(
-            {"response": [_statement_payload(statement="Wrapped provider statement.")]},
+            {"response": "A string instead of statements."},
             ExtractionOutputFailureReason.UNSUPPORTED_RESPONSE_ENVELOPE,
             id="response-envelope",
         ),
     ],
 )
-async def test_non_array_output_fails_without_retry_cache_or_progress(
+async def test_unsupported_output_fails_without_retry_cache_or_progress(
     monkeypatch: pytest.MonkeyPatch,
     provider_output: object,
     expected_reason: ExtractionOutputFailureReason,
@@ -1271,6 +1291,9 @@ async def test_llm_extraction_resume_calls_provider_only_for_missing_parts(
         async def clear_parts(self, *, run_key, chunks):
             return None
 
+        async def store_raw_response(self, *, run_key, chunk, completion):
+            return None
+
         async def store_part(self, *, run_key, chunk, payload):
             stored[chunk.chunk_id] = payload
 
@@ -1367,6 +1390,9 @@ async def test_llm_extraction_skips_cached_parts(monkeypatch) -> None:
             }
 
         async def clear_parts(self, *, run_key, chunks):
+            return None
+
+        async def store_raw_response(self, *, run_key, chunk, completion):
             return None
 
         async def store_part(self, *, run_key, chunk, payload):

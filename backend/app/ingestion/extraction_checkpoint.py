@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+import json
 from typing import cast
 from uuid import UUID
 
@@ -19,6 +21,7 @@ from doc_processing.extraction.contracts import (
     NormalizedExtractionPayload,
 )
 from doc_processing.llm_io.api_protocol import admit_api_protocol
+from doc_processing.llm_io.text_generation import TextGenerationResult
 from core.digests import canonical_json_sha256
 
 
@@ -154,6 +157,8 @@ class DocumentStatementExtractionCheckpointStore:
 
         payloads: dict[str, NormalizedExtractionPayload] = {}
         for row in rows:
+            if row.normalized_result_json is None:
+                continue
             chunk = chunks_by_id[row.chunk_id]
             expected_fingerprint = extraction_checkpoint_input_fingerprint(
                 extraction_config_fingerprint=run_key,
@@ -167,6 +172,39 @@ class DocumentStatementExtractionCheckpointStore:
                 chunk=chunk,
             )
         return payloads
+
+    async def store_raw_response(
+        self,
+        *,
+        run_key: str,
+        chunk: MarkdownChunk,
+        completion: TextGenerationResult,
+    ) -> None:
+        """Commit each paid response before parsing it; raw-only rows cannot resume."""
+
+        fingerprint = extraction_checkpoint_input_fingerprint(
+            extraction_config_fingerprint=run_key, chunk=chunk
+        )
+        async with self.session_factory() as session:
+            await self._require_authority(session, lock=True)
+            row = await session.get(
+                DocumentStatementExtractionCheckpoint,
+                (self.document_id, self.expected_generation_id, chunk.chunk_id),
+            )
+            if row is None:
+                row = DocumentStatementExtractionCheckpoint(
+                    document_id=self.document_id,
+                    pipeline_generation_id=self.expected_generation_id,
+                    chunk_id=chunk.chunk_id,
+                )
+                session.add(row)
+            attempts = json.loads(row.raw_responses) if row.raw_responses else []
+            attempts.append(asdict(completion))
+            row.raw_responses = json.dumps(attempts, ensure_ascii=True)
+            row.input_fingerprint = fingerprint
+            row.normalized_result_json = None
+            row.expires_at = datetime.now(UTC) + self.retention
+            await session.commit()
 
     async def store_part(
         self,

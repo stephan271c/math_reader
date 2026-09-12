@@ -212,6 +212,10 @@ def _admit_provider_statement(
     statement_type = item.get("type")
     statement = item.get("statement")
     inferred = item.get("inferred")
+    if isinstance(statement_type, str):
+        statement_type = statement_type.strip().title()
+    if isinstance(inferred, str) and inferred.strip().casefold() in {"true", "false"}:
+        inferred = inferred.strip().casefold() == "true"
     if (
         not isinstance(statement_type, str)
         or statement_type not in EXTRACTION_STATEMENT_TYPES
@@ -227,29 +231,33 @@ def _admit_provider_statement(
 
     raw_equations = item.get("equations")
     equations = (
-        list(raw_equations)
+        [equation for equation in raw_equations if isinstance(equation, str)]
         if isinstance(raw_equations, list)
-        and all(isinstance(equation, str) for equation in raw_equations)
         else []
     )
 
     references: list[dict[str, str | None]] = []
     raw_references = item.get("references")
     if isinstance(raw_references, list):
-        references_valid = True
         for reference_index, reference in enumerate(raw_references):
+            if not isinstance(reference, dict):
+                continue
+            kind = reference.get("kind")
+            admitted_reference = {
+                "raw": reference.get("raw"),
+                "kind": kind.strip().casefold() if isinstance(kind, str) else kind,
+                "citation": reference.get("citation"),
+                "target": reference.get("target"),
+            }
             try:
                 _validate_reference_item(
-                    reference,
+                    admitted_reference,
                     statement_index=statement_index,
                     reference_index=reference_index,
                 )
             except ValueError:
-                references_valid = False
-                break
-            references.append(dict(reference))
-        if not references_valid:
-            references = []
+                continue
+            references.append(admitted_reference)
 
     admitted: dict[str, Any] = {
         "type": statement_type,
@@ -448,11 +456,7 @@ def classify_extraction_completion(
     finish_reason = normalized.get("finish_reason")
     raw_candidate_count, admitted_candidate_count = _candidate_counts(parsed_json.value)
 
-    if parsed_json.provenance in {
-        ProviderJsonProvenance.INNER_CANDIDATE,
-        ProviderJsonProvenance.REPAIRED_FENCE,
-        ProviderJsonProvenance.REPAIRED_RESPONSE,
-    }:
+    if parsed_json.provenance is ProviderJsonProvenance.INNER_CANDIDATE:
         raise _output_contract_error(
             "Statement extraction response was not one complete valid JSON document",
             reason=ExtractionOutputFailureReason.MALFORMED_JSON,
@@ -463,9 +467,14 @@ def classify_extraction_completion(
         )
 
     parsed_value = parsed_json.value
-    bare_singleton = False
     if isinstance(parsed_value, list):
         raw_items = parsed_value
+    elif (
+        isinstance(parsed_value, dict)
+        and set(parsed_value) == {"response"}
+        and isinstance(parsed_value["response"], list)
+    ):
+        raw_items = parsed_value["response"]
     elif isinstance(parsed_value, dict):
         admitted_singleton = _admit_provider_statement(
             parsed_value,
@@ -480,7 +489,6 @@ def classify_extraction_completion(
                 raw_candidate_count=raw_candidate_count,
                 admitted_candidate_count=admitted_candidate_count,
             )
-        bare_singleton = True
         raw_items = [parsed_value]
     else:
         raise _output_contract_error(
@@ -523,17 +531,6 @@ def classify_extraction_completion(
             finish_reason=finish_reason,
             raw_candidate_count=raw_candidate_count,
             admitted_candidate_count=admitted_candidate_count,
-            repaired_optional_candidate_count=repaired_optional_candidate_count,
-        )
-
-    if bare_singleton:
-        raise _output_contract_error(
-            "Statement extraction requires a top-level JSON array",
-            reason=ExtractionOutputFailureReason.UNSUPPORTED_TOP_LEVEL,
-            parsed_json=parsed_json,
-            finish_reason=finish_reason,
-            raw_candidate_count=1,
-            admitted_candidate_count=1,
             repaired_optional_candidate_count=repaired_optional_candidate_count,
         )
 

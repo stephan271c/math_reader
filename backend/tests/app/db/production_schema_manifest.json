@@ -856,9 +856,19 @@
       "generated": "",
       "identity": "",
       "name": "normalized_result_json",
-      "nullable": false,
+      "nullable": true,
       "table": "document_statement_extraction_parts",
       "type": "jsonb"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "raw_responses",
+      "nullable": true,
+      "table": "document_statement_extraction_parts",
+      "type": "text"
     },
     {
       "collation": null,

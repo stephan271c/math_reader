@@ -1,8 +1,8 @@
 """Run chunk-level statement extraction and normalize checkpointable parts.
 
-The checkpoint boundary stores normalized provider payloads per source chunk. It does
-not store enriched statements, canonical offsets, or resolved references because
-those depend on whole-document ordering and layout context.
+The checkpoint boundary retains paid responses before validation and normalized
+payloads per source chunk. It does not store enriched statements, canonical offsets,
+or resolved references because those depend on whole-document ordering and layout.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from doc_processing.llm_io.client_config import build_client_config
 from doc_processing.llm_io.jobs import load_prompt_file, run_llm_jobs
 from doc_processing.llm_io.request_scheduling import RequestScheduler
 from doc_processing.llm_io.text_generation import (
+    TextGenerationResult,
     TextGenerationResponseError,
     generate_text as send_llm_request,
 )
@@ -77,6 +78,14 @@ class StatementExtractionCheckpoint(Protocol):
         run_key: str,
         chunk: MarkdownChunk,
         payload: NormalizedExtractionPayload,
+    ) -> None: ...
+
+    async def store_raw_response(
+        self,
+        *,
+        run_key: str,
+        chunk: MarkdownChunk,
+        completion: TextGenerationResult,
     ) -> None: ...
 
 
@@ -190,6 +199,12 @@ async def _extract_markdown_chunk(
                     status=StatementTelemetryStatus.FAILED,
                 )
             raise
+        if checkpoint_context is not None:
+            await checkpoint_context.checkpoint.store_raw_response(
+                run_key=checkpoint_context.run_key,
+                chunk=chunk,
+                completion=completion,
+            )
         try:
             normalized_attempt: NormalizedExtractionAttempt = (
                 classify_extraction_completion(
@@ -197,7 +212,13 @@ async def _extract_markdown_chunk(
                     completion,
                 )
             )
-        except ExtractionOutputContractError:
+        except ExtractionOutputContractError as exc:
+            logger.warning(
+                "Statement extraction output rejected for %s: reason=%s, parse=%s.",
+                chunk.chunk_id,
+                exc.reason,
+                exc.parse_provenance,
+            )
             if diagnostics_enabled:
                 await _notify_output_attempt(
                     observer,

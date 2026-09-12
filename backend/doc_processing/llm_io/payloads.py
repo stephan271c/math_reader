@@ -22,6 +22,7 @@ class ProviderJsonProvenance(StrEnum):
 
     WHOLE_RESPONSE = "whole_response"
     SUPPORTED_FENCE = "supported_fence"
+    SURROUNDED_RESPONSE = "surrounded_response"
     REPAIRED_RESPONSE = "repaired_response"
     REPAIRED_FENCE = "repaired_fence"
     INNER_CANDIDATE = "inner_candidate"
@@ -367,6 +368,23 @@ def parse_text_generation_json(raw_response_text: str) -> ParsedProviderJson:
                     if repaired
                     else ProviderJsonProvenance.SUPPORTED_FENCE
                 ),
+                raw_response_chars=raw_response_chars,
+            )
+
+    # Accept prose around a complete document, but do not mistake a nested
+    # object inside a truncated array for a complete response. Include every
+    # structural delimiter in the candidate so unfinished JSON stays visible.
+    delimiters = list(re.finditer(r"[\[\]{}]", stripped))
+    if delimiters:
+        candidate = stripped[delimiters[0].start() : delimiters[-1].end()]
+        try:
+            value, _repaired = _parse_json_candidate(candidate)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return ParsedProviderJson(
+                value=value,
+                provenance=ProviderJsonProvenance.SURROUNDED_RESPONSE,
                 raw_response_chars=raw_response_chars,
             )
 

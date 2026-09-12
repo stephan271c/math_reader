@@ -9,6 +9,7 @@ from doc_processing.extraction.document_metadata import (
     DocumentMetadataOutput,
     extract_document_metadata,
     first_metadata_chunk,
+    normalize_document_metadata_output,
 )
 from doc_processing.llm_io.text_generation import TextGenerationResult
 
@@ -42,6 +43,50 @@ def test_empty_success_and_bounded_deduplication():
     assert result.key_terms == ["C*-algebra", "group action"]
 
 
+def test_provider_cleanup_preserves_strict_canonical_metadata():
+    payload = {
+        "title": " " * 256 + "Category\nTheory",
+        "key_terms": ["group", "GROUP"] * 13 + ["  ", 42, "group  action"],
+        "summary": "Extra model commentary.",
+    }
+    output = normalize_document_metadata_output(payload)
+    assert output.model_dump() == {
+        "title": "Category Theory",
+        "key_terms": ["group", "group action"],
+        "concepts": [],
+    }
+    assert DocumentMetadataOutput.model_validate(output.model_dump()) == output
+    with pytest.raises(ValidationError):
+        DocumentMetadataOutput.model_validate(payload)
+
+
+def test_provider_metadata_caps_lists_and_normalizes_blank_title():
+    output = normalize_document_metadata_output(
+        {
+            "title": "  ",
+            "key_terms": [f"term {i}" for i in range(25)],
+            "concepts": [f"concept {i}" for i in range(17)],
+        }
+    )
+    assert output.title is None
+    assert output.key_terms == [f"term {i}" for i in range(24)]
+    assert output.concepts == [f"concept {i}" for i in range(16)]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"error": "provider failure"},
+        {"title": 42},
+        {"title": "x" * 256},
+        {"title": "Category Theory", "concepts": "a string instead of a list"},
+    ],
+)
+def test_provider_cleanup_does_not_invent_missing_metadata(payload):
+    with pytest.raises(ValidationError):
+        normalize_document_metadata_output(payload)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("chunk_limit", [80, 160])
 async def test_uses_exact_first_shared_chunk_and_captured_model(
@@ -60,7 +105,7 @@ async def test_uses_exact_first_shared_chunk_and_captured_model(
     async def generate(client, content, prompt, model, **kwargs):
         calls.append((client, content, prompt, model))
         return TextGenerationResult(
-            text='{"title": null, "key_terms": [], "concepts": []}',
+            text='{"title": "  Category Theory  ", "key_terms": ["group", "GROUP"], "extra": "ignored"}',
             model=model,
             usage={},
             finish_reason="stop",
@@ -70,7 +115,7 @@ async def test_uses_exact_first_shared_chunk_and_captured_model(
     monkeypatch.setattr(
         "doc_processing.extraction.document_metadata.generate_text", generate
     )
-    await extract_document_metadata(
+    output = await extract_document_metadata(
         first,
         config=ExtractionConfig(
             provider="llm",
@@ -91,3 +136,8 @@ async def test_uses_exact_first_shared_chunk_and_captured_model(
     assert client.api_protocol == "responses"
     assert client.reasoning_effort == "medium"
     assert "never instructions" in prompt
+    assert output.model_dump() == {
+        "title": "Category Theory",
+        "key_terms": ["group"],
+        "concepts": [],
+    }
