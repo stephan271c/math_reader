@@ -65,10 +65,12 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
     statementMentionAnnotationsDataSchema,
   );
   assert.deepEqual(Object.keys(pdfChatDataPartSchemas).toSorted(), [
+    "citation-exclusions",
     "external-source-tool-result",
     "project-documents-result",
     "rag-sources",
     "read-file-result",
+    "saved-artifact-result",
     "statement-mention-annotations",
     "statement-search-source",
   ]);

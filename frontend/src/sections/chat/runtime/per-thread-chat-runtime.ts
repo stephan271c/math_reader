@@ -34,7 +34,11 @@ import {
   invalidateThreadSelectionHighlightMutationScope,
   type ThreadSelectionHighlightMutationScope,
 } from "@/lib/chat/threads/selection-highlight-cache";
-import type { PdfChatMessage } from "@/lib/chat/types";
+import type {
+  PdfChatMessage,
+  SavedArtifactDisplayData,
+} from "@/lib/chat/types";
+import { refreshSavedArtifact } from "@/lib/chat/saved-artifact-results";
 import { chatDraftStore } from "@/lib/chat/drafts";
 import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
 import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
@@ -242,6 +246,29 @@ export function usePerThreadChatRuntime(
     retryDelay: 0,
     staleTime: Infinity,
   });
+  const refreshedArtifactReceiptsRef = useRef(new Set<string>());
+  const reconcileSavedArtifact = useCallback(
+    (receipt: SavedArtifactDisplayData) => {
+      const receiptKey = JSON.stringify([
+        receipt.project_id,
+        receipt.artifact_id,
+        receipt.updated_at,
+      ]);
+      if (refreshedArtifactReceiptsRef.current.has(receiptKey)) return;
+      refreshedArtifactReceiptsRef.current.add(receiptKey);
+      void refreshSavedArtifact(queryClient, receipt);
+    },
+    [queryClient],
+  );
+  useEffect(() => {
+    for (const message of messagesQuery.data?.messages ?? []) {
+      for (const part of message.parts) {
+        if (part.type === "data-saved-artifact-result") {
+          reconcileSavedArtifact(part.data);
+        }
+      }
+    }
+  }, [messagesQuery.data?.messages, reconcileSavedArtifact]);
   useEffect(() => {
     const historyReady =
       observedCanonicalId === null || messagesQuery.isSuccess;
@@ -498,6 +525,11 @@ export function usePerThreadChatRuntime(
 
   const chatRuntimeOptions = {
     dataPartSchemas: aiSdkPdfChatDataPartSchemas,
+    onData(part) {
+      if (part.type === "data-saved-artifact-result") {
+        reconcileSavedArtifact(part.data);
+      }
+    },
     generateId: uuidv4,
     toCreateMessage: createPdfChatMessage,
     transport: resumableSession.transport,
@@ -697,11 +729,19 @@ export function usePerThreadChatRuntime(
 
   useEffect(
     () =>
-      observationState.subscribeAcceptedObservations(() => {
+      observationState.subscribeAcceptedObservations((observation) => {
         if (!ownedProjectId) return;
         void queryClient.invalidateQueries({
           queryKey: queryKeys.projectThreadsRoot(ownedProjectId),
         });
+        if (observation.activity === "idle") {
+          // A write can commit before its receipt reaches either the stream or
+          // history. Canonical settlement refreshes the list and active detail
+          // queries even when a stopped/failed response lost that receipt.
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.projectArtifacts(ownedProjectId),
+          });
+        }
       }),
     [observationState, ownedProjectId, queryClient],
   );

@@ -7,6 +7,7 @@ import {
   documentDisplayLabels,
   type DocumentDisplayLabel,
 } from "@/sections/chat/citations/labels";
+import type { CitationExclusionsData } from "@/lib/chat/types";
 
 export class CitationIndex {
   readonly targets: CitationTarget[];
@@ -16,9 +17,24 @@ export class CitationIndex {
   readonly targetsBySourceRef: Map<string, CitationTarget[]>;
   readonly chunkTargetsByChunkId: Map<string, ChunkCitationTarget[]>;
   readonly documentLabels: Map<string, DocumentDisplayLabel>;
+  private readonly excludedReferences: ReadonlySet<string>;
 
-  constructor(targets: readonly CitationTarget[]) {
-    this.targets = uniqueCitationTargets(targets);
+  constructor(
+    targets: readonly CitationTarget[],
+    exclusions: CitationExclusionsData = { canonicalIds: [], aliases: [] },
+  ) {
+    const excludedCanonicalIds = new Set(exclusions.canonicalIds);
+    this.excludedReferences = new Set([
+      ...exclusions.canonicalIds,
+      ...exclusions.aliases,
+    ]);
+    const eligibleTargets = targets.filter(
+      (target) =>
+        !excludedCanonicalIds.has(target.id) &&
+        (target.kind !== "external-source" ||
+          !this.excludedReferences.has(target.sourceRef)),
+    );
+    this.targets = uniqueCitationTargets(eligibleTargets);
     this.targetIndexes = new Map(
       this.targets.map((target, index) => [target.id, index] as const),
     );
@@ -35,7 +51,9 @@ export class CitationIndex {
       existing.push(target);
       this.chunkTargetsByChunkId.set(target.chunkId, existing);
     }
-    for (const target of this.targets) {
+    // Repeated canonical targets may have different aliases in later searches.
+    // Index all observations before canonical deduplication loses those aliases.
+    for (const target of eligibleTargets) {
       const sourceRef =
         target.kind === "chunk"
           ? target.sourceRef
@@ -46,7 +64,9 @@ export class CitationIndex {
               : undefined;
       if (!sourceRef) continue;
       const existing = this.targetsBySourceRef.get(sourceRef) ?? [];
-      existing.push(target);
+      if (!existing.some((candidate) => candidate.id === target.id)) {
+        existing.push(target);
+      }
       this.targetsBySourceRef.set(sourceRef, existing);
     }
     this.documentLabels = documentDisplayLabels(this.targets);
@@ -76,20 +96,14 @@ export class CitationIndex {
   }
 
   uniqueSourceRefTarget(sourceRef: string | null): CitationTarget | null {
-    if (!sourceRef) return null;
+    if (!sourceRef || this.excludedReferences.has(sourceRef)) return null;
     const matches = this.targetsBySourceRef.get(sourceRef) ?? [];
     return matches.length === 1 ? matches[0] : null;
   }
 
   uniqueChunkTarget(chunkId: string | null): ChunkCitationTarget | null {
-    if (!chunkId) return null;
+    if (!chunkId || this.excludedReferences.has(chunkId)) return null;
     const matches = this.chunkTargetsByChunkId.get(chunkId) ?? [];
     return matches.length === 1 ? matches[0] : null;
   }
-}
-
-export function mergeCitationTargets(
-  ...targetGroups: ReadonlyArray<readonly CitationTarget[]>
-): CitationTarget[] {
-  return uniqueCitationTargets(targetGroups.flat());
 }

@@ -18,7 +18,7 @@ type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
 function toolTitle(part: ToolPart): string {
   return (
     part.title ??
-    (part.type === "tool-read_source"
+    (part.type === "tool-read_source" || part.type === "tool-read_file"
       ? "Reading source"
       : getToolName(part).replaceAll("_", " "))
   );

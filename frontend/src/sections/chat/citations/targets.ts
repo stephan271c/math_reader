@@ -4,6 +4,7 @@ import {
 } from "./external-sources";
 import type {
   AssistantChatMessage,
+  CitationExclusionsData,
   ExternalSourceArtifactEntryData,
   RagSourceData,
   ReadFileCitationSourceData,
@@ -291,13 +292,24 @@ export function citationTargetsFromMessageParts(
     }
   }
 
-  return uniqueCitationTargets(
-    targets.filter(
-      (target) =>
-        target.kind !== "external-source" ||
-        externalSourceRefCounts.get(target.sourceRef) === 1,
-    ),
+  // CitationIndex retains every alias while deduplicating canonical targets.
+  return targets.filter(
+    (target) =>
+      target.kind !== "external-source" ||
+      externalSourceRefCounts.get(target.sourceRef) === 1,
   );
+}
+
+export function citationExclusionsFromMessageParts(
+  parts: AssistantChatMessage["parts"],
+): CitationExclusionsData {
+  const exclusions = parts.filter(
+    (part) => part.type === "data-citation-exclusions",
+  );
+  return {
+    canonicalIds: exclusions.flatMap((part) => part.data.canonicalIds),
+    aliases: exclusions.flatMap((part) => part.data.aliases),
+  };
 }
 
 export function pageIndicesForCitationTarget(

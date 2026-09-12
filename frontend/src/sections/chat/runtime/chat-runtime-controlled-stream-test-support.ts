@@ -1,4 +1,10 @@
 import { v4 as uuidv4 } from "uuid";
+import type { PdfChatMessage } from "@/lib/chat/types";
+
+type ChatDataPart = Extract<
+  PdfChatMessage["parts"][number],
+  { type: `data-${string}` }
+>;
 
 import {
   parseResumableChatStreamId,
@@ -12,6 +18,7 @@ export type ControlledStream = Readonly<{
   fail: () => void;
   finish: () => void;
   pushText: (text: string) => void;
+  pushData: (part: ChatDataPart) => void;
   streamId: ResumableChatStreamId;
 }>;
 
@@ -101,6 +108,7 @@ export function createControlledStream(
       accumulatedText += text;
       enqueue({ type: "text-delta", id: textPartId, delta: text });
     },
+    pushData: enqueue,
     streamId,
   };
   streams.set(streamKey, controlledStream);

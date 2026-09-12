@@ -70,6 +70,9 @@ function toPdfChatPart(
           },
         },
       };
+    case "data-citation-exclusions": {
+      return { type: part.type, id: part.id, data: part.data };
+    }
     case "data-statement-search-source": {
       return { type: part.type, id: part.id, data: part.data };
     }
@@ -83,6 +86,9 @@ function toPdfChatPart(
       return { type: part.type, id: part.id, data: part.data };
     }
     case "data-external-source-tool-result": {
+      return { type: part.type, id: part.id, data: part.data };
+    }
+    case "data-saved-artifact-result": {
       return { type: part.type, id: part.id, data: part.data };
     }
     case "data-statement-mention-annotations":
@@ -103,6 +109,13 @@ function toPdfChatPart(
         },
       };
     case "tool-list_project_documents":
+    case "tool-ls":
+    case "tool-read_file":
+    case "tool-write_file":
+    case "tool-edit_file":
+    case "tool-grep":
+    case "tool-task":
+    case "tool-write_todos":
     case "tool-search_project":
     case "tool-read_source":
     case "tool-search_statements":

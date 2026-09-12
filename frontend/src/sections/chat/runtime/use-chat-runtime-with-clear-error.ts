@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef } from "react";
 type ChatRuntimeWithClearErrorOptions<UI_MESSAGE extends UIMessage> = Readonly<
   Pick<
     UseChatRuntimeOptions<UI_MESSAGE>,
-    "dataPartSchemas" | "generateId" | "toCreateMessage"
+    "dataPartSchemas" | "generateId" | "onData" | "toCreateMessage"
   > & {
     transport: ChatTransport<UI_MESSAGE>;
   }
@@ -65,6 +65,7 @@ export function useChatRuntimeWithClearError<
         dataPartSchemas: options.dataPartSchemas,
         generateId: options.generateId,
         id,
+        onData: options.onData,
         transport,
       });
       const threadRuntime = useAISDKRuntime(chat, {

@@ -353,7 +353,11 @@ export function MarkdownTextImpl({
             </ExternalSourceCitationMarker>
           );
         }
-        if (target?.kind === "chunk" || target?.kind === "statement") {
+        if (
+          target?.kind === "chunk" ||
+          target?.kind === "statement" ||
+          target?.kind === "read"
+        ) {
           const selected = selectedCitationId === target.id;
           return (
             <CitationButton

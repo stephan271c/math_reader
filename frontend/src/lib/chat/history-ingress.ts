@@ -5,10 +5,12 @@ import {
   zChatHistoryPageRead,
   zChatHumanHistoryMessageRead,
   zChatAnnotation,
+  zPublicCitationExclusionsPart,
   zPublicExternalSourceToolResultPart,
   zPublicProjectDocumentsResultPart,
   zPublicRagSourcesPart,
   zPublicReadFileResultPart,
+  zPublicSavedArtifactResultPart,
   zPublicReasoningPart,
   zPublicStatementMentionAnnotationsPart,
   zPublicStatementSearchSourcePart,
@@ -24,6 +26,7 @@ import {
   projectDocumentsDisplayDataSchema,
   ragSourcesDataSchema,
   readFileDisplayDataSchema,
+  savedArtifactDisplayDataSchema,
   statementSearchSourceDataSchema,
 } from "@/sections/chat/citations/contracts";
 
@@ -68,15 +71,21 @@ const publicExternalSourceToolResultPartIngressSchema =
   zPublicExternalSourceToolResultPart.safeExtend({
     data: externalSourceToolDisplayDataSchema,
   });
+const publicSavedArtifactResultPartIngressSchema =
+  zPublicSavedArtifactResultPart.safeExtend({
+    data: savedArtifactDisplayDataSchema,
+  });
 const publicHistoryPartIngressSchema = z.union([
   zPublicTextPart,
   zPublicReasoningPart,
+  zPublicCitationExclusionsPart,
   publicToolPartIngressSchema,
   publicStatementSearchSourcePartIngressSchema,
   publicRagSourcesPartIngressSchema,
   publicReadFileResultPartIngressSchema,
   publicProjectDocumentsResultPartIngressSchema,
   publicExternalSourceToolResultPartIngressSchema,
+  publicSavedArtifactResultPartIngressSchema,
   zPublicStatementMentionAnnotationsPart,
 ]);
 
@@ -91,10 +100,16 @@ const validatedHistoryMessageSchema = z.union([
   zChatHumanHistoryMessageRead.safeExtend({
     chat_annotations: z
       .array(
-        zChatAnnotation.safeExtend({
-          selected_text: codePointBoundedString(50_000).min(1),
-          comment: codePointBoundedString(20_000).nullish(),
-        }),
+        z.discriminatedUnion("source_role", [
+          zChatAnnotation.safeExtend({
+            selected_text: codePointBoundedString(50_000).min(1),
+            comment: codePointBoundedString(20_000).nullish(),
+          }),
+          zArtifactAnnotation.safeExtend({
+            selected_text: codePointBoundedString(50_000).min(1),
+            comment: codePointBoundedString(20_000).nullish(),
+          }),
+        ]),
       )
       .max(32)
       .optional(),

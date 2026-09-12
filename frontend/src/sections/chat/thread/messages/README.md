@@ -23,9 +23,13 @@ subsystems.
   pending summaries, successful/failed states, typed source previews/read
   results, and optional source highlight actions. Raw inputs and outputs are not
   rendered.
-- `tool-presentation.ts`: correlates `tool-read_source` with its project-PDF or
+- `tool-presentation.ts`: correlates `tool-read_file` and historical
+  `tool-read_source` with their project-PDF or
   external-source result data. Result kind selects PDF geometry/navigation or
   source cards; a pending reader uses the generic `Reading source` label.
+- `saved-artifact-result.tsx`: renders a committed artifact receipt as an action
+  outside the activity disclosure. Opening uses the retained project/artifact
+  identity to display the current saved content.
 - `*.test.tsx`: rendering and interaction coverage, especially for streaming
   citations, stale asynchronous highlight requests, malformed source data, and
   repeated selections.

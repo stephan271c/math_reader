@@ -71,6 +71,78 @@ export type ActiveSelectionRequest = {
 };
 
 /**
+ * ArtifactCitationProvenance
+ */
+export type ArtifactCitationProvenance = {
+    /**
+     * Sources
+     */
+    sources?: Array<ArtifactSourceEvidence>;
+    /**
+     * Version
+     */
+    version?: 1;
+};
+
+/**
+ * ArtifactExternalEvidence
+ */
+export type ArtifactExternalEvidence = {
+    entry: AssistantExternalSourceArtifactEntry;
+    /**
+     * Kind
+     */
+    kind?: 'external';
+};
+
+/**
+ * ArtifactReadEvidence
+ */
+export type ArtifactReadEvidence = {
+    artifact: AssistantReadFileArtifact;
+    /**
+     * Exact Model Visible Text
+     */
+    exact_model_visible_text: string;
+    /**
+     * Kind
+     */
+    kind?: 'project_read';
+};
+
+/**
+ * ArtifactRetrievalEvidence
+ */
+export type ArtifactRetrievalEvidence = {
+    /**
+     * Kind
+     */
+    kind?: 'retrieval';
+    source: AssistantRagCitationSource;
+};
+
+export type ArtifactSourceEvidence = ({
+    kind: 'project_read';
+} & ArtifactReadEvidence) | ({
+    kind: 'retrieval';
+} & ArtifactRetrievalEvidence) | ({
+    kind: 'statement';
+} & ArtifactStatementEvidence) | ({
+    kind: 'external';
+} & ArtifactExternalEvidence);
+
+/**
+ * ArtifactStatementEvidence
+ */
+export type ArtifactStatementEvidence = {
+    /**
+     * Kind
+     */
+    kind?: 'statement';
+    source: AssistantStatementSearchSourceData;
+};
+
+/**
  * ArxivDocumentImportRequest
  */
 export type ArxivDocumentImportRequest = {
@@ -83,7 +155,389 @@ export type ArxivDocumentImportRequest = {
     extraction_config?: ExtractionPipelineConfig | null;
 };
 
-export type AssistantToolPartType = 'tool-list_project_documents' | 'tool-search_project' | 'tool-read_source' | 'tool-search_statements' | 'tool-search_external_sources' | 'tool-search_arxiv' | 'tool-unavailable';
+/**
+ * AssistantCitationLineTarget
+ */
+export type AssistantCitationLineTarget = {
+    /**
+     * Kind
+     */
+    kind: 'lines';
+    /**
+     * Regions
+     */
+    regions: Array<AssistantLineRegion>;
+};
+
+/**
+ * AssistantCitationPdfTarget
+ */
+export type AssistantCitationPdfTarget = {
+    /**
+     * Kind
+     */
+    kind: 'pdf';
+    /**
+     * Pageindices
+     */
+    pageIndices: Array<number>;
+    /**
+     * Regions
+     */
+    regions: Array<AssistantPdfRegion>;
+};
+
+export type AssistantCitationPreferredTarget = ({
+    kind: 'lines';
+} & AssistantCitationLineTarget) | ({
+    kind: 'pdf';
+} & AssistantCitationPdfTarget);
+
+/**
+ * AssistantExternalSourceArtifactEntry
+ */
+export type AssistantExternalSourceArtifactEntry = {
+    /**
+     * Article Id
+     */
+    article_id: string;
+    /**
+     * Canonical Source Length
+     */
+    canonical_source_length?: number | null;
+    /**
+     * Canonical Text
+     */
+    canonical_text: string;
+    /**
+     * Canonical Url
+     */
+    canonical_url: string;
+    /**
+     * Display Markdown
+     */
+    display_markdown: string;
+    /**
+     * End Offset
+     */
+    end_offset?: number | null;
+    /**
+     * Exact Model Visible Text
+     */
+    exact_model_visible_text: string;
+    /**
+     * Renderer
+     */
+    renderer?: 'official' | 'ar5iv' | null;
+    /**
+     * Result Kind
+     */
+    result_kind: 'search' | 'fetch';
+    /**
+     * Section Label Or Tag
+     */
+    section_label_or_tag: string | null;
+    /**
+     * Source
+     */
+    source: 'nlab' | 'stacks' | 'wikipedia' | 'arxiv';
+    /**
+     * Source Ref
+     */
+    source_ref?: string | null;
+    /**
+     * Start Offset
+     */
+    start_offset?: number | null;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Upstream Source Key
+     */
+    upstream_source_key: string;
+};
+
+/**
+ * AssistantLineRegion
+ */
+export type AssistantLineRegion = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: [
+        number,
+        number,
+        number,
+        number
+    ] | null;
+    /**
+     * Block Index
+     */
+    block_index?: number | null;
+    /**
+     * Global Line Index
+     */
+    global_line_index?: number | null;
+    /**
+     * Line Index
+     */
+    line_index?: number | null;
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
+ * AssistantMarkdownLocation
+ */
+export type AssistantMarkdownLocation = {
+    /**
+     * End Line
+     */
+    end_line: number | null;
+    /**
+     * End Offset
+     */
+    end_offset: number | null;
+    /**
+     * Start Line
+     */
+    start_line: number | null;
+    /**
+     * Start Offset
+     */
+    start_offset: number | null;
+};
+
+/**
+ * AssistantPdfRegion
+ */
+export type AssistantPdfRegion = {
+    /**
+     * Bbox 2D
+     */
+    bbox_2d: [
+        number,
+        number,
+        number,
+        number
+    ];
+    /**
+     * Page Index
+     */
+    page_index: number;
+};
+
+/**
+ * AssistantRagCitationSource
+ */
+export type AssistantRagCitationSource = {
+    /**
+     * Chunkid
+     */
+    chunkId: string;
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Companions
+     */
+    companions?: Array<AssistantRagCompanionTarget>;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    markdownLocation: AssistantMarkdownLocation;
+    /**
+     * Rank
+     */
+    rank: number;
+    /**
+     * Score
+     */
+    score: number;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
+     * Sourceref
+     */
+    sourceRef: string;
+    target: AssistantCitationPreferredTarget | null;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * AssistantRagCompanionTarget
+ */
+export type AssistantRagCompanionTarget = {
+    markdownLocation: AssistantMarkdownLocation;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Partkind
+     */
+    partKind: 'statement' | 'proof';
+    /**
+     * Statementindex
+     */
+    statementIndex: number;
+    target: AssistantCitationPreferredTarget | null;
+};
+
+/**
+ * AssistantReadFileArtifact
+ *
+ * Internal source and display metadata for one successful file read.
+ */
+export type AssistantReadFileArtifact = {
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Effectivelimit
+     */
+    effectiveLimit: number;
+    /**
+     * Endline
+     */
+    endLine: number;
+    /**
+     * Exact Source Text
+     */
+    exact_source_text?: string | null;
+    /**
+     * Kind
+     */
+    kind: 'project';
+    /**
+     * Requestedoffset
+     */
+    requestedOffset: number;
+    source: AssistantReadFileCitationSource | null;
+    /**
+     * Startline
+     */
+    startLine: number;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Totallines
+     */
+    totalLines: number;
+    /**
+     * Truncatedby
+     */
+    truncatedBy: 'total_chars' | 'line_limit' | null;
+};
+
+/**
+ * AssistantReadFileCitationSource
+ *
+ * Exact drawable range returned by a project ``read_source`` call.
+ */
+export type AssistantReadFileCitationSource = {
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Endline
+     */
+    endLine: number;
+    /**
+     * Startline
+     */
+    startLine: number;
+    target: AssistantCitationLineTarget;
+    /**
+     * Title
+     */
+    title: string;
+};
+
+/**
+ * AssistantStatementSearchNameResolution
+ */
+export type AssistantStatementSearchNameResolution = {
+    /**
+     * Ambiguous
+     */
+    ambiguous: boolean;
+    /**
+     * Candidate Count
+     */
+    candidate_count: number;
+    /**
+     * Method
+     */
+    method: string;
+    /**
+     * Type Match Method
+     */
+    type_match_method: string | null;
+};
+
+/**
+ * AssistantStatementSearchSourceData
+ *
+ * Statement target plus its complete stored Markdown source.
+ */
+export type AssistantStatementSearchSourceData = {
+    /**
+     * Citationid
+     */
+    citationId: string;
+    /**
+     * Documentid
+     */
+    documentId: string;
+    /**
+     * Name
+     */
+    name: string;
+    name_resolution?: AssistantStatementSearchNameResolution | null;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
+     * Sourceref
+     */
+    sourceRef?: string | null;
+    /**
+     * Statementindex
+     */
+    statementIndex: number;
+    target: AssistantCitationPreferredTarget | null;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string | null;
+};
+
+export type AssistantToolPartType = 'tool-ls' | 'tool-read_file' | 'tool-write_file' | 'tool-edit_file' | 'tool-grep' | 'tool-task' | 'tool-write_todos' | 'tool-list_project_documents' | 'tool-search_project' | 'tool-read_source' | 'tool-search_statements' | 'tool-search_external_sources' | 'tool-search_arxiv' | 'tool-unavailable';
 
 /**
  * CatalogRead
@@ -232,7 +686,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicSavedArtifactResultPart | PublicCitationExclusionsPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1226,6 +1680,18 @@ export type OcrSettingsStatus = {
     } & MineruOcrPreference);
 };
 
+export type ProjectArtifactCitationPart = ({
+    type: 'data-read-file-result';
+} & PublicReadFileResultPart) | ({
+    type: 'data-rag-sources';
+} & PublicRagSourcesPart) | ({
+    type: 'data-statement-search-source';
+} & PublicStatementSearchSourcePart) | ({
+    type: 'data-external-source-tool-result';
+} & PublicExternalSourceToolResultPart) | ({
+    type: 'data-citation-exclusions';
+} & PublicCitationExclusionsPart);
+
 /**
  * ProjectArtifactPageRead
  */
@@ -1244,6 +1710,10 @@ export type ProjectArtifactPageRead = {
  * ProjectArtifactRead
  */
 export type ProjectArtifactRead = {
+    /**
+     * Citation Parts
+     */
+    readonly citation_parts: Array<ProjectArtifactCitationPart>;
     /**
      * Content
      */
@@ -1673,6 +2143,35 @@ export type PublicCitationContext = {
 };
 
 /**
+ * PublicCitationExclusionsData
+ */
+export type PublicCitationExclusionsData = {
+    /**
+     * Aliases
+     */
+    aliases: Array<string>;
+    /**
+     * Canonicalids
+     */
+    canonicalIds: Array<string>;
+};
+
+/**
+ * PublicCitationExclusionsPart
+ */
+export type PublicCitationExclusionsPart = {
+    data: PublicCitationExclusionsData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-citation-exclusions';
+};
+
+/**
  * PublicExternalSourceArtifactEntry
  */
 export type PublicExternalSourceArtifactEntry = {
@@ -2013,6 +2512,51 @@ export type PublicReasoningPart = {
      * Type
      */
     type: 'reasoning';
+};
+
+/**
+ * PublicSavedArtifactDisplayData
+ */
+export type PublicSavedArtifactDisplayData = {
+    /**
+     * Artifact Id
+     */
+    artifact_id: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Toolcallid
+     */
+    toolCallId?: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
+};
+
+/**
+ * PublicSavedArtifactResultPart
+ */
+export type PublicSavedArtifactResultPart = {
+    data: PublicSavedArtifactDisplayData;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Type
+     */
+    type: 'data-saved-artifact-result';
 };
 
 /**
@@ -2538,6 +3082,40 @@ export type ConnectionUpsertWritable = {
      * Enabled
      */
     enabled?: boolean;
+};
+
+/**
+ * ProjectArtifactRead
+ */
+export type ProjectArtifactReadWritable = {
+    /**
+     * Content
+     */
+    content: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Filename
+     */
+    filename: string;
+    /**
+     * Id
+     */
+    id: string;
+    /**
+     * Project Id
+     */
+    project_id: string;
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Updated At
+     */
+    updated_at: string;
 };
 
 export type SearchChatThreadsData = {

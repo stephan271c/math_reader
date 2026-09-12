@@ -27,6 +27,10 @@ export const queryKeys = {
   projects: () => ["backend", "projects"] as const,
   projectDocuments: (projectId: string) =>
     ["backend", "projects", projectId, "documents"] as const,
+  projectArtifacts: (projectId: string) =>
+    ["backend", "projects", projectId, "artifacts"] as const,
+  projectArtifact: (projectId: string, artifactId: string) =>
+    [...queryKeys.projectArtifacts(projectId), artifactId] as const,
   projectDocumentsPagination: (projectId: string) =>
     [...queryKeys.projectDocuments(projectId), "pagination"] as const,
   projectDocumentStatuses: (

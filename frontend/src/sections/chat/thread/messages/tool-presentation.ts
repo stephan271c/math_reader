@@ -70,7 +70,7 @@ export function buildToolPresentation(
     };
   }
 
-  if (part.type === "tool-read_source") {
+  if (part.type === "tool-read_source" || part.type === "tool-read_file") {
     const resultPart = message.parts.find(
       (candidate) =>
         (candidate.type === "data-read-file-result" ||

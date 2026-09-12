@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { Chat } from "@ai-sdk/react";
 import {
   DefaultChatTransport,
   readUIMessageStream,
@@ -10,7 +11,12 @@ import {
 import { chatHistoryPageIngressSchema } from "./history-ingress";
 import { validatedAssistantHistoryToPdfChatParts } from "./metadata";
 import type { PdfChatMessage } from "./types";
+import { aiSdkPdfChatDataPartSchemas } from "./ai-sdk-data-part-schemas";
 import { buildAssistantCitationProjection } from "@/sections/chat/citations/projection";
+import {
+  chunkCitationTarget,
+  messageWithRagSources,
+} from "@/sections/chat/citations/test-fixtures";
 import { apiRoutes, buildApiPath } from "../../../tests/fixtures/api-routes";
 
 const fixtureRoot = new URL(
@@ -79,6 +85,59 @@ function transportFor(bodyChunks: Uint8Array[]) {
       ),
   });
 }
+
+test("live citation exclusions preserve canonical targets and block conflicted aliases", async () => {
+  const message = messageWithRagSources(
+    "Shared [source:shared], canonical [source:doc-2:chunk:chunk_001].",
+    [chunkCitationTarget({
+      documentId: "doc-2",
+      chunkId: "chunk_001",
+      sourceRef: "shared",
+      pageIndices: [2],
+    })],
+  );
+  const bytes = new TextEncoder().encode([
+    { type: "start", messageId: message.id },
+    message.parts[0],
+    { type: "text-start", id: "answer" },
+    {
+      type: "text-delta",
+      id: "answer",
+      delta: "Shared [source:shared], canonical [source:doc-2:chunk:chunk_001].",
+    },
+    { type: "text-end", id: "answer" },
+    {
+      type: "data-citation-exclusions",
+      id: "restored-note-conflict",
+      data: {
+        canonicalIds: ["doc-1:chunk:chunk_001"],
+        aliases: ["shared", "chunk_001"],
+      },
+    },
+    { type: "finish", finishReason: "stop" },
+  ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+  const chat = new Chat<PdfChatMessage>({
+    id: "thread-citation-exclusions",
+    dataPartSchemas: aiSdkPdfChatDataPartSchemas,
+    transport: transportFor([bytes]),
+  });
+  await chat.sendMessage({ text: "Read the saved note." });
+
+  assert.equal(chat.status, "ready");
+  assert.equal(chat.error, undefined);
+  const assistant = chat.messages.at(-1);
+  assert.ok(assistant?.role === "assistant");
+  assert.equal(
+    assistant.parts.some((part) => part.type === "data-citation-exclusions"),
+    true,
+  );
+  const projection = buildAssistantCitationProjection(assistant);
+  assert.equal(projection.citationTargets[0]?.id, "doc-2:chunk:chunk_001");
+  assert.equal(
+    projection.annotations.find((annotation) => annotation)?.markdown,
+    "Shared [source:shared], canonical [D1 (chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
+  );
+});
 
 async function parsedChunks(fixture: FixtureName) {
   const bytes = await fixtureBytes(fixture);

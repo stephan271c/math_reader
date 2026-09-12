@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { AssistantChatMessage, RagSourceData } from "@/lib/chat/types";
+import { annotateMarkdownWithCitations } from "@/sections/chat/citations/markdown";
 import { buildToolPresentation } from "./tool-presentation";
 
 function ragSource(documentId: string, title: string): RagSourceData {
@@ -163,13 +164,13 @@ test("unified project read selects its artifact among external results", () => {
   }
 });
 
-test("read projection builds one exact-range navigation target", () => {
+test("read_file projection builds one exact-range navigation target", () => {
   const message: AssistantChatMessage = {
     id: "assistant-read-no-target",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-no-target",
         state: "output-available",
         input: { summary: "Starting at line 1, up to 5 lines" },
@@ -209,6 +210,14 @@ test("read projection builds one exact-range navigation target", () => {
     assert.equal(presentation.target?.kind, "read");
     assert.equal(presentation.target?.label, "Lines 1–5");
     assert.deepEqual(presentation.target?.pageIndices, [0]);
+    assert.ok(presentation.target);
+    assert.equal(
+      annotateMarkdownWithCitations(
+        "Source evidence [source:doc-1:read:1-5].",
+        [presentation.target],
+      ).markdown,
+      "Source evidence [Notes: lines 1–5](citation:doc-1%3Aread%3A1-5).",
+    );
   }
 });
 
@@ -328,13 +337,13 @@ test("document-list projection contains only bounded public summaries", () => {
   }
 });
 
-test("unified external read selects its historical artifact among project results", () => {
+test("read_file selects its retained external evidence among project results", () => {
   const message: AssistantChatMessage = {
     id: "assistant-external-source",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "external-source-1",
         state: "output-available",
         input: { summary: "Article: stacks:ZT04" },

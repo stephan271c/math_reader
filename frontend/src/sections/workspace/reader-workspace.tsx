@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { ChatPanel } from "@/sections/chat/chat-panel";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
@@ -9,6 +9,16 @@ import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
 import { ReaderWorkspaceShell } from "@/sections/workspace/reader-workspace-shell";
 import { useResizableWorkspaceLayout } from "@/sections/workspace/use-resizable-workspace-layout";
 import { cn } from "@/lib/utils";
+import {
+  PdfViewerDocumentContext,
+  usePdfViewerDocument,
+} from "@/sections/pdf-viewer/pdf-viewer-document-context";
+import {
+  PdfViewerHighlightContext,
+  usePdfViewerHighlights,
+} from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
+import { useWorkspaceArtifact } from "./workspace-artifact-context";
+import { ArtifactViewer } from "./artifact-viewer";
 
 const PdfViewerCenter = dynamic(
   () =>
@@ -35,7 +45,67 @@ function PdfViewerCenterLoading() {
 }
 
 export function ReaderWorkspace() {
-  return <ReaderWorkspaceContent center={<PdfViewerCenter />} />;
+  const documentContext = usePdfViewerDocument();
+  const highlightContext = usePdfViewerHighlights();
+  const { selectedArtifact, showPdf } = useWorkspaceArtifact();
+  const { activateDocument, openDocument } = documentContext;
+  const visibleDocumentContext = useMemo(
+    () => ({
+      ...documentContext,
+      activateDocument: (documentId: string) => {
+        showPdf();
+        activateDocument(documentId);
+      },
+      openDocument: (...args: Parameters<typeof openDocument>) => {
+        showPdf();
+        return openDocument(...args);
+      },
+    }),
+    [activateDocument, documentContext, openDocument, showPdf],
+  );
+  const visibleHighlightContext = useMemo(
+    () => ({
+      ...highlightContext,
+      reserveDocumentHighlightFocus: () => {
+        showPdf();
+        return highlightContext.reserveDocumentHighlightFocus();
+      },
+      highlightBackendDocumentRegions: (
+        ...args: Parameters<
+          typeof highlightContext.highlightBackendDocumentRegions
+        >
+      ) => {
+        if (!args[2]?.focusReservation) showPdf();
+        return highlightContext.highlightBackendDocumentRegions(...args);
+      },
+    }),
+    [highlightContext, showPdf],
+  );
+
+  return (
+    <PdfViewerDocumentContext.Provider value={visibleDocumentContext}>
+      <PdfViewerHighlightContext.Provider value={visibleHighlightContext}>
+        <ReaderWorkspaceContent
+          center={
+            <>
+              <div
+                hidden={selectedArtifact !== null}
+                className="h-full min-h-0"
+              >
+                <PdfViewerCenter />
+              </div>
+              {selectedArtifact ? (
+                <ArtifactViewer
+                  key={`${selectedArtifact.projectId}:${selectedArtifact.artifactId}`}
+                  selection={selectedArtifact}
+                />
+              ) : null}
+            </>
+          }
+        />
+      </PdfViewerHighlightContext.Provider>
+    </PdfViewerDocumentContext.Provider>
+  );
 }
 
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {

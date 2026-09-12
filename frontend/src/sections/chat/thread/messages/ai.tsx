@@ -12,6 +12,7 @@ import { isToolUIPart } from "ai";
 import { MarkdownText } from "../markdown-text";
 import { ToolResult } from "./tool-calls";
 import { buildToolPresentation } from "./tool-presentation";
+import { SavedArtifactResult } from "./saved-artifact-result";
 import { toast } from "sonner";
 import {
   highlightGeometryForCitationTarget,
@@ -129,7 +130,8 @@ function hasRenderableAssistantContent(message: AssistantChatMessage): boolean {
     return (
       part.type === "data-rag-sources" ||
       part.type === "data-statement-search-source" ||
-      part.type === "data-external-source-tool-result"
+      part.type === "data-external-source-tool-result" ||
+      part.type === "data-saved-artifact-result"
     );
   });
 }
@@ -238,6 +240,14 @@ export function AssistantMessageContent({
         }
 
         const { part, index } = segment;
+        if (part.type === "data-saved-artifact-result") {
+          return (
+            <SavedArtifactResult
+              key={`${message.id}-artifact-${assistantPartId(part, index)}`}
+              receipt={part.data}
+            />
+          );
+        }
         const annotation = annotations[index];
         return part.type === "text" && part.text ? (
           <div

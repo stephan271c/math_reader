@@ -82,9 +82,13 @@ Import the focused module directly; there is no directory-level barrel.
 - Persisted human selections are read only from human messages. Persisted UI
   parts are accepted only in the supported completed/tool states, so an unknown
   generated contract variant fails visibly instead of being silently rendered.
-- Project, arXiv, and corpus reads share the current `tool-read_source` variant.
+- Project, arXiv, and corpus reads share the `tool-read_file` variant;
+  `tool-read_source` remains supported for historical messages.
   Project geometry and external evidence keep their distinct result data parts,
   including the citation identity and actual text retained from each read.
+- `data-saved-artifact-result` retains the committed artifact's project, stable
+  identity, display name, and update timestamp. Stream and restored-history
+  receipts refresh the owning project's artifact list and current detail cache.
 - Highlight bounding boxes are refined when backend metadata becomes frontend
   citation data; PDF rendering and geometry behavior remain in `lib/pdf` and
   `sections/chat/citations`.

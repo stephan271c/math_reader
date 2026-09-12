@@ -1,13 +1,16 @@
 import type { UIMessage, UITools } from "ai";
 import type { output } from "zod";
 import type {
+  ChatAssistantHistoryMessageRead,
   ChatThreadDetailRead,
   ChatThreadRenameRead,
   ChatThreadSummaryRead,
   PublicProjectDocumentsDisplayData,
   PublicReadFileDisplayData,
+  PublicSavedArtifactDisplayData,
   PublicChatSelection,
   PublicCitationContext,
+  PublicCitationExclusionsData,
   ChatContextSnapshot,
 } from "@/lib/api-client/types.gen";
 import type { CanonicalThreadId } from "@/lib/chat/canonical-thread-id";
@@ -56,6 +59,8 @@ export type ReadFileCitationSourceData = NonNullable<
   ReadFileDisplayData["source"]
 >;
 export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
+export type SavedArtifactDisplayData = PublicSavedArtifactDisplayData;
+export type CitationExclusionsData = PublicCitationExclusionsData;
 
 export type StatementMentionAnnotationsData = output<
   typeof statementMentionAnnotationsDataSchema
@@ -64,15 +69,45 @@ export type StatementMentionOccurrence =
   StatementMentionAnnotationsData["occurrences"][number];
 
 export type PdfChatDataParts = {
+  "citation-exclusions": CitationExclusionsData;
   "statement-mention-annotations": StatementMentionAnnotationsData;
   "statement-search-source": StatementSearchSourceData;
   "rag-sources": RagSourcesData;
   "read-file-result": ReadFileDisplayData;
   "project-documents-result": ProjectDocumentsDisplayData;
   "external-source-tool-result": ExternalSourceToolResultData;
+  "saved-artifact-result": SavedArtifactDisplayData;
 };
 
 export interface PdfChatTools extends UITools {
+  ls: {
+    input: { summary: string };
+    output: null;
+  };
+  read_file: {
+    input: { summary: string };
+    output: null;
+  };
+  write_file: {
+    input: { summary: string };
+    output: null;
+  };
+  edit_file: {
+    input: { summary: string };
+    output: null;
+  };
+  grep: {
+    input: { summary: string };
+    output: null;
+  };
+  task: {
+    input: { summary: string };
+    output: null;
+  };
+  write_todos: {
+    input: { summary: string };
+    output: null;
+  };
   list_project_documents: {
     input: { summary: string };
     output: null;

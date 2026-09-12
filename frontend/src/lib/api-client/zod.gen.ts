@@ -35,7 +35,238 @@ export const zActiveSelectionRequest = z.strictObject({
     text: z.string().min(1).max(50000)
 });
 
+/**
+ * AssistantExternalSourceArtifactEntry
+ */
+export const zAssistantExternalSourceArtifactEntry = z.strictObject({
+    article_id: z.string(),
+    canonical_source_length: z.int().nullish(),
+    canonical_text: z.string(),
+    canonical_url: z.string(),
+    display_markdown: z.string().min(1).max(50000),
+    end_offset: z.int().nullish(),
+    exact_model_visible_text: z.string(),
+    renderer: z.enum(['official', 'ar5iv']).nullish(),
+    result_kind: z.enum(['search', 'fetch']),
+    section_label_or_tag: z.string().nullable(),
+    source: z.enum([
+        'nlab',
+        'stacks',
+        'wikipedia',
+        'arxiv'
+    ]),
+    source_ref: z.string().nullish(),
+    start_offset: z.int().nullish(),
+    title: z.string(),
+    upstream_source_key: z.string()
+});
+
+/**
+ * ArtifactExternalEvidence
+ */
+export const zArtifactExternalEvidence = z.strictObject({
+    entry: zAssistantExternalSourceArtifactEntry,
+    kind: z.literal('external').optional().default('external')
+});
+
+/**
+ * AssistantLineRegion
+ */
+export const zAssistantLineRegion = z.strictObject({
+    bbox_2d: z.tuple([
+        z.number(),
+        z.number(),
+        z.number(),
+        z.number()
+    ]).nullable(),
+    block_index: z.int().nullish(),
+    global_line_index: z.int().nullish(),
+    line_index: z.int().nullish(),
+    page_index: z.int()
+});
+
+/**
+ * AssistantCitationLineTarget
+ */
+export const zAssistantCitationLineTarget = z.strictObject({
+    kind: z.literal('lines'),
+    regions: z.array(zAssistantLineRegion).max(64)
+});
+
+/**
+ * AssistantMarkdownLocation
+ */
+export const zAssistantMarkdownLocation = z.strictObject({
+    end_line: z.int().nullable(),
+    end_offset: z.int().nullable(),
+    start_line: z.int().nullable(),
+    start_offset: z.int().nullable()
+});
+
+/**
+ * AssistantPdfRegion
+ */
+export const zAssistantPdfRegion = z.strictObject({
+    bbox_2d: z.tuple([
+        z.number(),
+        z.number(),
+        z.number(),
+        z.number()
+    ]),
+    page_index: z.int()
+});
+
+/**
+ * AssistantCitationPdfTarget
+ */
+export const zAssistantCitationPdfTarget = z.strictObject({
+    kind: z.literal('pdf'),
+    pageIndices: z.array(z.int()).max(64),
+    regions: z.array(zAssistantPdfRegion).max(64)
+});
+
+export const zAssistantCitationPreferredTarget = z.discriminatedUnion('kind', [
+    zAssistantCitationLineTarget,
+    zAssistantCitationPdfTarget
+]);
+
+/**
+ * AssistantRagCompanionTarget
+ */
+export const zAssistantRagCompanionTarget = z.strictObject({
+    markdownLocation: zAssistantMarkdownLocation,
+    name: z.string(),
+    partKind: z.enum(['statement', 'proof']),
+    statementIndex: z.int().gte(0),
+    target: zAssistantCitationPreferredTarget.nullable()
+});
+
+/**
+ * AssistantRagCitationSource
+ */
+export const zAssistantRagCitationSource = z.strictObject({
+    chunkId: z.string(),
+    citationId: z.string(),
+    companions: z.array(zAssistantRagCompanionTarget).optional().default([]),
+    documentId: z.string(),
+    markdownLocation: zAssistantMarkdownLocation,
+    rank: z.int().gte(1),
+    score: z.number(),
+    snippet: z.string().nullish(),
+    sourceRef: z.string(),
+    target: zAssistantCitationPreferredTarget.nullable(),
+    title: z.string()
+});
+
+/**
+ * ArtifactRetrievalEvidence
+ */
+export const zArtifactRetrievalEvidence = z.strictObject({
+    kind: z.literal('retrieval').optional().default('retrieval'),
+    source: zAssistantRagCitationSource
+});
+
+/**
+ * AssistantReadFileCitationSource
+ *
+ * Exact drawable range returned by a project ``read_source`` call.
+ */
+export const zAssistantReadFileCitationSource = z.strictObject({
+    citationId: z.string(),
+    documentId: z.string(),
+    endLine: z.int().gte(1),
+    startLine: z.int().gte(1),
+    target: zAssistantCitationLineTarget,
+    title: z.string().max(160)
+});
+
+/**
+ * AssistantReadFileArtifact
+ *
+ * Internal source and display metadata for one successful file read.
+ */
+export const zAssistantReadFileArtifact = z.strictObject({
+    documentId: z.string(),
+    effectiveLimit: z.int().gte(1),
+    endLine: z.int().gte(1),
+    exact_source_text: z.string().nullish(),
+    kind: z.literal('project'),
+    requestedOffset: z.int().gte(1),
+    source: zAssistantReadFileCitationSource.nullable(),
+    startLine: z.int().gte(1),
+    title: z.string(),
+    totalLines: z.int().gte(1),
+    truncatedBy: z.enum(['total_chars', 'line_limit']).nullable()
+});
+
+/**
+ * ArtifactReadEvidence
+ */
+export const zArtifactReadEvidence = z.strictObject({
+    artifact: zAssistantReadFileArtifact,
+    exact_model_visible_text: z.string(),
+    kind: z.literal('project_read').optional().default('project_read')
+});
+
+/**
+ * AssistantStatementSearchNameResolution
+ */
+export const zAssistantStatementSearchNameResolution = z.strictObject({
+    ambiguous: z.boolean(),
+    candidate_count: z.int(),
+    method: z.string(),
+    type_match_method: z.string().nullable()
+});
+
+/**
+ * AssistantStatementSearchSourceData
+ *
+ * Statement target plus its complete stored Markdown source.
+ */
+export const zAssistantStatementSearchSourceData = z.strictObject({
+    citationId: z.string(),
+    documentId: z.string(),
+    name: z.string(),
+    name_resolution: zAssistantStatementSearchNameResolution.nullish(),
+    snippet: z.string().nullish(),
+    sourceRef: z.string().min(1).nullish(),
+    statementIndex: z.int(),
+    target: zAssistantCitationPreferredTarget.nullable(),
+    title: z.string(),
+    toolCallId: z.string().nullish()
+});
+
+/**
+ * ArtifactStatementEvidence
+ */
+export const zArtifactStatementEvidence = z.strictObject({
+    kind: z.literal('statement').optional().default('statement'),
+    source: zAssistantStatementSearchSourceData
+});
+
+export const zArtifactSourceEvidence = z.discriminatedUnion('kind', [
+    zArtifactReadEvidence,
+    zArtifactRetrievalEvidence,
+    zArtifactStatementEvidence,
+    zArtifactExternalEvidence
+]);
+
+/**
+ * ArtifactCitationProvenance
+ */
+export const zArtifactCitationProvenance = z.strictObject({
+    sources: z.array(zArtifactSourceEvidence).optional().default([]),
+    version: z.literal(1).optional().default(1)
+});
+
 export const zAssistantToolPartType = z.enum([
+    'tool-ls',
+    'tool-read_file',
+    'tool-write_file',
+    'tool-edit_file',
+    'tool-grep',
+    'tool-task',
+    'tool-write_todos',
     'tool-list_project_documents',
     'tool-search_project',
     'tool-read_source',
@@ -494,19 +725,6 @@ export const zOcrSettingsStatus = z.strictObject({
 });
 
 /**
- * ProjectArtifactRead
- */
-export const zProjectArtifactRead = z.strictObject({
-    content: z.string(),
-    created_at: z.iso.datetime(),
-    filename: z.string(),
-    id: z.uuid(),
-    project_id: z.uuid(),
-    title: z.string(),
-    updated_at: z.iso.datetime()
-});
-
-/**
  * ProjectArtifactSummaryRead
  */
 export const zProjectArtifactSummaryRead = z.strictObject({
@@ -821,6 +1039,23 @@ export const zPublicCitationContext = z.strictObject({
 });
 
 /**
+ * PublicCitationExclusionsData
+ */
+export const zPublicCitationExclusionsData = z.strictObject({
+    aliases: z.array(z.string()),
+    canonicalIds: z.array(z.string())
+});
+
+/**
+ * PublicCitationExclusionsPart
+ */
+export const zPublicCitationExclusionsPart = z.strictObject({
+    data: zPublicCitationExclusionsData,
+    id: z.string().min(1),
+    type: z.literal('data-citation-exclusions')
+});
+
+/**
  * PublicExternalSourceArtifactEntry
  */
 export const zPublicExternalSourceArtifactEntry = z.strictObject({
@@ -914,6 +1149,27 @@ export const zPublicReasoningPart = z.strictObject({
     state: z.literal('done'),
     text: z.string(),
     type: z.literal('reasoning')
+});
+
+/**
+ * PublicSavedArtifactDisplayData
+ */
+export const zPublicSavedArtifactDisplayData = z.strictObject({
+    artifact_id: z.string().min(1),
+    filename: z.string().min(1).max(255),
+    project_id: z.string().min(1),
+    title: z.string().min(1).max(255),
+    toolCallId: z.string().min(1).optional(),
+    updated_at: z.string().min(1)
+});
+
+/**
+ * PublicSavedArtifactResultPart
+ */
+export const zPublicSavedArtifactResultPart = z.strictObject({
+    data: zPublicSavedArtifactDisplayData,
+    id: z.string().min(1),
+    type: z.literal('data-saved-artifact-result')
 });
 
 /**
@@ -1312,6 +1568,8 @@ export const zChatAssistantHistoryMessageRead = z.strictObject({
         zPublicReadFileResultPart,
         zPublicProjectDocumentsResultPart,
         zPublicExternalSourceToolResultPart,
+        zPublicSavedArtifactResultPart,
+        zPublicCitationExclusionsPart,
         zPublicStatementMentionAnnotationsPart
     ])).min(1),
     role: z.literal('ai')
@@ -1325,6 +1583,28 @@ export const zChatHistoryPageRead = z.strictObject({
     has_more: z.boolean(),
     messages: z.array(z.union([zChatHumanHistoryMessageRead, zChatAssistantHistoryMessageRead])),
     next_cursor: z.string().nullable()
+});
+
+export const zProjectArtifactCitationPart = z.discriminatedUnion('type', [
+    zPublicReadFileResultPart,
+    zPublicRagSourcesPart,
+    zPublicStatementSearchSourcePart,
+    zPublicExternalSourceToolResultPart,
+    zPublicCitationExclusionsPart
+]);
+
+/**
+ * ProjectArtifactRead
+ */
+export const zProjectArtifactRead = z.strictObject({
+    citation_parts: z.array(zProjectArtifactCitationPart).readonly(),
+    content: z.string(),
+    created_at: z.iso.datetime(),
+    filename: z.string(),
+    id: z.uuid(),
+    project_id: z.uuid(),
+    title: z.string(),
+    updated_at: z.iso.datetime()
 });
 
 /**
@@ -1457,6 +1737,19 @@ export const zConnectionUpsertWritable = z.strictObject({
     api_key: z.string().min(1),
     base_url_override: z.string().max(2048).nullish(),
     enabled: z.boolean().optional().default(true)
+});
+
+/**
+ * ProjectArtifactRead
+ */
+export const zProjectArtifactReadWritable = z.strictObject({
+    content: z.string(),
+    created_at: z.iso.datetime(),
+    filename: z.string(),
+    id: z.uuid(),
+    project_id: z.uuid(),
+    title: z.string(),
+    updated_at: z.iso.datetime()
 });
 
 export const zSearchChatThreadsQuery = z.object({

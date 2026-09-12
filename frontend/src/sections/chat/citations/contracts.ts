@@ -6,6 +6,7 @@ import {
 
 import {
   zCitationRegionRead,
+  zPublicCitationExclusionsData,
   zDocumentStatementCitationTargetRead,
   zPublicExternalSourceArtifactEntry,
   zPublicExternalSourceToolDisplayData,
@@ -16,6 +17,7 @@ import {
   zPublicRagSourcesData,
   zPublicReadFileCitationSource,
   zPublicReadFileDisplayData,
+  zPublicSavedArtifactDisplayData,
   zPublicStatementSearchSourceData,
   zStrictSelectionRect,
 } from "@/lib/api-client/zod.gen";
@@ -154,6 +156,11 @@ export const projectDocumentsDisplayDataSchema =
   zPublicProjectDocumentsDisplayData.safeExtend({
     documents: z.array(publicProjectDocumentDisplaySchema).max(5),
   });
+export const savedArtifactDisplayDataSchema =
+  zPublicSavedArtifactDisplayData.safeExtend({
+    filename: codePointBoundedString(255).min(1),
+    title: codePointBoundedString(255).min(1),
+  });
 export const readFileDisplayDataSchema = zPublicReadFileDisplayData
   .safeExtend({
     document_title: codePointBoundedString(160),
@@ -176,10 +183,12 @@ export const readFileDisplayDataSchema = zPublicReadFileDisplayData
 
 /** AI SDK stream-boundary validators, keyed by UI data-part name. */
 export const pdfChatDataPartSchemas = {
+  "citation-exclusions": zPublicCitationExclusionsData,
   "external-source-tool-result": externalSourceToolDisplayDataSchema,
   "project-documents-result": projectDocumentsDisplayDataSchema,
   "rag-sources": ragSourcesDataSchema,
   "read-file-result": readFileDisplayDataSchema,
+  "saved-artifact-result": savedArtifactDisplayDataSchema,
   "statement-mention-annotations": statementMentionAnnotationsDataSchema,
   "statement-search-source": statementSearchSourceDataSchema,
 };

@@ -10,6 +10,7 @@ import type {
   ChunkCitationTarget,
   CitationTarget,
   ExternalSourceCitationTarget,
+  ReadCitationTarget,
 } from "@/sections/chat/citations/targets";
 import {
   ensureCssModuleHooks,
@@ -73,6 +74,34 @@ test("MarkdownText renders known citation links as citation buttons", async () =
   await userEvent.click(button);
 
   assert.equal(clickedTarget, target);
+});
+
+test("MarkdownText opens a persisted PDF line-range citation", async () => {
+  const MarkdownText = await loadMarkdownText();
+  const target: ReadCitationTarget = {
+    id: "document-a:read:11-15",
+    kind: "read",
+    label: "Lines 11–15",
+    documentId: "document-a",
+    documentTitle: "Paper A",
+    startLine: 11,
+    endLine: 15,
+    pageIndices: [2],
+    regions: [],
+  };
+  let clicked: CitationTarget | null = null;
+  const view = render(
+    <MarkdownText
+      citationTargets={[target]}
+      onCitationClick={(citation) => {
+        clicked = citation;
+      }}
+    >
+      {"See [1](citation:document-a%3Aread%3A11-15)."}
+    </MarkdownText>,
+  );
+  await userEvent.click(await view.findByRole("button", { name: "1" }));
+  assert.equal(clicked, target);
 });
 
 test("MarkdownText resolves citation URI scheme casing consistently", async () => {

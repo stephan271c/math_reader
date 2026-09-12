@@ -1,7 +1,4 @@
-import {
-  CitationIndex,
-  mergeCitationTargets,
-} from "@/sections/chat/citations/citation-index";
+import { CitationIndex } from "@/sections/chat/citations/citation-index";
 import {
   fallbackSourceRow,
   renderSourceRow,
@@ -13,6 +10,7 @@ import {
 } from "@/sections/chat/citations/markdown-internal";
 import {
   citationTargetFromStatementMention,
+  citationExclusionsFromMessageParts,
   citationTargetsFromMessageParts,
   type CitationTarget,
 } from "@/sections/chat/citations/targets";
@@ -52,16 +50,19 @@ export function buildAssistantCitationProjection(
         }),
       )
     : [];
+  const citationExclusions = citationExclusionsFromMessageParts(message.parts);
   const citationIndex = new CitationIndex(
-    mergeCitationTargets(messageCitationTargets, statementMentionTargets),
+    [...messageCitationTargets, ...statementMentionTargets],
+    citationExclusions,
   );
-  const citedTargetIds = new Set(
-    message.parts.flatMap((part) =>
+  const excludedStatementTargetIds = new Set([
+    ...citationExclusions.canonicalIds,
+    ...message.parts.flatMap((part) =>
       part.type === "text" && part.text
         ? [...explicitCitationTargetIds(part.text, citationIndex)]
         : [],
     ),
-  );
+  ]);
   const projectionAnnotations = message.parts.map((part, partIndex) => {
     if (part.type !== "text" || !part.text) return null;
     const annotation = annotateMarkdownWithCitationIndexForProjection(
@@ -69,13 +70,13 @@ export function buildAssistantCitationProjection(
       citationIndex,
       {
         currentStatementDocumentId: messageStatementDocumentId,
-        excludedStatementTargetIds: citedTargetIds,
+        excludedStatementTargetIds,
         statementMentions:
           statementMentions.byTextPartIndex.get(partIndex) ?? [],
       },
     );
     annotation.automaticStatementTargetIds.forEach((targetId) => {
-      citedTargetIds.add(targetId);
+      excludedStatementTargetIds.add(targetId);
     });
     return annotation;
   });
@@ -161,6 +162,7 @@ export function buildStreamingAssistantCitationProjection(
 ): AssistantCitationProjection {
   const citationIndex = new CitationIndex(
     citationTargetsFromMessageParts(message.parts, message.id),
+    citationExclusionsFromMessageParts(message.parts),
   );
   const sourceRow = fallbackSourceRow(citationIndex.targets, {
     explicitChunkTargetIds: [],

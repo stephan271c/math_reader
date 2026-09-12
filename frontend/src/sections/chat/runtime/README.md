@@ -22,7 +22,11 @@ the runtime coordinates them rather than redefining them.
   delete operations with the corresponding cache updates.
 - `per-thread-chat-runtime.ts`: owns one mounted thread's immutable scope,
   assistant-ui message repository, canonical history hydration, observation,
-  and disposable stream readers.
+  and disposable stream readers. Saved-artifact receipts refresh project-owned
+  list/detail caches as soon as they stream or arrive in canonical history,
+  including when the response later stops or fails. Canonical idle observations
+  also refresh the owning project's artifact caches in case a write committed
+  before the response could retain or deliver its receipt.
 - `resumable-chat-session.ts`, `resumable-chat.ts`, and
   `retained-stream-continuation.ts`: capture opaque stream capabilities, resume
   them after remount or connection loss, and feed one AI SDK parser with the

@@ -6,12 +6,14 @@ import { pdfChatDataPartSchemas } from "@/sections/chat/citations/contracts";
 // converges; each incoming chunk still selects exactly one validator.
 export const aiSdkPdfChatDataPartSchemas = {
   ...pdfChatDataPartSchemas,
+  "data-citation-exclusions": pdfChatDataPartSchemas["citation-exclusions"],
   "data-external-source-tool-result":
     pdfChatDataPartSchemas["external-source-tool-result"],
   "data-project-documents-result":
     pdfChatDataPartSchemas["project-documents-result"],
   "data-rag-sources": pdfChatDataPartSchemas["rag-sources"],
   "data-read-file-result": pdfChatDataPartSchemas["read-file-result"],
+  "data-saved-artifact-result": pdfChatDataPartSchemas["saved-artifact-result"],
   "data-statement-mention-annotations":
     pdfChatDataPartSchemas["statement-mention-annotations"],
   "data-statement-search-source":

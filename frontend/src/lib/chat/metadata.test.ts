@@ -63,6 +63,23 @@ function adaptPublicUiParts(parts: unknown) {
   return validatedAssistantHistoryToPdfChatParts(ingestAssistant(parts));
 }
 
+test("history preserves citation exclusions and rejects malformed references", () => {
+  const exclusion = {
+    type: "data-citation-exclusions",
+    id: "artifact-conflicts",
+    data: {
+      canonicalIds: ["doc-1:chunk:chunk_001"],
+      aliases: ["shared", "chunk_001"],
+    },
+  };
+  assert.deepEqual(adaptPublicUiParts([exclusion]), [exclusion]);
+  assert.throws(() =>
+    adaptPublicUiParts([
+      { ...exclusion, data: { ...exclusion.data, aliases: [17] } },
+    ]),
+  );
+});
+
 function withoutStablePartIdentity(parts: readonly unknown[]): unknown[] {
   return parts.map((part) => {
     const value = structuredClone(part) as Record<string, unknown>;

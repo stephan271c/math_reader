@@ -112,6 +112,133 @@
         "title": "ActiveSelectionRequest",
         "type": "object"
       },
+      "ArtifactCitationProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactSourceEvidence"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "version": {
+            "const": 1,
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "title": "ArtifactCitationProvenance",
+        "type": "object"
+      },
+      "ArtifactExternalEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/AssistantExternalSourceArtifactEntry"
+          },
+          "kind": {
+            "const": "external",
+            "default": "external",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "title": "ArtifactExternalEvidence",
+        "type": "object"
+      },
+      "ArtifactReadEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/AssistantReadFileArtifact"
+          },
+          "exact_model_visible_text": {
+            "title": "Exact Model Visible Text",
+            "type": "string"
+          },
+          "kind": {
+            "const": "project_read",
+            "default": "project_read",
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact",
+          "exact_model_visible_text"
+        ],
+        "title": "ArtifactReadEvidence",
+        "type": "object"
+      },
+      "ArtifactRetrievalEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "retrieval",
+            "default": "retrieval",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AssistantRagCitationSource"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ArtifactRetrievalEvidence",
+        "type": "object"
+      },
+      "ArtifactSourceEvidence": {
+        "discriminator": {
+          "mapping": {
+            "external": "#/components/schemas/ArtifactExternalEvidence",
+            "project_read": "#/components/schemas/ArtifactReadEvidence",
+            "retrieval": "#/components/schemas/ArtifactRetrievalEvidence",
+            "statement": "#/components/schemas/ArtifactStatementEvidence"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ArtifactReadEvidence"
+          },
+          {
+            "$ref": "#/components/schemas/ArtifactRetrievalEvidence"
+          },
+          {
+            "$ref": "#/components/schemas/ArtifactStatementEvidence"
+          },
+          {
+            "$ref": "#/components/schemas/ArtifactExternalEvidence"
+          }
+        ]
+      },
+      "ArtifactStatementEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "statement",
+            "default": "statement",
+            "title": "Kind",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AssistantStatementSearchSourceData"
+          }
+        },
+        "required": [
+          "source"
+        ],
+        "title": "ArtifactStatementEvidence",
+        "type": "object"
+      },
       "ArxivDocumentImportRequest": {
         "additionalProperties": false,
         "properties": {
@@ -139,8 +266,778 @@
         "title": "ArxivDocumentImportRequest",
         "type": "object"
       },
+      "AssistantCitationLineTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "lines",
+            "title": "Kind",
+            "type": "string"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantLineRegion"
+            },
+            "maxItems": 64,
+            "title": "Regions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "regions"
+        ],
+        "title": "AssistantCitationLineTarget",
+        "type": "object"
+      },
+      "AssistantCitationPdfTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "pdf",
+            "title": "Kind",
+            "type": "string"
+          },
+          "pageIndices": {
+            "items": {
+              "type": "integer"
+            },
+            "maxItems": 64,
+            "title": "Pageindices",
+            "type": "array"
+          },
+          "regions": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantPdfRegion"
+            },
+            "maxItems": 64,
+            "title": "Regions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "pageIndices",
+          "regions"
+        ],
+        "title": "AssistantCitationPdfTarget",
+        "type": "object"
+      },
+      "AssistantCitationPreferredTarget": {
+        "discriminator": {
+          "mapping": {
+            "lines": "#/components/schemas/AssistantCitationLineTarget",
+            "pdf": "#/components/schemas/AssistantCitationPdfTarget"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AssistantCitationLineTarget"
+          },
+          {
+            "$ref": "#/components/schemas/AssistantCitationPdfTarget"
+          }
+        ]
+      },
+      "AssistantExternalSourceArtifactEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "article_id": {
+            "title": "Article Id",
+            "type": "string"
+          },
+          "canonical_source_length": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Canonical Source Length"
+          },
+          "canonical_text": {
+            "title": "Canonical Text",
+            "type": "string"
+          },
+          "canonical_url": {
+            "title": "Canonical Url",
+            "type": "string"
+          },
+          "display_markdown": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Display Markdown",
+            "type": "string"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset"
+          },
+          "exact_model_visible_text": {
+            "title": "Exact Model Visible Text",
+            "type": "string"
+          },
+          "renderer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "official",
+                  "ar5iv"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Renderer"
+          },
+          "result_kind": {
+            "enum": [
+              "search",
+              "fetch"
+            ],
+            "title": "Result Kind",
+            "type": "string"
+          },
+          "section_label_or_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Label Or Tag"
+          },
+          "source": {
+            "enum": [
+              "nlab",
+              "stacks",
+              "wikipedia",
+              "arxiv"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "upstream_source_key": {
+            "title": "Upstream Source Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "article_id",
+          "upstream_source_key",
+          "title",
+          "canonical_url",
+          "section_label_or_tag",
+          "exact_model_visible_text",
+          "canonical_text",
+          "display_markdown",
+          "result_kind"
+        ],
+        "title": "AssistantExternalSourceArtifactEntry",
+        "type": "object"
+      },
+      "AssistantLineRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "bbox_2d": {
+            "anyOf": [
+              {
+                "maxItems": 4,
+                "minItems": 4,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bbox 2D"
+          },
+          "block_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Index"
+          },
+          "global_line_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Global Line Index"
+          },
+          "line_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Index"
+          },
+          "page_index": {
+            "title": "Page Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_index",
+          "bbox_2d"
+        ],
+        "title": "AssistantLineRegion",
+        "type": "object"
+      },
+      "AssistantMarkdownLocation": {
+        "additionalProperties": false,
+        "properties": {
+          "end_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Line"
+          },
+          "end_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Offset"
+          },
+          "start_line": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Line"
+          },
+          "start_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Offset"
+          }
+        },
+        "required": [
+          "start_line",
+          "end_line",
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "AssistantMarkdownLocation",
+        "type": "object"
+      },
+      "AssistantPdfRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "bbox_2d": {
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Bbox 2D",
+            "type": "array"
+          },
+          "page_index": {
+            "title": "Page Index",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "page_index",
+          "bbox_2d"
+        ],
+        "title": "AssistantPdfRegion",
+        "type": "object"
+      },
+      "AssistantRagCitationSource": {
+        "additionalProperties": false,
+        "properties": {
+          "chunkId": {
+            "title": "Chunkid",
+            "type": "string"
+          },
+          "citationId": {
+            "title": "Citationid",
+            "type": "string"
+          },
+          "companions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AssistantRagCompanionTarget"
+            },
+            "title": "Companions",
+            "type": "array"
+          },
+          "documentId": {
+            "title": "Documentid",
+            "type": "string"
+          },
+          "markdownLocation": {
+            "$ref": "#/components/schemas/AssistantMarkdownLocation"
+          },
+          "rank": {
+            "minimum": 1.0,
+            "title": "Rank",
+            "type": "integer"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          },
+          "sourceRef": {
+            "title": "Sourceref",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantCitationPreferredTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "citationId",
+          "sourceRef",
+          "documentId",
+          "title",
+          "chunkId",
+          "rank",
+          "score",
+          "markdownLocation",
+          "target"
+        ],
+        "title": "AssistantRagCitationSource",
+        "type": "object"
+      },
+      "AssistantRagCompanionTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "markdownLocation": {
+            "$ref": "#/components/schemas/AssistantMarkdownLocation"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "partKind": {
+            "enum": [
+              "statement",
+              "proof"
+            ],
+            "title": "Partkind",
+            "type": "string"
+          },
+          "statementIndex": {
+            "minimum": 0.0,
+            "title": "Statementindex",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantCitationPreferredTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "statementIndex",
+          "name",
+          "partKind",
+          "markdownLocation",
+          "target"
+        ],
+        "title": "AssistantRagCompanionTarget",
+        "type": "object"
+      },
+      "AssistantReadFileArtifact": {
+        "additionalProperties": false,
+        "description": "Internal source and display metadata for one successful file read.",
+        "properties": {
+          "documentId": {
+            "title": "Documentid",
+            "type": "string"
+          },
+          "effectiveLimit": {
+            "minimum": 1.0,
+            "title": "Effectivelimit",
+            "type": "integer"
+          },
+          "endLine": {
+            "minimum": 1.0,
+            "title": "Endline",
+            "type": "integer"
+          },
+          "exact_source_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exact Source Text"
+          },
+          "kind": {
+            "const": "project",
+            "title": "Kind",
+            "type": "string"
+          },
+          "requestedOffset": {
+            "minimum": 1.0,
+            "title": "Requestedoffset",
+            "type": "integer"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantReadFileCitationSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "startLine": {
+            "minimum": 1.0,
+            "title": "Startline",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "totalLines": {
+            "minimum": 1.0,
+            "title": "Totallines",
+            "type": "integer"
+          },
+          "truncatedBy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "total_chars",
+                  "line_limit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Truncatedby"
+          }
+        },
+        "required": [
+          "kind",
+          "documentId",
+          "title",
+          "requestedOffset",
+          "effectiveLimit",
+          "totalLines",
+          "startLine",
+          "endLine",
+          "truncatedBy",
+          "source"
+        ],
+        "title": "AssistantReadFileArtifact",
+        "type": "object"
+      },
+      "AssistantReadFileCitationSource": {
+        "additionalProperties": false,
+        "description": "Exact drawable range returned by a project ``read_source`` call.",
+        "properties": {
+          "citationId": {
+            "title": "Citationid",
+            "type": "string"
+          },
+          "documentId": {
+            "title": "Documentid",
+            "type": "string"
+          },
+          "endLine": {
+            "minimum": 1.0,
+            "title": "Endline",
+            "type": "integer"
+          },
+          "startLine": {
+            "minimum": 1.0,
+            "title": "Startline",
+            "type": "integer"
+          },
+          "target": {
+            "$ref": "#/components/schemas/AssistantCitationLineTarget"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "citationId",
+          "documentId",
+          "title",
+          "startLine",
+          "endLine",
+          "target"
+        ],
+        "title": "AssistantReadFileCitationSource",
+        "type": "object"
+      },
+      "AssistantStatementSearchNameResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "ambiguous": {
+            "title": "Ambiguous",
+            "type": "boolean"
+          },
+          "candidate_count": {
+            "title": "Candidate Count",
+            "type": "integer"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          },
+          "type_match_method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Type Match Method"
+          }
+        },
+        "required": [
+          "method",
+          "type_match_method",
+          "ambiguous",
+          "candidate_count"
+        ],
+        "title": "AssistantStatementSearchNameResolution",
+        "type": "object"
+      },
+      "AssistantStatementSearchSourceData": {
+        "additionalProperties": false,
+        "description": "Statement target plus its complete stored Markdown source.",
+        "properties": {
+          "citationId": {
+            "title": "Citationid",
+            "type": "string"
+          },
+          "documentId": {
+            "title": "Documentid",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "name_resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantStatementSearchNameResolution"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          },
+          "sourceRef": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sourceref"
+          },
+          "statementIndex": {
+            "title": "Statementindex",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantCitationPreferredTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Toolcallid"
+          }
+        },
+        "required": [
+          "citationId",
+          "documentId",
+          "title",
+          "statementIndex",
+          "name",
+          "target"
+        ],
+        "title": "AssistantStatementSearchSourceData",
+        "type": "object"
+      },
       "AssistantToolPartType": {
         "enum": [
+          "tool-ls",
+          "tool-read_file",
+          "tool-write_file",
+          "tool-edit_file",
+          "tool-grep",
+          "tool-task",
+          "tool-write_todos",
           "tool-list_project_documents",
           "tool-search_project",
           "tool-read_source",
@@ -402,6 +1299,12 @@
                 },
                 {
                   "$ref": "#/components/schemas/PublicExternalSourceToolResultPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicSavedArtifactResultPart"
+                },
+                {
+                  "$ref": "#/components/schemas/PublicCitationExclusionsPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicStatementMentionAnnotationsPart"
@@ -2281,6 +3184,35 @@
         "title": "OcrSettingsStatus",
         "type": "object"
       },
+      "ProjectArtifactCitationPart": {
+        "discriminator": {
+          "mapping": {
+            "data-citation-exclusions": "#/components/schemas/PublicCitationExclusionsPart",
+            "data-external-source-tool-result": "#/components/schemas/PublicExternalSourceToolResultPart",
+            "data-rag-sources": "#/components/schemas/PublicRagSourcesPart",
+            "data-read-file-result": "#/components/schemas/PublicReadFileResultPart",
+            "data-statement-search-source": "#/components/schemas/PublicStatementSearchSourcePart"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/PublicReadFileResultPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicRagSourcesPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicStatementSearchSourcePart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicExternalSourceToolResultPart"
+          },
+          {
+            "$ref": "#/components/schemas/PublicCitationExclusionsPart"
+          }
+        ]
+      },
       "ProjectArtifactPageRead": {
         "additionalProperties": false,
         "properties": {
@@ -2314,6 +3246,14 @@
       "ProjectArtifactRead": {
         "additionalProperties": false,
         "properties": {
+          "citation_parts": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectArtifactCitationPart"
+            },
+            "readOnly": true,
+            "title": "Citation Parts",
+            "type": "array"
+          },
           "content": {
             "title": "Content",
             "type": "string"
@@ -2354,7 +3294,8 @@
           "title",
           "created_at",
           "updated_at",
-          "content"
+          "content",
+          "citation_parts"
         ],
         "title": "ProjectArtifactRead",
         "type": "object"
@@ -3091,6 +4032,56 @@
         "title": "PublicCitationContext",
         "type": "object"
       },
+      "PublicCitationExclusionsData": {
+        "additionalProperties": false,
+        "properties": {
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Aliases",
+            "type": "array"
+          },
+          "canonicalIds": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Canonicalids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "canonicalIds",
+          "aliases"
+        ],
+        "title": "PublicCitationExclusionsData",
+        "type": "object"
+      },
+      "PublicCitationExclusionsPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicCitationExclusionsData"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "data-citation-exclusions",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "data"
+        ],
+        "title": "PublicCitationExclusionsPart",
+        "type": "object"
+      },
       "PublicExternalSourceArtifactEntry": {
         "additionalProperties": false,
         "properties": {
@@ -3657,6 +4648,77 @@
           "state"
         ],
         "title": "PublicReasoningPart",
+        "type": "object"
+      },
+      "PublicSavedArtifactDisplayData": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "filename": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          },
+          "project_id": {
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "toolCallId": {
+            "minLength": 1,
+            "title": "Toolcallid",
+            "type": "string"
+          },
+          "updated_at": {
+            "minLength": 1,
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "artifact_id",
+          "filename",
+          "title",
+          "updated_at"
+        ],
+        "title": "PublicSavedArtifactDisplayData",
+        "type": "object"
+      },
+      "PublicSavedArtifactResultPart": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PublicSavedArtifactDisplayData"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "type": {
+            "const": "data-saved-artifact-result",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "data"
+        ],
+        "title": "PublicSavedArtifactResultPart",
         "type": "object"
       },
       "PublicStatementMentionAnnotationsData": {

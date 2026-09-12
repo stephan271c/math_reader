@@ -6,6 +6,7 @@ import {
   buildStreamingAssistantCitationProjection,
 } from "@/sections/chat/citations/projection";
 import {
+  chunkCitationTarget,
   messageWithRagSources,
   multiChunkTargets,
 } from "@/sections/chat/citations/test-fixtures";
@@ -639,6 +640,133 @@ test("ambiguous explicit chunk tokens remain literal during projection", () => {
     buildAssistantCitationProjection(message).annotations[1]?.markdown,
     "Use [source:shared].",
   );
+});
+
+test("projection keeps aliases from repeated canonical sources and rejects shared aliases", () => {
+  const first = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_001",
+    sourceRef: "first-search",
+    pageIndices: [1],
+    snippet: "Original mathematical lemma.",
+  });
+  const secondObservation = { ...first, sourceRef: "later-search" };
+  const message = messageWithRagSources(
+    "First [source:first-search], later [source:later-search].",
+    [first, secondObservation, first],
+  );
+  const projection = buildAssistantCitationProjection(message);
+  assert.equal(projection.citationTargets.length, 1);
+  assert.equal(projection.citationTargets[0]?.id, first.id);
+  assert.equal(projection.citationTargets[0]?.snippet, first.snippet);
+  assert.deepEqual(projection.citationTargets[0]?.regions, first.regions);
+  assert.equal(
+    projection.annotations[1]?.markdown,
+    "First [D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), later [D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001).",
+  );
+
+  const otherDocument = chunkCitationTarget({
+    documentId: "doc-2",
+    chunkId: "chunk_001",
+    sourceRef: "later-search",
+    pageIndices: [3],
+  });
+  const ambiguous = buildAssistantCitationProjection(
+    messageWithRagSources(
+      "First [source:first-search], shared [source:later-search], other [source:doc-2:chunk:chunk_001].",
+      [first, secondObservation, otherDocument],
+    ),
+  );
+  assert.deepEqual(
+    ambiguous.citationTargets.map((target) => target.id),
+    [first.id, otherDocument.id],
+  );
+  assert.equal(
+    ambiguous.annotations[1]?.markdown,
+    "First [D1 (chunk 1)](citation:doc-1%3Achunk%3Achunk_001), shared [source:later-search], other [D2 (chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
+  );
+});
+
+test("citation exclusions survive missing conflict evidence without erasing another canonical source", () => {
+  const first = chunkCitationTarget({
+    documentId: "doc-1",
+    chunkId: "chunk_001",
+    sourceRef: "shared",
+    pageIndices: [1],
+  });
+  const second = chunkCitationTarget({
+    documentId: "doc-2",
+    chunkId: "chunk_001",
+    sourceRef: "shared",
+    pageIndices: [2],
+    snippet: "Verified original text.",
+  });
+  // The first source may still be present from a tool earlier in this message.
+  // Restoring the note's exclusions must prevent it from becoming usable again.
+  const message = messageWithRagSources(
+    "Conflict [source:doc-1:chunk:chunk_001], shared [source:shared], valid [source:doc-2:chunk:chunk_001].",
+    [first, second],
+  );
+  message.parts.push({
+    type: "data-citation-exclusions",
+    id: "note-conflicts",
+    data: {
+      canonicalIds: [first.id],
+      aliases: ["shared", "chunk_001", second.id],
+    },
+  });
+  for (const projection of [
+    buildStreamingAssistantCitationProjection(message),
+    buildAssistantCitationProjection(message),
+  ]) {
+    assert.deepEqual(
+      projection.citationTargets.map((target) => target.id),
+      [second.id],
+    );
+    assert.equal(projection.citationTargets[0]?.snippet, second.snippet);
+    assert.deepEqual(projection.citationTargets[0]?.regions, second.regions);
+  }
+  assert.equal(
+    buildAssistantCitationProjection(message).annotations[1]?.markdown,
+    "Conflict [source:doc-1:chunk:chunk_001], shared [source:shared], valid [D1 (chunk 1)](citation:doc-2%3Achunk%3Achunk_001).",
+  );
+});
+
+test("canonical conflicts suppress automatic statement mentions", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-statement-conflict",
+    role: "assistant",
+    metadata: {
+      citation_context: { current_pdf_document_id: "doc-1" },
+    },
+    parts: [
+      { type: "text", text: "Lemma 1 applies.", state: "done" },
+      {
+        type: "data-statement-mention-annotations",
+        data: {
+          occurrences: [
+            {
+              text_part_index: 0,
+              start_utf16: 0,
+              end_utf16: 7,
+              overlap_group: null,
+              statement_index: 1,
+              statement_name: "Lemma 1",
+              snippet: null,
+            },
+          ],
+        },
+      },
+      {
+        type: "data-citation-exclusions",
+        id: "statement-conflict",
+        data: { canonicalIds: ["doc-1:statement:1"], aliases: [] },
+      },
+    ],
+  };
+  const projection = buildAssistantCitationProjection(message);
+  assert.deepEqual(projection.citationTargets, []);
+  assert.equal(projection.annotations[0]?.markdown, "Lemma 1 applies.");
 });
 
 test("malformed annotation part indices and bounds fail at projection", () => {
