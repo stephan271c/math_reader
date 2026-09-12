@@ -286,6 +286,20 @@ export const zChatAnnotationLocator = z.strictObject({
 });
 
 /**
+ * ArtifactAnnotation
+ */
+export const zArtifactAnnotation = z.strictObject({
+    comment: z.string().max(20000).nullish(),
+    id: z.string().min(1).max(128),
+    locator: zChatAnnotationLocator,
+    selected_text: z.string().min(1).max(50000),
+    source_artifact_id: z.uuid(),
+    source_filename: z.string().min(4).max(255),
+    source_role: z.literal('artifact'),
+    source_updated_at: z.iso.datetime()
+});
+
+/**
  * ChatAnnotation
  */
 export const zChatAnnotation = z.strictObject({
@@ -853,7 +867,7 @@ export const zChatStreamRegenerateRequest = z.strictObject({
  * Minimal command for one new human turn.
  */
 export const zChatStreamSubmitRequest = z.strictObject({
-    chat_annotations: z.array(zChatAnnotation).max(32).optional(),
+    chat_annotations: z.array(z.union([zChatAnnotation, zArtifactAnnotation])).max(32).optional(),
     command: z.literal('submit'),
     modelRoute: zProviderModelRefSchema.nullish(),
     reasoningEffort: z.enum([
@@ -1217,7 +1231,7 @@ export const zPublicTextPart = z.strictObject({
  * Consumer-shaped human history row with ordered application parts.
  */
 export const zChatHumanHistoryMessageRead = z.strictObject({
-    chat_annotations: z.array(zChatAnnotation).optional(),
+    chat_annotations: z.array(z.union([zChatAnnotation, zArtifactAnnotation])).optional(),
     id: z.uuid(),
     parts: z.tuple([zPublicTextPart]),
     role: z.literal('human'),

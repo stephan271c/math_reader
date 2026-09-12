@@ -65,7 +65,7 @@ from app.chat.context.selection_types import (
     compact_chat_selections_to_storage,
 )
 from app.chat.context.chat_annotation_types import (
-    ChatAnnotation,
+    TextAnnotation,
     chat_annotations_to_storage,
     remap_chat_annotation_sources,
 )
@@ -1195,7 +1195,7 @@ class ChatRepository:
         content: str,
         selections: Sequence[ChatSelection],
         turn_id: UUID,
-        chat_annotations: Sequence[ChatAnnotation] = (),
+        chat_annotations: Sequence[TextAnnotation] = (),
     ) -> ChatMessage:
         """Serialize the admitted Edit selection tuple once at its SQL owner."""
 

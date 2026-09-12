@@ -14,7 +14,7 @@ export interface AttachmentReviewEntry {
   selectedText: string;
   comment?: string | null;
   sourceLabel?: string;
-  onEdit?: () => void;
+  onEdit?: (anchor: HTMLElement) => void;
   onDelete?: () => void;
   disabled?: boolean;
 }
@@ -24,7 +24,7 @@ export function AttachmentReviewBadge({
   entries,
   compact = false,
 }: {
-  kind: "pdf" | "chat";
+  kind: "pdf" | "chat" | "artifact";
   entries: readonly AttachmentReviewEntry[];
   compact?: boolean;
 }) {
@@ -57,8 +57,9 @@ export function AttachmentReviewBadge({
     [],
   );
   if (!entries.length) return null;
-  const label = `${entries.length} ${kind === "pdf" ? (entries.length === 1 ? "selection" : "selections") : entries.length === 1 ? "chat annotation" : "chat annotations"}`;
-  const Icon = kind === "pdf" ? FileText : MessageSquare;
+  const noun = kind === "pdf" ? "selection" : `${kind} annotation`;
+  const label = `${entries.length} ${noun}${entries.length === 1 ? "" : "s"}`;
+  const Icon = kind === "chat" ? MessageSquare : FileText;
   return (
     <Popover
       open={open}
@@ -146,12 +147,12 @@ export function AttachmentReviewBadge({
                     <button
                       type="button"
                       disabled={entry.disabled}
-                      aria-label={`Edit ${kind === "pdf" ? "selection" : "chat annotation"} ${index + 1} comment`}
+                      aria-label={`Edit ${noun} ${index + 1} comment`}
                       className="rounded p-1.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                       onClick={() => {
                         editing.current = true;
                         setOpen(false);
-                        entry.onEdit?.();
+                        entry.onEdit?.(triggerRef.current!);
                       }}
                     >
                       <Pencil className="size-3.5" />
@@ -161,7 +162,7 @@ export function AttachmentReviewBadge({
                     <button
                       type="button"
                       disabled={entry.disabled}
-                      aria-label={`Delete ${kind === "pdf" ? "selection" : "chat annotation"} ${index + 1}`}
+                      aria-label={`Delete ${noun} ${index + 1}`}
                       className="rounded p-1.5 hover:bg-muted hover:text-destructive focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                       onClick={() => {
                         entry.onDelete?.();

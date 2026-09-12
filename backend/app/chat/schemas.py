@@ -27,7 +27,7 @@ from app.chat.context.selection_types import (
     validate_selection_collection_limits,
 )
 from app.chat.context.chat_annotation_types import (
-    ChatAnnotation,
+    TextAnnotation,
     MAX_CHAT_ANNOTATION_COUNT,
     MAX_ATTACHMENT_COMMENT_CHARS,
 )
@@ -143,7 +143,7 @@ class ChatHumanHistoryMessageRead(BaseModel):
     role: Literal["human"]
     parts: Annotated[list[PublicTextPart], Field(min_length=1, max_length=1)]
     selections: list[PublicChatSelection] | MISSING = MISSING
-    chat_annotations: list[ChatAnnotation] | MISSING = MISSING
+    chat_annotations: list[TextAnnotation] | MISSING = MISSING
 
 
 class ChatAssistantHistoryMessageRead(BaseModel):
@@ -286,7 +286,7 @@ class ChatStreamSubmitRequest(_SelectionChatRuntimeContextRequest):
     """Minimal command for one new human turn."""
 
     selections: list[ActiveSelectionRequest] = Field(default_factory=list)
-    chat_annotations: list[ChatAnnotation] = Field(
+    chat_annotations: list[TextAnnotation] = Field(
         default_factory=list, max_length=MAX_CHAT_ANNOTATION_COUNT
     )
     command: Literal["submit"]

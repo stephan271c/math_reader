@@ -11,6 +11,47 @@ const quote = {
   locator: { body_index: 2, start: 41, end: 61 },
 };
 
+test("mixed artifact and chat drafts preserve source snapshots through rejection and admission", () => {
+  const store = new ChatDraftStore();
+  const scope = store.scope("artifacts", null);
+  const artifact = store.addAnnotation(scope, {
+    source_role: "artifact",
+    source_artifact_id: "aaaaaaaa-aaaa-4aaa-8aaa-000000000001",
+    source_filename: "notes.md",
+    source_updated_at: "2026-09-11T12:00:00Z",
+    selected_text: "A rendered quotation 🧮",
+    locator: { body_index: 0, start: 10, end: 33 },
+  })!;
+  const chat = store.addAnnotation(scope, quote)!;
+  store.updateCommentBuffer(scope, artifact.id, "Explain the note");
+  store.saveComment(scope, artifact.id);
+  store.promote(scope, "created-thread");
+  const captured = store.capture(scope, "attempt", "", []);
+  assert.deepEqual(
+    captured.map((entry) => entry.source_role),
+    ["artifact", "assistant"],
+  );
+  assert.equal("source_message_id" in captured[0]!, false);
+  assert.equal("commentBuffer" in captured[0]!, false);
+  assert.equal(
+    store.getSnapshot(store.scope("another-project", "created-thread"))
+      .annotations.length,
+    0,
+  );
+  store.settle(scope, "attempt", "rejected");
+  assert.deepEqual(store.capture(scope, "retry", "", []), captured);
+  store.reconcileHistory(scope, [
+    {
+      id: "accepted-human",
+      role: "user",
+      parts: [{ type: "text", text: "" }],
+      metadata: { chat_annotations: [...captured] },
+    },
+  ]);
+  assert.equal(store.getSnapshot(scope).annotations.length, 0);
+  assert.ok(chat);
+});
+
 test("reopening requires confirmation and clearing an existing comment cannot resurrect it", () => {
   const store = new ChatDraftStore();
   const scope = store.scope("comments", "thread");

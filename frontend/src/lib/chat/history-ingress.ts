@@ -5,6 +5,7 @@ import {
   zChatHistoryPageRead,
   zChatHumanHistoryMessageRead,
   zChatAnnotation,
+  zArtifactAnnotation,
   zPublicCitationExclusionsPart,
   zPublicExternalSourceToolResultPart,
   zPublicProjectDocumentsResultPart,

@@ -112,6 +112,70 @@
         "title": "ActiveSelectionRequest",
         "type": "object"
       },
+      "ArtifactAnnotation": {
+        "additionalProperties": false,
+        "properties": {
+          "comment": {
+            "anyOf": [
+              {
+                "maxLength": 20000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "locator": {
+            "$ref": "#/components/schemas/ChatAnnotationLocator"
+          },
+          "selected_text": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Selected Text",
+            "type": "string"
+          },
+          "source_artifact_id": {
+            "format": "uuid",
+            "title": "Source Artifact Id",
+            "type": "string"
+          },
+          "source_filename": {
+            "maxLength": 255,
+            "minLength": 4,
+            "title": "Source Filename",
+            "type": "string"
+          },
+          "source_role": {
+            "const": "artifact",
+            "title": "Source Role",
+            "type": "string"
+          },
+          "source_updated_at": {
+            "format": "date-time",
+            "title": "Source Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "selected_text",
+          "locator",
+          "source_artifact_id",
+          "source_role",
+          "source_filename",
+          "source_updated_at"
+        ],
+        "title": "ArtifactAnnotation",
+        "type": "object"
+      },
       "ArtifactCitationProvenance": {
         "additionalProperties": false,
         "properties": {
@@ -1215,10 +1279,10 @@
         },
         "required": [
           "id",
-          "source_message_id",
-          "source_role",
           "selected_text",
-          "locator"
+          "locator",
+          "source_message_id",
+          "source_role"
         ],
         "title": "ChatAnnotation",
         "type": "object"
@@ -1660,7 +1724,21 @@
         "properties": {
           "chat_annotations": {
             "items": {
-              "$ref": "#/components/schemas/ChatAnnotation"
+              "discriminator": {
+                "mapping": {
+                  "artifact": "#/components/schemas/ArtifactAnnotation",
+                  "assistant": "#/components/schemas/ChatAnnotation"
+                },
+                "propertyName": "source_role"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatAnnotation"
+                },
+                {
+                  "$ref": "#/components/schemas/ArtifactAnnotation"
+                }
+              ]
             },
             "title": "Chat Annotations",
             "type": "array"
@@ -1854,7 +1932,21 @@
         "properties": {
           "chat_annotations": {
             "items": {
-              "$ref": "#/components/schemas/ChatAnnotation"
+              "discriminator": {
+                "mapping": {
+                  "artifact": "#/components/schemas/ArtifactAnnotation",
+                  "assistant": "#/components/schemas/ChatAnnotation"
+                },
+                "propertyName": "source_role"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/ChatAnnotation"
+                },
+                {
+                  "$ref": "#/components/schemas/ArtifactAnnotation"
+                }
+              ]
             },
             "maxItems": 32,
             "title": "Chat Annotations",

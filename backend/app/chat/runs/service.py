@@ -60,7 +60,7 @@ from app.chat.repository import (
 )
 from app.chat.runs.document_loader import CachedProjectDocumentLoader
 from app.chat.runs.selection_admission import admit_chat_selections
-from app.chat.runs.chat_annotation_admission import admit_chat_annotations
+from app.chat.runs.chat_annotation_admission import admit_text_annotations
 from app.chat.exceptions import ChatMessageEmptyError
 from app.chat.runs.turn_context import (
     resolve_new_turn_context as _resolve_new_turn_context,
@@ -328,8 +328,10 @@ class ChatRunService:
                 requests=payload.selections,
                 document_loader=document_loader,
             )
-            chat_annotations = admit_chat_annotations(
+            chat_annotations = await admit_text_annotations(
                 requests=payload.chat_annotations,
+                session=self.session,
+                project_id=thread.project_id,
                 thread_id=thread_id,
                 latest_message=latest_visible,
             )

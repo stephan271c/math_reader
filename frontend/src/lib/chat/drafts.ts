@@ -15,14 +15,39 @@ export type ChatAnnotationLocator = Readonly<{
   end: number;
 }>;
 
-export type ChatAnnotation = Readonly<{
-  id: string;
-  source_message_id: string;
-  source_role: "assistant";
-  selected_text: string;
-  comment?: string | null;
-  locator: ChatAnnotationLocator;
-}>;
+export type AnnotationSource =
+  | Readonly<{ source_role: "assistant"; source_message_id: string }>
+  | Readonly<{
+      source_role: "artifact";
+      source_artifact_id: string;
+      source_filename: string;
+      source_updated_at: string;
+    }>;
+
+export type ChatAnnotation = AnnotationSource &
+  Readonly<{
+    id: string;
+    selected_text: string;
+    comment?: string | null;
+    locator: ChatAnnotationLocator;
+  }>;
+
+export function annotationSource(entry: AnnotationSource): AnnotationSource {
+  return entry.source_role === "artifact"
+    ? {
+        source_role: "artifact",
+        source_artifact_id: entry.source_artifact_id,
+        source_filename: entry.source_filename,
+        source_updated_at: entry.source_updated_at,
+      }
+    : { source_role: "assistant", source_message_id: entry.source_message_id };
+}
+
+export function annotationSourceKey(source: AnnotationSource): string {
+  return source.source_role === "artifact"
+    ? `artifact:${source.source_artifact_id}:${source.source_updated_at}`
+    : `assistant:${source.source_message_id}`;
+}
 
 export type PendingChatAnnotation = ChatAnnotation &
   Readonly<{
@@ -85,8 +110,7 @@ function withinLimit(text: string, limit: number): boolean {
 function annotationSnapshot(entry: ChatAnnotation): ChatAnnotation {
   return {
     id: entry.id,
-    source_message_id: entry.source_message_id,
-    source_role: "assistant",
+    ...annotationSource(entry),
     selected_text: entry.selected_text,
     ...(entry.comment !== undefined ? { comment: entry.comment } : {}),
     locator: {
@@ -102,8 +126,16 @@ function validAnnotation(entry: PendingChatAnnotation): boolean {
     typeof entry.id === "string" &&
     entry.id.length > 0 &&
     entry.id.length <= 128 &&
-    typeof entry.source_message_id === "string" &&
-    entry.source_role === "assistant" &&
+    (entry.source_role === "assistant"
+      ? typeof entry.source_message_id === "string"
+      : entry.source_role === "artifact" &&
+        typeof entry.source_artifact_id === "string" &&
+        entry.source_artifact_id.length > 0 &&
+        typeof entry.source_filename === "string" &&
+        entry.source_filename.endsWith(".md") &&
+        typeof entry.source_updated_at === "string" &&
+        Number.isFinite(Date.parse(entry.source_updated_at)) &&
+        entry.locator?.body_index === 0) &&
     typeof entry.selected_text === "string" &&
     !!entry.selected_text.trim() &&
     withinLimit(entry.selected_text, MAX_CHAT_ANNOTATION_QUOTE_CODE_POINTS) &&
@@ -321,14 +353,25 @@ export class ChatDraftStore {
 
   addAnnotation(
     scope: ChatDraftScope,
-    input: Omit<ChatAnnotation, "id" | "source_role"> & { id?: string },
+    input: Omit<ChatAnnotation, "id" | "source_role"> &
+      (
+        | AnnotationSource
+        | { source_message_id: string; source_role?: "assistant" }
+      ) & { id?: string },
   ): PendingChatAnnotation | null {
     const draft = this.getSnapshot(scope);
+    const source: AnnotationSource =
+      input.source_role === "artifact"
+        ? annotationSource(input)
+        : {
+            source_role: "assistant",
+            source_message_id: input.source_message_id,
+          };
     const entry: PendingChatAnnotation = {
       ...annotationSnapshot({
         ...input,
+        ...source,
         id: input.id ?? crypto.randomUUID(),
-        source_role: "assistant",
       }),
       commentBuffer: "",
     };

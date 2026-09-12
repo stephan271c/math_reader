@@ -7,7 +7,7 @@ from typing import TypeAlias
 from uuid import UUID
 
 from app.chat.context.selection_types import ChatSelection
-from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.chat_annotation_types import TextAnnotation
 from app.chat.repository import ChatRepository
 
 
@@ -17,7 +17,7 @@ class ChatMessageUpdatePlan:
 
     content: str
     selections: tuple[ChatSelection, ...]
-    chat_annotations: tuple[ChatAnnotation, ...] = ()
+    chat_annotations: tuple[TextAnnotation, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

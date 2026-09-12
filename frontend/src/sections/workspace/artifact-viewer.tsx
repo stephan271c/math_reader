@@ -5,6 +5,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { useProjectArtifact } from "@/hooks/use-project-artifacts";
+import { TextAnnotationSource } from "@/sections/chat/annotations/chat-annotations";
 import { MarkdownText } from "@/sections/chat/thread/markdown-text";
 import { CitationIndex } from "@/sections/chat/citations/citation-index";
 import { annotateMarkdownWithCitationIndexForProjection } from "@/sections/chat/citations/markdown-internal";
@@ -22,8 +23,10 @@ import type { WorkspaceArtifactSelection } from "./workspace-artifact-context";
 
 export function ArtifactViewer({
   selection,
+  active,
 }: {
   selection: WorkspaceArtifactSelection;
+  active: boolean;
 }) {
   const { apiUrl } = useWorkspaceScope();
   const query = useProjectArtifact(
@@ -98,7 +101,10 @@ export function ArtifactViewer({
           ) : null}
         </div>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-6">
+      <div
+        data-artifact-viewport
+        className="min-h-0 flex-1 overflow-y-auto p-6"
+      >
         {query.isPending ? (
           <p role="status" className="text-sm text-muted-foreground">
             Loading artifact…
@@ -118,12 +124,25 @@ export function ArtifactViewer({
         ) : null}
         {query.data ? (
           <CitationPreviewPopoverProvider>
-            <MarkdownText
-              citationTargets={citationTargets}
-              onCitationClick={openCitation}
+            <TextAnnotationSource
+              key={`${query.data.id}:${query.data.updated_at}`}
+              identity={{
+                source_role: "artifact",
+                source_artifact_id: query.data.id,
+                source_filename: query.data.filename,
+                source_updated_at: query.data.updated_at,
+              }}
+              bodyIndex={0}
+              eligible
+              visible={active}
             >
-              {markdown}
-            </MarkdownText>
+              <MarkdownText
+                citationTargets={citationTargets}
+                onCitationClick={openCitation}
+              >
+                {markdown}
+              </MarkdownText>
+            </TextAnnotationSource>
           </CitationPreviewPopoverProvider>
         ) : null}
       </div>

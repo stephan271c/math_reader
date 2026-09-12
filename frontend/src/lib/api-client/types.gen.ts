@@ -71,6 +71,41 @@ export type ActiveSelectionRequest = {
 };
 
 /**
+ * ArtifactAnnotation
+ */
+export type ArtifactAnnotation = {
+    /**
+     * Comment
+     */
+    comment?: string | null;
+    /**
+     * Id
+     */
+    id: string;
+    locator: ChatAnnotationLocator;
+    /**
+     * Selected Text
+     */
+    selected_text: string;
+    /**
+     * Source Artifact Id
+     */
+    source_artifact_id: string;
+    /**
+     * Source Filename
+     */
+    source_filename: string;
+    /**
+     * Source Role
+     */
+    source_role: 'artifact';
+    /**
+     * Source Updated At
+     */
+    source_updated_at: string;
+};
+
+/**
  * ArtifactCitationProvenance
  */
 export type ArtifactCitationProvenance = {
@@ -878,7 +913,7 @@ export type ChatHumanHistoryMessageRead = {
     /**
      * Chat Annotations
      */
-    chat_annotations?: Array<ChatAnnotation>;
+    chat_annotations?: Array<ChatAnnotation | ArtifactAnnotation>;
     /**
      * Id
      */
@@ -975,7 +1010,7 @@ export type ChatStreamSubmitRequest = {
     /**
      * Chat Annotations
      */
-    chat_annotations?: Array<ChatAnnotation>;
+    chat_annotations?: Array<ChatAnnotation | ArtifactAnnotation>;
     /**
      * Command
      */

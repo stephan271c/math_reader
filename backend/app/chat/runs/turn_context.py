@@ -16,7 +16,7 @@ from app.chat.context.checkpoint_context import (
 )
 from app.chat.context.project_documents import project_document_context_diff
 from app.chat.context.selection_types import ChatSelection
-from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.chat_annotation_types import TextAnnotation
 from app.chat.context.turn_context_snapshot import (
     TurnContextBuildInputs,
     TurnContextMessage,
@@ -74,7 +74,7 @@ async def resolve_new_turn_context(
     workspace_state: ThreadWorkspaceState,
     prior_checkpoint_context: CheckpointContextResult,
     is_initial_turn: bool,
-    chat_annotations: Sequence[ChatAnnotation] = (),
+    chat_annotations: Sequence[TextAnnotation] = (),
 ) -> ResolvedTurnContext:
     """Build context for a new human turn from current thread/project state."""
 

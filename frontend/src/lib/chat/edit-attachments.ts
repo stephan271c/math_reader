@@ -24,7 +24,7 @@ export function nativeEditContextAttachments(
     ...(metadata?.chat_annotations ?? []).map((annotation, index) => ({
       id: `${messageId}:annotation:${annotation.id}`,
       type: "context",
-      name: `Chat annotation ${index + 1}`,
+      name: `${annotation.source_role === "artifact" ? "Artifact" : "Chat"} annotation ${index + 1}`,
       content: [
         { type: "text" as const, text: annotation.selected_text },
         ...(annotation.comment

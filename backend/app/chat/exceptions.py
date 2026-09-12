@@ -121,7 +121,7 @@ class ChatSelectionContextInvalidError(UnprocessableEntityError):
 
 class ChatAnnotationContextInvalidError(UnprocessableEntityError):
     code = "chat_annotation_context_invalid"
-    message = "Chat annotations must reference the previous assistant response in this thread."
+    message = "Annotations must reference the previous assistant response or a Markdown artifact in this project."
 
 
 class ChatMessageEmptyError(UnprocessableEntityError):

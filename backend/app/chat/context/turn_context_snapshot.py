@@ -16,7 +16,7 @@ from app.chat.context.rendering import (
     render_reading_position_context,
 )
 from app.chat.context.selection_types import ChatSelection
-from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.chat_annotation_types import TextAnnotation
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +28,7 @@ class TurnContextMessage:
 class TurnContextBuildInputs:
     selections: Sequence[ChatSelection]
     current_pdf: CurrentPdfContext
-    chat_annotations: Sequence[ChatAnnotation] = ()
+    chat_annotations: Sequence[TextAnnotation] = ()
     include_reading_position: bool = False
     project_documents_added: Sequence[ProjectDocumentContextEvent] = ()
     project_documents_changed: Sequence[ProjectDocumentContextEvent] = ()

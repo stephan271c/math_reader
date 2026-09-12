@@ -55,16 +55,24 @@ export const HumanMessage = memo(function HumanMessage({
               sourceLabel: `${selectionDocumentTitle(selection, projectDocuments)}, ${formatSelectionPages(selection.pages)}`,
             }))}
           />
-          <AttachmentReviewBadge
-            kind="chat"
-            compact
-            entries={annotations.map((annotation) => ({
-              id: annotation.id,
-              selectedText: annotation.selected_text,
-              comment: annotation.comment,
-              sourceLabel: "Assistant response",
-            }))}
-          />
+          {(["assistant", "artifact"] as const).map((role) => (
+            <AttachmentReviewBadge
+              key={role}
+              kind={role === "artifact" ? "artifact" : "chat"}
+              compact
+              entries={annotations
+                .filter((entry) => entry.source_role === role)
+                .map((annotation) => ({
+                  id: annotation.id,
+                  selectedText: annotation.selected_text,
+                  comment: annotation.comment,
+                  sourceLabel:
+                    annotation.source_role === "artifact"
+                      ? annotation.source_filename
+                      : "Assistant response",
+                }))}
+            />
+          ))}
         </div>
         {contentString ? (
           <p className="ml-auto max-w-full break-words rounded-3xl bg-muted px-4 py-2 whitespace-pre-wrap">

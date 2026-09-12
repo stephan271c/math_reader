@@ -9,12 +9,12 @@ from app.chat.context.message_metadata_types import (
 from app.chat.context.selection_types import (
     ChatSelection,
 )
-from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.chat_annotation_types import TextAnnotation
 
 
 def message_metadata_from_selections(
     selections: Sequence[ChatSelection],
-    chat_annotations: Sequence[ChatAnnotation] = (),
+    chat_annotations: Sequence[TextAnnotation] = (),
 ) -> HumanChatMessageMetadata | None:
     """Persist ordered human selections without observability details."""
 

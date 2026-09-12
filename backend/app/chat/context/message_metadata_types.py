@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from app.chat.context.assistant_metadata import MAX_ASSISTANT_ACTIVITY_DURATION_MS
 from app.chat.context.snapshot import ChatContextSnapshot
 from app.chat.context.chat_annotation_types import (
-    ChatAnnotation,
+    TextAnnotation,
     chat_annotations_from_storage,
     chat_annotations_to_storage,
 )
@@ -46,7 +46,7 @@ class HumanChatMessageMetadata(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     selections: tuple[ChatSelection, ...] = ()
-    chat_annotations: tuple[ChatAnnotation, ...] = ()
+    chat_annotations: tuple[TextAnnotation, ...] = ()
 
 
 class HumanChatMessageMetadataDecodeError(ValueError):

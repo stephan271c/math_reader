@@ -38,7 +38,7 @@ from app.chat.context.selection_types import (
     ChatSelection,
 )
 from app.chat.context.snapshot import ChatContextSnapshot
-from app.chat.context.chat_annotation_types import ChatAnnotation
+from app.chat.context.chat_annotation_types import TextAnnotation
 from app.chat.enums import ChatMessageRole
 from app.chat.message_parts import MessagePartsDocumentV1
 from app.documents.schemas import CitationRegionRead
@@ -385,7 +385,7 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         default=MISSING,
         min_length=1,
     )
-    chat_annotations: list[ChatAnnotation] | MISSING = Field(
+    chat_annotations: list[TextAnnotation] | MISSING = Field(
         default=MISSING, min_length=1
     )
     citation_context: PublicCitationContext | MISSING = MISSING

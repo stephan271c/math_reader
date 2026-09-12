@@ -1,18 +1,20 @@
-"""Immutable, user-owned quotations from a previous assistant response.
+"""Immutable, user-owned quotations from assistant responses or Markdown artifacts.
 
 Locators index a completed text part, then UTF-16 offsets in its selectable
-rendered text. The browser owns Markdown-to-rendered-text mapping; admission
-authorizes the source part, without mistaking rendered offsets for Markdown.
+rendered text (artifacts have one body). The browser owns Markdown-to-rendered-text
+mapping; admission authorizes the source without treating offsets as Markdown.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 from uuid import UUID
 
 from pydantic import (
+    AwareDatetime,
     BaseModel,
+    TypeAdapter,
     ConfigDict,
     Field,
     StrictStr,
@@ -39,12 +41,10 @@ class ChatAnnotationLocator(BaseModel):
         return self
 
 
-class ChatAnnotation(BaseModel):
+class TextQuotation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     id: StrictStr = Field(min_length=1, max_length=128)
-    source_message_id: UUID
-    source_role: Literal["assistant"]
     selected_text: StrictStr = Field(
         min_length=1, max_length=MAX_CHAT_ANNOTATION_TEXT_CHARS
     )
@@ -61,7 +61,33 @@ class ChatAnnotation(BaseModel):
         return value
 
 
-def chat_annotations_from_storage(value: object) -> tuple[ChatAnnotation, ...]:
+class ChatAnnotation(TextQuotation):
+    source_message_id: UUID
+    source_role: Literal["assistant"]
+
+
+class ArtifactAnnotation(TextQuotation):
+    source_artifact_id: UUID
+    source_role: Literal["artifact"]
+    source_filename: StrictStr = Field(min_length=4, max_length=255)
+    source_updated_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def require_artifact_body(self) -> ArtifactAnnotation:
+        if self.locator.body_index != 0:
+            raise ValueError(
+                "Artifact annotations must address the single Markdown body"
+            )
+        return self
+
+
+TextAnnotation = Annotated[
+    ChatAnnotation | ArtifactAnnotation, Field(discriminator="source_role")
+]
+_annotation_adapter = TypeAdapter(TextAnnotation)
+
+
+def chat_annotations_from_storage(value: object) -> tuple[TextAnnotation, ...]:
     if (
         not isinstance(value, list)
         or not value
@@ -69,20 +95,26 @@ def chat_annotations_from_storage(value: object) -> tuple[ChatAnnotation, ...]:
     ):
         raise ValueError("Stored chat annotations must be a nonempty bounded array.")
     if any(
-        not isinstance(item, dict) or set(item) != set(ChatAnnotation.model_fields)
+        not isinstance(item, dict)
+        or set(item)
+        != set(
+            ArtifactAnnotation.model_fields
+            if item.get("source_role") == "artifact"
+            else ChatAnnotation.model_fields
+        )
         for item in value
     ):
         raise ValueError(
             "Stored chat annotations must contain the exact snapshot fields."
         )
-    annotations = tuple(ChatAnnotation.model_validate(item) for item in value)
+    annotations = tuple(_annotation_adapter.validate_python(item) for item in value)
     if len({item.id for item in annotations}) != len(annotations):
         raise ValueError("Stored chat annotation IDs must be unique.")
     return annotations
 
 
 def chat_annotations_to_storage(
-    annotations: Sequence[ChatAnnotation],
+    annotations: Sequence[TextAnnotation],
 ) -> list[dict[str, object]]:
     return [
         cast(dict[str, object], item.model_dump(mode="json")) for item in annotations
@@ -90,8 +122,8 @@ def chat_annotations_to_storage(
 
 
 def remap_chat_annotation_sources(
-    annotations: Sequence[ChatAnnotation], message_id_map: Mapping[UUID, UUID]
-) -> tuple[ChatAnnotation, ...]:
+    annotations: Sequence[TextAnnotation], message_id_map: Mapping[UUID, UUID]
+) -> tuple[TextAnnotation, ...]:
     return tuple(
         item.model_copy(
             update={
@@ -100,5 +132,7 @@ def remap_chat_annotation_sources(
                 )
             }
         )
+        if isinstance(item, ChatAnnotation)
+        else item
         for item in annotations
     )

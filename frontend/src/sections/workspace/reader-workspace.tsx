@@ -3,6 +3,8 @@
 import dynamic from "next/dynamic";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 
+import { ChatAnnotationsProvider } from "@/sections/chat/annotations/chat-annotations";
+import { useWorkspaceScope } from "./workspace-scope";
 import { ChatPanel } from "@/sections/chat/chat-panel";
 import { NavigationSidebar } from "@/sections/navigation/navigation-sidebar";
 import { OverlayPortalContainerContext } from "@/components/ui/overlay-portal";
@@ -102,7 +104,12 @@ export function ReaderWorkspace() {
                     }
                     className="h-full"
                   >
-                    <ArtifactViewer selection={artifact} />
+                    <ArtifactViewer
+                      selection={artifact}
+                      active={
+                        selectedArtifact?.artifactId === artifact.artifactId
+                      }
+                    />
                   </div>
                 ))}
               </div>
@@ -115,6 +122,7 @@ export function ReaderWorkspace() {
 }
 
 export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
+  const { activeProjectId, threadId } = useWorkspaceScope();
   const [overlayPortalContainer, setOverlayPortalContainer] =
     useState<HTMLElement | null>(null);
   const {
@@ -164,7 +172,12 @@ export function ReaderWorkspaceContent({ center }: { center: ReactNode }) {
 
   return (
     <OverlayPortalContainerContext.Provider value={overlayPortalContainer}>
-      {content}
+      <ChatAnnotationsProvider
+        projectId={activeProjectId ?? ""}
+        threadId={threadId ?? null}
+      >
+        {content}
+      </ChatAnnotationsProvider>
     </OverlayPortalContainerContext.Provider>
   );
 }

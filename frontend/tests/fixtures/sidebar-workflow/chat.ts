@@ -6,7 +6,7 @@ import type {
   PublicChatSelection,
 } from "../../../src/lib/api-client/types.gen";
 import type { ChatAnchorOverlayRead } from "../../../src/lib/api/backend";
-import { zChatAnnotation } from "../../../src/lib/api-client/zod.gen";
+import { zChatStreamSubmitRequest } from "../../../src/lib/api-client/zod.gen";
 import {
   corsHeaders,
   errorResponse,
@@ -305,9 +305,9 @@ export function chatHandlers(
       if (body.command !== "regenerate") {
         if (
           body.command === "submit" &&
-          body.chat_annotations?.some(
-            (annotation) => !zChatAnnotation.safeParse(annotation).success,
-          )
+          !zChatStreamSubmitRequest.shape.chat_annotations.safeParse(
+            body.chat_annotations,
+          ).success
         ) {
           await fulfillJson(
             context.route,
@@ -355,23 +355,10 @@ export function chatHandlers(
             : publicSelections(state, selections);
         const chatAnnotations =
           body.command === "submit"
-            ? (body.chat_annotations ?? []).map(
-                ({
-                  id,
-                  source_message_id,
-                  source_role,
-                  selected_text,
-                  comment,
-                  locator,
-                }) => ({
-                  id,
-                  source_message_id,
-                  source_role,
-                  selected_text,
-                  comment: comment ?? null,
-                  locator,
-                }),
-              )
+            ? (body.chat_annotations ?? []).map((annotation) => ({
+                ...annotation,
+                comment: annotation.comment ?? null,
+              }))
             : originalHuman?.role === "human"
               ? originalHuman.chat_annotations
               : undefined;

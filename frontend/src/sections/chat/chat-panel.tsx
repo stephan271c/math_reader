@@ -23,10 +23,7 @@ import {
 import { useChatContextQuery } from "@/sections/chat/chat-context-query";
 import { ChatHeader } from "@/sections/chat/chat-header";
 import { MessageList } from "@/sections/chat/messages/message-list";
-import {
-  ChatAnnotationsProvider,
-  PendingChatAnnotationBadge,
-} from "@/sections/chat/annotations/chat-annotations";
+import { PendingChatAnnotationBadge } from "@/sections/chat/annotations/chat-annotations";
 import { PendingPdfAttachmentBadge } from "@/sections/chat/attachments/pdf-attachments";
 import { useCommentEditor } from "@/sections/chat/attachments/comment-editor";
 import { useChatDraft } from "@/providers/chat-annotations";
@@ -288,10 +285,7 @@ export function ChatPanel() {
   };
 
   return (
-    <ChatAnnotationsProvider
-      projectId={projectId ?? ""}
-      threadId={threadId ?? null}
-    >
+    <>
       <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-transparent">
         <div
           aria-hidden={panelView === "context"}
@@ -358,6 +352,6 @@ export function ChatPanel() {
           />
         ) : null}
       </div>
-    </ChatAnnotationsProvider>
+    </>
   );
 }
