@@ -100,7 +100,6 @@ async function loadRouteOptions(apiUrl: string): Promise<RouteOption[]> {
 
 function TaskRouteSelector({
   apiUrl,
-  description,
   inheritedOptionLabel,
   label,
   routes,
@@ -108,7 +107,6 @@ function TaskRouteSelector({
   taskKind,
 }: {
   apiUrl: string;
-  description?: string;
   inheritedOptionLabel?: string;
   label: string;
   routes: RouteOption[];
@@ -233,9 +231,6 @@ function TaskRouteSelector({
           </option>
         ))}
       </select>
-      {description ? (
-        <p className="text-xs text-muted-foreground">{description}</p>
-      ) : null}
       {selection?.configured && !selection.available ? (
         <p className="text-xs text-destructive">
           The selected route is unavailable. Choose another connected model.
@@ -334,7 +329,6 @@ function TaskRouteSelectors({ apiUrl }: { apiUrl: string }) {
       />
       <TaskRouteSelector
         apiUrl={apiUrl}
-        description="Selecting a different provider sends the first 5,000 characters of each new thread's first message to that provider."
         inheritedOptionLabel="Same as chat model (default)"
         label="Conversation titles"
         routes={routes.data}
@@ -1267,7 +1261,6 @@ function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
         value={displayedConcurrency}
         placeholder={backendSettings.isPending ? "Loading…" : undefined}
         aria-invalid={invalidConcurrency}
-        aria-describedby="extraction-concurrency-description"
         onChange={(event) => {
           const value = event.currentTarget.value;
           setDraftConcurrency(value);
@@ -1280,15 +1273,6 @@ function ExtractionOptions({ apiUrl }: { apiUrl: string }) {
         }}
         onBlur={() => setDraftConcurrency(null)}
       />
-      <p
-        id="extraction-concurrency-description"
-        className="text-xs text-muted-foreground"
-      >
-        Maximum extraction parts processed at once per document. Higher values
-        can speed up extraction but use more simultaneous model requests.
-        Applies to new imports and failed extraction retries. Clear to use the
-        server default.
-      </p>
       {invalidConcurrency ? (
         <p role="alert" className="text-xs text-destructive">
           Enter a whole number of at least 1.

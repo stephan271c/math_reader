@@ -731,11 +731,6 @@ test("conversation title routing supports a separate model and chat inheritance"
   assert.equal((titleRoute as HTMLSelectElement).disabled, false);
   assert.ok(
     view.getByText(
-      "Selecting a different provider sends the first 5,000 characters of each new thread's first message to that provider.",
-    ),
-  );
-  assert.ok(
-    view.getByText(
       "The selected route is unavailable. Choose another connected model.",
     ),
   );

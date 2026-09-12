@@ -142,11 +142,6 @@ export function OcrSettingsPanel({ apiUrl }: { apiUrl: string }) {
                   <code>/opt/mineru-venv</code>, or{" "}
                   <code>/opt/mineru-venv/bin/mineru</code>.
                 </p>
-                <p>
-                  Math Reader checks directories for .venv/bin/mineru,
-                  venv/bin/mineru, or bin/mineru, in that order, without
-                  activating the environment.
-                </p>
               </div>
             </fieldset>
           ) : null}
