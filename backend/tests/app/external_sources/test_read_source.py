@@ -1031,12 +1031,12 @@ async def test_resolved_section_link_becomes_article_line_reference(
     assert linked["title"] == target.title
     assert linked["source"] == "nlab"
     assert linked["reference"] == "Zephyr-Nimbus fixture"
-    assert linked["offset"] == 4
+    assert linked["offset"] == 3
     fetched, _ = await external_source_read_impl(
         session_factory=session_factory,
         source=linked["source"],
         reference=linked["reference"],
-        offset=linked["offset"],
+        offset=linked["offset"] + 1,
         limit=2,
     )
     assert fetched["text"] == "## Section B\nB."
@@ -1100,7 +1100,7 @@ Complete statement conclusion.
     result = searched["sources"][0]["results"][0]
     assert result["source"] == "stacks"
     assert result["reference"] == "fixture-descent.tex"
-    assert result["offset"] == projected.offset
+    assert result["offset"] == projected.offset - 1
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE01")
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
@@ -1110,7 +1110,7 @@ Complete statement conclusion.
         session_factory=session_factory,
         source=result["source"],
         reference=result["reference"],
-        offset=result["offset"],
+        offset=result["offset"] + 1,
         limit=20,
     )
     assert "Complete statement before the tagged item." in fetched["text"]
@@ -1168,8 +1168,8 @@ The second statement is independent of the first.
     assert generic.section_tag is None
     assert generic.canonical_url == parsed.canonical_url
 
-    # Exercise the real persisted exact-tag lookup on SQLite; the lexical
-    # fallback is PostgreSQL-specific and is irrelevant to these exact hits.
+    # Exercise the real persisted exact-tag lookup; lexical ranking is
+    # irrelevant to these exact hits.
     monkeypatch.setattr(
         "app.external_sources.retrieval._is_postgresql_session",
         lambda _session: True,
@@ -1191,7 +1191,7 @@ The second statement is independent of the first.
         )
         result = searched["sources"][0]["results"][0]
         expected_line = source.count("\n", 0, section.start_offset) + 1
-        assert result["offset"] == expected_line
+        assert result["offset"] == expected_line - 1
         assert result["text"] == chunk.model_text
         [evidence] = artifact["entries"]
         assert evidence["section_label_or_tag"] == section.tag
@@ -1212,7 +1212,7 @@ The second statement is independent of the first.
             session_factory=session_factory,
             source=result["source"],
             reference=result["reference"],
-            offset=result["offset"],
+            offset=result["offset"] + 1,
             limit=1,
         )
         [read_evidence] = fetch_artifact["entries"]
@@ -1283,7 +1283,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
     result = content["sources"][0]["results"][0]
     assert result["source"] == "wikipedia"
     assert result["reference"] == "Zeta widget (fixture)"
-    assert result["offset"] == 1
+    assert result["offset"] == 0
     [search_evidence] = artifact["entries"]
     assert result["source_ref"] == search_evidence["source_ref"] == "ext_001"
     assert search_evidence["article_id"] == article_id
@@ -1298,7 +1298,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         session_factory=session_factory,
         source=result["source"],
         reference=result["reference"],
-        offset=result["offset"],
+        offset=result["offset"] + 1,
         limit=10,
         source_ref_allocator=allocator,
     )

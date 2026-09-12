@@ -22,6 +22,7 @@ from app.external_sources.service import (
 )
 from app.external_sources.citations import ExternalSourceCitationRefAllocator
 from app.external_sources.read_limits import EXTERNAL_SOURCE_READ_DEFAULT_LIMIT
+from app.chat.virtual_paths import external_virtual_path
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
 
@@ -104,13 +105,19 @@ def _search_group_model_source(
                 text=item.text,
                 source=item.reference.source,
                 reference=item.reference.reference,
-                offset=item.reference.offset,
+                file_path=external_virtual_path(
+                    item.reference.source, item.reference.reference
+                ),
+                offset=item.reference.offset - 1,
                 linked_articles=[
                     {
                         "title": linked.title,
                         "source": linked.reference.source,
                         "reference": linked.reference.reference,
-                        "offset": linked.reference.offset,
+                        "file_path": external_virtual_path(
+                            linked.reference.source, linked.reference.reference
+                        ),
+                        "offset": linked.reference.offset - 1,
                     }
                     for linked in item.linked_articles[
                         :_MAX_MODEL_REFERENCES_PER_RESULT

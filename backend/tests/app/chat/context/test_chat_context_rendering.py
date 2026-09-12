@@ -120,7 +120,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
             context_baseline=PdfChatContextBaseline(
                 project_document_snapshots=(
                     ProjectDocumentSnapshot(
-                        id="doc-1",
+                        id="00000000-0000-0000-0000-000000000001",
                         title="Paper.pdf",
                         original_filename="数学 notes & proof.pdf",
                         status="ocr_ready",
@@ -131,7 +131,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
                 initial_current_pdf=CurrentPdfContext(
                     name="Paper.pdf",
                     reference="数学 notes & proof.pdf",
-                    document_id="doc-1",
+                    document_id="00000000-0000-0000-0000-000000000001",
                     page=CurrentPdfPage(
                         page_index=6,
                         markdown_window=CurrentPdfMarkdownLineWindow(
@@ -146,14 +146,15 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     )
 
     assert '<project_documents count="1" rendered="1" truncated="false">' in prompt
-    assert 'document_id="doc-1"' in prompt
+    assert 'document_id="00000000-0000-0000-0000-000000000001"' in prompt
     assert "status=" not in prompt
     assert 'current="true"' in prompt
     assert "<initial_reading_position>" in prompt
     assert "Initial visible page: 7" in prompt
-    assert "Document id: doc-1" in prompt
+    assert "Document id: 00000000-0000-0000-0000-000000000001" in prompt
+    assert "file_path: /documents/00000000-0000-0000-0000-000000000001.md" in prompt
     assert 'source="project" reference="数学 notes &amp; proof.pdf"' in prompt
-    assert "offset: 201" in prompt
+    assert "offset: 200" in prompt
     assert "OCR markdown line window for this page: 201-246 (high)" in prompt
     assert "read_file(" not in prompt
 
@@ -201,7 +202,8 @@ def test_generated_context_messages_precede_human_message() -> None:
     assert "Document title: Active Paper.pdf" in str(messages[0].content)
     content = str(messages[0].content)
     assert 'source="project" reference="Active Paper.pdf"' in content
-    assert "offset: 10" in content
+    assert f"file_path: /documents/{document_id}.md" in content
+    assert "offset: 9" in content
     assert "Selected theorem text" in content
     assert isinstance(messages[1], HumanMessage)
     assert messages[1].content == "Explain this"
@@ -505,14 +507,14 @@ def test_project_document_manifest_exact_format() -> None:
             "truncated": True,
             "items": [
                 {
-                    "id": 'doc-1&"',
+                    "id": "00000000-0000-0000-0000-000000000001",
                     "title": "Current <Paper>.pdf",
                     "source": "project",
                     "reference": "Current <Paper>.pdf",
                     "is_current": True,
                 },
                 {
-                    "id": "doc-2",
+                    "id": "00000000-0000-0000-0000-000000000002",
                     "title": "Pending.pdf",
                     "source": "project",
                     "reference": "Pending.pdf",
@@ -525,10 +527,10 @@ def test_project_document_manifest_exact_format() -> None:
     assert rendered == (
         '<project_documents count="3" rendered="2" truncated="true">\n'
         '1. title="Current &lt;Paper&gt;.pdf" '
-        'document_id="doc-1&amp;&quot;" source="project" '
-        'reference="Current &lt;Paper&gt;.pdf" current="true"\n'
-        '2. title="Pending.pdf" document_id="doc-2" '
-        'source="project" reference="Pending.pdf"\n'
+        'document_id="00000000-0000-0000-0000-000000000001" source="project" '
+        'reference="Current &lt;Paper&gt;.pdf" file_path="/documents/00000000-0000-0000-0000-000000000001.md" current="true"\n'
+        '2. title="Pending.pdf" document_id="00000000-0000-0000-0000-000000000002" '
+        'source="project" reference="Pending.pdf" file_path="/documents/00000000-0000-0000-0000-000000000002.md"\n'
         "... 1 more documents omitted from initial context.\n"
         "</project_documents>"
     )
@@ -539,7 +541,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
 ) -> None:
     documents = [
         ProjectDocumentSnapshot(
-            id="pending-first",
+            id="00000000-0000-0000-0000-000000000003",
             title="Pending first.pdf",
             original_filename="Pending first.pdf",
             status="uploaded",
@@ -547,7 +549,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             ocr_revision=0,
         ),
         ProjectDocumentSnapshot(
-            id="ocr-ready",
+            id="00000000-0000-0000-0000-000000000004",
             title="OCR ready.pdf",
             original_filename="OCR ready.pdf",
             status="uploaded",
@@ -555,7 +557,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             ocr_revision=1,
         ),
         ProjectDocumentSnapshot(
-            id="current",
+            id="00000000-0000-0000-0000-000000000005",
             title="Current.pdf",
             original_filename="Current.pdf",
             status="indexed",
@@ -563,7 +565,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
             ocr_revision=1,
         ),
         ProjectDocumentSnapshot(
-            id="pending-last",
+            id="00000000-0000-0000-0000-000000000006",
             title="Pending last.pdf",
             original_filename="Pending last.pdf",
             status="uploaded",
@@ -575,7 +577,7 @@ def test_project_document_projection_derives_order_counts_status_and_current(
 
     context = project_documents_context_from_snapshots(
         documents=documents,
-        current_document_id="current",
+        current_document_id="00000000-0000-0000-0000-000000000005",
     )
 
     assert context == {
@@ -584,14 +586,14 @@ def test_project_document_projection_derives_order_counts_status_and_current(
         "truncated": True,
         "items": [
             {
-                "id": "current",
+                "id": "00000000-0000-0000-0000-000000000005",
                 "title": "Current.pdf",
                 "source": "project",
                 "reference": "Current.pdf",
                 "is_current": True,
             },
             {
-                "id": "ocr-ready",
+                "id": "00000000-0000-0000-0000-000000000004",
                 "title": "OCR ready.pdf",
                 "source": "project",
                 "reference": "OCR ready.pdf",
@@ -609,7 +611,7 @@ def test_project_document_manifest_omits_processing_status() -> None:
             "truncated": False,
             "items": [
                 {
-                    "id": "doc-1",
+                    "id": "00000000-0000-0000-0000-000000000001",
                     "title": "Paper.pdf",
                     "source": "project",
                     "reference": "Paper.pdf",
@@ -669,7 +671,7 @@ def test_project_document_manifest_does_not_render_current_model_status() -> Non
 
 def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
     snapshot = MentionedStatementsContext(
-        document_id='doc-1&"',
+        document_id="00000000-0000-0000-0000-000000000001",
         document_title="Historical & Paper.pdf",
         document_reference="Historical & Paper.pdf",
         mentioned_statements=(
@@ -698,12 +700,12 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
 
     rendered = snapshot.render()
 
-    assert 'document_id="doc-1&amp;&quot;"' in rendered
+    assert 'document_id="00000000-0000-0000-0000-000000000001"' in rendered
     assert 'document_title="Historical &amp; Paper.pdf"' in rendered
     assert 'source="project" reference="Historical &amp; Paper.pdf"' in rendered
     assert "- Theorem 2" in rendered
     assert "markdown_lines: 10-12" in rendered
-    assert "offset: 10" in rendered
+    assert "offset: 9" in rendered
     assert "proof_markdown_lines: 14-18" in rendered
     assert "references: Lemma 1" in rendered
     assert "- Corollary 3" in rendered

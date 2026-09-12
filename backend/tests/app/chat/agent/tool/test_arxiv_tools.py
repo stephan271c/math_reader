@@ -23,7 +23,11 @@ from app.arxiv.research import (
 )
 from app.chat.agent.tool.arxiv import arxiv_read_impl, search_arxiv_impl
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
-from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.tool.registration import (
+    build_pdf_chat_tools,
+    canonicalize_pdf_chat_tool_input,
+)
+from app.chat.agent.project_files.source_reader import read_external_file
 from app.core.config import get_settings
 from doc_processing.arxiv.research import (
     ArxivHtmlConversionError,
@@ -143,6 +147,7 @@ async def test_search_arxiv_content_and_artifact_have_deliberate_shapes() -> Non
             {
                 "source": "arxiv",
                 "reference": "2012.40076v2",
+                "file_path": "/external/arxiv/2012.40076v2.md",
                 "title": "Exact Paper",
                 "authors": ["Ada Example", "Emmy Fixture"],
                 "abstract": "Exact abstract with $x$.",
@@ -317,7 +322,7 @@ async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> No
         ),
     ),
 )
-async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
+async def test_arxiv_search_and_virtual_reader_return_sanitized_recoverable_errors(
     session_factory,
     tool_name: str,
     error: BaseException,
@@ -329,7 +334,6 @@ async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
         embedding_runtime=StubEmbeddingRuntime(),
         arxiv_research_service=_FailingService(error),  # type: ignore[arg-type]
     )
-    arxiv_tool = next(tool for tool in tools if tool.name == tool_name)
 
     expected_error = (
         ModelToolInputError
@@ -337,7 +341,20 @@ async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
         else ModelToolUnavailableError
     )
     with pytest.raises(expected_error) as exc_info:
-        await arxiv_tool.ainvoke(_tool_call(tool_name))  # type: ignore[arg-type]
+        if tool_name == "search_arxiv":
+            arxiv_tool = next(tool for tool in tools if tool.name == tool_name)
+            await arxiv_tool.ainvoke(_tool_call(tool_name))
+        else:
+            await read_external_file(
+                session_factory=session_factory,
+                settings=get_settings(),
+                arxiv_research_service=_FailingService(error),
+                context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+                source="arxiv",
+                reference="2012.40076v1",
+                offset=1,
+                limit=200,
+            )
 
     message = str(exc_info.value)
     assert guidance in message
@@ -345,39 +362,29 @@ async def test_registered_arxiv_tools_return_sanitized_recoverable_errors(
     assert len(message) <= 180
 
 
-async def test_registered_arxiv_source_read_rejects_schema_invalid_input(
-    session_factory,
-) -> None:
-    tools = build_pdf_chat_tools(
-        session_factory=session_factory,
-        settings=get_settings(),
-        embedding_runtime=StubEmbeddingRuntime(),
-        arxiv_research_service=_Service(),  # type: ignore[arg-type]
-    )
-    source_read = next(tool for tool in tools if tool.name == "read_source")
-    tool_call = _tool_call("read_source")
-    args = tool_call["args"]
-    assert isinstance(args, dict)
-    args["offset"] = 0
-
+def test_legacy_arxiv_source_read_rejects_schema_invalid_input() -> None:
     with pytest.raises(ValidationError):
-        await source_read.ainvoke(tool_call)  # type: ignore[arg-type]
+        canonicalize_pdf_chat_tool_input(
+            tool_name="read_source",
+            tool_input={"source": "arxiv", "reference": "2012.40076v1", "offset": 0},
+        )
 
 
 @pytest.mark.parametrize("error", (RuntimeError("defect"), asyncio.CancelledError()))
-async def test_registered_arxiv_tools_do_not_hide_unexpected_or_cancelled_errors(
+async def test_virtual_arxiv_reader_does_not_hide_unexpected_or_cancelled_errors(
     session_factory,
     error: BaseException,
 ) -> None:
-    tools = build_pdf_chat_tools(
-        session_factory=session_factory,
-        settings=get_settings(),
-        embedding_runtime=StubEmbeddingRuntime(),
-        arxiv_research_service=_FailingService(error),  # type: ignore[arg-type]
-    )
-    arxiv_tool = next(tool for tool in tools if tool.name == "read_source")
-
     with pytest.raises(
         type(error), match="defect" if isinstance(error, RuntimeError) else None
     ):
-        await arxiv_tool.ainvoke(_tool_call("read_source"))  # type: ignore[arg-type]
+        await read_external_file(
+            session_factory=session_factory,
+            settings=get_settings(),
+            arxiv_research_service=_FailingService(error),
+            context=_pdf_chat_model_call_context(project_id=str(uuid4())),
+            source="arxiv",
+            reference="2012.40076v1",
+            offset=1,
+            limit=200,
+        )

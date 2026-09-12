@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from uuid import UUID
 
 from app.chat.context.current_pdf import CurrentPdfContext
+from app.chat.virtual_paths import document_virtual_path
 from app.chat.context.project_document_context_types import (
     ProjectDocumentContextEvent,
     ProjectDocumentContextItem,
@@ -115,6 +116,7 @@ def render_project_document_item_line(
         f'document_id="{_xml_attr(item["id"])}"',
         f'source="{item["source"]}"',
         f'reference="{_xml_attr(item["reference"])}"',
+        f'file_path="{document_virtual_path(item["id"])}"',
     ]
     if item["is_current"]:
         attrs.append('current="true"')
@@ -225,7 +227,8 @@ def _render_project_document_event(
     return (
         f'- title="{_xml_attr(event.snapshot.title)}" '
         f'document_id="{_xml_attr(event.snapshot.id)}" '
-        f'source="project" reference="{_xml_attr(event.snapshot.original_filename)}"'
+        f'source="project" reference="{_xml_attr(event.snapshot.original_filename)}" '
+        f'file_path="{document_virtual_path(event.snapshot.id)}"'
     )
 
 
@@ -328,7 +331,8 @@ def render_mentioned_statements_context(
         (
             f'<mentioned_statements document_id="{escape(document_id, quote=True)}" '
             f'document_title="{_render_mention_document_title(document_title)}" '
-            f'source="project" reference="{_xml_attr(document_reference)}">'
+            f'source="project" reference="{_xml_attr(document_reference)}" '
+            f'file_path="{document_virtual_path(document_id)}">'
         ),
         "Statements explicitly mentioned by the user:",
     ]
@@ -341,7 +345,7 @@ def render_mentioned_statements_context(
         if line_range is not None:
             lines.append(f"  markdown_lines: {line_range}")
         if statement.markdown_start_line is not None:
-            lines.append(f"  offset: {statement.markdown_start_line}")
+            lines.append(f"  offset: {statement.markdown_start_line - 1}")
         proof_line_range = _format_line_range(
             statement.proof_markdown_start_line,
             statement.proof_markdown_end_line,
@@ -373,10 +377,12 @@ def _render_current_pdf_context(
     if page is None and not document_id:
         return None
     if page is None:
+        assert document_id is not None
         lines = [
             f"<{tag}>",
             f"Current open PDF: {_clean_text(current_pdf.name) or 'unknown'}",
             f"Document id: {document_id}",
+            f"file_path: {document_virtual_path(document_id)}",
         ]
         if current_pdf.reference is not None:
             lines.append(
@@ -401,10 +407,12 @@ def _render_current_pdf_context(
         f"Document id: {document_id}",
         f"OCR markdown line window for this page: {line_window}",
     ]
+    if document_id is not None:
+        lines.append(f"file_path: {document_virtual_path(document_id)}")
     if current_pdf.reference is not None:
         lines.append(f'source="project" reference="{_xml_attr(current_pdf.reference)}"')
         if start_line is not None:
-            lines.append(f"offset: {start_line}")
+            lines.append(f"offset: {start_line - 1}")
     lines.append(f"</{tag}>")
     return "\n".join(lines)
 

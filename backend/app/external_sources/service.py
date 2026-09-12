@@ -419,6 +419,29 @@ async def _fetch_external_source(
         )
 
 
+async def read_local_source_markdown(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    source: ExternalSource,
+    reference: str,
+) -> str | None:
+    """Read one exact stored article, without retrieval or citation side effects."""
+
+    try:
+        async with session_factory() as session:
+            document = await _resolve_read_document(
+                session,
+                select(ExternalSourceDocument),
+                source=source,
+                reference=reference,
+            )
+            return document.markdown if document is not None else None
+    except _TEMPORARY_STORAGE_ERRORS as exc:
+        raise ExternalSourceUnavailableError(
+            "External-source storage is temporarily unavailable."
+        ) from exc
+
+
 async def _resolve_read_document(
     session: AsyncSession,
     document_query: Select[tuple[ExternalSourceDocument]],
@@ -1025,5 +1048,6 @@ __all__ = [
     "ExternalSourceUnavailableError",
     "encode_article_id",
     "fetch_external_source",
+    "read_local_source_markdown",
     "search_external_sources",
 ]

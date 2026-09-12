@@ -1,6 +1,7 @@
 """Read bounded document-text windows for PDF chat tools.
 
-The model receives canonical text and pages through one-based source lines.
+Internal readers use one-based source lines. The virtual filesystem translates
+the model-facing zero-based read_file offsets at its boundary.
 Each call loads the current representation and keeps its text and provenance
 together through rendering and optional geometry resolution.
 """

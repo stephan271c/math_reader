@@ -1,7 +1,8 @@
 """Typed payload contracts for model-visible PDF chat tools.
 
 Tool functions serialize some shapes as JSON content and return others as UI
-artifacts. Model-facing line numbers are one-indexed unless named otherwise.
+artifacts. Source line numbers are one-indexed; read_file/discovery offsets are
+zero-indexed.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ class ProjectDocumentToolResult(TypedDict):
 
     source: Literal["project"]
     reference: str
+    file_path: str
     id: str
     title: str
 
@@ -58,7 +60,7 @@ class ReadSourceModelContent(TypedDict):
 
 
 class ReadFileArtifactSource(TypedDict):
-    """Exact drawable Markdown range returned by a project ``read_source`` call."""
+    """Exact drawable Markdown range returned by a project file read."""
 
     citationId: str
     documentId: str
@@ -113,6 +115,7 @@ class RetrievalModelResult(TypedDict):
 
     source: Literal["project"]
     reference: str
+    file_path: str
     offset: NotRequired[int]
     document_id: str
     document_title: str
@@ -159,6 +162,7 @@ class ExternalSourceSearchModelResult(TypedDict):
 
     source: ExternalSourceSearchSourceName
     reference: str
+    file_path: str
     offset: NotRequired[int]
     title: str
     text: str
@@ -169,6 +173,7 @@ class ExternalSourceSearchModelResult(TypedDict):
 class ExternalSourceLinkedArticleModel(TypedDict):
     source: ExternalSourceSearchSourceName
     reference: str
+    file_path: str
     offset: NotRequired[int]
     title: str
 

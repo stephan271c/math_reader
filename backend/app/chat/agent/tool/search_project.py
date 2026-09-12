@@ -14,6 +14,7 @@ from app.chat.agent.tool.artifacts import (
     retrieval_source_artifact,
 )
 from app.chat.agent.tool.document_access import require_project_document
+from app.chat.virtual_paths import document_virtual_path
 from app.chat.agent.tool.errors import (
     MAX_MODEL_TOOL_ERROR_CHARS,
     ModelToolUnavailableError,
@@ -42,8 +43,8 @@ DOCUMENT_TEXT_UNAVAILABLE_MESSAGE = (
     "This document has no searchable text yet. Retry after OCR completes."
 )
 PROJECT_RETRIEVAL_UNAVAILABLE_MESSAGE = (
-    "No project documents are searchable yet. Use read_source with the source and "
-    "reference from document context or list_project_documents, or retry after "
+    "No project documents are searchable yet. Use read_file with a file_path "
+    "from document context or ls('/documents/'), or retry after "
     "indexing completes."
 )
 
@@ -180,7 +181,7 @@ async def _require_searchable_scope(
     if status == DocumentStatus.indexed and searchable_chunk_id is not None:
         return
     read_call = json.dumps(
-        {"source": "project", "reference": filename}, ensure_ascii=False
+        {"file_path": document_virtual_path(document_id)}, ensure_ascii=False
     )
     if isinstance(ocr_markdown, str) and ocr_markdown.strip():
         reason = "This document is not indexed for retrieval yet."
@@ -188,13 +189,13 @@ async def _require_searchable_scope(
         reason = "This document has no searchable text."
     else:
         reason = DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
-    message = f"{reason} Use read_source with {read_call}."
+    message = f"{reason} Use read_file with {read_call}."
     if len(message) > MAX_MODEL_TOOL_ERROR_CHARS:
         # Keep long accepted names intact in discovery instead of emitting a
         # truncated locator that the model cannot successfully copy.
         message = (
-            f'{reason} Use read_source with source="project" and the exact reference '
-            "from document context or list_project_documents."
+            f"{reason} Use read_file with the exact file_path "
+            "from document context or ls('/documents/')."
         )
     raise ModelToolUnavailableError(message)
 

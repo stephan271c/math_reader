@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 from uuid import UUID
 
 import pytest
-from langchain.tools import ToolRuntime
 from sqlalchemy import event, select
 
 import app.statement_index.context as statement_context_module
@@ -12,7 +10,7 @@ import app.statement_index.name_search as statement_name_search_module
 from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.search_project import search_project_impl
-from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.project_files.backends import DocumentsBackend
 from app.chat.agent.tool.search_statements import search_statements_impl
 from app.core.config import get_settings
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
@@ -102,12 +100,14 @@ async def test_list_project_documents_returns_project_documents(
         "title": "first",
         "source": "project",
         "reference": "scoped.pdf",
+        "file_path": f"/documents/{first_document_id}.md",
     }
     assert documents_by_id[second_document["id"]] == {
         "id": second_document["id"],
         "title": "second",
         "source": "project",
         "reference": "second.pdf",
+        "file_path": f"/documents/{second_document_id}.md",
     }
     assert {item["status"] for item in artifact["documents"]} == {
         "ocr_markdown_no_rag_chunks",
@@ -130,7 +130,7 @@ async def test_list_project_documents_returns_empty_compact_result(
 
 
 async def test_discovery_filename_and_statement_offset_read_the_canonical_passage(
-    app_factory, session_factory
+    app_factory, session_factory, monkeypatch
 ) -> None:
     filename = "数学 notes – proof & examples.pdf"
     project_id, document_id = await app_factory.create_project_with_document(
@@ -180,42 +180,23 @@ async def test_discovery_filename_and_statement_offset_read_the_canonical_passag
     assert (match["source"], match["reference"], match["offset"]) == (
         "project",
         filename,
-        3,
+        2,
     )
-    read = next(
-        tool
-        for tool in build_pdf_chat_tools(
-            session_factory=session_factory,
-            settings=get_settings(),
-            embedding_runtime=StubEmbeddingRuntime(),
-        )
-        if tool.name == "read_source"
+    assert (
+        match["file_path"] == discovered["file_path"] == f"/documents/{document_id}.md"
     )
-    response = await read.ainvoke(
-        {
-            "name": "read_source",
-            "args": {
-                "source": match["source"],
-                "reference": match["reference"],
-                "offset": match["offset"],
-                "limit": 1,
-                "runtime": ToolRuntime(
-                    state={},
-                    context=_pdf_chat_model_call_context(project_id=str(project_id)),
-                    config={},
-                    stream_writer=lambda _: None,
-                    tool_call_id="read-discovered-statement",
-                    store=None,
-                ),
-            },
-            "id": "read-discovered-statement",
-            "type": "tool_call",
-        }
+    monkeypatch.setattr(
+        "app.chat.agent.project_files.backends._context",
+        lambda: _pdf_chat_model_call_context(project_id=str(project_id)),
     )
-    result = json.loads(response.content)
-    assert result["text"] == statement_text
-    assert result["title"] == "Extracted paper title"
-    assert result["next_offset"] == 4
+    result = await DocumentsBackend(session_factory).aread(
+        match["file_path"].removeprefix("/documents"),
+        offset=match["offset"],
+        limit=1,
+    )
+    assert result.error is None
+    assert result.file_data["content"] == statement_text
+    assert result.next_offset == 3
 
 
 @pytest.mark.parametrize(
@@ -423,6 +404,10 @@ async def test_search_project_defaults_to_project_and_can_filter_document(
         "second.pdf",
         "scoped.pdf",
     ]
+    assert [item["file_path"] for item in project_results] == [
+        f"/documents/{second_document['id']}.md",
+        f"/documents/{first_document['id']}.md",
+    ]
     assert "offset" not in project_results[0]
     assert set(project_artifact) == {"sources"}
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
@@ -454,6 +439,7 @@ async def test_search_project_defaults_to_project_and_can_filter_document(
         "document_title",
         "source",
         "reference",
+        "file_path",
         "source_ref",
         "text",
         "statements",
@@ -515,12 +501,12 @@ async def test_document_retrieval_explains_unavailable_text_or_index(
             document_id=str(document_id),
         )
     if with_ocr:
-        assert 'read_source with {"source": "project", "reference": "ocr.pdf"}' in str(
+        assert f'read_file with {{"file_path": "/documents/{document_id}.md"}}' in str(
             exc_info.value
         )
 
 
-async def test_source_pdf_without_ocr_recommends_read_source(
+async def test_source_pdf_without_ocr_recommends_read_file(
     app_factory,
     session_factory,
 ) -> None:
@@ -528,7 +514,7 @@ async def test_source_pdf_without_ocr_recommends_read_source(
     await app_factory.add_artifact(document_id, source_pdf=b"%PDF-test-source")
 
     with pytest.raises(
-        ModelToolUnavailableError, match="Use read_source with.*scoped.pdf"
+        ModelToolUnavailableError, match=f"Use read_file with.*{document_id}"
     ):
         await search_project_impl(
             session_factory=session_factory,
@@ -563,8 +549,8 @@ async def test_unavailable_retrieval_does_not_truncate_a_long_filename_locator(
 
     message = str(caught.value)
     assert len(message) <= 200
-    assert 'source="project"' in message
-    assert "exact reference from document context or list_project_documents" in message
+    assert f'"file_path": "/documents/{document_id}.md"' in message
+    assert "Use read_file with" in message
     assert "Long" not in message
 
 
@@ -1130,6 +1116,7 @@ async def test_search_statements_requires_document_and_returns_slim_payload_with
                 "name": "Theorem 4.5",
                 "source": "project",
                 "reference": "scoped.pdf",
+                "file_path": f"/documents/{current_document_id}.md",
                 "statement": "Theorem 4.5. Main current result.",
                 "proof": "Proof uses the preparatory bound.",
                 "references": ["Lemma 4.4"],

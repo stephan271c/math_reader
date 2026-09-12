@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain.tools.tool_node import ToolCallRequest
 
 import app.chat.agent.tool_call_safety as safety_module
@@ -226,100 +226,15 @@ def test_invalid_and_unknown_tool_calls_remain_available_for_recovery() -> None:
     assert canonical.tool_calls == calls
 
 
-def test_repeated_tool_call_requires_active_langgraph_config(monkeypatch) -> None:
-    config_error = RuntimeError("outside configured run")
-
-    def missing_config() -> Any:
-        raise config_error
-
-    monkeypatch.setattr(safety_module, "get_config", missing_config)
-
-    with pytest.raises(
-        RuntimeError,
-        match="requires an active LangGraph run config",
-    ) as exc_info:
-        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
-
-    assert exc_info.value.__cause__ is config_error
-
-
-def test_repeated_tool_call_does_not_hide_unexpected_config_errors(
-    monkeypatch,
-) -> None:
-    config_error = ValueError("invalid context variable")
-
-    def invalid_config() -> Any:
-        raise config_error
-
-    monkeypatch.setattr(safety_module, "get_config", invalid_config)
-
-    with pytest.raises(ValueError) as exc_info:
-        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
-
-    assert exc_info.value is config_error
-
-
-@pytest.mark.parametrize("config", [None, []], ids=["none", "list"])
-def test_repeated_tool_call_requires_config_mapping(
-    monkeypatch,
-    config: object,
-) -> None:
-    monkeypatch.setattr(safety_module, "get_config", lambda: config)
-
-    with pytest.raises(RuntimeError, match="run config must be a mapping"):
-        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
-
-
-@pytest.mark.parametrize(
-    "config",
-    [{}, {"configurable": []}],
-    ids=["missing", "non-mapping"],
-)
-def test_repeated_tool_call_requires_configurable_mapping(
-    monkeypatch,
-    config: object,
-) -> None:
-    monkeypatch.setattr(safety_module, "get_config", lambda: config)
-
-    with pytest.raises(RuntimeError, match="requires configurable mapping"):
-        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
-
-
-@pytest.mark.parametrize(
-    "configurable",
-    [{}, {"thread_id": "   "}, {"thread_id": 42}],
-    ids=["missing", "blank", "non-string"],
-)
-def test_repeated_tool_call_requires_nonblank_string_thread_id(
-    monkeypatch,
-    configurable: object,
-) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": configurable},
-    )
-
-    with pytest.raises(RuntimeError, match="requires a nonblank thread_id"):
-        _record_repeated_call(RepeatedToolCallMiddleware(), _repeated_call())
-
-
-def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": "thread-a"}},
-    )
+def test_repeated_tool_call_triggers_after_three_identical_calls() -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 10},
-        "call-read",
-    )
-
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    result = middleware.after_model({"messages": [message]}, runtime=None)
+    messages = [HumanMessage(content="Read the paper")]
+    for index in range(3):
+        messages.append(_repeated_call())
+        result = middleware.after_model({"messages": messages}, runtime=None)
+        if index < 2:
+            assert result is None
+        messages.append(ToolMessage(content="Evidence", tool_call_id="call-read"))
 
     stopped = _single_repaired_message(result)
     assert result["jump_to"] == "end"
@@ -327,176 +242,78 @@ def test_repeated_tool_call_triggers_after_three_identical_calls(monkeypatch) ->
     assert stopped.tool_calls == []
 
 
-def test_repeated_tool_call_allows_different_args(monkeypatch) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": "thread-a"}},
-    )
+@pytest.mark.parametrize("different_tool", [False, True])
+def test_repeated_tool_call_allows_different_arguments_or_tools(different_tool) -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
-
-    messages = [
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1},
-            "call-1",
-        ),
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 2},
-            "call-2",
-        ),
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1},
-            "call-3",
-        ),
-    ]
-
-    for message in messages:
-        assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-
-def test_repeated_tool_call_allows_different_tools(monkeypatch) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": "thread-a"}},
+    different = _ai_tool_call(
+        "search_project" if different_tool else "read_source",
+        {"source": "project", "reference": "paper.pdf", "offset": 2},
+        "different",
     )
-    middleware = RepeatedToolCallMiddleware(threshold=3)
-
-    messages = [
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1},
-            "call-1",
-        ),
-        _ai_tool_call("search_project", {"offset": 1}, "call-2"),
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1},
-            "call-3",
-        ),
-    ]
-
-    for message in messages:
-        assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-
-def test_repeated_tool_call_canonicalizes_argument_key_order(monkeypatch) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": "thread-a"}},
+    assert (
+        middleware.after_model(
+            {"messages": [_repeated_call(), different, _repeated_call()]}, runtime=None
+        )
+        is None
     )
+
+
+def test_repeated_tool_call_canonicalizes_argument_key_order() -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
-
-    calls = [
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 5},
-            "call-1",
-        ),
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "limit": 5, "offset": 1},
-            "call-2",
-        ),
-        _ai_tool_call(
-            "read_source",
-            {"source": "project", "reference": "paper.pdf", "offset": 1, "limit": 5},
-            "call-3",
-        ),
-    ]
-
-    assert middleware.after_model({"messages": [calls[0]]}, runtime=None) is None
-    assert middleware.after_model({"messages": [calls[1]]}, runtime=None) is None
-    result = middleware.after_model({"messages": [calls[2]]}, runtime=None)
-
+    first = _repeated_call()
+    reordered = first.model_copy(deep=True)
+    reordered.tool_calls[0]["args"] = dict(
+        reversed(list(first.tool_calls[0]["args"].items()))
+    )
+    result = middleware.after_model(
+        {"messages": [first, reordered, _repeated_call()]}, runtime=None
+    )
     assert result["jump_to"] == "end"
 
 
-def test_repeated_tool_call_state_is_thread_isolated(monkeypatch) -> None:
-    current_thread = "thread-a"
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": current_thread}},
-    )
+def test_repeated_tool_call_new_turn_ignores_prior_calls() -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
-        "call-read",
+    assert (
+        middleware.after_model(
+            {
+                "messages": [
+                    _repeated_call(),
+                    _repeated_call(),
+                    HumanMessage(content="New request"),
+                    _repeated_call(),
+                ]
+            },
+            runtime=None,
+        )
+        is None
     )
 
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
 
-    current_thread = "thread-b"
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-    current_thread = "thread-a"
+def test_repeated_tool_call_counts_duplicates_within_a_single_model_response() -> None:
+    middleware = RepeatedToolCallMiddleware(threshold=3)
+    message = AIMessage(
+        content="",
+        tool_calls=[
+            {**_repeated_call().tool_calls[0], "id": f"call-{index}"}
+            for index in range(3)
+        ]
+        + [_tool_call("different", "different")],
+    )
     result = middleware.after_model({"messages": [message]}, runtime=None)
-
     assert result["jump_to"] == "end"
+    assert _single_repaired_message(result).tool_calls == []
 
 
-def test_repeated_tool_call_before_agent_clears_stale_thread_window(
-    monkeypatch,
-) -> None:
-    current_thread = "thread-a"
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": current_thread}},
-    )
+async def test_repeated_tool_call_async_uses_the_invocations_messages() -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
-        "call-read",
-    )
-
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-    current_thread = "thread-b"
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-    current_thread = "thread-a"
-    assert middleware.before_agent({"messages": []}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-
-    current_thread = "thread-b"
-    result = middleware.after_model({"messages": [message]}, runtime=None)
-    assert result is not None
+    state = {"messages": [_repeated_call() for _ in range(3)]}
+    result = await middleware.aafter_model(state, runtime=None)
     assert result["jump_to"] == "end"
-
-
-def test_repeated_tool_call_after_agent_cleans_thread_window(monkeypatch) -> None:
-    monkeypatch.setattr(
-        safety_module,
-        "get_config",
-        lambda: {"configurable": {"thread_id": "thread-a"}},
+    # The same middleware can see another invocation without sharing counters.
+    assert (
+        await middleware.aafter_model({"messages": [_repeated_call()]}, runtime=None)
+        is None
     )
-    middleware = RepeatedToolCallMiddleware(threshold=3)
-    message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
-        "call-read",
-    )
-
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_agent({"messages": []}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    assert middleware.after_model({"messages": [message]}, runtime=None) is None
-    result = middleware.after_model({"messages": [message]}, runtime=None)
-    assert result is not None
-    assert result["jump_to"] == "end"
 
 
 @pytest.mark.parametrize(
@@ -768,13 +585,6 @@ def _repeated_call() -> AIMessage:
         {"source": "project", "reference": "paper.pdf", "offset": 1},
         "call-read",
     )
-
-
-def _record_repeated_call(
-    middleware: RepeatedToolCallMiddleware,
-    message: AIMessage,
-) -> dict[str, object] | None:
-    return middleware.after_model({"messages": [message]}, runtime=None)
 
 
 def _tool_call(name: str, call_id: str) -> dict[str, object]:

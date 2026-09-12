@@ -19,6 +19,7 @@ from app.chat.agent.tool.types import (
     RetrievalSourceArtifact,
 )
 from app.documents.regions import preferred_citation_target
+from app.chat.virtual_paths import document_virtual_path
 from app.rag.retrieval_results import RetrievalResult
 from app.statement_index.context import StatementRetrievalCompanion
 from app.statement_index.types import StatementRetrievalMetadataResult
@@ -92,6 +93,7 @@ def retrieval_model_result(
         "document_title": document_title,
         "source": "project",
         "reference": document_reference,
+        "file_path": document_virtual_path(item.document_id),
         "source_ref": citation_ref.source_ref,
         "text": item.text,
         "statements": [
@@ -102,7 +104,7 @@ def retrieval_model_result(
         ],
     }
     if item.markdown_start_line is not None:
-        result["offset"] = item.markdown_start_line
+        result["offset"] = item.markdown_start_line - 1
     return result
 
 

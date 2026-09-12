@@ -11,6 +11,7 @@ from app.chat.agent.tool.types import (
     ProjectDocumentsToolResult,
 )
 from app.chat.context.model_document_status import model_document_status
+from app.chat.virtual_paths import document_virtual_path
 from app.projects.repository import ProjectDocumentToolRow, ProjectsRepository
 
 
@@ -45,6 +46,7 @@ async def list_project_documents_impl(
                 "title": document.title,
                 "source": "project",
                 "reference": document.original_filename,
+                "file_path": document_virtual_path(document.id),
             }
             for document in documents
         ],
@@ -61,6 +63,7 @@ async def list_project_documents_impl(
                 ),
                 "source": "project",
                 "reference": document.original_filename,
+                "file_path": document_virtual_path(document.id),
             }
             for document in documents
         ],

@@ -36,6 +36,11 @@ indexes are dependencies, not responsibilities of this package.
   remapping message IDs.
 - `tool/` owns the model-visible, project-scoped document tools and their source
   artifacts; see its README for the tool boundary and extension rules.
+- `project_files/` implements Deep Agents backends over application data. The
+  composite backend routes `/documents/` to read-only PDF Markdown,
+  `/notes/` to durable project Markdown artifacts, and `/external/` to enabled
+  source readers. Its default `StateBackend` keeps framework working files and
+  offloaded tool results in checkpoints, outside the visible artifact collection.
 
 ## How it works
 
@@ -49,10 +54,12 @@ indexes are dependencies, not responsibilities of this package.
 3. The streaming layer invokes `PdfChatAgent.astream(None, ...)` from that exact
    input checkpoint with a fresh assistant-run identity. The adapter resolves one
    model for that run before LangGraph begins model/tool rounds.
-4. Middleware selects that model on every round, exposes only application
-   tools, repairs recoverable tool history, applies run limits, and records
-   correlated model-call observability. Tool implementations authorize and
-   query project documents through the `tool` package.
+4. `create_deep_agent` provides `ls`, `read_file`, `write_file`, `edit_file`,
+   `grep`, and subagent delegation alongside application retrieval and discovery
+   tools. Middleware selects the admitted model on every round, repairs tool
+   history, applies run limits, and records correlated model-call observability.
+   Document and external backends authorize reads at execution time; note writes
+   commit independently of chat completion.
 5. After successful streaming, SQL persistence records the assistant and its
    exact canonical checkpoint reference. Replay, regeneration, deletion, and
    forking then use the checkpoint adapters here rather than treating the
@@ -84,6 +91,9 @@ nothing.
 - Checkpoints are isolated by the versioned PDF-chat namespace. Canonical heads
   must match the SQL-selected checkpoint, turn, and producing assistant IDs and
   must end in an assistant message; malformed or cyclic ancestry fails closed.
+  `checkpoint_state.py` retains full message and working-file snapshots instead
+  of the framework's default delta channels, preserving the existing replay and
+  fork readers and compatibility with already stored conversations.
 - Every attempt starts from an input checkpoint containing its exact
   model-visible messages. The human row selects the current canonical input;
   explicit retries reuse that checkpoint and become sibling branches rather
@@ -106,3 +116,11 @@ nothing.
 - Safety tools are registered for internal recovery but hidden from the model.
   Repeated-call tracking is process-local and relies on chat runs being
   serialized per thread by the retained-run manager.
+- Deep Agents 0.7.13 was selected against current Context7 documentation and the
+  published package, and is locked with the existing LangChain dependencies.
+  Its middleware replacement-by-name keeps a single tool-call repair handler.
+  The framework summarization slot is disabled so application compaction still
+  runs after model routing and external-source authorization. The explicit
+  general-purpose subagent receives the same model routing, filesystem tool
+  allowlist, compaction, and service restrictions. No host filesystem backend,
+  execution, deletion, or glob tool is installed.

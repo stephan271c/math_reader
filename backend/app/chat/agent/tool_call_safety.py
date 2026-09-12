@@ -20,8 +20,7 @@ from langchain.agents.middleware import (
     hook_config,
 )
 from langchain.tools.tool_node import ToolCallRequest
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from langgraph.config import get_config
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
 
@@ -390,10 +389,10 @@ def _last_tool_message_positions(messages: Sequence[object]) -> dict[str, int]:
 
 
 class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
-    """Best-effort repeated tool-call guard with process-local run state.
+    """Derive a bounded repetition window from this invocation's messages.
 
-    The sliding windows are intentionally not checkpointed. Chat turns are
-    serialized per thread by the process-local retained-run manager.
+    Children own their message histories; a new human message starts a fresh
+    turn. No mutable middleware state is shared across concurrent invocations.
     """
 
     def __init__(self, *, threshold: int = REPEATED_TOOL_CALL_THRESHOLD) -> None:
@@ -401,39 +400,6 @@ class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         if threshold < 2:
             raise ValueError("Repeated tool-call threshold must be at least 2.")
         self._threshold = threshold
-        self._windows: dict[str, deque[str]] = {}
-
-    def before_agent(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        del state, runtime
-        self._windows.pop(_thread_id(), None)
-        return None
-
-    async def abefore_agent(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        return self.before_agent(state, runtime)
-
-    def after_agent(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        del state, runtime
-        self._windows.pop(_thread_id(), None)
-        return None
-
-    async def aafter_agent(
-        self,
-        state: AgentState[Any],
-        runtime: Runtime[Any],
-    ) -> dict[str, Any] | None:
-        return self.after_agent(state, runtime)
 
     @hook_config(can_jump_to=["end"])
     def after_model(
@@ -449,8 +415,21 @@ class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
         if not isinstance(latest, AIMessage) or not latest.tool_calls:
             return None
 
-        thread_id = _thread_id()
-        window = self._windows.setdefault(thread_id, deque(maxlen=self._threshold))
+        window: deque[str] = deque(maxlen=self._threshold)
+        previous_messages = reversed(messages)
+        next(previous_messages)  # The latest model response is processed below.
+        for message in previous_messages:
+            if isinstance(message, HumanMessage):
+                break
+            if isinstance(message, AIMessage):
+                for call in reversed(message.tool_calls):
+                    window.appendleft(
+                        _tool_call_signature(name=call["name"], args=call["args"])
+                    )
+                    if len(window) == self._threshold - 1:
+                        break
+            if len(window) == self._threshold - 1:
+                break
         for raw_call in latest.tool_calls:
             call = _coerce_tool_call(raw_call)
             name = call.get("name")
@@ -459,11 +438,9 @@ class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
             window.append(_tool_call_signature(name=name, args=call.get("args", {})))
             if len(window) == self._threshold and len(set(window)) == 1:
                 logger.warning(
-                    "Stopping repeated tool-call loop for thread %s after %s identical calls",
-                    thread_id,
+                    "Stopping repeated tool-call loop after %s identical calls",
                     self._threshold,
                 )
-                self._windows.pop(thread_id, None)
                 stopped_message = latest.model_copy(
                     update={
                         "content": REPEATED_TOOL_CALL_STOP_MESSAGE,
@@ -503,24 +480,6 @@ def _tool_call_signature(*, name: str, args: Any) -> str:
     except (TypeError, ValueError):
         args_signature = repr(args)
     return f"{name}:{args_signature}"
-
-
-def _thread_id() -> str:
-    try:
-        config = get_config()
-    except RuntimeError as exc:
-        raise RuntimeError(
-            "Repeated tool-call safety requires an active LangGraph run config."
-        ) from exc
-    if not isinstance(config, Mapping):
-        raise RuntimeError("LangGraph run config must be a mapping.")
-    configurable = config.get("configurable")
-    if not isinstance(configurable, Mapping):
-        raise RuntimeError("LangGraph run config requires configurable mapping.")
-    thread_id = configurable.get("thread_id")
-    if not isinstance(thread_id, str) or not thread_id.strip():
-        raise RuntimeError("LangGraph run config requires a nonblank thread_id.")
-    return thread_id
 
 
 __all__ = [

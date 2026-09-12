@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-import json
 import logging
 from types import SimpleNamespace
 from typing import Any
@@ -1297,10 +1296,14 @@ async def test_agent_binds_only_public_and_custom_tools(session_factory) -> None
 
     assert "invalid_tool" not in bound_tool_names
     assert {
-        "list_project_documents",
+        "ls",
+        "write_file",
+        "edit_file",
+        "grep",
+        "task",
         "search_project",
         "search_statements",
-        "read_source",
+        "read_file",
         "custom_lookup",
     } <= bound_tool_names
 
@@ -1328,7 +1331,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_source",
+                        "name": "read_file",
                         "args": {},
                         "id": "call-invalid-read",
                         "type": "tool_call",
@@ -1350,11 +1353,10 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_source",
+                        "name": "read_file",
                         "args": {
-                            "source": "project",
-                            "reference": "scoped.pdf",
-                            "offset": 1,
+                            "file_path": f"/documents/{document_id}.md",
+                            "offset": 0,
                             "limit": 1,
                         },
                         "id": "call-read-first",
@@ -1366,11 +1368,10 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_source",
+                        "name": "read_file",
                         "args": {
-                            "source": "project",
-                            "reference": "scoped.pdf",
-                            "offset": 2,
+                            "file_path": f"/documents/{document_id}.md",
+                            "offset": 1,
                             "limit": 1,
                         },
                         "id": "call-read-continuation",
@@ -1401,26 +1402,16 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
         (message.name, message.status, message.tool_call_id)
         for message in tool_messages
     ] == [
-        ("read_source", "error", "call-invalid-read"),
+        ("read_file", "error", "call-invalid-read"),
         ("search_project", "success", "call-retrieve"),
-        ("read_source", "success", "call-read-first"),
-        ("read_source", "success", "call-read-continuation"),
+        ("read_file", "success", "call-read-first"),
+        ("read_file", "success", "call-read-continuation"),
     ]
     assert "First evidence line." in tool_messages[1].content
-    first_read = json.loads(tool_messages[2].content)
-    continued_read = json.loads(tool_messages[3].content)
-    assert first_read == {
-        "next_offset": 2,
-        "source": "project",
-        "title": "paper",
-        "text": "First evidence line.",
-    }
-    assert continued_read == {
-        "next_offset": 3,
-        "source": "project",
-        "title": "paper",
-        "text": "Second evidence line.",
-    }
+    assert "First evidence line." in tool_messages[2].content
+    assert "Second evidence line." not in tool_messages[2].content
+    assert "Second evidence line." in tool_messages[3].content
+    assert "First evidence line." not in tool_messages[3].content
     assert isinstance(result["messages"][-1], AIMessage)
     assert result["messages"][-1].content == (
         "The theorem is confirmed [source:chunk-1]."

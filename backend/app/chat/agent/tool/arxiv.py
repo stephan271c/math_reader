@@ -25,6 +25,7 @@ from app.chat.agent.tool.types import (
     external_source_artifact_entry,
 )
 from app.external_sources.contracts import ExternalSourceEvidence
+from app.chat.virtual_paths import external_virtual_path
 from doc_processing.arxiv.research import (
     ArxivAtomParseError,
     ArxivHtmlConversionError,
@@ -39,6 +40,7 @@ ARXIV_SEARCH_RESULT_LIMIT: Final = 5
 class ArxivSearchModelResult(TypedDict):
     source: Literal["arxiv"]
     reference: str
+    file_path: str
     title: str
     authors: list[str]
     abstract: str
@@ -94,9 +96,9 @@ def arxiv_tool_error_message(
         return str(error)
     if isinstance(error, ArxivResearchContractError):
         return (
-            "The arXiv request is invalid. Copy source='arxiv' and reference "
-            "from search_arxiv. Correct search filters or choose a valid "
-            "one-based offset; restart at 1."
+            "The arXiv request is invalid. Copy file_path from search_arxiv. "
+            "Correct search filters or choose a valid zero-based read_file "
+            "offset; restart at offset 0."
         )
     return (
         "arXiv is temporarily unavailable. Try again later, or use a local or "
@@ -198,6 +200,7 @@ def _search_model_result(result: ArxivMetadataResult) -> ArxivSearchModelResult:
     return {
         "source": "arxiv",
         "reference": result.versioned_arxiv_id,
+        "file_path": external_virtual_path("arxiv", result.versioned_arxiv_id),
         "title": result.title,
         "authors": list(result.authors),
         "abstract": result.abstract,

@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import cast
 
 import pytest
+from deepagents import create_deep_agent
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -17,17 +19,16 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 _INERT_SESSION_FACTORY = cast(async_sessionmaker[AsyncSession], object())
 
 
-async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
+async def test_create_pdf_chat_agent_configures_deep_agent_and_subagent_boundaries(
     monkeypatch,
 ) -> None:
     captured: dict[str, object] = {}
-    sentinel = object()
 
-    def fake_create_agent(**kwargs):
+    def capture_create_agent(**kwargs):
         captured.update(kwargs)
-        return sentinel
+        return create_deep_agent(**kwargs)
 
-    monkeypatch.setattr(pdf_chat_module, "create_agent", fake_create_agent)
+    monkeypatch.setattr(pdf_chat_module, "create_deep_agent", capture_create_agent)
 
     checkpointer = create_memory_checkpointer()
     pdf_chat_module.create_pdf_chat_agent(
@@ -44,30 +45,40 @@ async def test_create_pdf_chat_agent_delegates_to_langchain_create_agent(
     with pytest.raises(RuntimeError, match="admitted per-run model was not installed"):
         await compile_model.ainvoke([HumanMessage(content="must not echo")])
     assert {tool.name for tool in captured["tools"]} == {
-        "list_project_documents",
         "search_project",
         "search_statements",
-        "read_source",
         "search_external_sources",
         "search_arxiv",
     }
+    for stack in (captured["middleware"], captured["subagents"][0]["middleware"]):
+        filesystem = next(
+            item for item in stack if isinstance(item, FilesystemMiddleware)
+        )
+        assert {tool.name for tool in filesystem.tools} == {
+            "ls",
+            "read_file",
+            "write_file",
+            "edit_file",
+            "grep",
+        }
+        assert sum(item.name == "SummarizationMiddleware" for item in stack) == 1
+        assert sum(item.name == "PatchToolCallsMiddleware" for item in stack) == 1
 
 
 def test_internal_compiler_accepts_fixed_model_resolver(
     monkeypatch,
 ) -> None:
     captured: dict[str, object] = {}
-    sentinel = object()
     explicit_model = EchoChatModel()
 
-    def fake_create_agent(**kwargs):
+    def capture_create_agent(**kwargs):
         captured.update(kwargs)
-        return sentinel
+        return create_deep_agent(**kwargs)
 
     def fail_create_chat_model(**kwargs):
         raise AssertionError("BaseChatModel injection should bypass create_chat_model")
 
-    monkeypatch.setattr(pdf_chat_module, "create_agent", fake_create_agent)
+    monkeypatch.setattr(pdf_chat_module, "create_deep_agent", capture_create_agent)
     monkeypatch.setattr(pdf_chat_module, "create_chat_model", fail_create_chat_model)
 
     create_test_pdf_chat_agent(

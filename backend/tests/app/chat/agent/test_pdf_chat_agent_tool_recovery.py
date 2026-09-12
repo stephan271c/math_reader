@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from uuid import uuid4
 
 import pytest
@@ -9,10 +8,6 @@ from langchain.tools import tool
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
-from app.chat.agent.tool.read_file import (
-    DOCUMENT_TEXT_UNAVAILABLE_MESSAGE,
-    DocumentTextUnavailableError,
-)
 from app.chat.context.current_pdf import CurrentPdfContext
 
 from tests.app.chat_agent_helpers import (
@@ -125,14 +120,14 @@ async def test_agent_returns_safe_schema_guidance_before_recovering(
         return list(tools)
 
     async def unexpected_read(**_kwargs):
-        pytest.fail("schema-invalid arguments reached read_source")
+        pytest.fail("schema-invalid arguments reached read_file")
 
     monkeypatch.setattr(
         "app.chat.agent.external_source_authorization.authorized_model_tools",
         authorize_tools,
     )
     monkeypatch.setattr(
-        "app.chat.agent.tool.registration.read_file_with_sources_impl",
+        "app.chat.agent.project_files.backends.read_file_with_sources_impl",
         unexpected_read,
     )
 
@@ -146,10 +141,10 @@ async def test_agent_returns_safe_schema_guidance_before_recovering(
                 ]
                 assert len(errors) == 1
                 error = errors[0]
-                assert error.name == "read_source"
+                assert error.name == "read_file"
                 assert error.tool_call_id == "call-schema-invalid-read"
                 content = str(error.content)
-                assert "Invalid read_source arguments" in content
+                assert "Invalid arguments for read_file" in content
                 assert len(content) <= 200
                 assert private_value not in content
                 assert "Field required" not in content
@@ -168,7 +163,7 @@ async def test_agent_returns_safe_schema_guidance_before_recovering(
                     content="",
                     tool_calls=[
                         {
-                            "name": "read_source",
+                            "name": "read_file",
                             "args": {"private": private_value},
                             "id": "call-schema-invalid-read",
                             "type": "tool_call",
@@ -198,16 +193,9 @@ async def test_agent_guides_recovery_when_document_text_is_unavailable(
     async def authorize_tools(tools, **_kwargs):
         return list(tools)
 
-    async def unavailable_read(**_kwargs):
-        raise DocumentTextUnavailableError(DOCUMENT_TEXT_UNAVAILABLE_MESSAGE)
-
     monkeypatch.setattr(
         "app.chat.agent.external_source_authorization.authorized_model_tools",
         authorize_tools,
-    )
-    monkeypatch.setattr(
-        "app.chat.agent.tool.registration.read_file_with_sources_impl",
-        unavailable_read,
     )
 
     class CorrectingModel(ScriptedToolChatModel):
@@ -230,7 +218,7 @@ async def test_agent_guides_recovery_when_document_text_is_unavailable(
                 **kwargs,
             )
 
-    project_id, _document_id = await app_factory.create_project_with_document()
+    project_id, document_id = await app_factory.create_project_with_document()
     agent = create_test_pdf_chat_agent(
         model=CorrectingModel(
             responses=[
@@ -238,8 +226,8 @@ async def test_agent_guides_recovery_when_document_text_is_unavailable(
                     content="",
                     tool_calls=[
                         {
-                            "name": "read_source",
-                            "args": {"source": "project", "reference": "scoped.pdf"},
+                            "name": "read_file",
+                            "args": {"file_path": f"/documents/{document_id}.md"},
                             "id": "call-unavailable-document",
                             "type": "tool_call",
                         }
@@ -265,10 +253,10 @@ async def test_agent_guides_recovery_when_document_text_is_unavailable(
 
 async def test_agent_lists_only_authorized_tools_for_unknown_name(monkeypatch) -> None:
     authorized_names = {
-        "list_project_documents",
+        "ls",
         "search_project",
         "search_statements",
-        "read_source",
+        "read_file",
     }
     unauthorized_names = {
         "search_external_sources",
@@ -384,15 +372,16 @@ async def test_agent_does_not_recover_unclassified_tool_defects(monkeypatch) -> 
     assert exc_info.value is defect
 
 
-async def test_agent_corrects_unknown_filename_and_continues_from_read_result(
+async def test_agent_lists_after_unknown_path_and_continues_from_read_result(
     app_factory,
     session_factory,
 ) -> None:
-    project_id, _document_id = await app_factory.create_project_with_ocr_document(
+    project_id, document_id = await app_factory.create_project_with_ocr_document(
         title="Lecture notes",
         original_filename="geometry notes.pdf",
         ocr_markdown="First evidence line.\nSecond evidence line.",
     )
+    document_path = f"/documents/{document_id}.md"
 
     class CorrectingReaderModel(ScriptedToolChatModel):
         def _generate(self, messages, stop=None, run_manager=None, **kwargs):
@@ -406,26 +395,30 @@ async def test_agent_corrects_unknown_filename_and_continues_from_read_result(
             )
             if self.i == 1:
                 assert last_result.status == "error"
-                assert "list_project_documents" in last_result.content
+                assert "project" in last_result.content.lower()
             elif self.i == 2:
-                payload = json.loads(last_result.content)
-                assert payload["text"] == "First evidence line."
-                assert payload["next_offset"] == 2
+                assert last_result.name == "ls"
+                assert document_path in last_result.content
             elif self.i == 3:
-                payload = json.loads(last_result.content)
-                assert payload["text"] == "Second evidence line."
-                assert payload["next_offset"] is None
+                assert "First evidence line." in last_result.content
+                assert "lines 1-1 of 2 total" in last_result.content
+                assert "remaining from offset 1" in last_result.content
+                assert "Second evidence line." not in last_result.content
+            elif self.i == 4:
+                assert last_result.content.startswith("2  Second evidence line.")
+                assert "remaining from offset" not in last_result.content
+                assert "First evidence line." not in last_result.content
             return super()._generate(
                 messages, stop=stop, run_manager=run_manager, **kwargs
             )
 
-    def read_message(call_id, reference, **window):
+    def read_message(call_id, file_path, **window):
         return AIMessage(
             content="",
             tool_calls=[
                 {
-                    "name": "read_source",
-                    "args": {"source": "project", "reference": reference, **window},
+                    "name": "read_file",
+                    "args": {"file_path": file_path, **window},
                     "id": call_id,
                     "type": "tool_call",
                 }
@@ -434,9 +427,15 @@ async def test_agent_corrects_unknown_filename_and_continues_from_read_result(
 
     model = CorrectingReaderModel(
         responses=[
-            read_message("missing", "invented.pdf"),
-            read_message("corrected", "geometry notes.pdf", limit=1),
-            read_message("continued", "geometry notes.pdf", offset=2, limit=200),
+            read_message("missing", f"/documents/{uuid4()}.md"),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "ls", "args": {"path": "/documents/"}, "id": "list"}
+                ],
+            ),
+            read_message("corrected", document_path, limit=1),
+            read_message("continued", document_path, offset=1, limit=200),
             AIMessage(content="The two evidence lines were read."),
         ]
     )
@@ -455,7 +454,8 @@ async def test_agent_corrects_unknown_filename_and_continues_from_read_result(
         for message in result["messages"]
         if isinstance(message, ToolMessage)
     ] == [
-        ("read_source", "error"),
-        ("read_source", "success"),
-        ("read_source", "success"),
+        ("read_file", "error"),
+        ("ls", "success"),
+        ("read_file", "success"),
+        ("read_file", "success"),
     ]

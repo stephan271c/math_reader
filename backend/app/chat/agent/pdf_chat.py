@@ -15,7 +15,8 @@ from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID
 
-from langchain.agents import create_agent
+from deepagents import create_deep_agent
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain.agents.middleware import (
     AgentState,
     AgentMiddleware,
@@ -29,11 +30,13 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import START
+from langgraph.prebuilt import ToolNode
 from langgraph.types import StateSnapshot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings
 from app.chat.agent.chat_model import create_chat_model
+from app.chat.agent.checkpoint_state import PdfChatCheckpointState
 from app.chat.agent.compaction import DynamicPdfChatCompactionMiddleware
 from app.chat.agent.input_types import PdfTurnAgentInput
 from app.chat.agent.tool_call_safety import (
@@ -42,6 +45,7 @@ from app.chat.agent.tool_call_safety import (
     canonicalize_pdf_chat_tool_calls,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.project_files import build_project_backend
 from app.chat.agent.provider_retry import (
     PROVIDER_RETRY_COUNT_METADATA_KEY,
     ProviderRetryKind,
@@ -435,6 +439,7 @@ def create_pdf_chat_agent(
             arxiv_research_service=arxiv_research_service,
         ),
         middleware=(),
+        arxiv_research_service=arxiv_research_service,
     )
 
 
@@ -446,6 +451,7 @@ def _compile_pdf_chat_agent(
     settings: Settings,
     tools: Sequence[BaseTool],
     middleware: Sequence[ChatAgentMiddleware],
+    arxiv_research_service: ArxivResearchService | None = None,
 ) -> PdfChatAgent:
     """Compile a graph from explicit infrastructure and extension inputs."""
     extra_middleware = list(middleware)
@@ -454,24 +460,51 @@ def _compile_pdf_chat_agent(
         tools=application_tools,
         middleware=extra_middleware,
     )
-    registered_tools = application_tools
-    safety_middleware = build_tool_call_safety_middleware()
-    agent = create_agent(
-        model=model_resolver.initial_model,
-        tools=registered_tools,
-        middleware=[
-            SelectPdfChatModelMiddleware(
-                settings=settings,
+    backend = build_project_backend(
+        session_factory=session_factory,
+        settings=settings,
+        arxiv_research_service=arxiv_research_service,
+    )
+
+    def application_middleware(*, is_subagent: bool) -> list[ChatAgentMiddleware]:
+        return [
+            FilesystemMiddleware(
+                backend=backend,
+                tools=["ls", "read_file", "write_file", "edit_file", "grep"],
+                # Structured application results must reach stream/history
+                # projection intact; routed app compaction owns their budget.
+                tool_token_limit_before_evict=None,
             ),
-            *safety_middleware,
+            _ApplicationOwnedSummarization(),
+            SelectPdfChatModelMiddleware(settings=settings),
+            *build_tool_call_safety_middleware(),
             *extra_middleware,
-            ExternalSourceToolAuthorizationMiddleware(
-                session_factory=session_factory,
-            ),
-            DynamicPdfChatCompactionMiddleware(),
+            ExternalSourceToolAuthorizationMiddleware(session_factory=session_factory),
+            DynamicPdfChatCompactionMiddleware(is_subagent=is_subagent),
             RecordPdfChatModelCallMiddleware(),
+        ]
+
+    agent = create_deep_agent(
+        model=model_resolver.initial_model,
+        tools=application_tools,
+        backend=backend,
+        middleware=application_middleware(is_subagent=False),
+        subagents=[
+            {
+                "name": "general-purpose",
+                "description": "Research project sources and prepare Markdown artifacts.",
+                "system_prompt": (
+                    "Use project-scoped virtual files. /documents/ and /external/ "
+                    "are source evidence and read-only. Save generated Markdown in "
+                    "/notes/ using flat .md filenames. Other files are internal "
+                    "working material. Preserve citation references from source tools."
+                ),
+                "tools": application_tools,
+                "middleware": application_middleware(is_subagent=True),
+            }
         ],
         context_schema=PdfChatModelCallContext,
+        state_schema=PdfChatCheckpointState,
         checkpointer=checkpointer,
         name="pdf_chat",
     )
@@ -480,9 +513,26 @@ def _compile_pdf_chat_agent(
     return _PdfChatAgentAdapter(
         cast(_CompiledPdfChatGraph, agent),
         model_resolver=model_resolver,
-        registered_tools=application_tools,
+        registered_tools=tuple(
+            cast(ToolNode, agent.get_graph().nodes["tools"].data).tools_by_name.values()
+        ),
         session_factory=session_factory,
     )
+
+
+class _ApplicationOwnedSummarization(AgentMiddleware):
+    """Replace Deep Agents' summary slot; routed app compaction runs later.
+
+    Deep Agents replaces middleware by name. Its fixed-model summarizer must
+    not run before SelectPdfChatModelMiddleware installs the admitted model.
+    Keeping this slot empty lets the existing dynamic compactor retain its
+    ordering after model routing and source authorization. The app's existing
+    PatchToolCallsMiddleware likewise replaces the framework's matching slot.
+    """
+
+    @property
+    def name(self) -> str:
+        return "SummarizationMiddleware"
 
 
 class SelectPdfChatModelMiddleware(
@@ -525,6 +575,12 @@ class SelectPdfChatModelMiddleware(
                         request.override(
                             model=model,
                             messages=lowered_messages,
+                            # The app stores its own prompts in message history.
+                            # Deep Agents emits an empty system prompt by default.
+                            system_message=request.system_message
+                            if request.system_message is not None
+                            and request.system_message.content
+                            else None,
                         )
                     )
                 except ProviderProtocolMismatchError as mismatch_error:

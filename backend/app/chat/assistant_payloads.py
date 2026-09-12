@@ -151,6 +151,54 @@ class AssistantReadSourceInput(AssistantPayload):
     )
 
 
+class AssistantLsInput(AssistantPayload):
+    path: StrictStr
+
+
+class AssistantReadFileInput(AssistantPayload):
+    """Native Deep Agents arguments; its offset is zero-based."""
+
+    file_path: StrictStr
+    offset: StrictInt = 0
+    limit: StrictInt = 100
+
+
+class AssistantWriteFileInput(AssistantPayload):
+    file_path: StrictStr
+    content: StrictStr
+
+
+class AssistantEditFileInput(AssistantPayload):
+    file_path: StrictStr
+    old_string: StrictStr
+    new_string: StrictStr
+    replace_all: StrictBool = False
+
+
+class AssistantGrepInput(AssistantPayload):
+    pattern: StrictStr
+    path: StrictStr | None = None
+    glob: StrictStr | None = None
+    output_mode: Literal["files_with_matches", "content", "count"] = (
+        "files_with_matches"
+    )
+    max_count: PositiveStrictInt | None = None
+
+
+class AssistantTaskInput(AssistantPayload):
+    description: StrictStr
+    subagent_type: StrictStr
+
+
+class AssistantTodoItem(AssistantPayload):
+    content: StrictStr
+    status: Literal["pending", "in_progress", "completed"]
+
+
+class AssistantWriteTodosInput(AssistantPayload):
+    todos: tuple[AssistantTodoItem, ...]
+
+
 class AssistantSearchStatementsInput(AssistantPayload):
     query: StrictStr
     document_id: CanonicalDocumentId
@@ -207,11 +255,25 @@ type AssistantToolInput = (
     AssistantNoToolInput
     | AssistantSearchProjectInput
     | AssistantReadSourceInput
+    | AssistantLsInput
+    | AssistantReadFileInput
+    | AssistantWriteFileInput
+    | AssistantEditFileInput
+    | AssistantGrepInput
+    | AssistantTaskInput
+    | AssistantWriteTodosInput
     | AssistantSearchStatementsInput
     | AssistantSearchExternalSourcesInput
     | AssistantSearchArxivInput
 )
 PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
+    "ls": AssistantLsInput,
+    "read_file": AssistantReadFileInput,
+    "write_file": AssistantWriteFileInput,
+    "edit_file": AssistantEditFileInput,
+    "grep": AssistantGrepInput,
+    "task": AssistantTaskInput,
+    "write_todos": AssistantWriteTodosInput,
     "list_project_documents": AssistantNoToolInput,
     "search_project": AssistantSearchProjectInput,
     "read_source": AssistantReadSourceInput,
@@ -237,6 +299,21 @@ def compact_tool_input_summary(
 
     if isinstance(tool_input, AssistantNoToolInput):
         text = "All project documents"
+    elif isinstance(tool_input, AssistantLsInput):
+        text = tool_input.path
+    elif isinstance(tool_input, AssistantReadFileInput):
+        text = (
+            f"{tool_input.file_path}, starting at offset {tool_input.offset}, "
+            f"up to {tool_input.limit} lines"
+        )
+    elif isinstance(tool_input, AssistantWriteFileInput | AssistantEditFileInput):
+        text = tool_input.file_path
+    elif isinstance(tool_input, AssistantGrepInput):
+        text = f"Find: {tool_input.pattern} in {tool_input.path or '/'}"
+    elif isinstance(tool_input, AssistantTaskInput):
+        text = f"{tool_input.subagent_type}: {tool_input.description}"
+    elif isinstance(tool_input, AssistantWriteTodosInput):
+        text = f"{len(tool_input.todos)} planned tasks"
     elif isinstance(tool_input, AssistantSearchProjectInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantReadSourceInput):
@@ -287,6 +364,7 @@ def safe_tool_error_text(error_text: str | None = None) -> str:
 class AssistantProjectDocumentSummary(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
+    file_path: StrictStr | None = None
     id: StrictStr
     title: StrictStr
 
@@ -359,7 +437,8 @@ class AssistantRetrievalAdditionalStatementPart(AssistantPayload):
 class AssistantRetrievalResult(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
-    offset: PositiveStrictInt | None = None
+    file_path: StrictStr | None = None
+    offset: NonNegativeStrictInt | None = None
     document_id: StrictStr
     document_title: StrictStr
     source_ref: StrictStr
@@ -425,7 +504,8 @@ class AssistantStatementMentionAnnotationsData(AssistantPayload):
 class AssistantStatementSearchMatch(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
-    offset: PositiveStrictInt | None = None
+    file_path: StrictStr | None = None
+    offset: NonNegativeStrictInt | None = None
     name: StrictStr
     statement: StrictStr
     proof: StrictStr | None
@@ -441,14 +521,16 @@ class AssistantStatementSearchResult(AssistantPayload):
 class AssistantExternalSourceLinkedArticle(AssistantPayload):
     source: ExternalSourceSearchSourceName
     reference: SourceReference
-    offset: PositiveStrictInt | None = None
+    file_path: StrictStr | None = None
+    offset: NonNegativeStrictInt | None = None
     title: StrictStr
 
 
 class AssistantExternalSourceSearchResult(AssistantPayload):
     source: ExternalSourceSearchSourceName
     reference: SourceReference
-    offset: PositiveStrictInt | None = None
+    file_path: StrictStr | None = None
+    offset: NonNegativeStrictInt | None = None
     title: StrictStr
     text: StrictStr
     linked_articles: tuple[AssistantExternalSourceLinkedArticle, ...] = ()
@@ -580,7 +662,8 @@ class AssistantExternalSourceToolDisplayData(AssistantPayload):
 class AssistantArxivSearchResult(AssistantPayload):
     source: Literal["arxiv"]
     reference: SourceReference
-    offset: PositiveStrictInt | None = None
+    file_path: StrictStr | None = None
+    offset: NonNegativeStrictInt | None = None
     title: StrictStr
     authors: tuple[StrictStr, ...]
     abstract: StrictStr

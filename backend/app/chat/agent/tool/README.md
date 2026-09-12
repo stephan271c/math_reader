@@ -1,75 +1,83 @@
 # PDF Chat Tools
 
-This package owns model-visible discovery and reading tools. It returns compact
-model content and separate source artifacts for citations, PDF navigation, and
-external article cards. Ingestion, source acquisition, indexing, streaming, and
-agent orchestration remain in their existing packages.
+This package owns semantic retrieval and external discovery, and the source
+readers reused by `../project_files/`. Tools return model content and separate
+source artifacts for citations, PDF navigation, and external article cards.
 
 ## Tools and routing
 
-- `list_project_documents` lists project PDFs with their document IDs, display
-  titles, `source: "project"`, and exact stored filename as `reference`.
-- `search_project` finds evidence about a topic using semantic search.
-  Results carry source/reference and a suggested line offset when known.
-- `search_statements` finds named or numbered statements within a document, with
-  an optional canonical line offset for expansion.
-- `search_external_sources` searches the enabled nLab, Stacks, and Wikipedia
-  corpora; results and linked articles supply source/reference and positions.
-- `search_arxiv` discovers papers using official bibliographic metadata.
-- `read_source(source, reference, offset=1, limit=200)` reads a known resource or
-  continues through it. These are its only model-visible arguments; runtime
-  project and citation state remain hidden.
+Deep Agents supplies the standard `ls`, `read_file`, `write_file`, `edit_file`,
+and literal `grep` tools. Their signatures remain unchanged. Project identity
+comes from trusted runtime context on each operation, including child agents.
 
-The reader accepts `project`, `arxiv`, `nlab`, `stacks`, or `wikipedia`. References
-are actual project filenames, arXiv IDs, canonical nLab page names, Stacks article
-keys/tags, or Wikipedia article titles. They are copied from stored identities,
-not derived from display titles. Known exact names work without prior discovery.
-Project filenames are exact, case-sensitive names unique within a project,
-enforced by database membership constraints; admission conflicts return HTTP 409.
-The same filename may exist in another project. No filename is opened as a path.
+- `/documents/{document-id}.md` exposes each project PDF as read-only text.
+  `ls('/documents/')` pages through all project document identities. Titles and
+  file paths are also supplied in the application-owned document context.
+- `/notes/{filename}.md` exposes flat writable project artifacts. `write_file`
+  creates or replaces a note, and `edit_file` replaces exact text in the latest
+  committed version. These writes commit independently of chat completion.
+- `/external/{source}/{URL-encoded-reference}.md` reads enabled external articles.
+  `ls` shows sources discovered or read during this invocation. External `grep`
+  searches the full current locally stored Markdown for known nLab, Stacks, and
+  Wikipedia articles, even before a first read. It never enumerates unknown
+  corpus entries or fetches remote text. arXiv search covers only up to eight
+  retained read windows per article; no local-source snippets are retained.
+  Missing local text, unread arXiv articles, and partial arXiv windows produce
+  explicit incomplete-coverage tool errors, retaining useful partial matches.
+  This qualification also applies to directory and cross-collection searches.
+- Other paths use the framework's state backend for working material and
+  offloaded tool results. They do not create project artifacts.
 
-`reference` locates content for reading. `source_ref`, when supplied by existing
-citation machinery, identifies evidence in an exact `[source:<source_ref>]`
-marker. Reading does not add inline citation support to sources that lack it.
+`delete`, `execute`, and `glob` are not model-facing tools. Project and external
+collections reject writes; the artifact service enforces flat Markdown names.
+No virtual path opens a host filesystem file.
+
+`search_project` retains semantic retrieval across a project or explicit document.
+`search_statements` finds named statements within an explicit document.
+`search_external_sources` discovers enabled nLab, Stacks, and Wikipedia articles;
+`search_arxiv` discovers papers from official bibliographic metadata. Discovery
+results and linked articles carry usable `file_path` values and zero-based
+suggested offsets. Source-native `source` and `reference` identities are retained
+for provenance. Exact known paths work without mandatory discovery or prior reads.
 
 ## Windows and current content
 
-Offsets are one-based source lines. Limits request up to 200 lines by default,
-with a maximum of 2,000, subject to backend character bounds. Successful model
-results contain only `source`, `title`, unnumbered `text`, `next_offset`, and an
-optional `source_ref`. Continue with the same source/reference and `next_offset`;
-null means EOF. Explicit offsets support seeking in either direction.
+`read_file(file_path, offset=0, limit=100)` follows the framework's defaults.
+The backend caps source windows at 2,000 lines and the existing 50,000-character
+bound. It translates zero-based tool offsets into the internal one-based source
+readers, then translates continuation offsets back. The framework numbers source
+lines and supplies continuation guidance. Negative offsets start at the beginning;
+nonpositive limits return an uninspected empty window.
 
-Each call reads the current available representation. Project reads prefer OCR
-Markdown and fall back to embedded PDF text. Later calls can see newly completed
-OCR. arXiv base and versioned IDs resolve the current version through the existing
-metadata cache policy; a supplied version suffix does not pin the read. Actual
-versions and acquisition details stay in backend provenance. Updates can shift
-continuation positions; an out-of-range offset returns corrective guidance to
-choose a valid position or restart at 1.
+Project reads prefer current OCR Markdown and fall back to embedded PDF text.
+arXiv references resolve the current version through the existing service policy;
+a version suffix does not pin the read. Updates can shift continuation positions.
+Text and provenance come from the same read. Oversized lines retain the existing
+omission marker and never acquire an unsupported full-line PDF citation target.
+`grep` reports one-based source line numbers for navigation; it creates no read
+receipt or citation evidence. Use `read_file` at the matching line to cite it.
+Complete local searches with no matches return the ordinary no-match result.
 
-A completed read keeps its text and provenance internally consistent. Text size
-bounds use the renderer's consumed position for continuation. Oversized single
-lines have an explicit omission marker; omitted text is never represented by a
-full-line PDF citation target. Missing or unavailable content produces a
-recoverable error rather than a successful EOF.
+`source_ref` identifies evidence in an exact `[source:<source_ref>]` marker.
+Filesystem provenance middleware attaches the original read artifact and citation
+metadata without loading the source again. Saved notes carry original evidence
+separately from generated prose, so note text never becomes PDF evidence.
 
-## Structure and contracts
+## Structure and compatibility
 
-`registration.py` builds tools and admits replayed inputs using the same closed,
-runtime-free schemas. Its reader branches authorize every call before using the
-existing project, external-corpus, or arXiv service. `runtime.py` admits project
-and response-scoped citation context. `read_file.py` remains the internal PDF
-text/geometry adapter; it no longer caches representations across reads.
+`registration.py` builds only the four search tools. `runtime.py` admits project
+and response-scoped citation context. `read_file.py` implements the internal
+PDF text/geometry reader. `../project_files/source_reader.py` reuses the enabled
+external-corpus and arXiv services. All reads recheck project membership or source
+settings at execution time.
+`../project_files/composite.py` narrowly adapts asynchronous grep aggregation:
+Deep Agents 0.7 otherwise drops earlier collection matches and leaves paths
+unprefixed when a routed backend returns an error with partial matches. The
+adapter preserves native routing, caps, tool signatures, and result formatting.
+Project collections and the application agent use asynchronous operations only;
+the application exposes `astream`/`ainvoke`, with no synchronous filesystem path.
 
-`types.py` describes mutable boundary JSON; `assistant_payloads.py` admits it as
-closed immutable values. Reader artifacts discriminate `kind: "project"` for
-PDF ranges/geometry and `kind: "external"` for source-specific article evidence.
-Streaming selects presentation from that kind. The retained tool discriminator
-is `tool-read_source`; the current schema is replaced in place with no old-reader
-adapters or protocol version increment.
-
-The unified reader remains advertised when external sources are disabled so
-project PDFs remain readable. Execution rechecks project membership and current
-external-source settings. Invalid input and expected availability failures are
-recoverable; internal programming errors propagate.
+`types.py` describes tool payloads; `assistant_payloads.py` admits closed immutable
+values. Source artifacts discriminate project PDF ranges from external evidence.
+The former `read_source` and `list_project_documents` tools remain decodable in
+historical messages but are no longer registered with the model.

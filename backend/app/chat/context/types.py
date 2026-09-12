@@ -19,6 +19,7 @@ from app.chat.context.snapshot import ChatContextRetrySafety, ChatContextRunAccu
 from app.projects.snapshots import (
     ProjectDocumentSnapshot,
 )
+from app.chat.project_external_files import ProjectExternalFiles
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +56,7 @@ class PdfChatModelCallContext(PdfChatContext, PdfChatCorrelationContext):
     contextAccumulator: NotRequired[ChatContextRunAccumulator]
     contextRetrySafety: NotRequired[ChatContextRetrySafety]
     authorizedModelToolNames: NotRequired[tuple[str, ...]]
+    projectExternalFiles: NotRequired[ProjectExternalFiles]
 
 
 @dataclass(frozen=True, slots=True)

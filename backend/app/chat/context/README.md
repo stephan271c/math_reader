@@ -81,8 +81,8 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   tuple/list transformations and must not leak mutable aliases.
 - Persisted message shapes are compact current-baseline contracts. Canonical codecs
   decode strictly; assistant metadata rejects unknown fields.
-- PDF page indexes are zero-based, while OCR markdown lines and `read_source`
-  offsets are one-based. A page cannot exist without a document identity.
+- PDF page indexes and `read_file` offsets are zero-based; OCR Markdown line
+  numbers remain one-based. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed
   documents, reading position, mentioned statements, active selections, and chat
   annotations. Attachment quotation/comment fields escape structural delimiters
@@ -104,15 +104,15 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   satisfying providers that reject empty user messages; accounting observes the
   same projection. Edits preserve attachments and validate resulting nonemptiness
   against canonical metadata, never current client drafts.
-- Model-facing manifests contain document IDs, display titles, exact filename
-  references with `source="project"`, and the current-document
+- Model-facing manifests contain document IDs, display titles, stable `.md`
+  virtual `file_path` values, exact filename references with `source="project"`, and the current-document
   flag without lifecycle status or tool tutorials. Manifests and selection
   auxiliaries are escaped and bounded; truncation is explicit, while admitted
   selection text itself is preserved.
 - Initial/current PDF positions, document changes, and mentioned statements carry
-  the same stored filename reference. An aligned reading position also supplies
-  its canonical one-based starting `offset`, so an already-open document can be
-  read directly. A filename is distinct from the mutable display title and from
+  the same stored filename reference and virtual file path. An aligned reading
+  position also supplies its zero-based starting `offset`, so an already-open
+  document can be read directly. A filename is distinct from the mutable display title and from
   an evidence `source_ref` used in citation markers.
 - Source reads use current content; OCR updates can move continuation positions.
   The current metadata codecs require filenames directly, with no old-message

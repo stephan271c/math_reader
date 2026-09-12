@@ -352,6 +352,33 @@ class ProjectsRepository:
         truncated = len(rows) > PROJECT_DOCUMENT_TOOL_LIMIT
         return rows[:PROJECT_DOCUMENT_TOOL_LIMIT], truncated
 
+    async def list_document_file_page(
+        self,
+        project_id: UUID,
+        *,
+        after: UUID | None = None,
+        limit: int = 500,
+    ) -> list[ProjectDocumentToolRow]:
+        """Page stable file identities so virtual ls/grep cover the whole project."""
+        statement = (
+            select(
+                Document.id,
+                Document.title,
+                Document.original_filename,
+                Document.status,
+                func.coalesce(DocumentArtifact.ocr_revision, 0),
+            )
+            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
+            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
+            .where(ProjectDocument.project_id == project_id)
+            .order_by(Document.id)
+            .limit(limit)
+        )
+        if after is not None:
+            statement = statement.where(Document.id > after)
+        rows = await self.session.execute(statement)
+        return [ProjectDocumentToolRow(*row) for row in rows.all()]
+
     async def has_document(self, project_id: UUID, document_id: UUID) -> bool:
         result = await self.session.scalar(
             select(ProjectDocument.document_id)

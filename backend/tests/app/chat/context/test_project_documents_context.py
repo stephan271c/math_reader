@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from uuid import UUID
+
 import pytest
 
 from app.chat.context import project_documents as project_documents_module
@@ -45,7 +47,8 @@ def test_project_document_context_sizing_formats_each_candidate_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     documents = [
-        _snapshot(f"doc-{index}", title=f"Document {index}.pdf") for index in range(750)
+        _snapshot(str(UUID(int=index + 1)), title=f"Document {index}.pdf")
+        for index in range(750)
     ]
     formatted_indices: list[int] = []
     render_item = rendering_module.render_project_document_item_line
@@ -79,8 +82,8 @@ def test_project_document_context_preserves_exact_fit_and_one_over(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     documents = [
-        _snapshot("doc-1", title="First.pdf"),
-        _snapshot("doc-2", title="Second.pdf"),
+        _snapshot("00000000-0000-0000-0000-000000000001", title="First.pdf"),
+        _snapshot("00000000-0000-0000-0000-000000000002", title="Second.pdf"),
     ]
     monkeypatch.setattr(
         project_documents_module,
@@ -123,8 +126,8 @@ def test_project_document_context_keeps_oversized_first_item(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     documents = [
-        _snapshot("doc-1", title="First.pdf"),
-        _snapshot("doc-2", title="Second.pdf"),
+        _snapshot("00000000-0000-0000-0000-000000000001", title="First.pdf"),
+        _snapshot("00000000-0000-0000-0000-000000000002", title="Second.pdf"),
     ]
     monkeypatch.setattr(
         project_documents_module,
@@ -139,7 +142,7 @@ def test_project_document_context_keeps_oversized_first_item(
 
     assert context["items"] == [
         {
-            "id": "doc-1",
+            "id": "00000000-0000-0000-0000-000000000001",
             "title": "First.pdf",
             "source": "project",
             "reference": "First.pdf",

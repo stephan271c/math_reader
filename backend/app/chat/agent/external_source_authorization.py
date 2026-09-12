@@ -219,7 +219,7 @@ def local_external_source_tool_description(
         "(default []) to search all, or pass an enabled subset. Each reports "
         "success, no_results, or error independently, with up to five results "
         "per source. Read an article or linked article by passing its returned "
-        "source/reference pair to read_source, with its suggested offset when "
+        "file_path to read_file, with its zero-based offset when "
         "supplied. You can also choose another valid offset."
     )
 

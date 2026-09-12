@@ -1,6 +1,7 @@
 """Build statement-index response payloads from repository records."""
 
 from __future__ import annotations
+from app.chat.virtual_paths import document_virtual_path
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -350,6 +351,7 @@ def statement_search_model_result(
         "name": statement_display_name(statement),
         "source": "project",
         "reference": record.document_reference,
+        "file_path": document_virtual_path(statement.document_id),
         "statement": statement.statement_text,
         "proof": statement.proof_text,
         "references": _relationship_names(record.references),
@@ -357,7 +359,7 @@ def statement_search_model_result(
         "source_ref": _statement_citation_id(statement),
     }
     if record.markdown_start_line is not None:
-        result["offset"] = record.markdown_start_line
+        result["offset"] = record.markdown_start_line - 1
     return result
 
 

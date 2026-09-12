@@ -645,7 +645,8 @@ async def test_search_external_sources_serializes_direct_read_reference(
     }
     assert result["reference"] == "internal/path.tex"
     assert result["source"] == "stacks"
-    assert result["offset"] == 7
+    assert result["offset"] == 6
+    assert result["file_path"] == "/external/stacks/internal%2Fpath.tex.md"
     assert "read_ref" not in result
     assert artifact["entries"][0]["canonical_url"] == stacks.canonical_url
     assert artifact["entries"][0]["exact_model_visible_text"] == stacks.model_text

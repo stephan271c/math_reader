@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Any
 from uuid import UUID, uuid4
@@ -95,6 +95,10 @@ class DynamicPdfChatCompactionMiddleware(
 ):
     """Compact older history before any model round that reaches its threshold."""
 
+    def __init__(self, *, is_subagent: bool = False) -> None:
+        super().__init__()
+        self.is_subagent = is_subagent
+
     async def awrap_model_call(
         self,
         request: ModelRequest[PdfChatModelCallContext | None],
@@ -104,6 +108,23 @@ class DynamicPdfChatCompactionMiddleware(
         ],
     ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
         context = _require_context(request.runtime.context)
+        if self.is_subagent:
+            # Delegates share routing context, but their overlapping model
+            # calls and compactions must not replace parent/sibling accounting.
+            # Keep this copy inside model selection so route corrections remain
+            # run-owned; only the parent maintains a reusable provider anchor.
+            execution_ref = _require_execution_ref(context)
+            context = context.copy()
+            context["contextAccumulator"] = ChatContextRunAccumulator(
+                reasoning_detail_required=(
+                    execution_ref.compatibility.preserve_thinking
+                    or execution_ref.compatibility.thinking_mode == "enabled"
+                    or execution_ref.compatibility.reasoning_effort is not None
+                ),
+            )
+            request = replace(
+                request, runtime=request.runtime.override(context=context)
+            )
         route = context["agentRuntimeOverride"].resolved_route
         if route is None:
             return await handler(request)

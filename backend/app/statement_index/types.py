@@ -156,6 +156,7 @@ class StatementSearchMatch(TypedDict):
     name: str
     source: Literal["project"]
     reference: str
+    file_path: str
     offset: NotRequired[int]
     statement: str
     proof: str | None

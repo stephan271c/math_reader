@@ -1,8 +1,8 @@
 # External source reading
 
 `search_external_sources` discovers stored nLab, Stacks, and Wikipedia evidence.
-Each result and resolved linked article supplies `source`, `reference`, and a
-suggested one-based `offset` for `read_source`. Discovery remains separate from
+Each tool result and resolved linked article supplies `source`, `reference`,
+`file_path`, and a suggested zero-based `offset` for `read_file`. Discovery remains separate from
 reading and citation: `reference` locates an article; an existing `source_ref`
 supports the exact `[source:...]` answer citation syntax.
 
@@ -14,12 +14,14 @@ paths; page names resolve through those URLs. Stacks tags locate a containing
 chapter, and every offset is chapter-relative. Discovery of a section therefore
 returns its chapter reference with the section's document-relative offset.
 
-The service loads current stored content on every read. An update between calls
-may move line positions; the caller can restart at 1 or seek to any valid line.
-No content hash or encrypted read token is required. The model receives only
-`source`, `title`, unnumbered LF-normalized `text`, `next_offset`, and supported
-`source_ref`. Artifacts retain raw canonical spans, including original line endings.
-The default window is 200 lines, capped at 2,000 and the shared output-size
+The service loads current stored content on every read. Its internal offsets are
+one-based; the virtual filesystem translates zero-based tool offsets and
+continuations at the boundary. Updates may move line positions. No content hash
+or encrypted read token is required. The service returns `source`, `title`,
+unnumbered LF-normalized `text`, `next_offset`, and supported `source_ref`; the
+filesystem middleware numbers the model-visible source lines. Artifacts retain
+raw canonical spans, including original line endings. The internal default
+window is 200 lines, capped at 2,000 and the shared output-size
 bound. Continuation uses the last actually consumed line. Oversized first lines
 include an explicit truncation marker; artifact canonical evidence covers only
 the returned source prefix, excluding the marker and omitted text.
