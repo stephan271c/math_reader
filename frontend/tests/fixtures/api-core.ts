@@ -179,6 +179,16 @@ export async function installMockApi(
       }
     }
 
+    // Existing workspace fixtures have no generated Markdown documents. Tests
+    // with artifacts register their own handler above this empty collection.
+    if (
+      context.method === "GET" &&
+      /^\/api\/v1\/projects\/[^/]+\/artifacts$/.test(context.path)
+    ) {
+      await fulfillJson(route, { items: [], next_cursor: null });
+      return;
+    }
+
     const detail = unhandledDetail(context);
     reportBrowserContractViolation(page, detail);
     await route.abort("blockedbyclient");

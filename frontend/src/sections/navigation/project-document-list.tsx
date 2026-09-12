@@ -16,6 +16,7 @@ import { PendingArxivDocumentCard } from "./pending-arxiv-document-card";
 import { ProjectDocumentCard } from "./project-document-card";
 
 interface ProjectDocumentListProps {
+  showEmptyState?: boolean;
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   pendingArxivImports: PendingArxivImport[];
   projectDocuments: ProjectDocumentSummaryRead[];
@@ -63,8 +64,9 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
   });
 
   return (
-    <div className="mt-4 flex flex-col gap-3">
-      {props.projectDocuments.length === 0 &&
+    <div className="mt-3 flex flex-col">
+      {props.showEmptyState !== false &&
+        props.projectDocuments.length === 0 &&
         props.pendingArxivImports.length === 0 &&
         props.viewerState.openDocumentIds.length === 0 && (
           <div className="rounded-2xl border border-dashed border-border bg-card px-4 py-5 text-sm text-muted-foreground">

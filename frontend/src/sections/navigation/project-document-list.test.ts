@@ -217,7 +217,7 @@ test("ProjectDocumentList renders valid local document cards", () => {
   );
 
   assert.match(html, /Local\.pdf/);
-  assert.match(html, /uploading/);
+  assert.match(html, /Uploading/);
   assert.match(html, /aria-current="true"/);
   assert.match(html, /aria-label="Activate Local\.pdf"/);
 });
@@ -358,7 +358,7 @@ test("buildProjectDocumentListItems exposes Close without active styling for an 
   assert.ok(item.closeAction);
   assert.equal(item.active, false);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
-  assert.equal(item.statusLabel, null);
+  assert.equal(item.status.tone, "ready");
 
   item.cardAction.onClick();
   item.closeAction?.onClick();
@@ -410,8 +410,6 @@ test("ProjectDocumentList marks an actually open active project document current
   assert.ok(item.closeAction);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
   assert.match(html, /aria-current="true" aria-label="Activate doc-1\.pdf"/);
-  assert.match(html, /border-brand\/50 bg-brand\/6/);
-  assert.match(html, /hover:bg-brand\/10 dark:hover:bg-muted/);
 });
 
 test("buildProjectDocumentListItems keeps viewer-local status labels separate from backend labels", () => {
@@ -447,8 +445,9 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
     viewerState,
   });
 
-  assert.equal(items[0]?.statusLabel, "loading");
-  assert.equal(items[1]?.statusLabel, "error");
+  assert.equal(items[0]?.status.label, "Opening");
+  assert.equal(items[1]?.status.label, "Can't open");
+  assert.equal(items[1]?.processingLabel, "Ready");
 });
 
 test("buildProjectDocumentListItems composes document status and retry policy", () => {
@@ -490,7 +489,7 @@ test("buildProjectDocumentListItems composes document status and retry policy", 
     })),
     [{ disabled: false, label: "Resume extraction", loading: false }],
   );
-  assert.equal(item.statusLabel, "OCR complete");
+  assert.equal(item.processingLabel, "OCR complete");
 
   const [retryAction] = item.retryActions;
   assert.ok(retryAction);
@@ -532,7 +531,7 @@ test("buildProjectDocumentListItems offers processing for uploaded documents", (
     },
   });
 
-  assert.equal(item.statusLabel, "Uploaded");
+  assert.equal(item.processingLabel, "Uploaded");
   assert.deepEqual(
     item.retryActions.map((action) => action.label),
     ["Process PDF"],

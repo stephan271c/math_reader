@@ -16,6 +16,7 @@ import type {
   ChatThreadCreate,
   ChatThreadDetailRead,
   ChatThreadWorkspaceStateUpdate,
+  PublicSavedArtifactResultPart,
 } from "../../src/lib/api-client/types.gen";
 import {
   API_ORIGIN,
@@ -358,13 +359,18 @@ function workspaceStateRead(
   };
 }
 
-function uiMessageStream(messageId: string, text: string): string {
+function uiMessageStream(
+  messageId: string,
+  text: string,
+  savedArtifactResult?: PublicSavedArtifactResultPart,
+): string {
   return (
     [
       { type: "start", messageId },
       { type: "text-start", id: "text-1" },
       { type: "text-delta", id: "text-1", delta: text },
       { type: "text-end", id: "text-1" },
+      ...(savedArtifactResult ? [savedArtifactResult] : []),
       { type: "finish", finishReason: "stop" },
     ]
       .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
@@ -464,7 +470,10 @@ function documentHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
   ];
 }
 
-function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
+function threadHandlers(
+  state: WorkspacePersistenceState,
+  savedArtifactResult?: PublicSavedArtifactResultPart,
+): MockApiHandler[] {
   let createdThreadSequence = 800;
   const createdThreadByKey = new Map<string, ChatThreadDetailRead>();
   const createPayloadByKey = new Map<string, string>();
@@ -723,13 +732,14 @@ function threadHandlers(state: WorkspacePersistenceState): MockApiHandler[] {
               text: responseText,
               state: "done" as const,
             },
+            ...(savedArtifactResult ? [savedArtifactResult] : []),
           ],
           role: "ai",
         },
       ];
       recordCanonicalReplacement(state, streamMatch.threadId);
       await route.fulfill({
-        body: uiMessageStream(assistantId, responseText),
+        body: uiMessageStream(assistantId, responseText, savedArtifactResult),
         headers: {
           ...corsHeaders,
           "content-type": "text/event-stream",
@@ -844,6 +854,7 @@ function chatAnchorHandlers(
 
 export async function setupWorkspacePersistenceMocks(
   page: Page,
+  options: { savedArtifactResult?: PublicSavedArtifactResultPart } = {},
 ): Promise<WorkspacePersistenceRequestLog> {
   const state = createWorkspacePersistenceState();
 
@@ -855,7 +866,7 @@ export async function setupWorkspacePersistenceMocks(
       ...settingsHandlers(),
       ...projectHandlers(),
       ...documentHandlers(state),
-      ...threadHandlers(state),
+      ...threadHandlers(state, options.savedArtifactResult),
       ...chatAnchorHandlers(state),
     ],
     (context) => {

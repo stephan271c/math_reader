@@ -3,6 +3,10 @@
 import { useState } from "react";
 
 import { InfiniteScrollArea } from "@/components/ui/infinite-scroll-area";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useWorkspaceArtifact } from "@/sections/workspace/workspace-artifact-context";
+import { ProjectArtifactList } from "./project-artifact-list";
 import type { ProjectDocumentSummaryRead } from "@/lib/api/backend";
 import { useExtractionSettings } from "@/hooks/use-extraction-settings";
 import { useProjectDocuments } from "@/hooks/use-server-state";
@@ -31,6 +35,7 @@ export function ProjectDocumentsContent({
   } | null>(null);
   const projectDocumentsQuery = useProjectDocuments(apiUrl, projectId);
   const projectDocuments = projectDocumentsQuery.data ?? [];
+  const { selectedArtifact, showPdf } = useWorkspaceArtifact();
   const {
     activateDocument,
     closeDocument,
@@ -81,54 +86,105 @@ export function ProjectDocumentsContent({
 
   return (
     <>
-      <InfiniteScrollArea
-        key={projectId}
-        className={className}
+      <div
+        className={cn("grid min-h-0 grid-rows-2 overflow-hidden", className)}
         data-testid="selected-project-documents"
-        hasMore={projectDocumentsQuery.hasMore}
-        isFetchingMore={projectDocumentsQuery.isFetchingMore}
-        itemCount={projectDocuments.length}
-        loadMore={projectDocumentsQuery.loadMore}
-        errorMessage={
-          projectDocumentsQuery.loadMoreError
-            ? "Could not load more documents. Try again."
-            : null
-        }
-        loadingLabel="Loading documents…"
-        loadMoreLabel="Load more documents"
       >
-        <DocumentUpload
-          onFileSelected={(file) => {
-            void importLocalDocument(file);
-          }}
-        />
-        <ImportArxivDocument
-          apiUrl={apiUrl}
-          extractionSettings={extractionSettings}
-          onImported={(document) => {
-            void openDocument(document);
-          }}
-          projectId={projectId}
-        />
+        <section
+          aria-label="PDFs"
+          className="flex min-h-0 flex-col overflow-hidden border-b border-border"
+        >
+          <h3 className="shrink-0 px-3 py-3 text-sm font-semibold">PDFs</h3>
+          <InfiniteScrollArea
+            key={projectId}
+            className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3"
+            data-testid="project-pdfs-scroll"
+            aria-label="PDF documents"
+            hasMore={projectDocumentsQuery.hasMore}
+            isFetchingMore={projectDocumentsQuery.isFetchingMore}
+            itemCount={projectDocuments.length}
+            loadMore={projectDocumentsQuery.loadMore}
+            errorMessage={
+              projectDocumentsQuery.loadMoreError
+                ? "Could not load more documents. Try again."
+                : null
+            }
+            loadingLabel="Loading documents…"
+            loadMoreLabel="Load more documents"
+          >
+            <DocumentUpload
+              onFileSelected={(file) => {
+                showPdf();
+                void importLocalDocument(file);
+              }}
+            />
+            <ImportArxivDocument
+              apiUrl={apiUrl}
+              extractionSettings={extractionSettings}
+              onImported={(document) => {
+                void openDocument(document);
+              }}
+              projectId={projectId}
+            />
 
-        <ProjectDocumentList
-          activateDocument={activateDocument}
-          closeDocument={closeDocument}
-          localUploadRowStateByViewerId={localUploadRowStateByViewerId}
-          openDocument={openDocument}
-          pendingArxivImports={pendingArxivImports}
-          projectDocuments={projectDocuments}
-          removingDocumentId={removingDocumentId}
-          requestRemoveDocument={(document) =>
-            setPendingRemoval({ document, projectId })
-          }
-          retryingDocumentIds={retryingDocumentIds}
-          retryUpload={retryUpload}
-          viewerIdentity={viewerIdentity}
-          viewerState={viewerState}
-          onRetryProcessing={retryProcessing}
-        />
-      </InfiniteScrollArea>
+            {projectDocumentsQuery.isPending ? (
+              <p role="status" className="mt-4 text-sm text-muted-foreground">
+                Loading PDFs…
+              </p>
+            ) : null}
+            {projectDocumentsQuery.isError ? (
+              <div role="alert" className="mt-4 text-sm text-destructive">
+                <p>Could not load PDFs.</p>
+                <Button
+                  variant="outline"
+                  className="mt-3"
+                  onClick={() => void projectDocumentsQuery.refetch()}
+                >
+                  Try again
+                </Button>
+              </div>
+            ) : null}
+            <ProjectDocumentList
+              showEmptyState={
+                !projectDocumentsQuery.isPending &&
+                !projectDocumentsQuery.isError
+              }
+              activateDocument={activateDocument}
+              closeDocument={closeDocument}
+              localUploadRowStateByViewerId={localUploadRowStateByViewerId}
+              openDocument={openDocument}
+              pendingArxivImports={pendingArxivImports}
+              projectDocuments={projectDocuments}
+              removingDocumentId={removingDocumentId}
+              requestRemoveDocument={(document) =>
+                setPendingRemoval({ document, projectId })
+              }
+              retryingDocumentIds={retryingDocumentIds}
+              retryUpload={retryUpload}
+              viewerIdentity={viewerIdentity}
+              viewerState={
+                selectedArtifact
+                  ? { ...viewerState, activeDocumentId: null }
+                  : viewerState
+              }
+              onRetryProcessing={retryProcessing}
+            />
+          </InfiniteScrollArea>
+        </section>
+        <section
+          aria-label="Artifacts"
+          className="flex min-h-0 flex-col overflow-hidden"
+        >
+          <h3 className="shrink-0 px-3 py-3 text-sm font-semibold">
+            Artifacts
+          </h3>
+          <ProjectArtifactList
+            key={projectId}
+            apiUrl={apiUrl}
+            projectId={projectId}
+          />
+        </section>
+      </div>
 
       <DocumentRemoveDialog
         document={visiblePendingRemoval?.document ?? null}

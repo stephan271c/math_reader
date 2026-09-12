@@ -24,6 +24,12 @@ export function installWorkspaceQueryFixture(
   fixture: WorkspaceQueryFixture,
 ): void {
   queryClient.setQueryData(queryKeys.projects(), fixture.projects);
+  for (const project of fixture.projects) {
+    queryClient.setQueryData(queryKeys.projectArtifacts(project.id), {
+      pages: [{ items: [], next_cursor: null }],
+      pageParams: [null],
+    });
+  }
 
   if (fixture.activeProjectId && fixture.projectDocuments) {
     queryClient.setQueryData(

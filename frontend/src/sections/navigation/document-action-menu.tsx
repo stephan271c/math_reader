@@ -1,6 +1,7 @@
 "use client";
 
-import { Trash2, X } from "lucide-react";
+import type { Ref } from "react";
+import { Info, Trash2, X } from "lucide-react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarOverflowMenu } from "./sidebar-overflow-menu";
@@ -12,23 +13,37 @@ interface DocumentMenuAction {
 
 export function DocumentActionMenu({
   closeAction,
+  detailsAction,
   disabled = false,
   documentTitle,
   removeAction,
+  triggerRef,
 }: {
   closeAction?: DocumentMenuAction;
+  detailsAction?: DocumentMenuAction;
   disabled?: boolean;
   documentTitle: string;
   removeAction?: DocumentMenuAction;
+  triggerRef?: Ref<HTMLButtonElement>;
 }) {
   return (
     <SidebarOverflowMenu
       disabled={disabled}
-      triggerClassName="text-muted-foreground"
+      triggerRef={triggerRef}
+      triggerClassName="text-muted-foreground [@media(pointer:coarse)]:size-11"
       triggerLabel={`Document actions for ${documentTitle}`}
     >
       {(actionSelection) => (
         <>
+          {detailsAction ? (
+            <DropdownMenuItem
+              textValue={detailsAction.label}
+              onSelect={actionSelection(detailsAction.onClick, "after-close")}
+            >
+              <Info className="size-4" />
+              {detailsAction.label}
+            </DropdownMenuItem>
+          ) : null}
           {closeAction ? (
             <DropdownMenuItem
               textValue="Close"

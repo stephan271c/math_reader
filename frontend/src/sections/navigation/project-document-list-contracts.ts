@@ -6,6 +6,11 @@ import type {
 } from "@/lib/pdf/viewer-state";
 import type { LocalDocumentUploadListStateByViewerId } from "@/sections/pdf-viewer/pdf-viewer-upload-context";
 import {
+  localDocumentRowStatus,
+  projectDocumentRowStatus,
+  type DocumentRowStatus,
+} from "./document-row-status";
+import {
   documentProcessingRetryIntentsForDocument,
   type DocumentProcessingRetryIntent,
 } from "@/sections/navigation/document-processing-retry";
@@ -38,7 +43,8 @@ export interface ProjectDocumentListItem {
     onClick: () => void;
   };
   retryActions: DocumentRetryAction[];
-  statusLabel: string | null;
+  status: DocumentRowStatus;
+  processingLabel: string;
   title: string;
 }
 
@@ -54,7 +60,8 @@ export interface LocalDocumentListItem {
     label: string;
     onClick: () => void;
   };
-  statusIcon: "uploading" | "synced" | null;
+  status: DocumentRowStatus;
+  error: string | null;
   statusLabel: string;
   title?: string;
 }
@@ -90,17 +97,7 @@ export function getLocalViewerDocuments(options: {
     });
 }
 
-function projectDocumentStatusLabel(
-  document: ProjectDocumentSummaryRead,
-  viewerDocument: ViewerDocumentSnapshot | undefined,
-) {
-  if (
-    viewerDocument?.status === "loading" ||
-    viewerDocument?.status === "error"
-  ) {
-    return viewerDocument.status;
-  }
-
+function projectDocumentStatusLabel(document: ProjectDocumentSummaryRead) {
   const statusLabel = documentStatusLabelForDocument(document);
   const metadataLabel =
     document.metadata_status === "failed"
@@ -234,7 +231,8 @@ export function buildProjectDocumentListItems(options: {
         retrying: options.retryingDocumentIds.has(document.id),
         onRetryProcessing: options.onRetryProcessing,
       }),
-      statusLabel: projectDocumentStatusLabel(document, viewerDocument),
+      status: projectDocumentRowStatus(document, viewerDocument),
+      processingLabel: projectDocumentStatusLabel(document) ?? "Ready",
       title: document.title,
     };
   });
@@ -271,10 +269,8 @@ export function buildLocalDocumentListItems(options: {
               onClick: () => options.retryUpload(document.id),
             }
           : undefined,
-      statusIcon:
-        uploadState?.status === "uploading" || uploadState?.status === "synced"
-          ? uploadState.status
-          : null,
+      error: document.error,
+      status: localDocumentRowStatus(document, uploadState),
       statusLabel:
         uploadState?.status === "opening"
           ? "opening"

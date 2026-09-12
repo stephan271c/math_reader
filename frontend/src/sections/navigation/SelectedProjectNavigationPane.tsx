@@ -182,7 +182,7 @@ export function SelectedProjectNavigationPane({
       ) : showingDocuments && selectedProject ? (
         <ProjectDocumentsContent
           apiUrl={apiUrl}
-          className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+          className="flex-1"
           projectId={selectedProject.id}
         />
       ) : selectedProject ? (

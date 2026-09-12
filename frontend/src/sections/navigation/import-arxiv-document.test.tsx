@@ -201,7 +201,11 @@ test("submission closes immediately, renders processing, and prevents duplicates
   await waitFor(() => assert.equal(requestCount, 1));
   assert.equal(view.queryByRole("dialog"), null);
   assert.ok(view.getByRole("group", { name: "Document: arXiv 2012.40013" }));
-  assert.ok(view.getByText("Processing"));
+  assert.ok(
+    view.getByRole("button", {
+      name: "Processing details for arXiv 2012.40013: Importing",
+    }),
+  );
 
   await act(async () => {
     pendingResponse.resolve(Response.json(documentFixture()));
@@ -326,7 +330,9 @@ test("pending import settles the exact submitted project after project changes",
   await user.click(view.getByRole("button", { name: "Add from arXiv" }));
   await user.type(view.getByLabelText("arXiv ID or URL"), "2012.40013");
   await user.click(view.getByRole("button", { name: "Import paper" }));
-  await view.findByText("Processing");
+  await view.findByRole("button", {
+    name: "Processing details for arXiv 2012.40013: Importing",
+  });
 
   view.rerender(
     createElement(
