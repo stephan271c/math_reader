@@ -8,7 +8,7 @@ import type { ViewportCapability } from "@embedpdf/plugin-viewport";
 
 import { useViewerDocumentGeometry } from "./use-viewer-document-geometry";
 
-test("projects EmbedPDF 2.14 visible-page metrics through the geometry port", () => {
+test("projects EmbedPDF visible-page metrics through the geometry port", () => {
   const requestedDocuments: string[] = [];
   const scroll = {
     forDocument: (documentId: string) => {

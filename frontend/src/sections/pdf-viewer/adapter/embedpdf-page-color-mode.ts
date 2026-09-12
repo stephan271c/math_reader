@@ -1,5 +1,5 @@
 /**
- * Screen-only dark treatment for EmbedPDF 2.14.x page bitmaps.
+ * Screen-only dark treatment for EmbedPDF page bitmaps.
  *
  * The drop-in viewer renders each visible page inside a rotated, absolutely
  * positioned wrapper with an inline white background. That page contains a
