@@ -83,7 +83,7 @@ def _selection_snapshot(**overrides: object) -> ChatSelection:
     return admitted_chat_selection(payload)
 
 
-def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
+def test_pdf_chat_prompt_states_source_reading_and_citation_policy() -> None:
     prompt = build_pdf_chat_system_prompt(
         _prepared_pdf_chat_context(
             project_id=UUID("9db6430f-139d-4c7d-a5ea-1659c16fe3d4"),
@@ -100,7 +100,8 @@ def test_pdf_chat_prompt_owns_only_cross_tool_evidence_policy() -> None:
     assert "never alter, combine, or reconstruct refs" in prompt
     assert "Do not expose document UUIDs, citation IDs" in prompt
     assert "statement indexes, or internal provenance" in prompt
-    assert "reference names a source for reading" in prompt
+    assert "Read sources using their returned file_path" in prompt
+    assert "source_ref identifies evidence for citation" in prompt
     for tool_local_term in (
         "scope='current_pdf'",
         "scope='document'",
