@@ -513,8 +513,10 @@ async def test_llm_extraction_observer_records_one_completed_event_per_new_chunk
     assert "observability_metadata" not in request_kwargs[0]
 
 
+@pytest.mark.parametrize("as_singleton", [False, True])
 async def test_optional_field_repair_is_observable_without_output_retry(
     monkeypatch: pytest.MonkeyPatch,
+    as_singleton: bool,
 ) -> None:
     provider_calls = 0
     statement = _statement_payload(statement="Theorem 1. Optional repair.")
@@ -530,7 +532,7 @@ async def test_optional_field_repair_is_observable_without_output_retry(
         nonlocal provider_calls
         del args, kwargs
         provider_calls += 1
-        return _provider_completion([statement])
+        return _provider_completion(statement if as_singleton else [statement])
 
     [part], observer = await _run_one_chunk_output_attempt_scenario(
         monkeypatch,
@@ -733,13 +735,6 @@ async def test_unsupported_responses_sdk_object_is_only_usage_failure(
             "length",
             "incomplete_finish_reason",
             id="incomplete-finish",
-        ),
-        pytest.param(
-            _statement_payload(statement="Singleton repaired candidate")
-            | {"author_label": {"unexpected": True}},
-            "stop",
-            "unsupported_top_level",
-            id="singleton",
         ),
         pytest.param(
             [

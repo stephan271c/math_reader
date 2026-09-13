@@ -9,7 +9,6 @@ import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import ValidationError
 
-from app.chat.agent.checkpoint_forking import _copy_with_remapped_message_ids
 from app.chat.agent.model_history_lowering import (
     ModelHistoryLoweringError,
     lower_model_history,
@@ -349,32 +348,6 @@ def test_empty_human_without_attachment_context_is_rejected(context):
             messages,
             target=environment_model_execution_ref(provider="openai", model="test"),
         )
-
-
-def test_checkpoint_fork_remaps_source_identity_without_rewriting_literal_quotes():
-    source_id, target_id = uuid4(), uuid4()
-    annotation = _annotation(
-        source_message_id=source_id,
-        selected_text=str(source_id),
-        comment=str(source_id),
-    )
-    context = SystemMessage(content=render_chat_annotations_context([annotation]))
-    cloned = _copy_with_remapped_message_ids(
-        {"messages": [context, HumanMessage(content="")]},
-        message_id_map={source_id: target_id},
-    )
-    xml = ET.fromstring(cloned["messages"][0].content)
-    assert xml[0].attrib["source_message_id"] == str(target_id)
-    assert xml[0].find("selected_text").text == str(source_id)
-    assert xml[0].find("user_comment").text == str(source_id)
-    assert str(target_id) not in context.content
-    lowered = lower_model_history(
-        cloned["messages"],
-        target=environment_model_execution_ref(provider="openai", model="test"),
-    )
-    assert lowered[0].content == ""
-    assert lowered[1].content == cloned["messages"][0].content
-    assert cloned["messages"][1].content == ""
 
 
 @pytest.mark.parametrize(("pdf", "chat"), [(True, False), (False, True), (True, True)])

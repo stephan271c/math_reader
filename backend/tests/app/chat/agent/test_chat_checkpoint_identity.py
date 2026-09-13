@@ -391,7 +391,7 @@ async def test_selected_checkpoint_cannot_be_read_from_another_thread(
 @pytest.mark.parametrize(
     ("config_key", "incorrect_value"),
     [
-        ("thread_id", f"{PDF_CHAT_CHECKPOINT_NS}:{uuid4()}"),
+        ("thread_id", f"{PDF_CHAT_CHECKPOINT_NS}:{UUID(int=1)}"),
         ("checkpoint_ns", "another-namespace"),
         ("checkpoint_id", "unselected-checkpoint"),
     ],

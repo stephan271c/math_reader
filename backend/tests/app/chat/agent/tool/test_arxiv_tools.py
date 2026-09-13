@@ -72,7 +72,6 @@ class _Service:
             versioned_arxiv_id="2012.40076v2",
             title="Exact Paper",
             renderer=ArxivRenderer.ar5iv,
-            content_hash="a" * 64,
             converter_fingerprint="test-converter-v1",
             fetched_at=datetime(2024, 2, 3, tzinfo=UTC),
             text="## Main theorem\nExact $x+y$ window.",

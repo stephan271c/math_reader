@@ -257,10 +257,11 @@ def test_resolved_current_pdf_rejects_partial_or_mismatched_facts() -> None:
 
 
 def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:
+    document_id = str(uuid4())
     current_pdf = CurrentPdfContext(
         name="Paper.pdf",
         reference="Paper.pdf",
-        document_id="doc-1",
+        document_id=document_id,
         page=CurrentPdfPage(page_index=2, markdown_window=None),
     )
 
@@ -272,7 +273,7 @@ def test_unmapped_page_is_immutable_and_renders_derived_page_number() -> None:
     assert current_pdf.to_metadata() == {
         "name": "Paper.pdf",
         "reference": "Paper.pdf",
-        "document_id": "doc-1",
+        "document_id": document_id,
         "page": {"page_index": 2, "markdown_window": None},
     }
 

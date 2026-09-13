@@ -224,6 +224,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert set(human["properties"]) == {
         "id",
         "role",
+        "checkpoint_actions",
         "parts",
         "selections",
         "chat_annotations",
@@ -232,6 +233,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     assert set(assistant["properties"]) == {
         "id",
         "role",
+        "checkpoint_actions",
         "parts",
         "citation_context",
         "activity_duration_ms",
@@ -256,6 +258,13 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     expected_part_types = {
         "text",
         "reasoning",
+        "tool-ls",
+        "tool-read_file",
+        "tool-write_file",
+        "tool-edit_file",
+        "tool-grep",
+        "tool-task",
+        "tool-write_todos",
         "tool-list_project_documents",
         "tool-search_project",
         "tool-read_source",
@@ -267,6 +276,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "data-rag-sources",
         "data-read-file-result",
         "data-project-documents-result",
+        "data-saved-artifact-result",
+        "data-citation-exclusions",
         "data-external-source-tool-result",
         "data-statement-mention-annotations",
     }

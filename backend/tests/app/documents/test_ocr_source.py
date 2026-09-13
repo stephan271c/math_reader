@@ -220,7 +220,7 @@ async def test_layout_source_propagates_current_alignment_invariant_errors(
         )
 
 
-async def test_document_ocr_source_rejects_pages_without_retained_blocks(
+async def test_document_ocr_source_preserves_pages_without_retained_blocks(
     session_factory,
 ) -> None:
     document_id = uuid4()
@@ -231,8 +231,11 @@ async def test_document_ocr_source_rejects_pages_without_retained_blocks(
     )
 
     async with session_factory() as session:
-        with pytest.raises(ValueError, match="retained text block"):
-            await load_document_ocr_source(session, document_id=document_id)
+        source = await load_document_ocr_source(session, document_id=document_id)
+
+    assert source.content.copy_blocks() == [[]]
+    assert source.content.page_count == 1
+    assert source.content.block_count == 0
 
 
 async def test_document_ocr_source_mechanically_hydrates_canonical_persisted_blocks(

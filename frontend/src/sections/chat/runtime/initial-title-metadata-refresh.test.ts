@@ -147,8 +147,15 @@ test(
       invalidationsBeforeTitle,
     );
     assert.ok(
-      titleInvalidations.every((queryKey) =>
-        isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)),
+      titleInvalidations.some((queryKey) =>
+        isDeepStrictEqual(queryKey, queryKeys.projectArtifacts(projectA)),
+      ),
+    );
+    assert.ok(
+      titleInvalidations.every(
+        (queryKey) =>
+          isDeepStrictEqual(queryKey, queryKeys.projectThreadsRoot(projectA)) ||
+          isDeepStrictEqual(queryKey, queryKeys.projectArtifacts(projectA)),
       ),
     );
     assert.equal(

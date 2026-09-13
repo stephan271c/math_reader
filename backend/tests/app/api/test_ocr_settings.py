@@ -85,7 +85,7 @@ async def test_get_and_put_do_not_probe_or_report_active_mineru_readiness(
         active=active,
     )
     monkeypatch.setattr(
-        "app.ingestion.ocr_providers.mineru_runtime.shutil.which",
+        "app.ingestion.ocr_providers.mineru_runtime.discover_mineru",
         lambda name: pytest.fail(f"settings request probed configured runtime: {name}"),
     )
 

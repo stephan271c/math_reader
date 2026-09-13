@@ -53,7 +53,6 @@ class ArticleService:
             versioned_arxiv_id="2012.40076v2",
             title="A useful article",
             renderer=ArxivRenderer.ar5iv,
-            content_hash="a" * 64,
             converter_fingerprint="fixture",
             fetched_at=datetime(2024, 1, 1, tzinfo=UTC),
             text=text,

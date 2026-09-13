@@ -43,6 +43,7 @@ from app.chat.streaming.response import (
     ReaderStreamingResponse,
 )
 from app.external_sources.models import ExternalSourcePreferenceSource
+from app.external_sources.errors import ExternalSourceNotFoundError
 from app.settings.external_sources import ExternalSourceSettingsService
 from tests.app.chat_agent_helpers import ScriptedToolChatModel
 from tests.app.chat_message_test_support import list_persisted_chat_messages
@@ -300,10 +301,11 @@ async def test_initial_submit_seeds_from_clean_root_despite_orphan_checkpoint(
     ] == ["fresh prompt"]
 
 
-async def test_retained_bad_read_source_recovers_and_stays_private(
+async def test_retained_bad_external_read_file_recovers_and_stays_private(
     client,
     app,
     session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     private_reference = (
         "postgres://user:credential@private-host/db /tmp/private-corpus password=secret"
@@ -315,12 +317,11 @@ async def test_retained_bad_read_source_recovers_and_stays_private(
                 tool_errors = [
                     message
                     for message in messages
-                    if isinstance(message, ToolMessage)
-                    and message.name == "read_source"
+                    if isinstance(message, ToolMessage) and message.name == "read_file"
                 ]
                 assert len(tool_errors) == 1
                 assert tool_errors[0].status == "error"
-                assert "Invalid read_source arguments" in str(tool_errors[0].content)
+                assert "Source reference was not found" in str(tool_errors[0].content)
                 assert private_reference not in str(tool_errors[0].content)
                 assert "credential" not in str(tool_errors[0].content)
             return super()._generate(
@@ -336,16 +337,23 @@ async def test_retained_bad_read_source_recovers_and_stays_private(
             enabled=True,
         )
 
+    async def failing_read(**_kwargs):
+        raise ExternalSourceNotFoundError(private_reference)
+
+    monkeypatch.setattr(
+        "app.chat.agent.project_files.source_reader.external_source_read_impl",
+        failing_read,
+    )
+
     model = ObservingRecoveryModel(
         responses=[
             AIMessage(
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_source",
+                        "name": "read_file",
                         "args": {
-                            "source": "nlab",
-                            "reference": {"private": private_reference},
+                            "file_path": "/external/nlab/private.md",
                         },
                         "id": "call-private-external-source",
                         "type": "tool_call",
@@ -378,16 +386,18 @@ async def test_retained_bad_read_source_recovers_and_stays_private(
     assert len(public_messages) == 2
     assistant = public_messages[1]
     tool_part = next(
-        part for part in assistant["parts"] if part["type"] == "tool-read_source"
+        part for part in assistant["parts"] if part["type"] == "tool-read_file"
     )
     assert tool_part == {
         "id": f"part-{assistant['id']}-0",
-        "type": "tool-read_source",
+        "type": "tool-read_file",
         "toolCallId": "call-private-external-source",
         "state": "output-error",
-        "input": {"summary": "Invalid arguments for read source"},
-        "title": "Reading source",
-        "errorText": "Invalid read_source arguments. Copy the matching source/reference pair from document context, listing, or search; remove unknown fields.",
+        "input": {
+            "summary": "/external/nlab/private.md, starting at offset 0, up to 100 lines"
+        },
+        "title": "Reading file",
+        "errorText": "Error: Source reference was not found. Copy file_path from source discovery.",
     }
     assert assistant["parts"][-1] == {
         "id": f"part-{assistant['id']}-1",

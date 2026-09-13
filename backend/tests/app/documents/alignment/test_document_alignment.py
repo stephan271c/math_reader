@@ -262,7 +262,6 @@ async def test_repository_alignment_sources_reject_missing_artifact(
         ("ocr_markdown", None),
         ("ocr_markdown", "   "),
         ("ocr_blocks_json", None),
-        ("ocr_blocks_json", []),
     ],
 )
 async def test_repository_build_source_rejects_incomplete_ocr_bundle(

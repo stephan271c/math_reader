@@ -1,13 +1,11 @@
 from __future__ import annotations
 
 
-import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.enums import ChatMessageRole
 from app.chat.models import ChatMessage, ChatThread
-from app.documents.alignment.sources import AlignmentSourceOcrNotReadyError
 from app.documents.enums import DocumentStatus
 from app.documents.models import Document, DocumentArtifact
 from app.documents.repositories.documents import DocumentsRepository
@@ -229,7 +227,7 @@ async def test_app_factory_mark_ocr_ready_updates_document_and_source_artifact(
     assert artifact.source_pdf is None
 
 
-async def test_app_factory_partial_ocr_defaults_are_not_alignment_ready(
+async def test_app_factory_partial_ocr_defaults_preserve_empty_blocks(
     app_factory: AppTestFactory,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -241,10 +239,10 @@ async def test_app_factory_partial_ocr_defaults_are_not_alignment_ready(
         assert artifact.source_pdf == partial_non_alignment_ocr_source_pdf()
         assert artifact.ocr_blocks_json == partial_non_alignment_ocr_blocks_json()
 
-        with pytest.raises(AlignmentSourceOcrNotReadyError, match="retained text"):
-            await DocumentsRepository(session).get_alignment_page_build_source(
-                document_id
-            )
+        source = await DocumentsRepository(session).get_alignment_page_build_source(
+            document_id
+        )
+        assert source.source.content.copy_blocks() == [[]]
 
 
 async def test_app_factory_create_alignment_ready_document_creates_coherent_source(

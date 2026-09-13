@@ -30,6 +30,7 @@ import {
   documentFixture,
   initialData,
 } from "@/sections/workspace/workspace-scope-test-support";
+import { WorkspaceArtifactProvider } from "@/sections/workspace/workspace-artifact-context";
 
 const DOCUMENT_ID = "doc-active";
 const PROJECT_ID = "project-1";
@@ -172,12 +173,16 @@ test("production identity and highlight runtimes follow adapter document state",
           PdfViewerUploadRuntimeProviders,
           { localUploadBackendDocumentIds: {}, uploadFacade },
           createElement(
-            PdfViewerIdentityRuntime,
-            null,
+            WorkspaceArtifactProvider,
+            { projectId: PROJECT_ID },
             createElement(
-              PdfViewerHighlightRuntime,
+              PdfViewerIdentityRuntime,
               null,
-              createElement(Probe),
+              createElement(
+                PdfViewerHighlightRuntime,
+                null,
+                createElement(Probe),
+              ),
             ),
           ),
         ),

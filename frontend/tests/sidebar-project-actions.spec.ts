@@ -67,7 +67,7 @@ test("project-scoped new chat creates visible canonical history", async ({
   await page.keyboard.press("Enter");
 
   await expect(
-    page.getByText("Beta detail question", { exact: true }),
+    page.getByRole("paragraph").filter({ hasText: /^Beta detail question$/ }),
   ).toBeVisible();
   await expect(
     page.getByText("Streamed answer for Beta detail question"),

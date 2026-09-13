@@ -1004,7 +1004,18 @@ async def test_output_contract_failure_is_resumable_with_fresh_missing_chunk_bud
                 )
             )
         )
-        assert [part.chunk_id for part in failed_parts] == ["chunk_001"]
+        assert {part.chunk_id for part in failed_parts} == {"chunk_001", "chunk_002"}
+        assert (
+            next(
+                part for part in failed_parts if part.chunk_id == "chunk_001"
+            ).normalized_result_json
+            is not None
+        )
+        failed_part = next(
+            part for part in failed_parts if part.chunk_id == "chunk_002"
+        )
+        assert failed_part.normalized_result_json is None
+        assert failed_part.raw_responses is not None
         assert (
             await session.scalars(
                 select(DocumentStatement).where(

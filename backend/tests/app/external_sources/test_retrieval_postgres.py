@@ -532,7 +532,7 @@ The quasaric frobnicator argument proves the assertion uniquely.
     result = group["results"][0]
     assert result["source"] == "stacks"
     assert result["reference"] == "fixture-descent.tex"
-    assert result["offset"] >= 1
+    assert result["offset"] >= 0
     assert result["text"] == statement_proof_chunk.model_text
     assert statement.content in result["text"]
     assert proof.content in result["text"]
@@ -548,7 +548,7 @@ The quasaric frobnicator argument proves the assertion uniquely.
         session_factory=postgres_session_factory,
         source=result["source"],
         reference=result["reference"],
-        offset=result["offset"],
+        offset=result["offset"] + 1,
         limit=50,
     )
 

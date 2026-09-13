@@ -933,12 +933,19 @@ test(
         ),
       );
       assert.ok(
+        settlementInvalidations.some((queryKey) =>
+          isDeepStrictEqual(queryKey, queryKeys.projectArtifacts(projectA)),
+        ),
+      );
+      assert.ok(
         settlementInvalidations.every(
           (queryKey) =>
             isDeepStrictEqual(
               queryKey,
               queryKeys.projectThreadsRoot(projectA),
-            ) || isDeepStrictEqual(queryKey, queryKeys.threadMessages(threadA)),
+            ) ||
+            isDeepStrictEqual(queryKey, queryKeys.threadMessages(threadA)) ||
+            isDeepStrictEqual(queryKey, queryKeys.projectArtifacts(projectA)),
         ),
       );
     }, boundedWait);

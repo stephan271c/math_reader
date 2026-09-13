@@ -16,6 +16,11 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
         ("patch", "/api/v1/projects/{project_id}"): "updateProject",
         ("delete", "/api/v1/projects/{project_id}"): "deleteProject",
         ("get", "/api/v1/projects/{project_id}/documents"): "listProjectDocuments",
+        ("get", "/api/v1/projects/{project_id}/artifacts"): "listProjectArtifacts",
+        (
+            "get",
+            "/api/v1/projects/{project_id}/artifacts/{artifact_id}",
+        ): "getProjectArtifact",
         (
             "get",
             "/api/v1/projects/{project_id}/documents/search",
@@ -199,7 +204,7 @@ def test_openapi_uses_stable_operation_ids(openapi_schema: dict) -> None:
     }
 
     assert actual == expected
-    assert len(actual) == 61
+    assert len(actual) == 63
 
 
 def test_openapi_discriminators_reference_their_declared_union_members(

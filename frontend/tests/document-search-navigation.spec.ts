@@ -41,7 +41,7 @@ test("Documents automatically append twenty at a time when their pane scrolls ne
   await page.goto("/");
   await openSelectedProjectDetail(page, "Alpha Persisted Project");
   await openProjectDocumentsView(page, "Alpha Persisted Project");
-  const pane = page.getByTestId("selected-project-documents");
+  const pane = page.getByTestId("project-pdfs-scroll");
   const rows = pane.getByRole("group", { name: /^Document: Scroll Paper/ });
   await expect(rows).toHaveCount(50);
   expect(requests.every((url) => url.searchParams.get("cursor") === null)).toBe(
@@ -157,7 +157,7 @@ test("Documents search opens a result beyond the first 50 and preserves list pag
   await expect(
     page.getByRole("group", { name: "Document: Loaded Paper 49", exact: true }),
   ).toBeVisible();
-  await page.getByTestId("selected-project-documents").evaluate((element) => {
+  await page.getByTestId("project-pdfs-scroll").evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect
@@ -220,7 +220,7 @@ test("background metadata refreshes an open title while preserving selection and
   await page.goto("/");
   await openSelectedProjectDetail(page, "Alpha Persisted Project");
   await openProjectDocumentsView(page, "Alpha Persisted Project");
-  await page.getByTestId("selected-project-documents").evaluate((element) => {
+  await page.getByTestId("project-pdfs-scroll").evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect(
@@ -234,7 +234,10 @@ test("background metadata refreshes an open title while preserving selection and
     page.getByRole("button", { name: "Retry metadata", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByText("Extracting title and concepts", { exact: true }),
+    page.getByRole("button", {
+      name: `Processing details for ${title}: Metadata`,
+      exact: true,
+    }),
   ).toBeVisible();
   metadataStatus = "succeeded";
   title = "Category Theory";
@@ -247,7 +250,7 @@ test("background metadata refreshes an open title while preserving selection and
   await expect(
     page.getByRole("group", { name: `Document: ${tail.title}`, exact: true }),
   ).toBeVisible();
-  await page.getByTestId("selected-project-documents").evaluate((element) => {
+  await page.getByTestId("project-pdfs-scroll").evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
   await expect.poll(() => listCursors.at(-1)).toBe("after-tail");

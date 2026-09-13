@@ -78,6 +78,7 @@ def test_openapi_project_document_contracts_are_bounded_and_compact(
         "completed",
         "total",
         "failure",
+        "provider_recovery",
     }
     assert processing_status["properties"]["phase"]["enum"] == [
         "uploaded",

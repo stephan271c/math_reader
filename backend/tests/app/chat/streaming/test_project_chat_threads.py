@@ -312,6 +312,7 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
     assert newest["messages"][0] == {
         "id": str(assistant_id),
         "role": "ai",
+        "checkpoint_actions": "none",
         "parts": [
             {
                 "id": f"part-{assistant_id}-0",
@@ -329,6 +330,7 @@ async def test_public_history_is_bounded_and_paginates_older_rows(
         {
             "id": str(human_id),
             "role": "human",
+            "checkpoint_actions": "none",
             "parts": [
                 {
                     "id": f"part-{human_id}-0",
@@ -412,6 +414,7 @@ async def test_public_history_does_not_duplicate_checkpoint_model_route(
         {
             "id": str(unanswered_human_id),
             "role": "human",
+            "checkpoint_actions": "none",
             "parts": [
                 {
                     "id": f"part-{unanswered_human_id}-0",
@@ -481,6 +484,7 @@ async def test_current_assistant_text_is_serialized_exactly_once(
     assert row == {
         "id": str(assistant_id),
         "role": "ai",
+        "checkpoint_actions": "none",
         "parts": [
             {
                 "id": f"part-{assistant_id}-0",

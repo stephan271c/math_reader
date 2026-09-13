@@ -47,7 +47,8 @@ async def test_fork_remaps_state_once_without_mutating_the_source() -> None:
                         '<chat_annotations count="1">\n'
                         f'<chat_annotation index="1" source_message_id="{assistant_id}" '
                         'source_role="assistant" body_index="0">\n'
-                        "<selected_text>Evidence</selected_text>\n"
+                        f"<selected_text>{assistant_id}</selected_text>\n"
+                        f"<user_comment>{assistant_id}</user_comment>\n"
                         "</chat_annotation>\n</chat_annotations>"
                     ),
                     id="annotation-context",
@@ -90,6 +91,10 @@ async def test_fork_remaps_state_once_without_mutating_the_source() -> None:
         (AIMessage, str(copied_assistant_id)),
     ]
     assert f'source_message_id="{copied_assistant_id}"' in copied_messages[0].content
+    assert (
+        f"<selected_text>{assistant_id}</selected_text>" in copied_messages[0].content
+    )
+    assert f"<user_comment>{assistant_id}</user_comment>" in copied_messages[0].content
     assert (
         await history.state_for_checkpoint(thread_id=source_id, ref=source_ref)
     ).values == source_before
