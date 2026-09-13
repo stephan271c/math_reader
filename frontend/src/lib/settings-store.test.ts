@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { migrateSettingsState, useSettingsStore } from "./settings-store";
+import {
+  normalizePersistedSettingsState,
+  useSettingsStore,
+} from "./settings-store";
 
 test("settings store starts with no extraction override intent", () => {
   assert.equal(useSettingsStore.getState().extractionChunkLimit, undefined);
@@ -19,20 +22,20 @@ test("settings store canonicalizes invalid chunk limits", () => {
   assert.equal(useSettingsStore.getState().extractionChunkLimit, 12000);
 });
 
-test("settings migration preserves the current extraction chunk limit", () => {
-  const migrated = migrateSettingsState({
+test("persisted settings normalization preserves the current extraction chunk limit", () => {
+  const normalized = normalizePersistedSettingsState({
     extractionChunkLimit: 12000,
     apiKey: "secret sentinel",
-  }) as Record<string, unknown>;
+  });
 
-  assert.deepEqual(migrated, {
+  assert.deepEqual(normalized, {
     extractionChunkLimit: 12000,
     extractionConcurrency: undefined,
   });
 });
 
-test("settings migration rejects invalid chunk limits", () => {
-  assert.deepEqual(migrateSettingsState({ extractionChunkLimit: 0 }), {
+test("persisted settings normalization rejects invalid chunk limits", () => {
+  assert.deepEqual(normalizePersistedSettingsState({ extractionChunkLimit: 0 }), {
     extractionChunkLimit: undefined,
     extractionConcurrency: undefined,
   });
@@ -47,16 +50,16 @@ test("concurrency updates preserve chunk size and reject invalid persisted value
   assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
   store.setExtractionSettings({ extractionChunkLimit: 9000 });
   assert.equal(useSettingsStore.getState().extractionConcurrency, 4);
-  assert.deepEqual(migrateSettingsState(useSettingsStore.getState()), {
+  assert.deepEqual(normalizePersistedSettingsState(useSettingsStore.getState()), {
     extractionChunkLimit: 9000,
     extractionConcurrency: 4,
   });
 
   for (const value of [0, -1, 1.5, NaN, Infinity, "4", true]) {
-    const migrated = migrateSettingsState({
+    const normalized = normalizePersistedSettingsState({
       extractionConcurrency: value,
-    }) as Record<string, unknown>;
-    assert.equal(migrated.extractionConcurrency, undefined);
+    });
+    assert.equal(normalized.extractionConcurrency, undefined);
   }
   store.setExtractionSettings({ extractionConcurrency: undefined });
   assert.equal(useSettingsStore.getState().extractionConcurrency, undefined);

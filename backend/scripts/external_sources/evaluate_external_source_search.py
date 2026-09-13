@@ -313,7 +313,7 @@ async def build_report(
         for source in sources
     }
     return {
-        "schema_version": 2,
+        "schema_version": 1,
         "run_metadata": {
             "generated_at": datetime.now(UTC).isoformat(),
             "fixture": str(fixture.resolve()),

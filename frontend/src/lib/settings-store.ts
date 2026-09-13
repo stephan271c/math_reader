@@ -27,7 +27,9 @@ function normalizedChunkLimit(value: unknown): number | undefined {
     : undefined;
 }
 
-export function migrateSettingsState(persistedState: unknown): unknown {
+export function normalizePersistedSettingsState(
+  persistedState: unknown,
+): PersistedSettingsState {
   if (!persistedState || typeof persistedState !== "object") {
     return initialState;
   }
@@ -73,11 +75,10 @@ export const useSettingsStore = create<SettingsState>()(
     }),
     {
       name: "lg:chat:settings",
-      version: 2,
-      migrate: migrateSettingsState,
+      version: 1,
       merge: (persistedState, currentState) => ({
         ...currentState,
-        ...(migrateSettingsState(persistedState) as PersistedSettingsState),
+        ...normalizePersistedSettingsState(persistedState),
       }),
       partialize: (state): PersistedSettingsState => ({
         extractionChunkLimit: state.extractionChunkLimit,
