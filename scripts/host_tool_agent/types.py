@@ -78,4 +78,6 @@ class Configuration:
     pdflatex: ToolCapability
     lualatex: ToolCapability
     synctex: ToolCapability
+    xelatex: ToolCapability
+    latex: ToolCapability
     mineru_search_path: str | None = None

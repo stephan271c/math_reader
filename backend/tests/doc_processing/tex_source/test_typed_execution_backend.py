@@ -189,7 +189,7 @@ def test_typed_backend_queries_exact_final_recorder_spelling(tmp_path: Path) -> 
     (tmp_path / "doc").mkdir()
     (tmp_path / "sections").mkdir()
     (tmp_path / "doc" / "main.tex").write_text(
-        r"\input{../sections/body}", encoding="utf-8"
+        r"\input{sections/body}", encoding="utf-8"
     )
     (tmp_path / "sections" / "body.tex").write_text("body", encoding="utf-8")
 
@@ -201,9 +201,9 @@ def test_typed_backend_queries_exact_final_recorder_spelling(tmp_path: Path) -> 
             target.with_suffix(".pdf").write_bytes(b"pdf")
             target.with_suffix(".synctex").write_bytes(b"synctex")
             target.with_suffix(".fls").write_text(
-                f"PWD {execution_root}/doc\n"
-                f"INPUT {target.name}\n"
-                "INPUT ../sections/./body.tex\n",
+                f"PWD {execution_root}\n"
+                f"INPUT {kwargs['target_member']}\n"
+                "INPUT sections/./body.tex\n",
                 encoding="utf-8",
             )
             return TexSynctexCompilationOutcome(
@@ -232,7 +232,7 @@ def test_typed_backend_queries_exact_final_recorder_spelling(tmp_path: Path) -> 
 
     query = backend.synctex_calls[-1]["queries"][0]
     assert query.source_member == "sections/body.tex"
-    assert query.recorder_spelling == "../sections/./body.tex"
+    assert query.recorder_spelling == "sections/./body.tex"
 
 
 def test_typed_backend_releases_artifact_when_cancelled_after_compile(

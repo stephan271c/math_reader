@@ -22,8 +22,10 @@ owns materialization, source traversal, extraction, and contract validation.
 - `extraction.py` is the main orchestrator. It separates stable source analysis
   from optional AUX-dependent finalization and assembles the canonical
   `TexExtractionResult`.
-- `aux_compiler.py` runs the bounded local `pdflatex`/`lualatex` fallback
-  workflow. Its immutable result retains only useful label-number mappings,
+- `compile_plan.py` selects engines from arXiv metadata, editor directives, and
+  recognizable source requirements. `aux_compiler.py` ranks declared roots or
+  complete documents using the static selector's scoring rules. Its immutable
+  result retains only useful label-number mappings,
   bibliography markers, recorder-selected source inputs, and warning codes.
 - `synctex.py` optionally performs one bounded non-draft pass in a private copy
   of the selected source tree, queries statement and proof source spans, and
@@ -120,6 +122,28 @@ for persisted arXiv source. Downstream reconciliation consumes
   graph, while AUX mappings directly enrich author-visible numbers and
   bibliography markers. Missing or unusable outputs leave the deterministic
   static extraction intact.
+- `00README.json` supplies ordered top-level files, ignored files, and the
+  compiler. An invalid declared root does not authorize compiling another file.
+  Supported engines are pdfLaTeX, LuaLaTeX, XeLaTeX, and LaTeX (DVI AUX only).
+  TeX Live version declarations do not provision historical installations.
+- Without declared roots, conventional main filenames and document commands
+  identify likely entry points. A main file may import its document class from
+  a preamble; the presence of `\documentclass` alone does not outrank it.
+- Both local and host compilation run from the archive root, with artifacts
+  retained beside the selected main file using `-output-directory` when nested.
+  SyncTeX recorder spellings and queries use the same working directory.
+- Without an explicit engine, source requirements can select LuaLaTeX/XeLaTeX
+  before launch; otherwise a bounded pdfLaTeX/LuaLaTeX fallback remains.
+  Missing inputs do not trigger another engine for that root. Timeouts and
+  unclassified failures can still try another compatible engine. A successful
+  process with an unusable recorder does not rerun the same root with another
+  engine. A fixed engine may run once more when a failed pass produces useful
+  changed AUX data and explicitly requests a rerun. Partial AUX mappings remain
+  useful when compilation fails.
+- Host protocol version 2 carries the same fixed commands and bounded missing-
+  input/rerun diagnostic codes. Restart the host agent with the updated backend;
+  version 1 agents are rejected because their compiler and SyncTeX working
+  directories follow the old convention. Compiler logs stay on the host.
 - SyncTeX pages are bounded search hints, never admission authority. Statements
   and proofs retain only sorted zero-based page tuples; reconciliation first
   searches OCR page neighborhoods intersected with source-order bounds, then

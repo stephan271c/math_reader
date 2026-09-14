@@ -601,7 +601,7 @@ def test_mineru_optional_host_agent_lifecycle_is_separate_from_compose_worker(
     wire_path = root / "backend" / "host_tool_wire" / "__init__.py"
     wire_source = wire_path.read_text(encoding="utf-8")
     for original, replacement in (
-        ("PROTOCOL_VERSION = 1", "PROTOCOL_VERSION = 7"),
+        ("PROTOCOL_VERSION = 2", "PROTOCOL_VERSION = 7"),
         ('AUTH_HEADER = "Authorization"', 'AUTH_HEADER = "X-Math-Reader-Test"'),
         ('HEALTH_PATH = "/v1/health"', 'HEALTH_PATH = "/v7/readiness"'),
     ):

@@ -69,13 +69,7 @@ class _BibliographyFallbackRunner:
     def _run(self, engine: str, target: str, cwd: Path) -> AuxProcessOutcome:
         call = (engine, target)
         self.calls.append(call)
-        if call[0] == "pdflatex" and len(self.calls) == 1:
-            return AuxProcessOutcome(
-                return_code=1,
-                timed_out=False,
-                diagnostic="synthetic pdfLaTeX incompatibility",
-            )
-        if call[0] == "lualatex" and len(self.calls) == 2:
+        if call[0] == "lualatex" and len(self.calls) == 1:
             (cwd / Path(call[1]).with_suffix(".aux").name).write_bytes(_FALLBACK_AUX)
             (cwd / Path(call[1]).with_suffix(".fls").name).write_text(
                 f"PWD {cwd}\nINPUT {call[1]}\n",
@@ -149,7 +143,7 @@ def _bibliography_target(
     return target
 
 
-def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries() -> None:
+def test_inferred_lualatex_survives_direct_archive_and_legacy_boundaries() -> None:
     direct_runner = _BibliographyFallbackRunner()
     direct = extract_tex_directory(
         FIXTURE_ROOT / "source",
@@ -171,7 +165,6 @@ def test_lualatex_fallback_survives_direct_archive_and_legacy_boundaries() -> No
     )
 
     expected_calls = [
-        ("pdflatex", "synthetic-lualatex-fallback.tex"),
         ("lualatex", "synthetic-lualatex-fallback.tex"),
     ]
     assert (

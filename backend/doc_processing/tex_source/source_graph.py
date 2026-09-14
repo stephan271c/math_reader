@@ -25,7 +25,12 @@ from .latex_utils.syntax.comments import CommentIndex
 from .latex_utils.syntax.definitions import collect_latex_definition_spans
 from .latex_utils.syntax.math_spans import collect_latex_protected_spans
 from .latex_utils.syntax.spans import is_position_in_spans, merge_spans
-from .source_file_policy import has_editor_artifact_name, root_filename_score
+from .source_file_policy import (
+    has_editor_artifact_name,
+    root_filename_score,
+    read_build_directives,
+    source_root_score,
+)
 
 
 _DOCUMENTCLASS_RE = re.compile(r"\\documentclass(?:\[[^\]]*\])?\s*\{", re.I)
@@ -314,6 +319,8 @@ def _readme_hints(
 ) -> set[str]:
     hints: set[str] = set()
     for readme in sorted(source_root.glob("00README*")):
+        if readme.name == "00README.json":
+            continue
         if not readme.is_file() or readme.is_symlink():
             continue
         relative = readme.relative_to(source_root).as_posix()
@@ -340,15 +347,9 @@ def _readme_hints(
 
 
 def _root_score(source: _SourceSnapshot, *, readme_hint: bool) -> tuple[int, int, str]:
-    name = Path(source.relative_path).name.casefold()
-    score = 0
-    if _DOCUMENTCLASS_RE.search(source.graph_comment_mask):
-        score += 100
-    score += root_filename_score(name)
-    if readme_hint:
-        score += 45
-    if "\\begin{document}" in source.graph_comment_mask:
-        score += 15
+    score = source_root_score(
+        source.relative_path, source.graph_comment_mask, readme_hint=readme_hint
+    )
     depth = len(PurePosixPath(source.relative_path).parts)
     return score, -depth, source.relative_path
 
@@ -835,7 +836,23 @@ def _analyze_source_tree(
     }
     if not root_files:
         return None
-    hints = _readme_hints(source_root, set(root_files), files)
+    try:
+        directives = read_build_directives(source_root)
+    except (OSError, ValueError):
+        directives = None
+    if directives is not None and not traced_occurrences:
+        root_files = {
+            path: source
+            for path, source in root_files.items()
+            if path not in directives.ignored
+        }
+        if not root_files:
+            return None
+    hints = (
+        set(directives.roots).intersection(root_files)
+        if directives is not None and directives.roots
+        else _readme_hints(source_root, set(root_files), files)
+    )
     scored = [
         (source, _root_score(source, readme_hint=source.relative_path in hints))
         for source in root_files.values()
@@ -850,6 +867,12 @@ def _analyze_source_tree(
     if traced_occurrences:
         assert compilation is not None and compilation.traced_root is not None
         selected = compilation.traced_root
+    elif (
+        directives is not None
+        and directives.roots
+        and directives.roots[0] in root_files
+    ):
+        selected = directives.roots[0]
     else:
         selected = ranked[0].relative_path
     if selected not in files:

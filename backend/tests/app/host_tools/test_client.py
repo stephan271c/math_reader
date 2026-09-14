@@ -25,7 +25,7 @@ JOB_ID = "b" * 32
 
 def _capabilities() -> dict[str, object]:
     return {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "status": "ok",
         "mineru": {
             "available": False,
@@ -40,6 +40,8 @@ def _capabilities() -> dict[str, object]:
             "pdflatex": {"available": True, "version": "pdfTeX 3.14"},
             "lualatex": {"available": False, "version": None},
             "synctex": {"available": True, "version": "1.5"},
+            "xelatex": {"available": False, "version": None},
+            "latex": {"available": False, "version": None},
         },
     }
 
@@ -78,7 +80,7 @@ async def test_incompatible_capability_failure_is_also_snapshotted_once() -> Non
     def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return httpx.Response(200, json={"protocol_version": 2})
+        return httpx.Response(200, json={"protocol_version": 999})
 
     async_client = httpx.AsyncClient(
         base_url="http://agent.test:8765",
@@ -105,7 +107,7 @@ async def test_job_response_must_match_requested_opaque_id() -> None:
         return httpx.Response(
             200,
             json={
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": "c" * 32,
                 "status": "succeeded",
                 "code": "job_succeeded",
@@ -141,7 +143,7 @@ async def test_cancelling_blocked_job_posts_explicit_cancel_and_settles() -> Non
             return httpx.Response(
                 200,
                 json={
-                    "protocol_version": 1,
+                    "protocol_version": 2,
                     "job_id": JOB_ID,
                     "status": "cancelled",
                     "code": "job_cancelled",
@@ -152,7 +154,7 @@ async def test_cancelling_blocked_job_posts_explicit_cancel_and_settles() -> Non
         return httpx.Response(
             200,
             json={
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": JOB_ID,
                 "status": "cancelled",
                 "code": "job_cancelled",
@@ -199,7 +201,7 @@ async def test_async_cancel_transport_failure_is_logged_before_settlement(
         return httpx.Response(
             200,
             json={
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": JOB_ID,
                 "status": "succeeded",
                 "code": "job_succeeded",
@@ -271,7 +273,7 @@ def test_sync_client_cancels_blocking_tex_job_and_waits_for_settlement() -> None
             return httpx.Response(
                 200,
                 json={
-                    "protocol_version": 1,
+                    "protocol_version": 2,
                     "job_id": JOB_ID,
                     "status": "cancelled",
                     "code": "job_cancelled",
@@ -281,7 +283,7 @@ def test_sync_client_cancels_blocking_tex_job_and_waits_for_settlement() -> None
         return httpx.Response(
             200,
             json={
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": JOB_ID,
                 "status": "cancelled",
                 "code": "job_cancelled",
@@ -333,7 +335,7 @@ def test_sync_cancel_transport_failure_is_logged_before_settlement(
         return httpx.Response(
             200,
             json={
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": JOB_ID,
                 "status": "succeeded",
                 "code": "job_succeeded",

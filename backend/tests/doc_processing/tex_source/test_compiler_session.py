@@ -277,7 +277,7 @@ def _nested_source_tree(tmp_path: Path) -> Path:
     (source / "doc").mkdir(parents=True)
     (source / "sections").mkdir()
     (source / "doc" / "main.tex").write_text(
-        r"\documentclass{article}\input{../sections/body}", encoding="utf-8"
+        r"\documentclass{article}\input{sections/body}", encoding="utf-8"
     )
     (source / "sections" / "body.tex").write_text("x", encoding="utf-8")
     return source
@@ -658,12 +658,12 @@ def test_only_successful_final_attempt_spelling_reaches_synctex(
         final_return_codes={"pdflatex": 1, "lualatex": 0},
         warm_recorders={
             "pdflatex": (
-                "PWD {cwd}\nINPUT main.tex\nINPUT ../sections/../sections/body.tex\n"
+                "PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/../sections/body.tex\n"
             )
         },
         final_recorders={
-            "pdflatex": ("PWD {cwd}\nINPUT main.tex\nINPUT ../sections/body.tex\n"),
-            "lualatex": ("PWD {cwd}\nINPUT main.tex\nINPUT ../sections/./body.tex\n"),
+            "pdflatex": ("PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/body.tex\n"),
+            "lualatex": ("PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/./body.tex\n"),
         },
     )
 
@@ -679,7 +679,7 @@ def test_only_successful_final_attempt_spelling_reaches_synctex(
         )
 
     query_calls = [call for call, _, _ in runner.calls if call[0] == "synctex"]
-    assert [call[3] for call in query_calls] == ["1:1:../sections/./body.tex"]
+    assert [call[3] for call in query_calls] == ["1:1:sections/./body.tex"]
     assert hints.statement_page_indices == {"statement-1": (2,)}
 
 
@@ -688,7 +688,7 @@ def test_successful_final_attempt_does_not_reuse_warm_spelling(
 ) -> None:
     runner = _SessionRunner(
         warm_recorders={
-            "pdflatex": ("PWD {cwd}\nINPUT main.tex\nINPUT ../sections/body.tex\n")
+            "pdflatex": ("PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/body.tex\n")
         },
         final_recorders={"pdflatex": "malformed recorder"},
     )
@@ -712,8 +712,8 @@ def test_retained_partial_preserves_its_own_attempt_spelling(tmp_path: Path) -> 
     runner = _SessionRunner(
         final_return_codes={"pdflatex": 1, "lualatex": 1},
         final_recorders={
-            "pdflatex": ("PWD {cwd}\nINPUT main.tex\nINPUT ../sections/body.tex\n"),
-            "lualatex": ("PWD {cwd}\nINPUT main.tex\nINPUT ../sections/./body.tex\n"),
+            "pdflatex": ("PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/body.tex\n"),
+            "lualatex": ("PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/./body.tex\n"),
         },
     )
 
@@ -729,7 +729,7 @@ def test_retained_partial_preserves_its_own_attempt_spelling(tmp_path: Path) -> 
         )
 
     query_calls = [call for call, _, _ in runner.calls if call[0] == "synctex"]
-    assert [call[3] for call in query_calls] == ["1:1:../sections/body.tex"]
+    assert [call[3] for call in query_calls] == ["1:1:sections/body.tex"]
     assert hints.statement_page_indices == {"statement-1": (2,)}
 
 
@@ -860,8 +860,8 @@ def test_exact_nested_recorder_spelling_reaches_synctex(tmp_path: Path) -> None:
             args = tuple(kwargs["args"])
             if args[0] != "synctex" and "-draftmode" not in args:
                 cwd = Path(kwargs["cwd"])
-                (cwd / "main.fls").write_text(
-                    f"PWD {cwd}\nINPUT main.tex\nINPUT ../sections/body.tex\n",
+                (cwd / "doc/main.fls").write_text(
+                    f"PWD {cwd}\nINPUT doc/main.tex\nINPUT sections/body.tex\n",
                     encoding="utf-8",
                 )
             return outcome
@@ -876,7 +876,7 @@ def test_exact_nested_recorder_spelling_reaches_synctex(tmp_path: Path) -> None:
         )
 
     query_calls = [call for call, _, _ in runner.calls if call[0] == "synctex"]
-    assert [call[3] for call in query_calls] == ["1:1:../sections/body.tex"]
+    assert [call[3] for call in query_calls] == ["1:1:sections/body.tex"]
     assert hints.statement_page_indices == {"statement-1": (2,)}
 
 

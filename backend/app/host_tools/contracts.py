@@ -45,6 +45,7 @@ from host_tool_wire import (
     validate_recorder_spelling,
     validate_source_member as _validate_wire_source_member,
 )
+from host_tool_wire.tex import TexEngine
 from host_tool_wire.mineru_discovery import (
     MAX_MINERU_ATTEMPTS,
     MAX_MINERU_PATH_LENGTH,
@@ -58,7 +59,7 @@ HostToolJobId = Annotated[
     str,
     StringConstraints(pattern=_JOB_ID_RE.pattern),
 ]
-HostToolProtocolVersion = Literal[1]
+HostToolProtocolVersion = Literal[2]
 if get_args(HostToolProtocolVersion) != (HOST_TOOL_PROTOCOL_VERSION,):
     raise RuntimeError("Pydantic protocol literal drifted from the wire authority")
 DiagnosticCode = Annotated[
@@ -205,6 +206,8 @@ class TexCapabilities(_StrictModel):
     pdflatex: ToolCapability
     lualatex: ToolCapability
     synctex: ToolCapability
+    xelatex: ToolCapability
+    latex: ToolCapability
 
 
 class HostToolCapabilities(_StrictModel):
@@ -259,7 +262,7 @@ class TexJobRequest(_StrictModel):
     protocol_version: HostToolProtocolVersion = HOST_TOOL_PROTOCOL_VERSION
     job_id: HostToolJobId
     phase: Literal["aux", "synctex_compile", "synctex_query"]
-    engine: Literal["pdflatex", "lualatex"]
+    engine: TexEngine
     target_member: str
     timeout_seconds: float = Field(gt=0.0, le=MAX_TEX_TIMEOUT_SECONDS)
     queries: tuple[TexQuery, ...] = Field(default=(), max_length=MAX_TEX_QUERIES)

@@ -1,19 +1,4 @@
-"""Historical-compatible AUX orchestration for trusted TeX source trees.
-
-arXiv source is trusted-but-fallible enrichment input, not hostile untrusted
-code.  A private temporary workspace, symlink checks, ``-no-shell-escape``, a
-scrubbed environment, subprocess timeout and process-group cleanup, archive
-limits, and AUX output limits are pragmatic safeguards, not a sandbox.
-
-The shared profile ranks at most three candidate roots and tries ``pdflatex``
-then ``lualatex`` exactly once per root.  All attempts share one private source
-copy and each completed process is followed by a bounded AUX parse.  Expected
-launch, runtime, timeout, resource, exit, and parse failures belong to this
-attempt loop and do not prevent a later engine/root from succeeding.  The modern
-runner safety extensions can intentionally differ from the old research
-subprocess for arbitrary TeX, so parity is claimed only for the supported
-trusted-arXiv profile.
-"""
+"""Bounded AUX parsing and local execution for trusted TeX source trees."""
 
 from __future__ import annotations
 
@@ -37,12 +22,19 @@ from doc_processing.latex_utils.references.normalization import (
 )
 
 from .contracts import TexCompilationArtifacts
-from .source_file_policy import has_editor_artifact_name, root_filename_score
+from doc_processing.latex_utils.syntax.text import mask_latex_comments
+
+from .source_file_policy import (
+    DOCUMENT_ROOT_RE,
+    root_filename_score,
+    has_editor_artifact_name,
+    read_build_directives,
+    source_root_score,
+)
 from .source_graph import reconcile_recorder_input_runs
 
 
 _SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"
-_HISTORICAL_ENGINES = ("pdflatex", "lualatex")
 _MAX_COMPILE_TARGETS = 3
 _MAX_TEX_FILE_BYTES = 64 * 1024 * 1024
 _SYSTEM_TEX_PATH_MARKERS = frozenset(
@@ -153,9 +145,15 @@ def _validate_source_tree(source_root: Path) -> Path:
 def _rank_compile_targets(
     source_root: Path, limits: AuxCompilationLimits
 ) -> tuple[Path, ...]:
-    """Return the first three roots in the historical deterministic order."""
+    """Honor declared roots; otherwise rank likely entry points before fragments."""
+
+    try:
+        directives = read_build_directives(source_root)
+    except (OSError, ValueError) as exc:
+        raise TexCompilationContractError("invalid TeX build metadata") from exc
 
     ranked: list[tuple[int, int, str, Path]] = []
+    likely_roots: set[Path] = set()
     candidate_count = 0
     total_bytes = 0
     for candidate in source_root.rglob("*.tex"):
@@ -165,7 +163,10 @@ def _rank_compile_targets(
                 "TeX candidates exceed the file-count limit"
             )
         relative = candidate.relative_to(source_root)
-        if has_editor_artifact_name(relative):
+        if (
+            has_editor_artifact_name(relative)
+            or relative.as_posix() in directives.ignored
+        ):
             continue
         try:
             if candidate.is_symlink() or not candidate.is_file():
@@ -182,10 +183,26 @@ def _rank_compile_targets(
             text = candidate.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        score = 10 if re.search(r"\\documentclass", text) else 0
-        score += root_filename_score(candidate)
+        comment_mask = mask_latex_comments(text)
+        # An entry point can import its document class from a separate preamble.
+        if (
+            DOCUMENT_ROOT_RE.search(comment_mask)
+            or "\\begin{document}" in comment_mask
+            or root_filename_score(relative) > 0
+        ):
+            likely_roots.add(relative)
+        score = source_root_score(candidate, comment_mask)
         relative_text = relative.as_posix()
         ranked.append((-score, len(relative.parts), relative_text, relative))
+    if directives.roots:
+        admitted = {item[3].as_posix() for item in ranked}
+        if any(root not in admitted for root in directives.roots):
+            raise TexCompilationContractError(
+                "declared TeX root is missing or inadmissible"
+            )
+        return tuple(Path(root) for root in directives.roots[:_MAX_COMPILE_TARGETS])
+    if likely_roots:
+        ranked = [item for item in ranked if item[3] in likely_roots]
     ranked.sort(key=lambda item: item[:3])
     return tuple(item[3] for item in ranked[:_MAX_COMPILE_TARGETS])
 

@@ -294,6 +294,7 @@ def test_compiler_selected_main_outranks_documentclass_preamble_and_excludes_bac
     assert result.selected_root == "main.tex"
     assert result.reachable_files == ("main.tex", "preamble.tex", "body.tex")
     assert [statement.raw_tex for statement in result.statements] == ["Executed."]
+    assert runner.calls == [("pdflatex", "main.tex")]
 
 
 def test_manuscript_candidate_outranks_sample_and_template_roots(

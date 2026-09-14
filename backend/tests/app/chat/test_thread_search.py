@@ -158,6 +158,7 @@ def test_excerpt_is_literal_canonical_text_and_omits_reasoning() -> None:
                     type="reasoning",
                     text="private chain of thought",
                     state="completed",
+                    duration_ms=100,
                 ),
                 StoredTextPart(
                     id=f"part-{message_id}-1",

@@ -219,7 +219,9 @@ def test_second_ranked_root_pdflatex_succeeds_on_third_attempt(tmp_path: Path) -
     ]
 
 
-def test_three_roots_exhaust_at_exactly_six_runner_calls(tmp_path: Path) -> None:
+def test_complete_roots_are_tried_without_compiling_included_fragments(
+    tmp_path: Path,
+) -> None:
     runner = FakeRunner(_failed_outcomes(6))
 
     result = compile_aux(_source_tree(tmp_path), runner=runner)
@@ -230,14 +232,15 @@ def test_three_roots_exhaust_at_exactly_six_runner_calls(tmp_path: Path) -> None
         "latex_compile_failed",
         "latex_static_graph_fallback",
     )
-    assert len(runner.calls) == 6
+    assert len(runner.calls) == 4
 
 
 def test_more_than_three_ranked_roots_never_cause_seventh_attempt(
     tmp_path: Path,
 ) -> None:
     source = _source_tree(tmp_path)
-    (source / "fourth.tex").write_text("fourth", encoding="utf-8")
+    (source / "third.tex").write_text(r"\documentclass{article}", encoding="utf-8")
+    (source / "fourth.tex").write_text(r"\documentclass{article}", encoding="utf-8")
     runner = FakeRunner(_failed_outcomes(6))
 
     result = compile_aux(source, runner=runner)
@@ -285,7 +288,6 @@ def test_missing_engine_is_not_relaunched_for_later_roots(tmp_path: Path) -> Non
         ("pdflatex", "main.tex"),
         ("lualatex", "main.tex"),
         ("lualatex", "alternative.tex"),
-        ("lualatex", "included.tex"),
     ]
     assert result.warning_codes == (
         "latex_compile_unavailable",
@@ -654,7 +656,7 @@ def test_all_resource_limited_attempts_degrade_to_bounded_warning(
         "latex_compile_failed",
         "latex_static_graph_fallback",
     )
-    assert len(runner.calls) == 6
+    assert len(runner.calls) == 4
 
 
 @pytest.mark.parametrize(

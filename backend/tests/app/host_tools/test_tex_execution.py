@@ -21,7 +21,7 @@ def _capabilities() -> AvailableHostToolSnapshot:
     return AvailableHostToolSnapshot(
         HostToolCapabilities.model_validate(
             {
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "status": "ok",
                 "mineru": {
                     "available": False,
@@ -36,6 +36,8 @@ def _capabilities() -> AvailableHostToolSnapshot:
                     "pdflatex": {"available": True, "version": "pdftex 1"},
                     "lualatex": {"available": False, "version": None},
                     "synctex": {"available": True, "version": "synctex 1"},
+                    "xelatex": {"available": False, "version": None},
+                    "latex": {"available": False, "version": None},
                 },
             }
         )
@@ -103,7 +105,7 @@ def test_aux_execution_uses_typed_request_and_imports_raw_artifacts(
             assert cancellation_event is None
             requests.append(request)
             return HostToolJobResponse(
-                protocol_version=1,
+                protocol_version=2,
                 job_id=request.job_id,
                 status="succeeded",
                 code="job_succeeded",

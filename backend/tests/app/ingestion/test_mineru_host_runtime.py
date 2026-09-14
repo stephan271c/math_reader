@@ -44,7 +44,7 @@ async def test_host_runner_admits_fixed_raw_results_and_cleans_job(
                 },
             )
             return HostToolJobResponse(
-                protocol_version=1,
+                protocol_version=2,
                 job_id=request.job_id,
                 status="succeeded",
                 code="job_succeeded",

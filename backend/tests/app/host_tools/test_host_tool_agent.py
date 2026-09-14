@@ -123,6 +123,8 @@ def _configuration(
     pdflatex: Path | None = None,
     lualatex: Path | None = None,
     synctex: Path | None = None,
+    xelatex: Path | None = None,
+    latex: Path | None = None,
 ):
     spool.mkdir(mode=0o700)
 
@@ -160,6 +162,8 @@ def _configuration(
         capability(pdflatex),
         capability(lualatex),
         capability(synctex),
+        capability(xelatex),
+        capability(latex),
     )
 
 
@@ -259,7 +263,7 @@ def _publish_tex_query_job(spool: Path, job_id: str) -> Path:
 
 def _mineru_request(job_id: str, *, timeout: float = 5.0) -> dict[str, object]:
     return {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "job_id": job_id,
         "method": "auto",
         "backend": "hybrid-engine",
@@ -274,14 +278,14 @@ def test_health_and_capabilities_require_bearer_authentication(running_server) -
     status, rejected = _request(base_url, "/v1/health", token="wrong")
     assert status == 401
     assert rejected == {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "status": "rejected",
         "code": "invalid_authentication",
     }
 
     status, health = _request(base_url, "/v1/health")
     assert status == 200
-    assert health == {"protocol_version": 1, "status": "ok"}
+    assert health == {"protocol_version": 2, "status": "ok"}
     status, capabilities = _request(base_url, "/v1/capabilities")
     assert status == 200
     mineru = MineruCapability.model_validate(capabilities["mineru"])
@@ -292,7 +296,7 @@ def test_health_and_capabilities_require_bearer_authentication(running_server) -
     assert mineru.attempts[-1].candidate == mineru.executable
     assert capabilities["tex"] == {
         name: {"available": False, "version": None}
-        for name in ("pdflatex", "lualatex", "synctex")
+        for name in ("pdflatex", "lualatex", "xelatex", "latex", "synctex")
     }
 
 
@@ -307,7 +311,7 @@ def test_mineru_job_publishes_only_complete_fixed_result(running_server) -> None
 
     assert status == 200
     assert response == {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "job_id": job_id,
         "status": "succeeded",
         "code": "mineru_succeeded",
@@ -370,7 +374,7 @@ def test_operation_specific_schema_rejects_unknown_options_and_traversal(
     assert response["code"] == "invalid_request"
 
     tex_request = {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "job_id": "0123456789abcdef0123456789abcdef",
         "phase": "aux",
         "engine": "pdflatex",
@@ -383,6 +387,56 @@ def test_operation_specific_schema_rejects_unknown_options_and_traversal(
     status, response = _request(base_url, "/v1/jobs/tex", payload=tex_request)
     assert status == 400
     assert response["code"] == "invalid_member"
+
+
+@pytest.mark.parametrize("engine_name", ["xelatex", "latex"])
+def test_declared_host_engines_compile_nested_targets_from_archive_root(
+    tmp_path: Path, engine_name: str
+) -> None:
+    engine = _executable(
+        tmp_path / "custom-tex-executable",
+        """#!/usr/bin/python3
+from pathlib import Path
+import sys
+assert Path('sections/body.tex').read_text() == 'body'
+assert '-output-directory=doc' in sys.argv
+assert '-draftmode' not in sys.argv
+target = Path(sys.argv[-1])
+assert str(target) == 'doc/main.tex'
+target.with_suffix('.aux').write_text('\\\\newlabel{body}{{1}{1}}')
+target.with_suffix('.fls').write_text(f'PWD {Path.cwd()}\\nINPUT doc/main.tex\\nINPUT sections/body.tex\\n')
+""",
+    )
+    configuration = _configuration(tmp_path / "spool", **{engine_name: engine})
+    job_id = "e" * 32
+    job_root = _publish_tex_job(configuration.spool_root, job_id)
+    source = job_root / "input/source"
+    (source / "doc").mkdir()
+    (source / "main.tex").rename(source / "doc/main.tex")
+    request = _parse_tex_request(
+        {
+            "protocol_version": 2,
+            "job_id": job_id,
+            "phase": "aux",
+            "engine": engine_name,
+            "target_member": "doc/main.tex",
+            "timeout_seconds": 5,
+            "queries": [],
+            "artifact_job_id": None,
+            "artifact_id": None,
+        }
+    )
+    assert _run_tex(configuration, request, ActiveJob(job_id)) == (
+        "succeeded",
+        "tex_succeeded",
+        "result/manifest.json",
+    )
+    manifest = json.loads((job_root / "result/manifest.json").read_text())
+    assert manifest["return_code"] == 0
+    assert {row["source_member"] for row in manifest["artifacts"]} == {
+        "doc/main.aux",
+        "doc/main.fls",
+    }
 
 
 def test_tex_synctex_publishes_raw_artifacts_and_query_references(
@@ -411,7 +465,7 @@ print('Page: 3')
     compile_active = ActiveJob(job_id)
     compile_request = _parse_tex_request(
         {
-            "protocol_version": 1,
+            "protocol_version": 2,
             "job_id": job_id,
             "phase": "synctex_compile",
             "engine": "pdflatex",
@@ -528,7 +582,7 @@ print('Page: 3')
     query_active = ActiveJob(query_job_id)
     request = _parse_tex_request(
         {
-            "protocol_version": 1,
+            "protocol_version": 2,
             "job_id": query_job_id,
             "phase": "synctex_query",
             "engine": "pdflatex",
@@ -905,7 +959,7 @@ def test_http_pre_cancel_prevents_process_and_result_creation(running_server) ->
     status, response = _request(
         base_url,
         f"/v1/jobs/{job_id}/cancel",
-        payload={"protocol_version": 1},
+        payload={"protocol_version": 2},
     )
     assert status == 200
     assert response["status"] == "cancelled"

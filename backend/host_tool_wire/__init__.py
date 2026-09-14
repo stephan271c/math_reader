@@ -8,8 +8,10 @@ from pathlib import PurePosixPath
 import re
 from typing import cast
 
+from .tex import TEX_ENGINES
 
-PROTOCOL_VERSION = 1
+
+PROTOCOL_VERSION = 2
 AUTH_HEADER = "Authorization"
 HEALTH_PATH = "/v1/health"
 CAPABILITIES_PATH = "/v1/capabilities"
@@ -202,7 +204,7 @@ def decode_tex_request(value: object) -> dict[str, object]:
     request["job_id"] = validate_job_id(request["job_id"])
     if request["phase"] not in {"aux", "synctex_compile", "synctex_query"}:
         raise WireError("invalid_phase")
-    if request["engine"] not in {"pdflatex", "lualatex"}:
+    if request["engine"] not in TEX_ENGINES:
         raise WireError("invalid_engine")
     target = validate_source_member(request["target_member"])
     if not target.lower().endswith(".tex"):

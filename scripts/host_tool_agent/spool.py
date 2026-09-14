@@ -729,7 +729,7 @@ def _validate_query_spelling(
 ) -> None:
     spelling = str(query["recorder_spelling"])
     recorded_root = Path(execution_source_root)
-    recorded_cwd = recorded_root.joinpath(*PurePosixPath(target_member).parent.parts)
+    recorded_cwd = recorded_root
     raw_path = Path(spelling)
     candidate = raw_path if raw_path.is_absolute() else recorded_cwd / raw_path
     normalized = Path(os.path.normpath(candidate))

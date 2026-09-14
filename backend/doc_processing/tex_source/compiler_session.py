@@ -19,7 +19,6 @@ from doc_processing.latex_utils.references.normalization import SourceLabelKey
 
 from . import aux_compiler as _aux_compiler_module
 from .aux_compiler import (
-    _HISTORICAL_ENGINES,
     AuxCompilationLimits,
     TexCompilationContractError,
     AuxProcessOutcome,
@@ -32,6 +31,17 @@ from .aux_compiler import (
     _safe_environment,
     _source_input_snapshot,
 )
+from host_tool_wire.tex import (
+    tex_compile_args,
+    engine_independent_failure,
+    tex_requests_rerun,
+)
+
+from .compile_plan import (
+    TexCompileTarget,
+    plan_compile_target,
+)
+from .source_file_policy import read_build_directives
 from .contracts import TexCompilationArtifacts
 from .compiler_execution import (
     TexEngine,
@@ -157,7 +167,8 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         self._source_snapshot: frozenset[str] = frozenset()
         self._baseline_file_count = 0
         self._baseline_bytes = 0
-        self._preferred_engines: dict[str, Literal["pdflatex", "lualatex"]] = {}
+        self._preferred_engines: dict[str, TexEngine] = {}
+        self._targets: dict[str, TexCompileTarget] = {}
         self.compilation_artifacts = TexCompilationArtifacts()
 
     def __enter__(self) -> "_TexCompilerSession":
@@ -175,7 +186,12 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             return self
         try:
             targets = _rank_compile_targets(selected_root, self._aux_limits)
-        except TexCompilationContractError:
+            compiler = read_build_directives(selected_root).compiler
+            self._targets = {
+                target.as_posix(): plan_compile_target(selected_root, target, compiler)
+                for target in targets
+            }
+        except (OSError, ValueError):
             self.compilation_artifacts = TexCompilationArtifacts(
                 warning_codes=("latex_compile_failed", "latex_static_graph_fallback")
             )
@@ -208,7 +224,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             self._environment = _safe_environment(workspace)
             self._source_snapshot = _source_input_snapshot(source_workspace)
             self._baseline_file_count, self._baseline_bytes = usage
-            self.compilation_artifacts = self._compile_aux_candidates(targets)
+            self.compilation_artifacts = self._compile_aux_candidates()
             return self
         except OSError:
             temporary_directory.cleanup()
@@ -240,9 +256,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         ) or (outcome is not None and bool(getattr(outcome, "cancelled", False))):
             raise _TexCompilerCancelled()
 
-    def _compile_aux_candidates(
-        self, targets: Sequence[Path]
-    ) -> TexCompilationArtifacts:
+    def _compile_aux_candidates(self) -> TexCompilationArtifacts:
         assert self._source_workspace is not None
         warning_codes: list[str] = []
 
@@ -279,10 +293,14 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             warn("latex_compile_failed")
         retained_aux_paths = frozenset(previous_fingerprints)
 
-        for relative_target in targets:
-            target = self._source_workspace / relative_target
-            target_key = relative_target.as_posix()
-            for engine in _HISTORICAL_ENGINES:
+        for target_key, plan in self._targets.items():
+            target = self._source_workspace / plan.source_file
+            if not plan.engines:
+                warn("latex_engine_unsupported")
+            pending_engines = list(plan.engines)
+            reran_declared_engine = False
+            while pending_engines:
+                engine = pending_engines.pop(0)
                 self._raise_if_cancelled()
                 if engine in unavailable_engines:
                     continue
@@ -295,16 +313,8 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                     warn("latex_trace_unusable")
                 if self._execution_backend is None:
                     outcome = self._runner(
-                        args=(
-                            engine,
-                            "-interaction=nonstopmode",
-                            "-file-line-error",
-                            "-draftmode",
-                            "-recorder",
-                            "-no-shell-escape",
-                            target.name,
-                        ),
-                        cwd=target.parent,
+                        args=tex_compile_args(engine, target_key, synctex=False),
+                        cwd=self._source_workspace,
                         environment=self._environment,
                         timeout_seconds=self._timeout_seconds,
                         termination_grace_seconds=(
@@ -322,6 +332,11 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                         cancellation_event=self._cancellation_event,
                     )
                 self._raise_if_cancelled(outcome)
+                diagnostic = (
+                    outcome.diagnostic
+                    if isinstance(outcome, AuxProcessOutcome)
+                    else outcome.output
+                )
                 try:
                     current_fingerprints = _aux_compiler_module._aux_file_fingerprints(
                         self._source_workspace, self._aux_limits
@@ -345,6 +360,8 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                     continue
                 if outcome.resource_limit is not None or outcome.return_code is None:
                     warn("latex_compile_failed")
+                    if engine_independent_failure(diagnostic):
+                        break
                     continue
                 if outcome.return_code != 0:
                     warn("latex_compile_failed")
@@ -360,7 +377,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                             recorder = _recorder_evidence(
                                 recorder_path,
                                 source_workspace=self._source_workspace,
-                                cwd=target.parent,
+                                cwd=self._source_workspace,
                                 source_snapshot=self._source_snapshot,
                                 compile_target=target_key,
                                 limits=self._aux_limits,
@@ -392,13 +409,29 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                         traced_root=target_key,
                         traced_inputs=recorder.inputs,
                     )
-                if (
-                    (labels or bibliography)
-                    and not best_labels
-                    and not best_bibliography
-                ):
-                    best_labels = labels
-                    best_bibliography = bibliography
+                if labels or bibliography:
+                    if (
+                        not successful
+                        and len(plan.engines) == 1
+                        and not reran_declared_engine
+                        and changed_aux_files
+                        and not engine_independent_failure(diagnostic)
+                        and tex_requests_rerun(diagnostic)
+                    ):
+                        best_labels, best_bibliography = labels, bibliography
+                        pending_engines.insert(0, engine)
+                        reran_declared_engine = True
+                        continue
+                    if (
+                        successful
+                        or len(plan.engines) == 1
+                        or engine_independent_failure(diagnostic)
+                    ):
+                        return result(labels=labels, bibliography=bibliography)
+                    if not best_labels and not best_bibliography:
+                        best_labels, best_bibliography = labels, bibliography
+                if successful or engine_independent_failure(diagnostic):
+                    break
 
         if best_labels or best_bibliography:
             return result(labels=best_labels, bibliography=best_bibliography)
@@ -487,16 +520,8 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                     ),
                 )
             outcome = compile_runner(
-                args=(
-                    engine,
-                    "-interaction=nonstopmode",
-                    "-file-line-error",
-                    "-recorder",
-                    "-synctex=1",
-                    "-no-shell-escape",
-                    target.name,
-                ),
-                cwd=target.parent,
+                args=tex_compile_args(engine, selected_root, synctex=True),
+                cwd=self._source_workspace,
                 environment=self._environment,
                 timeout_seconds=min(self._timeout_seconds, remaining_seconds),
                 termination_grace_seconds=limits.termination_grace_seconds,
@@ -578,9 +603,12 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         limits = self._synctex_limits
         statements = tuple(statement_queries[: limits.max_objects])
         proofs = tuple(proof_queries[: limits.max_objects - len(statements)])
-        engines = list(_HISTORICAL_ENGINES)
+        target = self._targets.get(selected_root)
+        engines: list[TexEngine] = list(target.engines) if target is not None else []
+        # The DVI-only path is sufficient for AUX; PDF page hints are optional.
+        engines = [engine for engine in engines if engine != "latex"]
         preferred = self._preferred_engines.get(selected_root)
-        if preferred is not None:
+        if preferred is not None and preferred in engines:
             engines.remove(preferred)
             engines.insert(0, preferred)
         return _FinalPassPlan(
@@ -775,7 +803,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
             recorder = _recorder_evidence(
                 recorder_path,
                 source_workspace=self._source_workspace,
-                cwd=target.parent,
+                cwd=self._source_workspace,
                 source_snapshot=self._source_snapshot,
                 compile_target=selected_root,
                 limits=self._aux_limits,
@@ -795,6 +823,7 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
         proof_queries: Sequence[SynctexSourceQuery],
         deadline: float,
     ) -> SynctexPageHints:
+        assert self._source_workspace is not None
         statement_pages: dict[str, set[int]] = {}
         proof_pages: dict[str, set[int]] = {}
         query_count = 0
@@ -831,9 +860,9 @@ class _TexCompilerSession(AbstractContextManager["_TexCompilerSession"]):
                                 "-i",
                                 f"{line}:1:{cli_source}",
                                 "-o",
-                                pdf_path.name,
+                                pdf_path.relative_to(self._source_workspace).as_posix(),
                             ),
-                            cwd=target.parent,
+                            cwd=self._source_workspace,
                             environment=self._environment,
                             timeout_seconds=min(
                                 self._timeout_seconds, remaining_seconds

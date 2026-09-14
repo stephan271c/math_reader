@@ -34,6 +34,12 @@ from host_tool_wire import (
     version_from_output as _version_from_output,
 )
 from host_tool_wire.mineru_discovery import discover_mineru
+from host_tool_wire.tex import (
+    TexEngine,
+    tex_compile_args,
+    engine_independent_failure,
+    tex_requests_rerun,
+)
 
 from .process import (
     ActiveJob,
@@ -244,8 +250,7 @@ def _run_synctex_query(
                 ),
                 None,
             )
-        target = source_workspace.joinpath(*PurePosixPath(target_member).parts)
-        target_cwd = target.parent
+        target_cwd = source_workspace
         execution_root = str(manifest["execution_source_root"])
         artifacts: dict[str, bytes] = {}
         query_descriptions: list[dict[str, object]] = []
@@ -273,7 +278,7 @@ def _run_synctex_query(
                     "-i",
                     f"{query['line']}:1:{query['recorder_spelling']}",
                     "-o",
-                    pdf_path.name,
+                    pdf_path.relative_to(source_workspace).as_posix(),
                 ),
                 cwd=target_cwd,
                 environment=_scrubbed_tex_environment(workspace),
@@ -329,9 +334,7 @@ def _run_tex(
     if request["phase"] == "synctex_query":
         return _run_synctex_query(configuration, request, job)
     engine_name = str(request["engine"])
-    capability = (
-        configuration.pdflatex if engine_name == "pdflatex" else configuration.lualatex
-    )
+    capability = getattr(configuration, engine_name)
     if capability.executable is None:
         return "unavailable", "tex_engine_unavailable", None
     if (
@@ -367,20 +370,14 @@ def _run_tex(
         target = source_workspace.joinpath(
             *PurePosixPath(str(request["target_member"])).parts
         )
-        target_cwd = target.parent
-        args = [
-            capability.executable,
-            "-interaction=nonstopmode",
-            "-file-line-error",
-            "-recorder",
-        ]
-        if request["phase"] == "aux":
-            args.append("-draftmode")
-        else:
-            args.append("-synctex=1")
-        args.extend(("-no-shell-escape", target.name))
+        target_cwd = source_workspace
+        args = tex_compile_args(
+            cast(TexEngine, engine_name),
+            str(request["target_member"]),
+            synctex=request["phase"] != "aux",
+        )
         outcome = _run_process(
-            tuple(args),
+            (capability.executable, *args[1:]),
             cwd=target_cwd,
             environment=_scrubbed_tex_environment(workspace),
             deadline=deadline,
@@ -397,6 +394,13 @@ def _run_tex(
             return "failed", "tex_result_too_large", None
         if outcome.returncode is None:
             return "unavailable", "tex_engine_unavailable", None
+        failure_code = None
+        if outcome.returncode != 0:
+            diagnostic = outcome.output.decode("utf-8", errors="replace")
+            if engine_independent_failure(diagnostic):
+                failure_code = "tex_missing_input"
+            elif tex_requests_rerun(diagnostic):
+                failure_code = "tex_rerun_needed"
         # TeX can produce useful AUX or SyncTeX artifacts after a non-zero exit.
         try:
             if request["phase"] == "aux":
@@ -404,7 +408,7 @@ def _run_tex(
                     source_workspace
                 )
                 if not artifacts:
-                    return "failed", "tex_result_missing", None
+                    return "failed", failure_code or "tex_result_missing", None
                 query_descriptions: list[dict[str, str]] = []
             else:
                 pdf_path = target.with_suffix(".pdf")
@@ -412,7 +416,7 @@ def _run_tex(
                 if not _is_regular_file(synctex_path):
                     synctex_path = target.with_suffix(".synctex")
                 if not _is_regular_file(pdf_path) or not _is_regular_file(synctex_path):
-                    return "failed", "tex_result_missing", None
+                    return "failed", failure_code or "tex_result_missing", None
                 if pdf_path.stat().st_size > MAX_TEX_PDF_BYTES:
                     return "failed", "tex_result_too_large", None
                 if synctex_path.stat().st_size > MAX_TEX_SYNCTEX_BYTES:
@@ -475,7 +479,7 @@ def _run_tex(
             return "failed", "result_publish_failed", None
         if not published:
             return "cancelled", "job_cancelled", None
-    return "succeeded", "tex_succeeded", FIXED_MANIFEST.as_posix()
+    return "succeeded", failure_code or "tex_succeeded", FIXED_MANIFEST.as_posix()
 
 
 def _probe_tool(
@@ -585,5 +589,13 @@ def load_configuration(environment: dict[str, str] | None = None) -> Configurati
         pdflatex,
         lualatex,
         synctex,
+        xelatex=_probe_tool(
+            shutil.which("xelatex", path=selected.get("PATH")),
+            environment=tex_environment,
+        ),
+        latex=_probe_tool(
+            shutil.which("latex", path=selected.get("PATH")),
+            environment=tex_environment,
+        ),
         mineru_search_path=selected.get("PATH"),
     )

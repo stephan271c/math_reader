@@ -61,7 +61,7 @@ def test_pydantic_adapter_uses_the_dependency_free_wire_authority() -> None:
     assert spool_module.MAX_TEX_SOURCE_MEMBERS == host_tool_wire.MAX_TEX_MEMBERS
     assert spool_module.MAX_TEX_SOURCE_TOTAL_BYTES == host_tool_wire.MAX_TEX_TOTAL_BYTES
     valid = {
-        "protocol_version": 1,
+        "protocol_version": 2,
         "job_id": JOB_ID,
         "phase": "aux",
         "engine": "pdflatex",
@@ -475,7 +475,7 @@ def test_tex_phases_have_operation_specific_query_shape() -> None:
 
 def test_job_response_requires_exact_success_manifest_invariant() -> None:
     succeeded = HostToolJobResponse(
-        protocol_version=1,
+        protocol_version=2,
         job_id=JOB_ID,
         status="succeeded",
         code="job_succeeded",
@@ -485,14 +485,14 @@ def test_job_response_requires_exact_success_manifest_invariant() -> None:
 
     with pytest.raises(ValidationError):
         HostToolJobResponse(
-            protocol_version=1,
+            protocol_version=2,
             job_id=JOB_ID,
             status="succeeded",
             code="job_succeeded",
         )
     with pytest.raises(ValidationError):
         HostToolJobResponse(
-            protocol_version=1,
+            protocol_version=2,
             job_id=JOB_ID,
             status="failed",
             code="job_failed",
@@ -504,7 +504,7 @@ def test_protocol_models_reject_unknown_remote_execution_fields() -> None:
     with pytest.raises(ValidationError):
         TexJobRequest.model_validate(
             {
-                "protocol_version": 1,
+                "protocol_version": 2,
                 "job_id": JOB_ID,
                 "phase": "aux",
                 "engine": "pdflatex",

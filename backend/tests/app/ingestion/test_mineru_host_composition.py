@@ -21,7 +21,7 @@ def _capabilities(*, mineru: bool) -> HostToolCapabilities:
     executable = "/usr/local/bin/mineru" if mineru else None
     return HostToolCapabilities.model_validate(
         {
-            "protocol_version": 1,
+            "protocol_version": 2,
             "status": "ok",
             "mineru": {
                 "available": mineru,
@@ -38,7 +38,7 @@ def _capabilities(*, mineru: bool) -> HostToolCapabilities:
             },
             "tex": {
                 name: {"available": False, "version": None}
-                for name in ("pdflatex", "lualatex", "synctex")
+                for name in ("pdflatex", "lualatex", "xelatex", "latex", "synctex")
             },
         }
     )

@@ -112,6 +112,8 @@ class HostToolRequestHandler(BaseHTTPRequestHandler):
                     "tex": {
                         "pdflatex": configuration.pdflatex.response(),
                         "lualatex": configuration.lualatex.response(),
+                        "xelatex": configuration.xelatex.response(),
+                        "latex": configuration.latex.response(),
                         "synctex": configuration.synctex.response(),
                     },
                 },

@@ -6,12 +6,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
-from typing import Literal, Protocol
+from typing import Protocol
+
+from host_tool_wire.tex import TexEngine
 
 from .aux_compiler import AuxProcessOutcome
-
-
-type TexEngine = Literal["pdflatex", "lualatex"]
 
 
 @dataclass(frozen=True, slots=True)

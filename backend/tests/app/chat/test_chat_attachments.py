@@ -215,6 +215,7 @@ def test_new_annotation_authorizes_latest_response_and_supported_body(source):
         message.role = ChatMessageRole.human
     elif source == "reasoning":
         message.parts_json["parts"][0]["type"] = "reasoning"
+        message.parts_json["parts"][0]["duration_ms"] = 100
     elif source == "missing_body":
         annotation = _annotation(
             source_message_id=message.id,

@@ -72,14 +72,14 @@ def _source_members(source_workspace: Path) -> Mapping[str, bytes]:
 
 
 def _process_outcome(
-    status: str, *, return_code: int | None = None
+    status: str, *, return_code: int | None = None, diagnostic: str = ""
 ) -> AuxProcessOutcome:
     return AuxProcessOutcome(
         return_code=return_code if status == "succeeded" else None,
         timed_out=status == "timed_out",
         runtime_unavailable=status == "unavailable",
         cancelled=status == "cancelled",
-        diagnostic="",
+        diagnostic=diagnostic,
     )
 
 
@@ -271,14 +271,22 @@ class HostTexExecutionBackend:
             except (HostToolClientError, RuntimeError, ValueError):
                 return _process_outcome("unavailable"), None, None
             if response.status != "succeeded":
-                return _process_outcome(response.status), None, None
+                return (
+                    _process_outcome(response.status, diagnostic=response.code),
+                    None,
+                    None,
+                )
             result = self._spool.read_tex_result(
                 job.job_id,
                 phase=phase,
                 target_member=target_member,
                 expected_query_ids=(),
             )
-            process = _process_outcome(response.status, return_code=result.return_code)
+            process = _process_outcome(
+                response.status,
+                return_code=result.return_code,
+                diagnostic=response.code,
+            )
             execution_parts = PurePosixPath(result.execution_source_root).parts
             work_prefix = f".work-{job.job_id}-"
             work_directory = execution_parts[-2] if len(execution_parts) >= 2 else ""
