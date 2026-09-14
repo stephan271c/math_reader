@@ -114,6 +114,7 @@ async def test_cleanup_is_bounded_and_preserves_artifacts_across_forks(
                     ),
                     citation_context=None,
                     checkpoint_id="checkpoint-retention",
+                    activity_segment_durations_ms=(0,),
                 ),
             )
 

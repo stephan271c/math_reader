@@ -54,6 +54,7 @@ def _message(
                 type="reasoning",
                 text=reasoning,
                 state="completed",
+                duration_ms=0,
             ),
         )
     document = MessagePartsDocumentV1(
