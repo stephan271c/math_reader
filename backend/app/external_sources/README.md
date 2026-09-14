@@ -118,38 +118,11 @@ archive candidates are content-addressed and may be reused after interruption.
 Logs identify source, attempt, stage, result, and next eligible time; idle polls
 produce no per-source log lines.
 
-## Bounded Wikipedia trial
+## Wikipedia corpus
 
-To try real Wikipedia articles without the Kiwix archive, run from `backend`:
-
-```sh
-source .venv/bin/activate
-uv run python -m scripts.external_sources.fetch_wikipedia_sample --limit 10
-uv run python -m scripts.external_sources.fetch_wikipedia_sample --limit 100
-```
-
-The checked-in `scripts/external_sources/wikipedia_sample_titles.txt` selects 100 connected math
-articles. The downloader requests HTML and revision metadata, caches compressed
-HTML without downloading images, honors bounded rate-limit retries, and resumes
-from cached articles. Use `--titles` and `--destination` to select another fixed
-list or cache directory. The manifest admits at most 100 unique canonical pages;
-failed fetches do not publish a partial selection. `report.json` records conversion
-and chunk counts. To fetch newer revisions, use a new destination directory.
-
-Set `EXTERNAL_SOURCE_WIKIPEDIA_SAMPLE_PATH` in the repository `.env` to the
-absolute `.runtime/external_sources/wikipedia-sample` directory, restart the local
-application, and enable Wikipedia in source settings. The worker then uses that
-manifest through the ordinary Wikipedia synchronization pipeline, including
-embeddings and PostgreSQL publication. A missing or corrupt configured sample
-fails the job; it never falls back to downloading Kiwix. No sample code runs in
-chat requests. Leave this setting unset for the full Kiwix import.
-
-Treat the sample as the complete Wikipedia corpus in a development database:
-ordinary reconciliation removes previously indexed Wikipedia articles absent
-from the selected manifest. nLab and Stacks are unaffected. A sample checkpoint
-depends on its manifest and exact HTML hashes, so resizing the sample triggers
-reconciliation while repeated imports of the same snapshot reuse fresh rows.
-
-This trial covers article conversion, local links, retrieval, line reading,
-inline citations, previews, and restored evidence. Kiwix archive acquisition and
-full-corpus performance remain separate checks.
+Enabling Wikipedia always selects the full Kiwix English mathematics archive.
+The external-source worker discovers the newest
+`wikipedia_en_mathematics_nopic_YYYY-MM.zim`, verifies its Metalink metadata and
+SHA-256 digest, and publishes it at the configured
+`EXTERNAL_SOURCE_WIKIPEDIA_ZIM_PATH`. The default cache location is
+`.runtime/external_sources/wikipedia-mathematics.zim`.

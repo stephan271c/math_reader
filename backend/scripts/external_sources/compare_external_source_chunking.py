@@ -1,6 +1,6 @@
-"""Compare production planners on deterministic local nLab/Stacks/Wikipedia samples.
+"""Compare production planners on bounded selections from local source corpora.
 
-The corpus directory must contain nlab/, stacks/, and wikipedia-sample/.
+The corpus directory must contain nlab/, stacks/, and wikipedia-mathematics.zim.
 A baseline module is a saved previous version of external_sources/chunking.py.
 This command never synchronizes corpora or calls a database or embedding service.
 """
@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-import gzip
 import hashlib
 import importlib.util
 import json
@@ -22,6 +21,7 @@ from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.contracts import ExternalSourceChunkingConfig
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.wikipedia_sync import wikipedia_article_to_document
+from app.external_sources.wikipedia_zim import LibzimWikipediaArchive
 
 
 def _documents(root: Path):
@@ -50,14 +50,10 @@ def _documents(root: Path):
                     tags[label[len(chapter) + 1 :]] = tag
         path = root / "stacks" / f"{chapter}.tex"
         yield parse_stacks_document(path.name, path.read_text(), tags=tags)
-    manifest = json.loads((root / "wikipedia-sample/manifest.json").read_text())
-    for article in manifest["articles"][:10]:
-        html = gzip.decompress(
-            (
-                root / "wikipedia-sample" / f"{article['html_sha256']}.html.gz"
-            ).read_bytes()
-        ).decode()
-        yield wikipedia_article_to_document(article["path"], article["title"], html)
+    archive = LibzimWikipediaArchive(root / "wikipedia-mathematics.zim")
+    for descriptor in archive.article_descriptors()[:10]:
+        article = archive.get_article(descriptor.path)
+        yield wikipedia_article_to_document(article.path, article.title, article.html)
 
 
 def _summary(lengths, minimum, maximum):
@@ -112,7 +108,7 @@ def main() -> int:
     logging.disable(logging.CRITICAL)
     documents = list(_documents(arguments.corpus_root))
     report = dict(
-        method="Production source parsing and final projections; bounded local sources; no reference catalog, database, tokenizer, embeddings or ranking.",
+        method="Production source parsing and final projections; bounded selections from local corpora; no reference catalog, database, tokenizer, embeddings or ranking.",
         settings=[],
         documents=[],
     )

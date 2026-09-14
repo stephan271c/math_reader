@@ -62,7 +62,6 @@ from app.external_sources.references import (
     resolved_projection_fingerprint,
 )
 from app.external_sources.repository import ExternalSourceRepository
-from app.external_sources.wikipedia_sample import LocalWikipediaSampleProvider
 from app.external_sources.wikipedia_zim import (
     KiwixWikipediaSnapshotProvider,
     PreparedWikipediaSnapshot,
@@ -90,10 +89,8 @@ class WikipediaExternalSourceSynchronizer:
         self.session_factory = session_factory
         self.settings = settings
         self.embedding_runtime = embedding_runtime
-        self.snapshot_provider = snapshot_provider or (
-            LocalWikipediaSampleProvider(settings.external_source_wikipedia_sample_path)
-            if settings.external_source_wikipedia_sample_path is not None
-            else KiwixWikipediaSnapshotProvider(settings)
+        self.snapshot_provider = snapshot_provider or KiwixWikipediaSnapshotProvider(
+            settings
         )
         self.after_document = after_document
 

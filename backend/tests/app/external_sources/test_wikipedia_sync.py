@@ -31,6 +31,7 @@ from app.external_sources.wikipedia_sync import (
     wikipedia_article_to_document,
 )
 from app.external_sources.wikipedia_zim import (
+    KiwixWikipediaSnapshotProvider,
     PreparedWikipediaSnapshot,
     WikipediaArticle,
     WikipediaArticleDescriptor,
@@ -40,7 +41,6 @@ from app.settings.external_sources import ExternalSourceSettingsService
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
-from tests.app.external_sources.test_wikipedia_sample import write_sample
 
 
 class _EmbeddingRuntime:
@@ -185,6 +185,18 @@ def _settings(tmp_path: Path) -> Settings:
         embedding_batch_size=32,
         external_source_wikipedia_zim_path=tmp_path / "wikipedia.zim",
     )
+
+
+def test_synchronizer_uses_kiwix_archive_provider_by_default(
+    tmp_path: Path,
+) -> None:
+    synchronizer = WikipediaExternalSourceSynchronizer(
+        async_sessionmaker(),
+        settings=_settings(tmp_path),
+        embedding_runtime=_EmbeddingRuntime(1024),
+    )
+
+    assert isinstance(synchronizer.snapshot_provider, KiwixWikipediaSnapshotProvider)
 
 
 def test_wikipedia_conversion_preserves_math_offsets_and_stable_identity() -> None:
@@ -971,12 +983,7 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
     session_factory: async_sessionmaker[AsyncSession],
     tmp_path: Path,
 ) -> None:
-    write_sample(
-        tmp_path, html=_articles(include_ring=False)["Zeta_widget_(fixture)"][1]
-    )
-    settings = _settings(tmp_path).model_copy(
-        update={"external_source_wikipedia_sample_path": tmp_path}
-    )
+    settings = _settings(tmp_path)
     refs = ExternalSourceCitationRefAllocator()
     runtime = _EmbeddingRuntime(1024)
     token, version = await _admit(session_factory)
@@ -984,6 +991,11 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
         session_factory,
         settings=settings,
         embedding_runtime=runtime,
+        snapshot_provider=_Provider(
+            "checkpoint-postgres",
+            _Reader(_articles(include_ring=False)),
+            tmp_path / "cache",
+        ),
     ).synchronize_admitted(lease_token=token, preference_version=version)
 
     response = await search_external_sources(
