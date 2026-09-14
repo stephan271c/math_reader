@@ -25,13 +25,10 @@ import {
   deleteLlmProviderConnection,
   disableLlmModel,
   enableLlmModel,
-  getLlmProviderConnection,
   listLlmModels,
   listLlmProviders,
   listLlmRouteOptions,
-  putLlmProviderConnection,
   refreshLlmModels,
-  updateLlmProviderConnection,
   updateManualLlmModel,
   type CatalogRead,
   type ConnectionStatusRead,
@@ -53,29 +50,11 @@ import { mutationKeys, queryKeys } from "@/lib/query-keys";
 import { invalidateLlmCatalogsBestEffort } from "@/lib/chat/model-catalog-cache";
 import { useSettingsStore } from "@/lib/settings-store";
 
+import { ProviderConnectionEditor } from "./provider-connection-editor";
+import { useProviderConnectionEditor } from "./use-provider-connection-editor";
+
 const SELECT_CLASS_NAME =
   "h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
-
-const FULL_API_ENDPOINT_ERROR =
-  "Enter the Base API URL without /responses or /chat/completions.";
-
-function warnModelLoadFailure(): void {
-  toast.warning("The connection was saved, but models could not be loaded.", {
-    description:
-      "Check the API key and base URL. The app will try again later.",
-  });
-}
-
-function rejectsFullApiEndpoint(value: string): boolean {
-  try {
-    const pathname = new URL(value).pathname.replace(/\/$/, "").toLowerCase();
-    return (
-      pathname.endsWith("/responses") || pathname.endsWith("/chat/completions")
-    );
-  } catch {
-    return false;
-  }
-}
 
 type RouteOption = Readonly<{
   available: boolean;
@@ -520,48 +499,6 @@ function ManualModelManager({
   );
 }
 
-function BaseUrlField({
-  baseUrl,
-  fullApiEndpointRejected,
-  onChange,
-}: {
-  baseUrl: string;
-  fullApiEndpointRejected: boolean;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor="llm-connection-base-url">Base API URL</Label>
-      <Input
-        id="llm-connection-base-url"
-        name="llm-connection-base-url"
-        type="url"
-        required
-        inputMode="url"
-        autoComplete="off"
-        spellCheck={false}
-        aria-invalid={fullApiEndpointRejected}
-        aria-describedby="llm-connection-base-url-help"
-        value={baseUrl}
-        placeholder="https://provider.example/v1"
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-      <p
-        id="llm-connection-base-url-help"
-        className={
-          fullApiEndpointRejected
-            ? "text-xs text-destructive"
-            : "text-xs text-muted-foreground"
-        }
-      >
-        {fullApiEndpointRejected
-          ? FULL_API_ENDPOINT_ERROR
-          : "Enter the provider base URL."}
-      </p>
-    </div>
-  );
-}
-
 function formatCost(value: number | null | undefined): string {
   return value == null ? "unknown" : `$${value.toPrecision(3)} / token`;
 }
@@ -748,23 +685,6 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     availableProviders.find((provider) => provider.slug === providerSlug) ??
     availableProviders[0];
   const selectedProviderSlug = selectedProvider?.slug ?? "";
-  const [editingProviderSlug, setEditingProviderSlug] = useState<string | null>(
-    null,
-  );
-  const isEditing =
-    selectedProvider !== undefined &&
-    (!selectedProvider.connected ||
-      editingProviderSlug === selectedProviderSlug);
-  const connection = useQuery({
-    queryKey: queryKeys.llmConnection(selectedProviderSlug || "none"),
-    queryFn: () => getLlmProviderConnection(apiUrl, selectedProviderSlug),
-    enabled: Boolean(selectedProvider?.connected && isEditing),
-  });
-  const [apiKeys, setApiKeys] = useState<Record<string, string>>({});
-  const [baseUrls, setBaseUrls] = useState<Record<string, string>>({});
-  const [advancedProviderSlug, setAdvancedProviderSlug] = useState<
-    string | null
-  >(null);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search.trim());
   const [offset, setOffset] = useState(0);
@@ -786,25 +706,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       !selectedProvider.catalog_error,
     ),
   });
-  const [isSaving, setIsSaving] = useState(false);
   const [deleteConfirmationOpen, setDeleteConfirmationOpen] = useState(false);
-  const apiKey = apiKeys[selectedProviderSlug] ?? "";
-  const baseUrl =
-    baseUrls[selectedProviderSlug] ??
-    connection.data?.base_url_override ??
-    selectedProvider?.default_base_url ??
-    "";
-  const savedBaseUrl =
-    connection.data?.base_url_override ??
-    selectedProvider?.default_base_url ??
-    "";
-  const baseUrlChanged = baseUrl.trim() !== savedBaseUrl;
-  const fullApiEndpointRejected = rejectsFullApiEndpoint(baseUrl.trim());
-  const requiresCustomBaseUrl =
-    selectedProvider?.credential_fields.some(
-      (field) => field.key === "base_url" && field.required,
-    ) ?? false;
-  const baseUrlValid = Boolean(baseUrl.trim()) && !fullApiEndpointRejected;
 
   const invalidateRegistry = async (providerSlug: string) => {
     await invalidateLlmCatalogsBestEffort(queryClient, [
@@ -851,6 +753,15 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
       await invalidateRegistry(providerSlug);
     },
   });
+  const connectionEditor = useProviderConnectionEditor({
+    apiUrl,
+    provider: selectedProvider,
+    refreshModels: async (providerSlug) => {
+      automaticRefreshAttempts.current.add(providerSlug);
+      await refreshModelsAsync(providerSlug);
+    },
+  });
+  const { isEditing } = connectionEditor;
   useEffect(() => {
     if (
       !selectedProvider?.connected ||
@@ -876,76 +787,11 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
     mutationFn: () => deleteLlmProviderConnection(apiUrl, selectedProviderSlug),
     onSuccess: async () => {
       setDeleteConfirmationOpen(false);
-      clearDraft(selectedProviderSlug);
+      connectionEditor.clearDraft();
       await invalidateRegistry(selectedProviderSlug);
     },
     onError: () => toast.error("Unable to delete the connection."),
   });
-
-  function clearDraft(providerSlugToClear: string) {
-    setApiKeys((current) => {
-      const next = { ...current };
-      delete next[providerSlugToClear];
-      return next;
-    });
-    setBaseUrls((current) => {
-      const next = { ...current };
-      delete next[providerSlugToClear];
-      return next;
-    });
-  }
-
-  async function saveConnection() {
-    if (
-      !selectedProvider ||
-      !baseUrlValid ||
-      isSaving ||
-      (!selectedProvider.connected && !apiKey.trim()) ||
-      (selectedProvider.connected &&
-        selectedProvider.connection_enabled &&
-        !apiKey.trim() &&
-        !baseUrlChanged)
-    )
-      return;
-    setIsSaving(true);
-    try {
-      const normalizedBaseUrl = baseUrl.trim();
-      const baseUrlOverride =
-        normalizedBaseUrl === selectedProvider.default_base_url
-          ? null
-          : normalizedBaseUrl;
-      if (selectedProvider.connected && !apiKey.trim()) {
-        await updateLlmProviderConnection(
-          apiUrl,
-          selectedProvider.slug,
-          baseUrlChanged
-            ? { base_url_override: baseUrlOverride, enabled: true }
-            : { enabled: true },
-        );
-      } else {
-        await putLlmProviderConnection(apiUrl, selectedProvider.slug, {
-          api_key: apiKey,
-          enabled: true,
-          base_url_override: baseUrlOverride,
-        });
-      }
-      automaticRefreshAttempts.current.add(selectedProvider.slug);
-      try {
-        await refreshModelsAsync(selectedProvider.slug);
-      } catch {
-        warnModelLoadFailure();
-      } finally {
-        clearDraft(selectedProvider.slug);
-        setEditingProviderSlug(null);
-      }
-    } catch {
-      toast.error("Unable to save the connection.", {
-        description: "Check the API key and URL, then try again.",
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  }
 
   if (providers.isPending) {
     return <LoaderCircle className="h-4 w-4 animate-spin" />;
@@ -976,8 +822,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           className={SELECT_CLASS_NAME}
           value={selectedProvider.slug}
           onChange={(event) => {
-            clearDraft(selectedProvider.slug);
-            setEditingProviderSlug(null);
+            connectionEditor.clearDraft();
             setProviderSlug(event.currentTarget.value);
             setSearch("");
             setOffset(0);
@@ -1013,7 +858,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
               size="icon"
               variant="outline"
               aria-label={`Edit ${selectedProvider.display_name} connection`}
-              onClick={() => setEditingProviderSlug(selectedProvider.slug)}
+              onClick={connectionEditor.beginEditing}
             >
               <Pencil aria-hidden="true" className="h-4 w-4" />
             </Button>
@@ -1029,104 +874,7 @@ function ConnectionManager({ apiUrl }: { apiUrl: string }) {
           </div>
         ) : null}
       </div>
-      {isEditing && (!selectedProvider.connected || !connection.isPending) ? (
-        <form
-          className="grid gap-3 rounded-lg border p-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveConnection();
-          }}
-        >
-          <div>
-            <h5 className="text-sm font-medium">
-              {selectedProvider.connected
-                ? `Edit ${selectedProvider.display_name} Connection`
-                : `Connect ${selectedProvider.display_name}`}
-            </h5>
-          </div>
-          <div className="grid gap-2">
-            <Label htmlFor="llm-connection-secret">
-              {selectedProvider.credential_fields.find(
-                (field) => field.key === "api_key",
-              )?.label ?? "API key"}
-            </Label>
-            <Input
-              id="llm-connection-secret"
-              name="llm-connection-api-key"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={apiKey}
-              onChange={(event) => {
-                const value = event.currentTarget.value;
-                setApiKeys((current) => ({
-                  ...current,
-                  [selectedProvider.slug]: value,
-                }));
-              }}
-            />
-            {selectedProvider.connected ? (
-              <p className="text-xs text-muted-foreground">
-                Leave blank to keep the current key.
-              </p>
-            ) : null}
-          </div>
-          {requiresCustomBaseUrl ||
-          advancedProviderSlug === selectedProvider.slug ? (
-            <BaseUrlField
-              baseUrl={baseUrl}
-              fullApiEndpointRejected={fullApiEndpointRejected}
-              onChange={(value) =>
-                setBaseUrls((current) => ({
-                  ...current,
-                  [selectedProvider.slug]: value,
-                }))
-              }
-            />
-          ) : (
-            <Button
-              type="button"
-              variant="ghost"
-              className="justify-start"
-              onClick={() => setAdvancedProviderSlug(selectedProvider.slug)}
-            >
-              Advanced
-            </Button>
-          )}
-          <div className="flex flex-wrap justify-end gap-2">
-            {selectedProvider.connected ? (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isSaving}
-                onClick={() => {
-                  clearDraft(selectedProvider.slug);
-                  setEditingProviderSlug(null);
-                }}
-              >
-                Cancel
-              </Button>
-            ) : null}
-            <Button
-              type="submit"
-              disabled={
-                isSaving ||
-                !baseUrlValid ||
-                (!selectedProvider.connected && !apiKey.trim()) ||
-                (selectedProvider.connected &&
-                  selectedProvider.connection_enabled &&
-                  !apiKey.trim() &&
-                  !baseUrlChanged)
-              }
-            >
-              {isSaving ? (
-                <LoaderCircle aria-hidden="true" className="animate-spin" />
-              ) : null}
-              {selectedProvider.connected ? "Save Changes" : "Connect"}
-            </Button>
-          </div>
-        </form>
-      ) : null}
+      <ProviderConnectionEditor editor={connectionEditor} />
       {selectedProvider.connected &&
       selectedProvider.connection_enabled &&
       !isEditing ? (

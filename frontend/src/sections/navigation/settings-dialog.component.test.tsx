@@ -1,6 +1,6 @@
 import "@/test/dom-test-setup";
 
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -156,12 +156,18 @@ function deferred<T>(): {
 async function waitForModelCatalogMutationSettlement(
   client: QueryClient,
 ): Promise<void> {
-  await waitFor(() =>
-    assert.equal(
-      client.isMutating({ mutationKey: mutationKeys.llmModelCatalog() }),
-      0,
-    ),
-  );
+  if (client.isMutating({ mutationKey: mutationKeys.llmModelCatalog() }) === 0)
+    return;
+  await new Promise<void>((resolve) => {
+    const unsubscribe = client.getMutationCache().subscribe(() => {
+      if (
+        client.isMutating({ mutationKey: mutationKeys.llmModelCatalog() }) === 0
+      ) {
+        unsubscribe();
+        resolve();
+      }
+    });
+  });
 }
 
 function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
@@ -172,6 +178,63 @@ function renderDialog(client: QueryClient, dialogApiUrl = apiUrl) {
       createElement(SettingsDialog, { apiUrl: dialogApiUrl }),
     ),
   );
+}
+
+async function renderConnectionEditor(
+  t: TestContext,
+  handleConnection: (request: Request) => Promise<Response>,
+  handleRefresh: (request: Request) => Promise<Response>,
+) {
+  const client = createQueryClient();
+  const originalFetch = globalThis.fetch;
+  const providers = [
+    providerSummary({ connected: true, connection_enabled: true }),
+    providerSummary({
+      slug: "groq",
+      display_name: "Groq",
+      default_base_url: "https://api.groq.com/openai/v1",
+      connected: true,
+      connection_enabled: true,
+    }),
+  ];
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname.endsWith("/settings/extraction"))
+      return Response.json(extractionSettings());
+    if (pathname.endsWith("/settings/ocr")) return Response.json(glmStatus());
+    if (pathname.endsWith("/settings/vector-embeddings"))
+      return Response.json(vectorEmbeddingStatus());
+    if (pathname.endsWith("/settings/external-sources"))
+      return Response.json(externalSourceSettings());
+    if (pathname.endsWith("/llm/providers")) return Response.json(providers);
+    if (pathname.endsWith("/llm/task-selections")) return Response.json([]);
+    if (pathname.endsWith("/llm/route-options"))
+      return Response.json({ models: [] });
+    if (pathname.endsWith("/connection")) return handleConnection(request);
+    if (pathname.endsWith("/models/refresh")) return handleRefresh(request);
+    if (pathname.endsWith("/models")) return Response.json(catalog([]));
+    throw new Error(
+      `Unexpected settings request: ${request.method} ${request.url}`,
+    );
+  };
+  const user = userEvent.setup();
+  const view = renderDialog(client);
+  t.after(async () => {
+    await act(async () => {
+      view.unmount();
+      // Radix restores focus on a timer when its dialog scope unmounts.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    client.clear();
+    globalThis.fetch = originalFetch;
+  });
+  await user.click(view.getByRole("button", { name: "Settings" }));
+  await user.click(view.getByRole("tab", { name: "Connections" }));
+  await user.click(
+    await view.findByRole("button", { name: "Edit OpenAI connection" }),
+  );
+  return { client, user, view };
 }
 
 test("settings dialog shows extraction defaults and saves concurrency overrides", async (t) => {
@@ -1098,6 +1161,310 @@ test("new OpenCode connections require an explicit empty base API URL", async (t
     ]);
     assert.equal(discoveryAttempts, 1);
   });
+});
+
+for (const editedField of ["API key", "Base API URL"] as const) {
+  test(`connection save preserves newer ${editedField} after save and refresh settle`, async (t) => {
+    const pendingSave = deferred<Response>();
+    const pendingRefresh = deferred<Response>();
+    const writes: unknown[] = [];
+    const refreshStarted = deferred<void>();
+    const savedConnection = {
+      base_url_override: "https://saved.example/v1",
+      configured: true,
+      enabled: true,
+    };
+    const { client, user, view } = await renderConnectionEditor(
+      t,
+      async (request) => {
+        if (request.method === "GET") return Response.json(savedConnection);
+        writes.push(await request.json());
+        return pendingSave.promise;
+      },
+      async () => {
+        refreshStarted.resolve();
+        return pendingRefresh.promise;
+      },
+    );
+    try {
+      await user.type(await view.findByLabelText("API key"), "submitted-key");
+      await user.click(view.getByRole("button", { name: "Advanced" }));
+      await user.click(view.getByRole("button", { name: "Save Changes" }));
+      await waitFor(() => assert.equal(writes.length, 1));
+      assert.deepEqual(writes, [
+        {
+          api_key: "submitted-key",
+          enabled: true,
+          base_url_override: savedConnection.base_url_override,
+        },
+      ]);
+      if (editedField === "Base API URL") {
+        await act(async () => {
+          pendingSave.resolve(Response.json(savedConnection));
+          await refreshStarted.promise;
+        });
+      }
+      const nextValue =
+        editedField === "API key" ? "newer-key" : "https://newer.example/v1";
+      await user.click(view.getByLabelText(editedField));
+      await user.keyboard("{Control>}a{/Control}{Backspace}");
+      await user.type(view.getByLabelText(editedField), nextValue);
+      assert.equal(
+        (view.getByLabelText(editedField) as HTMLInputElement).value,
+        nextValue,
+      );
+      await act(async () => {
+        pendingSave.resolve(Response.json(savedConnection));
+        await refreshStarted.promise;
+        pendingRefresh.resolve(Response.json(catalog([])));
+        await waitForModelCatalogMutationSettlement(client);
+      });
+      assert.equal(
+        (view.getByLabelText(editedField) as HTMLInputElement).value,
+        nextValue,
+      );
+      assert.equal(
+        (
+          view.getByRole("button", {
+            name: "Save Changes",
+          }) as HTMLButtonElement
+        ).disabled,
+        false,
+      );
+    } finally {
+      await act(async () => {
+        pendingSave.resolve(Response.json(savedConnection));
+        pendingRefresh.resolve(Response.json(catalog([])));
+        if (writes.length > 0) await refreshStarted.promise;
+        await waitForModelCatalogMutationSettlement(client);
+      });
+    }
+  });
+}
+
+test("connection save completion preserves another provider's active editor", async (t) => {
+  const pendingSave = deferred<Response>();
+  const pendingRefresh = deferred<Response>();
+  const refreshStarted = deferred<void>();
+  const writes: string[] = [];
+  const refreshes: string[] = [];
+  const savedConnection = {
+    base_url_override: "https://saved.example/v1",
+    configured: true,
+    enabled: true,
+  };
+  const { client, user, view } = await renderConnectionEditor(
+    t,
+    async (request) => {
+      if (request.method === "GET") return Response.json(savedConnection);
+      writes.push(request.url);
+      return pendingSave.promise;
+    },
+    async (request) => {
+      refreshes.push(request.url);
+      refreshStarted.resolve();
+      return pendingRefresh.promise;
+    },
+  );
+  const invalidate = t.mock.method(client, "invalidateQueries");
+  try {
+    await user.type(await view.findByLabelText("API key"), "submitted-key");
+    await user.click(view.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => assert.equal(writes.length, 1));
+    await user.selectOptions(view.getByLabelText("Provider"), "groq");
+    await user.click(
+      view.getByRole("button", { name: "Edit Groq connection" }),
+    );
+    await user.type(await view.findByLabelText("API key"), "groq-draft-key");
+    await user.click(view.getByRole("button", { name: "Advanced" }));
+    await user.clear(view.getByLabelText("Base API URL"));
+    await user.type(
+      view.getByLabelText("Base API URL"),
+      "https://groq-draft.example/v1",
+    );
+    await act(async () => {
+      pendingSave.resolve(Response.json(savedConnection));
+      await refreshStarted.promise;
+      pendingRefresh.resolve(Response.json(catalog([])));
+      await waitForModelCatalogMutationSettlement(client);
+    });
+    assert.deepEqual(writes, [
+      `${apiUrl}/api/v1/llm/providers/openai/connection`,
+    ]);
+    assert.deepEqual(refreshes, [
+      `${apiUrl}/api/v1/llm/providers/openai/models/refresh`,
+    ]);
+    const invalidatedKeys = invalidate.mock.calls.map(
+      (call) => call.arguments[0]?.queryKey,
+    );
+    assert.ok(
+      invalidatedKeys.some(
+        (key) =>
+          JSON.stringify(key) ===
+          JSON.stringify(queryKeys.llmConnection("openai")),
+      ),
+    );
+    assert.equal(
+      invalidatedKeys.some(
+        (key) =>
+          JSON.stringify(key) ===
+          JSON.stringify(queryKeys.llmConnection("groq")),
+      ),
+      false,
+    );
+    assert.ok(view.getByRole("heading", { name: "Edit Groq Connection" }));
+    assert.equal(
+      (view.getByLabelText("API key") as HTMLInputElement).value,
+      "groq-draft-key",
+    );
+    assert.equal(
+      (view.getByLabelText("Base API URL") as HTMLInputElement).value,
+      "https://groq-draft.example/v1",
+    );
+    assert.equal(
+      (view.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    );
+    // Explicit provider switches still discard the editor being left.
+    await user.selectOptions(view.getByLabelText("Provider"), "openai");
+    await user.click(
+      view.getByRole("button", { name: "Edit OpenAI connection" }),
+    );
+    assert.equal(
+      ((await view.findByLabelText("API key")) as HTMLInputElement).value,
+      "",
+    );
+    await user.selectOptions(view.getByLabelText("Provider"), "groq");
+    assert.equal(view.queryByLabelText("API key"), null);
+    await user.click(
+      view.getByRole("button", { name: "Edit Groq connection" }),
+    );
+    assert.equal(
+      ((await view.findByLabelText("API key")) as HTMLInputElement).value,
+      "",
+    );
+    assert.equal(
+      (view.getByLabelText("Base API URL") as HTMLInputElement).value,
+      savedConnection.base_url_override,
+    );
+  } finally {
+    await act(async () => {
+      pendingSave.resolve(Response.json(savedConnection));
+      pendingRefresh.resolve(Response.json(catalog([])));
+      if (writes.length > 0) await refreshStarted.promise;
+      await waitForModelCatalogMutationSettlement(client);
+    });
+  }
+});
+
+test("failed cold connection read blocks replacement until retry restores its custom endpoint", async (t) => {
+  const writes: unknown[] = [];
+  let reads = 0;
+  const savedConnection = {
+    base_url_override: "https://custom-endpoint.example/v1",
+    configured: true,
+    enabled: true,
+  };
+  const { user, view } = await renderConnectionEditor(
+    t,
+    async (request) => {
+      if (request.method === "GET") {
+        reads += 1;
+        return reads === 1
+          ? Response.json({ detail: "Connection unavailable" }, { status: 503 })
+          : Response.json(savedConnection);
+      }
+      writes.push(await request.json());
+      return Response.json(savedConnection);
+    },
+    async () => Response.json(catalog([])),
+  );
+  await view.findByText("Unable to load the saved connection.");
+  assert.equal(view.queryByLabelText("API key"), null);
+  assert.equal(view.queryByRole("button", { name: "Save Changes" }), null);
+  assert.deepEqual(writes, []);
+  await user.click(view.getByRole("button", { name: "Retry connection" }));
+  await user.type(await view.findByLabelText("API key"), "replacement-key");
+  await user.click(view.getByRole("button", { name: "Advanced" }));
+  assert.equal(
+    (view.getByLabelText("Base API URL") as HTMLInputElement).value,
+    savedConnection.base_url_override,
+  );
+  await user.click(view.getByRole("button", { name: "Save Changes" }));
+  await view.findByLabelText("Search models");
+  assert.deepEqual(writes, [
+    {
+      api_key: "replacement-key",
+      base_url_override: savedConnection.base_url_override,
+      enabled: true,
+    },
+  ]);
+});
+
+test("failed connection save retains the editable draft for retry", async (t) => {
+  const error = t.mock.method(toast, "error");
+  const writes: unknown[] = [];
+  let refreshes = 0;
+  const savedConnection = {
+    base_url_override: "https://custom-endpoint.example/v1",
+    configured: true,
+    enabled: true,
+  };
+  const { user, view } = await renderConnectionEditor(
+    t,
+    async (request) => {
+      if (request.method === "GET") return Response.json(savedConnection);
+      writes.push(await request.json());
+      return writes.length === 1
+        ? Response.json({ detail: "Save unavailable" }, { status: 503 })
+        : Response.json(savedConnection);
+    },
+    async () => {
+      refreshes += 1;
+      return Response.json(catalog([]));
+    },
+  );
+  await user.type(await view.findByLabelText("API key"), "retry-key");
+  await user.click(view.getByRole("button", { name: "Advanced" }));
+  await user.click(view.getByLabelText("Base API URL"));
+  await user.keyboard("{Control>}a{/Control}{Backspace}");
+  await user.type(
+    view.getByLabelText("Base API URL"),
+    "https://retry-endpoint.example/v1",
+  );
+  await user.click(view.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => {
+    assert.equal(
+      error.mock.calls[0]?.arguments[0],
+      "Unable to save the connection.",
+    );
+    assert.equal(
+      (view.getByRole("button", { name: "Save Changes" }) as HTMLButtonElement)
+        .disabled,
+      false,
+    );
+  });
+  assert.equal(refreshes, 0);
+  assert.equal(
+    (view.getByLabelText("API key") as HTMLInputElement).value,
+    "retry-key",
+  );
+  assert.equal(
+    (view.getByLabelText("Base API URL") as HTMLInputElement).value,
+    "https://retry-endpoint.example/v1",
+  );
+  await user.click(view.getByRole("button", { name: "Save Changes" }));
+  await view.findByLabelText("Search models");
+  assert.equal(refreshes, 1);
+  assert.deepEqual(
+    writes,
+    Array(2).fill({
+      api_key: "retry-key",
+      base_url_override: "https://retry-endpoint.example/v1",
+      enabled: true,
+    }),
+  );
 });
 
 test("automatic model refresh retains its initiating provider after selection changes", async (t) => {
