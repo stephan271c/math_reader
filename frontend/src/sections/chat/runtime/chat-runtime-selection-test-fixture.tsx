@@ -50,6 +50,10 @@ export function ChatRuntimeHighlightOwnerProvider({
   const facade = useMemo(
     () => ({
       clearTransientHighlightOwner: controller.clearTransientHighlightOwner,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: controller.reserveDocumentHighlightFocus,
     }),

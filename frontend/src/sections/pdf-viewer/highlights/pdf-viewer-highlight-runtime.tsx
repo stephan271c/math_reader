@@ -79,16 +79,23 @@ export function PdfViewerHighlightRuntime({
       projectDocumentsRef,
     ],
   );
-  const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
-    useDocumentHighlightActions({
-      adapter: pdfAdapter.citationHighlightPort,
-      controller: transientHighlights,
-      ensureBackendDocumentOpen,
-    });
+  const {
+    navigateBackendDocumentRegions,
+    highlightBackendDocumentRegions,
+    reserveDocumentHighlightFocus,
+  } = useDocumentHighlightActions({
+    adapter: pdfAdapter.citationHighlightPort,
+    controller: transientHighlights,
+    ensureBackendDocumentOpen,
+  });
   const facade = useMemo<PdfViewerHighlightContextValue>(
     () => ({
       clearTransientHighlightOwner:
         transientHighlights.clearTransientHighlightOwner,
+      navigateBackendDocumentRegions: (...args) => {
+        if (!args[2]?.focusReservation) showPdf();
+        return navigateBackendDocumentRegions(...args);
+      },
       highlightBackendDocumentRegions: (...args) => {
         if (!args[2]?.focusReservation) showPdf();
         return highlightBackendDocumentRegions(...args);
@@ -99,6 +106,7 @@ export function PdfViewerHighlightRuntime({
       },
     }),
     [
+      navigateBackendDocumentRegions,
       highlightBackendDocumentRegions,
       reserveDocumentHighlightFocus,
       showPdf,

@@ -117,13 +117,12 @@ export function usePdfCommentActions(
       const requestRevision = ++navigationRevision.current;
       const editorRevision = getRevision();
       if (navigate) {
-        const navigated = await highlights.highlightBackendDocumentRegions(
+        const navigated = await highlights.navigateBackendDocumentRegions(
           entry.backendDocumentId,
           entry.highlightRegions,
-          { navigationRegions: entry.highlightRegions },
         );
         if (
-          !navigated ||
+          navigated.status !== "applied" ||
           !mounted.current ||
           navigationRevision.current !== requestRevision ||
           getRevision() !== editorRevision ||

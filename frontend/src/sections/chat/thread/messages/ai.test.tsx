@@ -46,6 +46,10 @@ test("pending unified reader has a generic source label before input arrives", (
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -92,6 +96,10 @@ test("restored Wikipedia evidence renders artifact Markdown safely", async () =>
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -147,6 +155,10 @@ test("Wikipedia answer markers render from message-owned evidence after restorat
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => {
         throw new Error("External citations must not navigate the PDF");
       },
@@ -201,6 +213,10 @@ test("restored arXiv evidence shows exact text and canonical link", async () => 
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -296,6 +312,10 @@ test("activity uses stable active labels and preserves disclosure state when ser
   };
   const highlightContext = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
@@ -347,6 +367,10 @@ test("activity uses stable active labels and preserves disclosure state when ser
 test("a replacement assistant in the same slot receives the active default disclosure state", async () => {
   const highlightContext = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
@@ -403,6 +427,10 @@ test("a replacement assistant in the same slot receives the active default discl
 test("a replacement assistant does not inherit expanded reasoning in the same slot", async () => {
   const highlightContext = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
@@ -471,6 +499,10 @@ test("streaming reasoning remains active after final text begins until metadata 
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -497,6 +529,10 @@ test("stopped streaming reasoning is labeled interrupted", () => {
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -549,6 +585,10 @@ test("three persisted reasoning blocks retain independent durations around tools
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -623,6 +663,10 @@ test("structured tool results do not split one completed activity disclosure", (
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -694,6 +738,10 @@ test("user-visible assistant text is the only activity segment boundary", () => 
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -759,6 +807,10 @@ test("tool summaries expose their current state and relevant context", () => {
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -819,6 +871,10 @@ test("completed retrieval cards keep the query and navigate tool-local sources",
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (
         documentId,
         _regions,
@@ -919,6 +975,10 @@ test("one RAG source click highlights companions while navigating to the primary
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (
         _documentId,
         regions,
@@ -990,6 +1050,10 @@ test("statement tool markers hydrate missing geometry before navigation", async 
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (documentId) => {
         highlighted.push(documentId);
         return true;
@@ -1095,6 +1159,10 @@ test("read and document-list cards render bounded result summaries", async () =>
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async () => true,
       reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
     },
@@ -1194,6 +1262,10 @@ test("unified project read renders one exact-range marker and navigates all regi
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (documentId, regions, options) => {
         highlighted.push({
           documentId,
@@ -1289,6 +1361,10 @@ test("running prefixes keep explicit sources live and defer full citation annota
   });
   const highlightContext: HighlightContextValue = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
@@ -1370,6 +1446,10 @@ test("running prefixes keep explicit sources live and defer full citation annota
 test("an incomplete current-document projection stays message-local and converges when annotations arrive", async () => {
   const highlightContext: HighlightContextValue = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async () => true,
     reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
   };
@@ -1501,6 +1581,10 @@ test("older citation hydration cannot focus after a newer click", async () => {
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (documentId) => {
         highlightCalls.push(documentId);
         return true;
@@ -1574,6 +1658,10 @@ test("citation intent is shared across distinct assistant messages", async () =>
   const user = userEvent.setup();
   const contextValue = {
     clearTransientHighlightOwner: () => true,
+    navigateBackendDocumentRegions: async () => ({
+      status: "applied" as const,
+      viewerDocumentId: "viewer-test",
+    }),
     highlightBackendDocumentRegions: async (
       documentId: string,
       _regions: CitationTarget["regions"],
@@ -1634,6 +1722,10 @@ test("a citation hydration failure can be retried by clicking the same consumer"
   const view = renderAssistantMessages(
     {
       clearTransientHighlightOwner: () => true,
+      navigateBackendDocumentRegions: async () => ({
+        status: "applied" as const,
+        viewerDocumentId: "viewer-test",
+      }),
       highlightBackendDocumentRegions: async (documentId) => {
         highlightedDocuments.push(documentId);
         return true;

@@ -64,6 +64,10 @@ test("history and fork receipts render an action without model text and open the
       <PdfViewerHighlightContext.Provider
         value={{
           clearTransientHighlightOwner: () => true,
+          navigateBackendDocumentRegions: async () => ({
+            status: "applied" as const,
+            viewerDocumentId: "viewer-test",
+          }),
           highlightBackendDocumentRegions: async () => true,
           reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
         }}

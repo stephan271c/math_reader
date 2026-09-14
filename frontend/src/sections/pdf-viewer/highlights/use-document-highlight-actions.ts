@@ -53,6 +53,29 @@ export function useDocumentHighlightActions({
     controller.updateFocusPorts({ adapter, ensureBackendDocumentOpen });
   }, [adapter, controller, ensureBackendDocumentOpen]);
 
+  const navigateBackendDocumentRegions = useCallback(
+    (
+      backendDocumentId: string,
+      regions: DrawableHighlightRegion[],
+      options?: {
+        focusReservation?: DocumentHighlightFocusReservation;
+        pageIndices?: number[];
+      },
+    ) =>
+      controller.navigateBackendDocumentRegions({
+        backendDocumentId,
+        regions,
+        options,
+        focusReservation: options?.focusReservation,
+        focusPorts: {
+          adapter,
+          ensureBackendDocumentOpen,
+          reportFailure: reportDocumentHighlightFailure,
+        },
+      }),
+    [adapter, controller, ensureBackendDocumentOpen],
+  );
+
   const highlightBackendDocumentRegions = useCallback(
     async (
       backendDocumentId: string,
@@ -85,6 +108,7 @@ export function useDocumentHighlightActions({
   );
 
   return {
+    navigateBackendDocumentRegions,
     highlightBackendDocumentRegions,
     reserveDocumentHighlightFocus: controller.reserveDocumentHighlightFocus,
   };

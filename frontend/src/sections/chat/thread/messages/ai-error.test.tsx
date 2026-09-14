@@ -66,6 +66,10 @@ function AssistantErrorHarness({
       <PdfViewerHighlightContext.Provider
         value={{
           clearTransientHighlightOwner: () => true,
+          navigateBackendDocumentRegions: async () => ({
+            status: "applied" as const,
+            viewerDocumentId: "viewer-test",
+          }),
           highlightBackendDocumentRegions: async () => true,
           reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
         }}

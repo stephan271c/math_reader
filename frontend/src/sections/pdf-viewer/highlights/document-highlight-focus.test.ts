@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { renderHook } from "@testing-library/react";
 import { toast, type ToastT } from "sonner";
 
+import type { DrawableHighlightRegion } from "@/lib/pdf/highlights";
 import {
   applyViewerActiveDocument,
   createProjectViewerDocumentSnapshot,
@@ -19,6 +20,8 @@ import {
   createDeferred,
   createViewerIdentityTestResolver,
 } from "@/sections/pdf-viewer/test-utils";
+import { ensureBackendDocumentOpen as ensureProjectDocumentOpen } from "./ensure-backend-document-open";
+import { documentFixture } from "@/sections/pdf-viewer/test-utils";
 import { TransientHighlightController } from "./transient-highlight-controller";
 import {
   CITATION_FOCUS_HIGHLIGHT_OWNER,
@@ -190,7 +193,7 @@ test("citation highlighting reports a missing viewer document resolution", async
   );
 });
 
-test("citation highlighting opens, activates, creates, and scrolls in order", async () => {
+test("citation highlighting opens, activates, scrolls, and paints its focus", async () => {
   const documentId = "backend-doc";
   let viewerState = openViewerState();
   const events: string[] = [];
@@ -229,8 +232,8 @@ test("citation highlighting opens, activates, creates, and scrolls in order", as
   assert.deepEqual(events, [
     `open:${documentId}`,
     `activate:${documentId}`,
-    `create:${documentId}`,
     `scroll:${documentId}`,
+    `create:${documentId}`,
   ]);
 });
 
@@ -284,6 +287,58 @@ for (const scenario of [
     );
   });
 }
+
+test("navigation to an existing selection preserves all highlights without requiring annotation writes", async () => {
+  const documentId = "backend-doc";
+  const viewerState = openViewerState(documentId);
+  const regions: DrawableHighlightRegion[] = [
+    { page_index: 3, bbox_2d: [100, 100, 200, 120] },
+  ];
+  const pendingOwner = pendingSelectionHighlightOwnerKey("pending-comment");
+  const scrolledPages: number[] = [];
+  let annotationWrites = 0;
+  const { controls, controller } = renderActions({
+    adapter: {
+      activateViewerDocument: () => true,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (_id, pageIndex) => scrolledPages.push(pageIndex),
+    },
+    annotationPort: {
+      createAnnotation: () => {
+        annotationWrites++;
+        return true;
+      },
+      purgeAnnotation: () => {
+        annotationWrites++;
+        return true;
+      },
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+  controller.replaceTransientHighlightOwner(documentId, pendingOwner, regions, {
+    contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection,
+  });
+  await controls.highlightBackendDocumentRegions(documentId, [
+    { page_index: 1, bbox_2d: [1, 2, 3, 4] },
+  ]);
+  const originalHighlights = controller.getTransientHighlightRefs(documentId);
+  annotationWrites = 0;
+  scrolledPages.length = 0;
+  const toastCount = toast.getToasts().length;
+
+  assert.equal(
+    (await controls.navigateBackendDocumentRegions(documentId, regions)).status,
+    "applied",
+  );
+  assert.deepEqual(scrolledPages, [3]);
+  assert.equal(annotationWrites, 0);
+  assert.deepEqual(
+    controller.getTransientHighlightRefs(documentId),
+    originalHighlights,
+  );
+  assert.equal(toast.getToasts().length, toastCount);
+});
 
 test("citation highlights can scroll to primary page geometry instead of a companion region", async () => {
   const documentId = "backend-doc";
@@ -399,8 +454,8 @@ test("a deferred citation cannot mutate the viewer after a newer command", async
   assert.deepEqual(await first, { status: "stale" });
   assert.deepEqual(events, [
     "activate:citation-b",
-    "create:citation-b",
     "scroll:citation-b",
+    "create:citation-b",
   ]);
 });
 
@@ -550,8 +605,8 @@ test("a focus reservation is stale when a newer citation finishes before invocat
   assert.deepEqual(first, { status: "stale" });
   assert.deepEqual(events, [
     "activate:citation-b",
-    "create:citation-b",
     "scroll:citation-b",
+    "create:citation-b",
   ]);
 });
 
@@ -874,8 +929,8 @@ test("citation adapter replacement stales deferred focus without settling pendin
   assert.deepEqual(events, [
     "new:available",
     "new:activate",
-    `create:${citationDocumentId}`,
     "new:scroll",
+    `create:${citationDocumentId}`,
   ]);
   assert.deepEqual(
     controller.getTransientHighlightRefs(selectionDocumentId, pendingOwner),
@@ -973,8 +1028,8 @@ test("document-open replacement stales work blocked in the retired operation", a
     "new:open",
     "available",
     "activate",
-    "create",
     "scroll",
+    "create",
   ]);
 });
 
@@ -1031,4 +1086,182 @@ test("focus command becomes stale when controller ports change during open", asy
 
   assert.deepEqual(await pendingFocus, { status: "stale" });
   assert.deepEqual(events, []);
+});
+
+for (const older of ["comment", "citation"] as const) {
+  test(`deferred ${older} navigation yields to newer ${older === "comment" ? "citation" : "comment"} navigation`, async () => {
+    const viewerState = openViewerState("older", "newer");
+    const releaseOpen = createDeferred<void>();
+    const events: string[] = [];
+    const { controls } = renderActions({
+      adapter: {
+        activateViewerDocument: (id) => {
+          events.push(`activate:${id}`);
+          return true;
+        },
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: (id) => events.push(`scroll:${id}`),
+      },
+      ensureBackendDocumentOpen: async (id) => {
+        if (id === "older") await releaseOpen.promise;
+      },
+      getViewerState: () => viewerState,
+    });
+    const regions: DrawableHighlightRegion[] = [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ];
+    const pending =
+      older === "comment"
+        ? controls.navigateBackendDocumentRegions("older", regions)
+        : controls.highlightBackendDocumentRegions("older", regions);
+    if (older === "comment") {
+      assert.equal(
+        await controls.highlightBackendDocumentRegions("newer", regions),
+        true,
+      );
+    } else {
+      assert.equal(
+        (await controls.navigateBackendDocumentRegions("newer", regions))
+          .status,
+        "applied",
+      );
+    }
+    releaseOpen.resolve();
+    assert.deepEqual(
+      await pending,
+      older === "comment" ? { status: "stale" } : false,
+    );
+    assert.deepEqual(events, ["activate:newer", "scroll:newer"]);
+  });
+}
+
+for (const invalidate of ["close", "dispose"] as const) {
+  test(`${invalidate} invalidates deferred comment navigation`, async () => {
+    const viewerState = openViewerState("comment");
+    const releaseOpen = createDeferred<void>();
+    const events: string[] = [];
+    const { controls, controller } = renderActions({
+      adapter: {
+        activateViewerDocument: () => {
+          events.push("activate");
+          return true;
+        },
+        isViewerDocumentAvailable: () => true,
+        scrollToPage: () => events.push("scroll"),
+      },
+      ensureBackendDocumentOpen: async () => await releaseOpen.promise,
+      getViewerState: () => viewerState,
+    });
+    const pending = controls.navigateBackendDocumentRegions("comment", [
+      { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+    ]);
+    if (invalidate === "close") controller.reconcileOpenDocuments([]);
+    else controller.dispose();
+    releaseOpen.resolve();
+    assert.deepEqual(await pending, { status: "stale" });
+    assert.deepEqual(events, []);
+  });
+}
+
+test("comment navigation reopens while annotation creation is unavailable", async () => {
+  let viewerState = openViewerState();
+  const events: string[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: (id) => {
+        events.push(`activate:${id}`);
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (id, page) => events.push(`scroll:${id}:${page}`),
+    },
+    annotationPort: {
+      createAnnotation: () =>
+        assert.fail("navigation must not create annotations"),
+      purgeAnnotation: () =>
+        assert.fail("navigation must not clear annotations"),
+    },
+    ensureBackendDocumentOpen: async (id) => {
+      events.push(`open:${id}`);
+      viewerState = openViewerState(id);
+    },
+    getViewerState: () => viewerState,
+  });
+  assert.deepEqual(
+    await controls.navigateBackendDocumentRegions("reopened", [], {
+      pageIndices: [2],
+    }),
+    {
+      status: "applied",
+      viewerDocumentId: "reopened",
+    },
+  );
+  assert.deepEqual(events, [
+    "open:reopened",
+    "activate:reopened",
+    "scroll:reopened:2",
+  ]);
+});
+
+test("citations with empty primary page hints still scroll to the companion page", async () => {
+  const viewerState = openViewerState("citation");
+  const pages: number[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: () => true,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (_id, page) => pages.push(page),
+    },
+    ensureBackendDocumentOpen: async () => undefined,
+    getViewerState: () => viewerState,
+  });
+  assert.equal(
+    await controls.highlightBackendDocumentRegions("citation", [], {
+      navigationRegions: [],
+      navigationPageIndices: [],
+      pageIndices: [7],
+    }),
+    true,
+  );
+  assert.deepEqual(pages, [7]);
+  assert.equal(lastToast().type, "warning");
+});
+
+test("an older document open cannot auto-activate after newer navigation", async () => {
+  const viewerState = openViewerState("older", "newer");
+  const releaseOpen = createDeferred<void>();
+  const events: string[] = [];
+  const { controls } = renderActions({
+    adapter: {
+      activateViewerDocument: (id) => {
+        events.push(`activate:${id}`);
+        return true;
+      },
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: (id) => events.push(`scroll:${id}`),
+    },
+    ensureBackendDocumentOpen: (backendDocumentId) =>
+      ensureProjectDocumentOpen({
+        backendDocumentId,
+        projectDocuments: [documentFixture("older"), documentFixture("newer")],
+        isBackendDocumentOpen: () => false,
+        openBackendDocument: async (document, options) => {
+          if (document.id === "older") await releaseOpen.promise;
+          if (options?.autoActivate !== false)
+            events.push(`activate:${document.id}`);
+        },
+      }),
+    getViewerState: () => viewerState,
+  });
+  const regions: DrawableHighlightRegion[] = [
+    { page_index: 0, bbox_2d: [1, 2, 3, 4] },
+  ];
+  const pending = controls.navigateBackendDocumentRegions("older", regions);
+  assert.equal(
+    await controls.highlightBackendDocumentRegions("newer", regions),
+    true,
+  );
+  releaseOpen.resolve();
+  assert.deepEqual(await pending, { status: "stale" });
+  assert.deepEqual(events, ["activate:newer", "scroll:newer"]);
 });

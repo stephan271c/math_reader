@@ -33,5 +33,6 @@ export async function ensureBackendDocumentOpen(options: {
     );
   }
 
-  await openBackendDocument(document);
+  // The focus reservation owns activation after the asynchronous open settles.
+  await openBackendDocument(document, { autoActivate: false });
 }

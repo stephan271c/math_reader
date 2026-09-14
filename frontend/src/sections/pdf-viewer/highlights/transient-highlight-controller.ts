@@ -68,6 +68,10 @@ export type DocumentHighlightOutcome =
   | { status: "failed"; failure: DocumentHighlightFailure }
   | { status: "stale" };
 
+export type DocumentNavigationOutcome =
+  | { status: "applied"; viewerDocumentId: string }
+  | Exclude<DocumentHighlightOutcome, { status: "applied" }>;
+
 export interface DocumentHighlightFocusReservation {
   isCurrent: () => boolean;
 }
@@ -82,6 +86,18 @@ type DocumentHighlightFocusPortIdentity = Pick<
   DocumentHighlightFocusPorts,
   "adapter" | "ensureBackendDocumentOpen"
 >;
+
+interface DocumentNavigationRequest {
+  backendDocumentId: string;
+  focusPorts: DocumentHighlightFocusPorts;
+  focusReservation?: DocumentHighlightFocusReservation;
+  options?: { pageIndices?: number[] };
+  regions: DrawableHighlightRegion[];
+}
+
+type ResolvedDocumentNavigation =
+  | { status: "applied"; viewerDocumentId: string; isCurrent: () => boolean }
+  | Exclude<DocumentNavigationOutcome, { status: "applied" }>;
 
 interface TransientHighlightControllerOptions {
   annotationPort: TransientAnnotationAdapterPort;
@@ -253,23 +269,24 @@ export class TransientHighlightController {
     );
   };
 
-  readonly highlightBackendDocumentRegions = async ({
+  readonly navigateBackendDocumentRegions = async (
+    request: DocumentNavigationRequest,
+  ): Promise<DocumentNavigationOutcome> => {
+    const result = await this.navigateBackendDocument(request);
+    return result.status === "applied"
+      ? result.isCurrent()
+        ? { status: "applied", viewerDocumentId: result.viewerDocumentId }
+        : { status: "stale" }
+      : result;
+  };
+
+  private async navigateBackendDocument({
     backendDocumentId,
     focusPorts,
     focusReservation,
     options,
     regions,
-  }: {
-    backendDocumentId: string;
-    focusPorts: DocumentHighlightFocusPorts;
-    focusReservation?: DocumentHighlightFocusReservation;
-    options?: {
-      navigationPageIndices?: number[];
-      navigationRegions?: DrawableHighlightRegion[];
-      pageIndices?: number[];
-    };
-    regions: DrawableHighlightRegion[];
-  }): Promise<DocumentHighlightOutcome> => {
+  }: DocumentNavigationRequest): Promise<ResolvedDocumentNavigation> {
     const currentFocusPorts = this.focusPorts;
     if (
       currentFocusPorts !== null &&
@@ -291,19 +308,15 @@ export class TransientHighlightController {
     if (!isCurrent()) return { status: "stale" };
     const fail = (
       failure: DocumentHighlightFailure,
-    ): DocumentHighlightOutcome => {
+    ): ResolvedDocumentNavigation => {
       if (!isCurrent()) return { status: "stale" };
       focusPorts.reportFailure(failure);
       return { status: "failed", failure };
     };
 
-    const navigationRegions = options?.navigationRegions ?? regions;
-    const scrollTarget = highlightScrollTargetFromRegions(navigationRegions);
+    const scrollTarget = highlightScrollTargetFromRegions(regions);
     const firstPageIndex =
       scrollTarget?.pageIndex ??
-      options?.navigationPageIndices?.find((pageIndex) =>
-        Number.isInteger(pageIndex),
-      ) ??
       options?.pageIndices?.find((pageIndex) => Number.isInteger(pageIndex));
     const scrollTargetOptions = scrollTarget
       ? {
@@ -335,6 +348,50 @@ export class TransientHighlightController {
     }
     if (!isCurrent()) return { status: "stale" };
 
+    if (firstPageIndex !== undefined && isCurrent()) {
+      commandFocusPorts.adapter.scrollToPage(
+        viewerDocumentId,
+        firstPageIndex,
+        scrollTargetOptions,
+      );
+    }
+    return isCurrent()
+      ? { status: "applied", viewerDocumentId, isCurrent }
+      : { status: "stale" };
+  }
+
+  readonly highlightBackendDocumentRegions = async ({
+    backendDocumentId,
+    focusPorts,
+    focusReservation,
+    options,
+    regions,
+  }: {
+    backendDocumentId: string;
+    focusPorts: DocumentHighlightFocusPorts;
+    focusReservation?: DocumentHighlightFocusReservation;
+    options?: {
+      navigationPageIndices?: number[];
+      navigationRegions?: DrawableHighlightRegion[];
+      pageIndices?: number[];
+    };
+    regions: DrawableHighlightRegion[];
+  }): Promise<DocumentHighlightOutcome> => {
+    const pageIndices = [
+      ...(options?.navigationPageIndices ?? []),
+      ...(options?.pageIndices ?? []),
+    ];
+    const navigation = await this.navigateBackendDocument({
+      backendDocumentId,
+      focusPorts,
+      focusReservation,
+      regions: options?.navigationRegions ?? regions,
+      options: { pageIndices },
+    });
+    if (navigation.status !== "applied") return navigation;
+    if (!navigation.isCurrent()) return { status: "stale" };
+
+    // Citation focus owns painting. Navigation never mutates annotations.
     const clearedCitation = this.clearTransientHighlightOwnerInternal(
       { type: "all" },
       CITATION_FOCUS_HIGHLIGHT_OWNER,
@@ -345,52 +402,33 @@ export class TransientHighlightController {
             clearedCitation.hadError ? clearedCitation.firstError : undefined,
           )
         : this.replaceTransientHighlightOwnerInternal(
-            viewerDocumentId,
+            navigation.viewerDocumentId,
             CITATION_FOCUS_HIGHLIGHT_OWNER,
             regions,
             { contents: TRANSIENT_HIGHLIGHT_CONTENTS.citation },
           );
-    if (!isCurrent()) return { status: "stale" };
+    if (!navigation.isCurrent()) return { status: "stale" };
     if (replacement.status === "failed") {
-      if (firstPageIndex !== undefined && isCurrent()) {
-        commandFocusPorts.adapter.scrollToPage(
-          viewerDocumentId,
-          firstPageIndex,
-          scrollTargetOptions,
-        );
-      }
-      return fail({
+      const failure: DocumentHighlightFailure = {
         kind: "annotation-unavailable",
         ...(replacement.cause === undefined
           ? {}
           : { cause: replacement.cause }),
-      });
+      };
+      focusPorts.reportFailure(failure);
+      return { status: "failed", failure };
     }
-
     if (!regions.length) {
-      if (firstPageIndex !== undefined && isCurrent()) {
-        commandFocusPorts.adapter.scrollToPage(
-          viewerDocumentId,
-          firstPageIndex,
-          scrollTargetOptions,
-        );
-      }
-      if (!isCurrent()) return { status: "stale" };
       focusPorts.reportFailure({
         kind: "no-geometry",
-        scrollable: firstPageIndex !== undefined,
+        scrollable: Boolean(
+          highlightScrollTargetFromRegions(
+            options?.navigationRegions ?? regions,
+          ) || pageIndices.some(Number.isInteger),
+        ),
       });
-      return { status: "applied" };
     }
-
-    if (firstPageIndex !== undefined && isCurrent()) {
-      commandFocusPorts.adapter.scrollToPage(
-        viewerDocumentId,
-        firstPageIndex,
-        scrollTargetOptions,
-      );
-    }
-    return isCurrent() ? { status: "applied" } : { status: "stale" };
+    return { status: "applied" };
   };
 
   readonly reserveDocumentHighlightFocus =

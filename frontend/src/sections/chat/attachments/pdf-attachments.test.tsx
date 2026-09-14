@@ -14,6 +14,9 @@ import {
 } from "@/providers/selection";
 import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
+import { TransientHighlightController } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
+import { createVisibleAnnotationAdapter } from "@/sections/pdf-viewer/highlights/transient-highlight-test-utils";
+import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { PdfViewerDocumentContext } from "@/sections/pdf-viewer/pdf-viewer-document-context";
 import { PdfViewerHighlightContext } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import type { PdfViewportRect } from "@/sections/pdf-viewer/pdf-viewer-geometry-types";
@@ -32,7 +35,7 @@ async function flushLayout() {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function harness() {
+function harness({ strictMode = false } = {}) {
   const viewportElement = document.createElement("div");
   const scrollerElement = document.createElement("div");
   viewportElement.getBoundingClientRect = () => new DOMRect(50, 50, 500, 500);
@@ -49,6 +52,36 @@ function harness() {
     openDocumentIds: ["viewer-a"],
   };
   const snapshot = { currentPageByDocument: { "viewer-a": 1 }, viewerState };
+  const viewerIdentity = {
+    backendDocumentIdForViewerId: () => "backend-a",
+    openViewerDocumentIdForBackendId: () => "viewer-a",
+    viewerDocumentIdsForBackendId: () => ["viewer-a"],
+    isBackendDocumentOpen: () => true,
+    viewerDocumentMatchesBackendDocumentId: () => true,
+  };
+  const annotations = createVisibleAnnotationAdapter();
+  const highlightController = new TransientHighlightController({
+    annotationPort: annotations.adapter,
+    initialOpenDocumentIds: viewerState.openDocumentIds,
+    viewerIdentity,
+  });
+  const focusPorts = {
+    adapter: {
+      activateViewerDocument: () => true,
+      isViewerDocumentAvailable: () => true,
+      scrollToPage: () => {
+        source = {
+          origin: { x: 100, y: 100 },
+          size: { width: 100, height: 20 },
+        };
+        for (const listener of listeners) listener();
+      },
+    },
+    ensureBackendDocumentOpen: async (id: string) => {
+      navigations.push(id);
+    },
+    reportFailure: () => assert.fail("PDF navigation unexpectedly failed"),
+  };
   const adapter: PdfViewerAdapterRuntimeValue = {
     annotationCapabilityRevision: 0,
     annotationAutosavePort: {
@@ -111,7 +144,15 @@ function harness() {
     const { removeCapturedPendingSelections } = selection;
     const removeEntries = useCallback(
       (entries: readonly Pick<PendingSelectionEntry, "id">[]) => {
-        removeCapturedPendingSelections(entries.map((entry) => entry.id));
+        const removed = removeCapturedPendingSelections(
+          entries.map((entry) => entry.id),
+        );
+        for (const entry of removed) {
+          highlightController.clearTransientHighlightOwner(
+            { type: "viewer", viewerDocumentId: entry.viewerDocumentId },
+            entry.highlightOwner,
+          );
+        }
       },
       [removeCapturedPendingSelections],
     );
@@ -146,10 +187,7 @@ function harness() {
               activateDocument: () => undefined,
               closeDocument: async () => undefined,
               isDocumentOpen: () => true,
-              viewerIdentity: {
-                backendDocumentIdForViewerId: () => "backend-a",
-                openViewerDocumentIdForBackendId: () => "viewer-a",
-              },
+              viewerIdentity,
             }}
           >
             <PdfViewerHighlightContext.Provider
@@ -158,15 +196,30 @@ function harness() {
                 reserveDocumentHighlightFocus: () => ({
                   isCurrent: () => true,
                 }),
-                highlightBackendDocumentRegions: async (id) => {
-                  navigations.push(id);
-                  source = {
-                    origin: { x: 100, y: 100 },
-                    size: { width: 100, height: 20 },
-                  };
-                  for (const listener of listeners) listener();
-                  return true;
-                },
+                navigateBackendDocumentRegions: (
+                  backendDocumentId,
+                  regions,
+                  options,
+                ) =>
+                  highlightController.navigateBackendDocumentRegions({
+                    backendDocumentId,
+                    regions,
+                    options,
+                    focusPorts,
+                  }),
+                highlightBackendDocumentRegions: async (
+                  backendDocumentId,
+                  regions,
+                  options,
+                ) =>
+                  (
+                    await highlightController.highlightBackendDocumentRegions({
+                      backendDocumentId,
+                      regions,
+                      options,
+                      focusPorts,
+                    })
+                  ).status === "applied",
               }}
             >
               <Probe />
@@ -175,15 +228,17 @@ function harness() {
         </PdfViewerAdapterProvider>
       </WorkspaceArtifactProvider>
     </SelectionProvider>,
+    { reactStrictMode: strictMode },
   );
   return {
     view,
+    annotations,
     navigations,
     actions: () => actions,
     editor: () => editor,
     workspace: () => workspace,
     selection: () => selection,
-    async add(text = "Original quotation") {
+    async add(text = "Original quotation", openImmediately = false) {
       let id = "";
       await act(async () => {
         const admitted = selection.reservePendingSelection({
@@ -201,7 +256,16 @@ function harness() {
           highlightRegions: [{ page_index: 0, bbox_2d: [100, 100, 200, 120] }],
         });
         assert.equal(admitted.ok, true);
-        if (admitted.ok) id = admitted.entry.id;
+        if (admitted.ok) {
+          id = admitted.entry.id;
+          highlightController.replaceTransientHighlightOwner(
+            admitted.entry.viewerDocumentId,
+            admitted.entry.highlightOwner,
+            admitted.entry.highlightRegions,
+            { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
+          );
+          if (openImmediately) await actions.edit(id, false);
+        }
       });
       view.getByTestId("pending-pdf-comment-markers").getBoundingClientRect =
         () => new DOMRect(50, 50, 500, 500);
@@ -217,6 +281,36 @@ function harness() {
     },
   };
 }
+
+test("the first Add to context opens a usable comment editor during development effect replay", async () => {
+  const h = harness({ strictMode: true });
+  const id = await h.add("First quotation", true);
+  const field = h.view.getByRole("textbox", { name: "Add optional comment" });
+  assert.equal(h.view.getByRole("dialog").style.visibility, "visible");
+  assert.equal(document.activeElement, field);
+  await userEvent.setup().type(field, "First comment");
+  fireEvent.click(h.view.getByRole("button", { name: "Save comment" }));
+  assert.equal(h.selection().getPendingSelection(id)?.comment, "First comment");
+});
+
+test("editing a selection and deleting it removes its highlight without leaving a citation copy", async () => {
+  const h = harness();
+  const first = await h.add();
+  const second = await h.add("Other quotation");
+  await act(async () => {
+    assert.equal(await h.actions().edit(first), true);
+    await flushLayout();
+  });
+  fireEvent.click(h.view.getByRole("button", { name: "Delete attachment" }));
+  assert.equal(h.selection().getPendingSelection(first), undefined);
+  assert.ok(h.selection().getPendingSelection(second));
+  assert.equal(h.annotations.visibleRefsFor("viewer-a").length, 1);
+  await act(async () => {
+    h.actions().remove(second);
+    await flushLayout();
+  });
+  assert.deepEqual(h.annotations.visibleRefsFor("viewer-a"), []);
+});
 
 test("missing page geometry keeps the unchecked editor and Send save cue reachable in the PDF pane", async () => {
   const h = harness();
