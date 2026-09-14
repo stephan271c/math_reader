@@ -82,9 +82,6 @@ function toPdfChatPart(
     case "data-read-file-result": {
       return { type: part.type, id: part.id, data: part.data };
     }
-    case "data-project-documents-result": {
-      return { type: part.type, id: part.id, data: part.data };
-    }
     case "data-external-source-tool-result": {
       return { type: part.type, id: part.id, data: part.data };
     }
@@ -108,16 +105,11 @@ function toPdfChatPart(
           }),
         },
       };
-    case "tool-list_project_documents":
     case "tool-ls":
     case "tool-read_file":
     case "tool-write_file":
     case "tool-edit_file":
-    case "tool-grep":
-    case "tool-task":
-    case "tool-write_todos":
     case "tool-search_project":
-    case "tool-read_source":
     case "tool-search_statements":
     case "tool-search_external_sources":
     case "tool-search_arxiv":

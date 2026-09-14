@@ -67,7 +67,6 @@ test("citation data boundaries are composed from generated OpenAPI validators", 
   assert.deepEqual(Object.keys(pdfChatDataPartSchemas).toSorted(), [
     "citation-exclusions",
     "external-source-tool-result",
-    "project-documents-result",
     "rag-sources",
     "read-file-result",
     "saved-artifact-result",
@@ -80,7 +79,7 @@ test("read-file ingress accepts one exact-range source and rejects mismatched ra
   const display = {
     document_title: "Notes",
     show_document_label: false,
-    requested_offset: 20,
+    requested_start_line: 20,
     effective_limit: 10,
     start_line: 20,
     end_line: 29,
@@ -97,6 +96,13 @@ test("read-file ingress accepts one exact-range source and rejects mismatched ra
   };
 
   assert.equal(readFileDisplayDataSchema.safeParse(display).success, true);
+  assert.equal(
+    readFileDisplayDataSchema.safeParse({
+      ...display,
+      requested_start_line: 0,
+    }).success,
+    false,
+  );
   assert.equal(
     readFileDisplayDataSchema.safeParse({
       ...display,

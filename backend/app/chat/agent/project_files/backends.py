@@ -1,8 +1,5 @@
 """Project-scoped Deep Agents backends, backed exclusively by application data."""
 
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
-from fnmatch import fnmatchcase
 from typing import Any, cast
 from uuid import UUID
 
@@ -12,8 +9,6 @@ from deepagents.backends.protocol import (
     DeleteResult,
     EditResult,
     FileUploadResponse,
-    GrepMatch,
-    GrepResult,
     LsResult,
     ReadResult,
     WriteResult,
@@ -22,31 +17,29 @@ from langgraph.runtime import get_runtime
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.arxiv.research import ArxivResearchService
-from app.chat.agent.external_source_authorization import (
-    load_external_source_authorization,
-)
-from app.chat.agent.project_files.composite import ProjectCompositeBackend
 from app.chat.agent.project_files.provenance import (
     current_artifact_write_provenance,
     record_file_artifact,
 )
 from app.chat.agent.project_files.source_reader import read_external_file
-from app.chat.agent.tool.errors import ModelToolInputError, RecoverableToolError
+from app.chat.agent.tool.errors import (
+    ModelToolInputError,
+    ModelToolUnavailableError,
+    RecoverableToolError,
+)
 from app.chat.agent.tool.read_file import (
-    DocumentTextUnavailableError,
-    _authorized_read_source,
     read_file_with_sources_impl,
 )
-from app.chat.context.types import PdfChatModelCallContext
-from app.chat.project_external_files import known_external_files
-from app.chat.virtual_paths import parse_external_path
-from app.core.config import Settings
-from app.external_sources.errors import (
-    ExternalSourceInputError,
-    ExternalSourceUnavailableError,
+from app.chat.read_file_location import (
+    CurrentReadingLocation,
+    PdfPageLocation,
+    ReadFileLocation,
 )
-from app.external_sources.models import ExternalSource
-from app.external_sources.service import read_local_source_markdown
+from app.chat.agent.tool.types import ReadFileModelContent, ReadFileSourceArtifact
+from app.chat.context.read_file_limits import DEFAULT_READ_FILE_LIMIT
+from app.chat.context.types import PdfChatModelCallContext
+from app.chat.virtual_paths import document_virtual_path, parse_external_path
+from app.core.config import Settings
 from app.line_window import MAX_LINE_WINDOW_LIMIT, render_line_window
 from app.projects.artifacts import ProjectArtifactService, validate_artifact_filename
 from app.projects.repository import ProjectsRepository
@@ -64,8 +57,6 @@ _ARTIFACT_ERRORS = (
     ProjectArtifactNotFoundError,
     ProjectNotFoundError,
 )
-_GREP_MATCH_LIMIT = 1000
-_GREP_TEXT_LIMIT = 5000
 
 
 def _context() -> PdfChatModelCallContext:
@@ -87,12 +78,67 @@ def _filename(path: str) -> str:
     return filename
 
 
-@dataclass(frozen=True, slots=True)
-class _TextWindow:
-    path: str
-    text: str
-    start_line: int = 1
-    error: str | None = None
+async def read_file_at_location(
+    *,
+    session_factory: async_sessionmaker[AsyncSession],
+    file_path: str | None,
+    location: ReadFileLocation,
+    limit: int = DEFAULT_READ_FILE_LIMIT,
+) -> tuple[str, ReadResult]:
+    """Read one resolved project location and return its canonical continuation path."""
+
+    if isinstance(location, CurrentReadingLocation):
+        current = _context()["currentPdf"]
+        if current["document_id"] is None or current["page"] is None:
+            raise ModelToolUnavailableError(
+                "The current document reading position is unavailable. Supply a known document path and location."
+            )
+        current_path = document_virtual_path(current["document_id"])
+        if file_path is not None and file_path != current_path:
+            raise ModelToolInputError(
+                "The current reading position belongs to a different document."
+            )
+        file_path = current_path
+        location = PdfPageLocation(kind="page", page=current["page"]["page_index"] + 1)
+    if (
+        file_path is None
+        or not file_path.startswith("/documents/")
+        or not file_path.endswith(".md")
+    ):
+        raise ModelToolInputError(
+            "PDF locations require an exact /documents/<document_id>.md file_path."
+        )
+    try:
+        document_id = UUID(file_path.removeprefix("/documents/")[:-3])
+    except ValueError as exc:
+        raise ModelToolInputError(
+            "Copy an exact document file_path from context, ls, or search_project."
+        ) from exc
+    if file_path != document_virtual_path(document_id):
+        raise ModelToolInputError("Copy the exact canonical document file_path.")
+    content, artifact = await read_file_with_sources_impl(
+        session_factory=session_factory,
+        project_id=_project_id(),
+        document_id=str(document_id),
+        location=location,
+        limit=limit,
+    )
+    return file_path, _document_read_result(content, artifact)
+
+
+def _document_read_result(
+    content: ReadFileModelContent, artifact: ReadFileSourceArtifact
+) -> ReadResult:
+    record_file_artifact({**artifact, "exact_source_text": content["text"]})
+    return ReadResult(
+        file_data={"content": content["text"], "encoding": "utf-8"},
+        total_lines=artifact["totalLines"],
+        start_line=artifact["startLine"],
+        end_line=artifact["endLine"],
+        next_offset=content["next_line"] - 1
+        if content["next_line"] is not None
+        else None,
+    )
 
 
 class _ProjectCollection(BackendProtocol):
@@ -136,65 +182,6 @@ class _ProjectCollection(BackendProtocol):
                 )
         return responses
 
-    async def agrep(
-        self,
-        pattern: str,
-        path: str | None = None,
-        glob: str | None = None,
-        *,
-        max_count: int | None = None,
-    ) -> GrepResult:
-        matches: list[GrepMatch] = []
-        errors: list[str] = []
-        limit = min(max_count, _GREP_MATCH_LIMIT) if max_count else _GREP_MATCH_LIMIT
-        seen: set[tuple[str, int]] = set()
-        try:
-            async for window in self._windows(path or "/", glob):
-                if window.error:
-                    errors.append(window.error)
-                for number, line in enumerate(
-                    window.text.splitlines(), window.start_line
-                ):
-                    if pattern in line and (window.path, number) not in seen:
-                        if len(matches) >= limit:
-                            if errors:
-                                errors.append(
-                                    "Search also stopped at the maximum match count."
-                                )
-                            return GrepResult(
-                                matches=matches,
-                                error="\n".join(errors) or None,
-                                truncated=True,
-                            )
-                        seen.add((window.path, number))
-                        matches.append(
-                            {
-                                "path": window.path,
-                                "line": number,
-                                "text": line[:_GREP_TEXT_LIMIT],
-                            }
-                        )
-        except (*_ARTIFACT_ERRORS, RecoverableToolError) as exc:
-            errors.append(str(exc))
-        return GrepResult(
-            matches=matches, error="\n".join(errors) or None, truncated=bool(errors)
-        )
-
-    async def _windows(self, path: str, glob: str | None) -> AsyncIterator[_TextWindow]:
-        raise NotImplementedError
-        yield  # pragma: no cover
-
-
-def _matches_path(file_path: str, path: str, glob: str | None) -> bool:
-    in_scope = (
-        path == "/" or file_path == path or file_path.startswith(path.rstrip("/") + "/")
-    )
-    return in_scope and (
-        glob is None
-        or fnmatchcase(file_path.lstrip("/"), glob)
-        or fnmatchcase(file_path.rsplit("/", 1)[-1], glob)
-    )
-
 
 class DocumentsBackend(_ProjectCollection):
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
@@ -236,37 +223,12 @@ class DocumentsBackend(_ProjectCollection):
                 session_factory=self._session_factory,
                 project_id=_project_id(),
                 document_id=document_id,
-                offset=max(offset, 0) + 1,
+                start_line=max(offset, 0) + 1,
                 limit=min(limit, MAX_LINE_WINDOW_LIMIT),
             )
         except (ValueError, RecoverableToolError, *_ARTIFACT_ERRORS) as exc:
             return ReadResult(error=str(exc))
-        record_file_artifact({**artifact, "exact_source_text": content["text"]})
-        return ReadResult(
-            file_data={"content": content["text"], "encoding": "utf-8"},
-            total_lines=artifact["totalLines"],
-            start_line=artifact["startLine"],
-            end_line=artifact["endLine"],
-            next_offset=content["next_offset"] - 1
-            if content["next_offset"] is not None
-            else None,
-        )
-
-    async def _windows(self, path: str, glob: str | None) -> AsyncIterator[_TextWindow]:
-        listing = await self.als("/")
-        if listing.error:
-            raise ModelToolInputError(listing.error)
-        for entry in listing.entries or []:
-            if _matches_path(entry["path"], path, glob):
-                try:
-                    _id, _title, source = await _authorized_read_source(
-                        session_factory=self._session_factory,
-                        project_id=_project_id(),
-                        document_id=entry["path"][1:-3],
-                    )
-                except DocumentTextUnavailableError:
-                    continue
-                yield _TextWindow(entry["path"], "\n".join(source.lines))
+        return _document_read_result(content, artifact)
 
 
 class NotesBackend(_ProjectCollection):
@@ -313,9 +275,11 @@ class NotesBackend(_ProjectCollection):
             return ReadResult(file_data={"content": "", "encoding": "utf-8"})
         offset = max(offset, 0)
         if offset >= len(lines):
-            return ReadResult(error=f"Offset exceeds the note's {len(lines)} lines.")
+            return ReadResult(
+                error=f"Start line {offset + 1} exceeds the note's {len(lines)} lines."
+            )
         window = render_line_window(
-            lines, offset=offset + 1, limit=min(limit, MAX_LINE_WINDOW_LIMIT)
+            lines, start_line=offset + 1, limit=min(limit, MAX_LINE_WINDOW_LIMIT)
         )
         record_file_artifact(
             {
@@ -330,9 +294,7 @@ class NotesBackend(_ProjectCollection):
             total_lines=len(lines),
             start_line=offset + 1,
             end_line=window.end_line,
-            next_offset=window.next_offset - 1
-            if window.next_offset is not None
-            else None,
+            next_offset=window.next_line - 1 if window.next_line is not None else None,
         )
 
     async def awrite(self, file_path: str, content: str) -> WriteResult:
@@ -369,17 +331,6 @@ class NotesBackend(_ProjectCollection):
         record_file_artifact(_saved_receipt(artifact))
         return EditResult(path=file_path)
 
-    async def _windows(self, path: str, glob: str | None) -> AsyncIterator[_TextWindow]:
-        listing = await self.als("/")
-        if listing.error:
-            raise ModelToolInputError(listing.error)
-        for entry in listing.entries or []:
-            if _matches_path(entry["path"], path, glob):
-                item = await self._service.read_by_filename(
-                    _project_id(), _filename(entry["path"])
-                )
-                yield _TextWindow(entry["path"], item.content)
-
 
 def _saved_receipt(artifact: Any) -> dict[str, Any]:
     return {
@@ -404,15 +355,8 @@ class ExternalBackend(_ProjectCollection):
         self._arxiv_research_service = arxiv_research_service
 
     async def als(self, path: str) -> LsResult:
-        authorization = await load_external_source_authorization(self._session_factory)
-        known = known_external_files(_context())
         return LsResult(
-            entries=[
-                {"path": key.removeprefix("/external"), "is_dir": False}
-                for key, value in known.files.items()
-                if authorization.allows(value.source)
-                and _matches_path(key.removeprefix("/external"), path, None)
-            ]
+            error="External sources cannot be listed. Use search_external_sources or search_arxiv, then read_file with a returned file_path."
         )
 
     async def aread(
@@ -432,72 +376,38 @@ class ExternalBackend(_ProjectCollection):
                 context=_context(),
                 source=source,
                 reference=reference,
-                offset=offset + 1,
+                start_line=offset + 1,
                 limit=min(limit, MAX_LINE_WINDOW_LIMIT),
             )
         except (ValueError, RecoverableToolError) as exc:
             return ReadResult(error=str(exc))
-        known_external_files(_context()).remember(
-            source,
-            reference,
-            content["title"],
-            start_line=offset + 1,
-            text=content["text"],
-        )
         record_file_artifact(cast(dict[str, Any], artifact))
-        next_offset = content["next_offset"]
+        next_line = content["next_line"]
         end_line = (
-            next_offset - 1
-            if next_offset is not None
+            next_line - 1
+            if next_line is not None
             else offset + len(content["text"].split("\n"))
         )
         return ReadResult(
             file_data={"content": content["text"], "encoding": "utf-8"},
             start_line=offset + 1,
             end_line=end_line,
-            next_offset=next_offset - 1 if next_offset is not None else None,
+            next_offset=next_line - 1 if next_line is not None else None,
         )
 
-    async def _windows(self, path: str, glob: str | None) -> AsyncIterator[_TextWindow]:
-        authorization = await load_external_source_authorization(self._session_factory)
-        # Discovery can add known files while a local database read yields.
-        for key, known in tuple(known_external_files(_context()).files.items()):
-            relative = key.removeprefix("/external")
-            if not authorization.allows(known.source) or not _matches_path(
-                relative, path, glob
-            ):
-                continue
-            if known.source == "arxiv":
-                coverage = (
-                    "only retained read windows were searched"
-                    if known.windows
-                    else "text unavailable; this article has not been read"
-                )
-                yield _TextWindow(
-                    relative, "", error=f"Incomplete coverage for {key}: {coverage}."
-                )
-                for start_line, text in known.windows.items():
-                    yield _TextWindow(relative, text, start_line)
-                continue
-            try:
-                text = await read_local_source_markdown(
-                    session_factory=self._session_factory,
-                    source=ExternalSource(known.source),
-                    reference=known.reference,
-                )
-            except (ExternalSourceInputError, ExternalSourceUnavailableError) as exc:
-                yield _TextWindow(
-                    relative, "", error=f"Incomplete coverage for {key}: {exc}"
-                )
-                continue
-            if text is None or not text.strip():
-                yield _TextWindow(
-                    relative,
-                    "",
-                    error=f"Incomplete coverage for {key}: local text unavailable.",
-                )
-            else:
-                yield _TextWindow(relative, text)
+
+class ProjectBackend(CompositeBackend):
+    """Expose document and note inventories while routing exact external reads."""
+
+    async def als(self, path: str) -> LsResult:
+        if path == "/":
+            return LsResult(
+                entries=[
+                    {"path": "/documents/", "is_dir": True},
+                    {"path": "/notes/", "is_dir": True},
+                ]
+            )
+        return await super().als(path)
 
 
 def build_project_backend(
@@ -505,8 +415,8 @@ def build_project_backend(
     settings: Settings,
     arxiv_research_service: ArxivResearchService | None = None,
 ) -> CompositeBackend:
-    """Resolve project identity at operation time, including in child agents."""
-    return ProjectCompositeBackend(
+    """Resolve project identity at operation time, for the current invocation."""
+    return ProjectBackend(
         default=StateBackend(),
         routes={
             "/documents/": DocumentsBackend(session_factory),

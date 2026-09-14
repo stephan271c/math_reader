@@ -36,7 +36,6 @@ from app.chat.agent.tool.registration import (
     canonicalize_pdf_chat_tool_input,
 )
 from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
-from app.chat.agent.provider_retry import PROVIDER_RETRY_COUNT_METADATA_KEY
 from app.chat.repository import ChatRepository
 from app.chat.message_parts import message_parts_from_storage
 from app.chat.message_parts_v1 import (
@@ -330,7 +329,9 @@ async def _require_arxiv_boundary() -> str:
             raise LiveModelEvidenceError(
                 "arXiv preflight returned no paper for the broad smoke-test topic."
             )
-        read = await service.read_current(probe.versioned_arxiv_id, offset=1, limit=20)
+        read = await service.read_current(
+            probe.versioned_arxiv_id, start_line=1, limit=20
+        )
     except Exception as exc:
         if isinstance(exc, LiveModelEvidenceError):
             raise
@@ -610,34 +611,14 @@ def _attempt_sequence(
     return sequence
 
 
-def _provider_retry_count(messages: Sequence[object]) -> int:
-    """Sum valid optional retry counts without making diagnostics authoritative."""
-
-    retry_count = 0
-    for message in messages:
-        if not isinstance(message, AIMessage):
-            continue
-        raw_count = message.response_metadata.get(PROVIDER_RETRY_COUNT_METADATA_KEY)
-        if (
-            isinstance(raw_count, int)
-            and not isinstance(raw_count, bool)
-            and raw_count >= 0
-        ):
-            retry_count += raw_count
-    return retry_count
-
-
 def _scenario_classification(
     calls: Sequence[Mapping[str, Any]],
     *,
     corrected: bool,
-    provider_retry_count: int = 0,
 ) -> Literal["clean", "recovered"]:
-    if (
-        provider_retry_count > 0
-        or corrected
-        or any(call.get("status") == "error" for call in calls)
-    ):
+    """Classify recovery visible in the conversation's tool calls."""
+
+    if corrected or any(call.get("status") == "error" for call in calls):
         return "recovered"
     return "clean"
 
@@ -695,9 +676,10 @@ def _persisted_correlations(
             and (
                 call["name"] in {"search_external_sources", "search_arxiv"}
                 or (
-                    call["name"] == "read_source"
+                    call["name"] == "read_file"
                     and isinstance(call.get("input"), Mapping)
-                    and call["input"].get("source") != "project"
+                    and isinstance(call["input"].get("file_path"), str)
+                    and call["input"]["file_path"].startswith("/external/")
                 )
             )
             and (
@@ -839,7 +821,7 @@ def _require_sources_path(
 
     fetch_sources: list[str] = []
     for call in calls:
-        if call.get("name") != "read_source" or call.get("status") != "success":
+        if call.get("name") != "read_file" or call.get("status") != "success":
             continue
         artifact = results[str(call["id"])].artifact
         entries = artifact.get("entries") if isinstance(artifact, Mapping) else None
@@ -861,9 +843,10 @@ def _require_arxiv_path(
     for search_index, search in enumerate(calls):
         if search.get("name") != "search_arxiv":
             if (
-                search.get("name") == "read_source"
+                search.get("name") == "read_file"
                 and isinstance(search.get("input"), Mapping)
-                and search["input"].get("source") == "arxiv"
+                and isinstance(search["input"].get("file_path"), str)
+                and search["input"]["file_path"].startswith("/external/arxiv/")
             ):
                 corrected = True
             continue
@@ -879,8 +862,8 @@ def _require_arxiv_path(
             continue
         search_payload = _json_tool_content(results[str(search["id"])])
         search_results = search_payload.get("results")
-        matching_ids = {
-            str(item["reference"])
+        matching_paths = {
+            str(item["file_path"]): str(item["reference"])
             for item in search_results or []
             if isinstance(item, Mapping)
             and item.get("source") == "arxiv"
@@ -888,13 +871,15 @@ def _require_arxiv_path(
             and bool(item["title"].strip())
             and isinstance(item.get("reference"), str)
             and bool(item["reference"].strip())
+            and isinstance(item.get("file_path"), str)
+            and item["file_path"].startswith("/external/arxiv/")
         }
-        if not matching_ids:
+        if not matching_paths:
             corrected = True
             continue
         search_result_index = int(search["result_message_index"])
         for read in calls[search_index + 1 :]:
-            if read.get("name") != "read_source":
+            if read.get("name") != "read_file":
                 continue
             # A call emitted in the same AI message as the search cannot have
             # consumed its result.  Tool-call list order is not model-round
@@ -904,20 +889,15 @@ def _require_arxiv_path(
                 corrected = True
                 continue
             read_input = read.get("input")
-            read_id = (
-                read_input.get("reference")
-                if isinstance(read_input, Mapping)
-                and read_input.get("source") == "arxiv"
-                else None
+            file_path = (
+                read_input.get("file_path") if isinstance(read_input, Mapping) else None
             )
-            if read.get("status") != "success" or read_id not in matching_ids:
+            read_id = matching_paths.get(file_path)
+            if read.get("status") != "success" or read_id is None:
                 corrected = True
                 continue
-            read_payload = _json_tool_content(results[str(read["id"])])
-            if (
-                not isinstance(read_payload.get("text"), str)
-                or not read_payload["text"].strip()
-            ):
+            read_text = content_to_text(results[str(read["id"])].content)
+            if not read_text.strip():
                 corrected = True
                 continue
             return (
@@ -929,7 +909,7 @@ def _require_arxiv_path(
     if not saw_search:
         raise LiveModelEvidenceError("search_arxiv was not called.")
     raise LiveModelEvidenceError(
-        "No successful search_arxiv was followed by read_source for its returned paper ID."
+        "No successful search_arxiv was followed by read_file for its returned file_path."
     )
 
 
@@ -1018,7 +998,6 @@ async def verify_case(
             "Checkpoint model-call provenance is incomplete or duplicated."
         )
     attempts = _attempt_sequence(messages, calls)
-    provider_retry_count = _provider_retry_count(messages)
     evidence: dict[str, Any] = {
         "status": "verified",
         "route": {"provider": provider_slug, "model": remote_model_id},
@@ -1034,7 +1013,6 @@ async def verify_case(
         ],
         "model_call_count": model_call_count,
         "model_round_count": model_call_count,
-        "provider_retry_count": provider_retry_count,
         "attempt_sequence": attempts,
         "persisted_correlations": correlations,
     }
@@ -1055,7 +1033,6 @@ async def verify_case(
     evidence["classification"] = _scenario_classification(
         calls,
         corrected=corrected,
-        provider_retry_count=provider_retry_count,
     )
     return evidence
 

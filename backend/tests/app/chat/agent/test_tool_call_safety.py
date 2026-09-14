@@ -23,10 +23,7 @@ def test_recoverable_guidance_preserves_exact_filename_whitespace() -> None:
     request = _tool_call_request(
         "search_project", {"query": "descent", "scope": "project"}
     )
-    guidance = (
-        'Use read_source with {"source": "project", '
-        '"reference": "Notes  on descent.pdf"}.'
-    )
+    guidance = 'Use read_file with {"file_path": "/notes/Notes  on descent.md"}.'
 
     def unavailable(_request):
         raise ModelToolUnavailableError(guidance)
@@ -50,8 +47,8 @@ def test_recoverable_guidance_preserves_exact_filename_whitespace() -> None:
             "wrong-type-secret",
         ),
         (
-            "read_source",
-            {"source": "arxiv", "reference": {"private": "malformed-ref-secret"}},
+            "read_file",
+            {"file_path": {"private": "malformed-ref-secret"}},
             "malformed-ref-secret",
         ),
     ],
@@ -71,11 +68,7 @@ def test_recoverable_validation_logs_only_input_free_structure(
         )
 
     assert result.status == "error"
-    expected_guidance = (
-        "Invalid read_source arguments"
-        if tool_name == "read_source"
-        else f"Invalid arguments for {tool_name}"
-    )
+    expected_guidance = f"Invalid arguments for {tool_name}"
     assert expected_guidance in str(result.content)
     assert sentinel not in caplog.text
     assert repr(invalid_args) not in caplog.text
@@ -98,8 +91,8 @@ def test_recoverable_exception_log_omits_private_chained_cause(
     with caplog.at_level("INFO", logger=safety_module.__name__):
         result = RecoverableToolErrorMiddleware().wrap_tool_call(
             _tool_call_request(
-                "read_source",
-                {"source": "project", "reference": "paper.pdf"},
+                "read_file",
+                {"file_path": "/documents/paper.md"},
             ),
             unavailable,
         )
@@ -122,8 +115,8 @@ def test_unexpected_tool_exception_still_propagates() -> None:
     with pytest.raises(RuntimeError) as exc_info:
         RecoverableToolErrorMiddleware().wrap_tool_call(
             _tool_call_request(
-                "read_source",
-                {"source": "project", "reference": "paper.pdf"},
+                "read_file",
+                {"file_path": "/documents/paper.md"},
             ),
             fail,
         )
@@ -172,12 +165,11 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
                 "type": "tool_call",
             },
             {
-                "name": "read_source",
+                "name": "read_file",
                 "args": {
-                    "source": "project",
-                    "reference": "paper.pdf",
-                    "offset": 1,
-                    "limit": 200,
+                    "file_path": "/documents/paper.md",
+                    "start_line": 1,
+                    "limit": 100,
                 },
                 "id": "call-read",
                 "type": "tool_call",
@@ -193,8 +185,7 @@ def test_valid_tool_calls_retain_only_canonical_effective_arguments() -> None:
         "scope": "project",
     }
     assert canonical.tool_calls[1]["args"] == {
-        "source": "project",
-        "reference": "paper.pdf",
+        "file_path": "/documents/paper.md",
     }
     assert canonical.content[0]["arguments"] == '{"query":"descent","scope":"project"}'
     assert canonical.additional_kwargs["tool_calls"][0]["function"]["arguments"] == (
@@ -246,8 +237,8 @@ def test_repeated_tool_call_triggers_after_three_identical_calls() -> None:
 def test_repeated_tool_call_allows_different_arguments_or_tools(different_tool) -> None:
     middleware = RepeatedToolCallMiddleware(threshold=3)
     different = _ai_tool_call(
-        "search_project" if different_tool else "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 2},
+        "search_project" if different_tool else "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 2},
         "different",
     )
     assert (
@@ -335,8 +326,8 @@ def test_build_tool_call_safety_middleware_rejects_invalid_limits(
 def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:
     middleware = PatchToolCallsMiddleware()
     message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 1},
         "call-read",
     )
 
@@ -348,7 +339,7 @@ def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:
     assert len(patched_messages) == 2
     patched_tool_message = patched_messages[1]
     assert isinstance(patched_tool_message, ToolMessage)
-    assert patched_tool_message.name == "read_source"
+    assert patched_tool_message.name == "read_file"
     assert patched_tool_message.tool_call_id == "call-read"
     assert "cancelled" in str(patched_tool_message.content)
 
@@ -356,13 +347,13 @@ def test_patch_tool_calls_adds_tool_message_for_dangling_call() -> None:
 def test_patch_tool_calls_does_not_duplicate_existing_tool_message() -> None:
     middleware = PatchToolCallsMiddleware()
     message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 1},
         "call-read",
     )
     tool_message = ToolMessage(
         content="done",
-        name="read_source",
+        name="read_file",
         tool_call_id="call-read",
     )
 
@@ -377,18 +368,18 @@ def test_patch_tool_calls_does_not_duplicate_existing_tool_message() -> None:
 def test_patch_tool_calls_keeps_duplicate_ids_positional() -> None:
     middleware = PatchToolCallsMiddleware()
     first_call = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 1},
         "duplicate-id",
     )
     first_result = ToolMessage(
         content="first call done",
-        name="read_source",
+        name="read_file",
         tool_call_id="duplicate-id",
     )
     repeated_call = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 2},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 2},
         "duplicate-id",
     )
 
@@ -464,8 +455,8 @@ def test_patch_tool_calls_skips_malformed_calls() -> None:
 async def test_patch_tool_calls_async_matches_sync_repair() -> None:
     middleware = PatchToolCallsMiddleware()
     message = _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 1},
         "call-read",
     )
 
@@ -581,8 +572,8 @@ def _tool_call_request(
 
 def _repeated_call() -> AIMessage:
     return _ai_tool_call(
-        "read_source",
-        {"source": "project", "reference": "paper.pdf", "offset": 1},
+        "read_file",
+        {"file_path": "/documents/paper.md", "start_line": 1},
         "call-read",
     )
 

@@ -1014,7 +1014,7 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
         session_factory=session_factory,
         source=result.reference.source,
         reference=result.reference.reference,
-        offset=result.reference.offset,
+        start_line=result.reference.start_line,
         source_ref_allocator=refs,
     )
     assert response.groups[0].source == "wikipedia"
@@ -1045,7 +1045,7 @@ async def test_imported_wikipedia_exact_title_search_and_fetch_use_postgres_rows
         session_factory=session_factory,
         source="wikipedia",
         reference=result.reference.reference,
-        offset=1,
+        start_line=1,
         source_ref_allocator=refs,
     )
     assert unindexed.source_ref == "ext_003"

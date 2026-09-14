@@ -1,7 +1,7 @@
 """Read bounded document-text windows for PDF chat tools.
 
-Internal readers use one-based source lines. The virtual filesystem translates
-the model-facing zero-based read_file offsets at its boundary.
+Application readers and tools use one-based source lines. Only the Deep Agents
+backend adapter translates its protocol offsets at the boundary.
 Each call loads the current representation and keeps its text and provenance
 together through rendering and optional geometry resolution.
 """
@@ -16,7 +16,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.agent.tool.document_access import require_project_document
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.read_file_source import ReadFileSource
-from app.chat.agent.tool.types import ReadSourceModelContent, ReadFileSourceArtifact
+from app.chat.agent.tool.read_file_location import resolve_document_location
+from app.chat.read_file_location import DocumentHeadingLocation, PdfPageLocation
+from app.chat.agent.tool.types import ReadFileModelContent, ReadFileSourceArtifact
 from app.chat.context.read_file_limits import (
     DEFAULT_READ_FILE_LIMIT,
     MAX_READ_FILE_LIMIT,
@@ -55,16 +57,16 @@ async def read_file_impl(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
     document_id: str,
-    offset: int = 1,
+    start_line: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
-) -> ReadSourceModelContent:
+) -> ReadFileModelContent:
     """Return a project-authorized document-text slice with bounded text size."""
 
     result, _source, _artifact = await _read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=document_id,
-        offset=offset,
+        start_line=start_line,
         limit=limit,
     )
     return result
@@ -75,13 +77,12 @@ async def _read_file_impl(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
     document_id: str,
-    offset: int,
+    start_line: int,
     limit: int,
-) -> tuple[ReadSourceModelContent, ReadFileSource, ReadFileSourceArtifact]:
-    if offset < 1:
-        raise ModelToolInputError(
-            "Document read offset must be greater than or equal to 1."
-        )
+    location: PdfPageLocation | DocumentHeadingLocation | None = None,
+) -> tuple[ReadFileModelContent, ReadFileSource, ReadFileSourceArtifact]:
+    if start_line < 1:
+        raise ModelToolInputError("Document read start_line must be at least 1.")
     if limit < 1:
         raise ModelToolInputError(
             "Document read limit must be greater than or equal to 1."
@@ -93,21 +94,32 @@ async def _read_file_impl(
         project_id=project_id,
         document_id=document_id,
     )
+    if location is not None:
+        if start_line != 1:
+            raise ModelToolInputError(
+                "Use a location or a continuation start_line, not both."
+            )
+        start_line = await resolve_document_location(
+            session_factory=session_factory,
+            document_id=resolved_document_id,
+            source=source,
+            location=location,
+        )
     total_lines = len(source.lines)
-    if offset > total_lines:
+    if start_line > total_lines:
         raise ModelToolInputError(
-            f"Document read offset {offset} is beyond end of document "
-            f"({total_lines} lines total). Choose an offset from 1 to {total_lines}, or restart at 1."
+            f"Document read start_line {start_line} is beyond end of document "
+            f"({total_lines} lines total). Choose a start_line from 1 to {total_lines}, or restart at 1."
         )
 
     window = render_line_window(
-        list(source.lines), offset=offset, limit=effective_limit
+        list(source.lines), start_line=start_line, limit=effective_limit
     )
     return (
         {
             "source": "project",
             "title": title,
-            "next_offset": window.next_offset,
+            "next_line": window.next_line,
             "text": window.text,
         },
         source,
@@ -115,10 +127,10 @@ async def _read_file_impl(
             "kind": "project",
             "documentId": str(resolved_document_id),
             "title": title,
-            "requestedOffset": offset,
+            "requestedStartLine": start_line,
             "effectiveLimit": effective_limit,
             "totalLines": total_lines,
-            "startLine": offset,
+            "startLine": start_line,
             "endLine": window.end_line,
             "truncatedBy": window.truncated_by,
             "source": None,
@@ -143,7 +155,7 @@ async def _authorized_read_source(
         )
     if document is None:
         raise ModelToolInputError(
-            "Document is no longer available. List project documents and copy its source/reference pair."
+            "Document is no longer available. Use ls to choose an available document path."
         )
 
     markdown = document.ocr_markdown
@@ -194,17 +206,19 @@ async def read_file_with_sources_impl(
     session_factory: async_sessionmaker[AsyncSession],
     project_id: UUID,
     document_id: str,
-    offset: int = 1,
+    start_line: int = 1,
     limit: int = DEFAULT_READ_FILE_LIMIT,
-) -> tuple[ReadSourceModelContent, ReadFileSourceArtifact]:
+    location: PdfPageLocation | DocumentHeadingLocation | None = None,
+) -> tuple[ReadFileModelContent, ReadFileSourceArtifact]:
     """Read document text and resolve its exact OCR-backed navigation range."""
 
     result, source, artifact = await _read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=document_id,
-        offset=offset,
+        start_line=start_line,
         limit=limit,
+        location=location,
     )
     if source.kind == "raw_pdf_text" or (
         artifact["truncatedBy"] == "total_chars"
@@ -258,6 +272,7 @@ async def read_file_with_sources_impl(
         "startLine": artifact["startLine"],
         "endLine": artifact["endLine"],
         "target": target,
+        "snippet": markdown[window_start:window_end],
     }
     return result, artifact
 

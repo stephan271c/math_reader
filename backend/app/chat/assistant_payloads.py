@@ -37,11 +37,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.chat.context.model_document_status import ModelDocumentStatus
-from app.chat.context.read_file_limits import (
-    DEFAULT_READ_FILE_LIMIT,
-    MAX_READ_FILE_LIMIT,
-)
+from app.chat.read_file_location import ReadFileLocation
 from app.documents.regions import (
     line_regions_to_payload,
     normalize_line_regions_for_app,
@@ -55,11 +51,9 @@ from app.external_sources.contracts import (
 
 PositiveStrictInt = Annotated[StrictInt, Field(ge=1)]
 NonNegativeStrictInt = Annotated[StrictInt, Field(ge=0)]
-ReadSourceLimit = Annotated[StrictInt, Field(ge=1, le=MAX_READ_FILE_LIMIT)]
 RetrievalTarget = Literal["project", "document"]
 ExternalSourceName = Literal["nlab", "stacks", "wikipedia", "arxiv"]
 ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
-SourceName = Literal["project", "arxiv", "nlab", "stacks", "wikipedia"]
 
 EXTERNAL_SOURCE_SEARCH_MAX_RESULTS_PER_SOURCE = 5
 EXTERNAL_SOURCE_SEARCH_MAX_SOURCES = 3
@@ -100,7 +94,6 @@ CITATION_SOURCE_MAX_COUNT = 20
 CITATION_TARGET_MAX_REGIONS = 64
 TOOL_RESULT_PREVIEW_MAX_CHARS = 800
 TOOL_DOCUMENT_TITLE_MAX_CHARS = 160
-TOOL_DOCUMENT_DISPLAY_MAX_COUNT = 5
 
 
 class AssistantPayload(BaseModel):
@@ -111,10 +104,6 @@ class AssistantPayload(BaseModel):
         frozen=True,
         populate_by_name=False,
     )
-
-
-class AssistantNoToolInput(AssistantPayload):
-    pass
 
 
 class AssistantSearchProjectInput(AssistantPayload):
@@ -133,70 +122,43 @@ class AssistantSearchProjectInput(AssistantPayload):
         return self
 
 
-class AssistantReadSourceInput(AssistantPayload):
-    source: SourceName = Field(description="Collection containing the source.")
-    reference: SourceReference = Field(
-        description=(
-            "Exact stored project filename, arXiv identifier, canonical nLab page name, "
-            "Stacks tag/article key, or canonical Wikipedia article title from discovery."
-        )
-    )
-    offset: PositiveStrictInt = Field(
-        default=1,
-        description="One-based line in the current readable source; use next_offset to continue.",
-    )
-    limit: ReadSourceLimit = Field(
-        default=DEFAULT_READ_FILE_LIMIT,
-        description="Maximum source lines requested, up to 2,000, subject to output-size bounds.",
-    )
-
-
 class AssistantLsInput(AssistantPayload):
     path: StrictStr
 
 
 class AssistantReadFileInput(AssistantPayload):
-    """Native Deep Agents arguments; its offset is zero-based."""
+    """Read a known source line or resolve an explicit PDF location."""
 
-    file_path: StrictStr
-    offset: StrictInt = 0
+    file_path: StrictStr | None = None
+    start_line: PositiveStrictInt = 1
     limit: StrictInt = 100
+    location: ReadFileLocation | None = None
+
+    @model_validator(mode="after")
+    def require_source_position(self) -> AssistantReadFileInput:
+        if self.location is not None and self.start_line != 1:
+            raise ValueError("Use either location or start_line, not both.")
+        if self.file_path is None and (
+            self.location is None or self.location.kind != "current"
+        ):
+            raise ValueError(
+                "file_path is required except for the current reading position."
+            )
+        if self.file_path is not None and not self.file_path.startswith("/"):
+            raise ValueError("Use an absolute Math Reader virtual file_path.")
+        return self
 
 
 class AssistantWriteFileInput(AssistantPayload):
-    file_path: StrictStr
+    file_path: Annotated[StrictStr, Field(pattern=r"^/notes/[^/]+\.md$")]
     content: StrictStr
 
 
 class AssistantEditFileInput(AssistantPayload):
-    file_path: StrictStr
+    file_path: Annotated[StrictStr, Field(pattern=r"^/notes/[^/]+\.md$")]
     old_string: StrictStr
     new_string: StrictStr
     replace_all: StrictBool = False
-
-
-class AssistantGrepInput(AssistantPayload):
-    pattern: StrictStr
-    path: StrictStr | None = None
-    glob: StrictStr | None = None
-    output_mode: Literal["files_with_matches", "content", "count"] = (
-        "files_with_matches"
-    )
-    max_count: PositiveStrictInt | None = None
-
-
-class AssistantTaskInput(AssistantPayload):
-    description: StrictStr
-    subagent_type: StrictStr
-
-
-class AssistantTodoItem(AssistantPayload):
-    content: StrictStr
-    status: Literal["pending", "in_progress", "completed"]
-
-
-class AssistantWriteTodosInput(AssistantPayload):
-    todos: tuple[AssistantTodoItem, ...]
 
 
 class AssistantSearchStatementsInput(AssistantPayload):
@@ -252,16 +214,11 @@ class AssistantSearchArxivInput(AssistantPayload):
 
 
 type AssistantToolInput = (
-    AssistantNoToolInput
-    | AssistantSearchProjectInput
-    | AssistantReadSourceInput
+    AssistantSearchProjectInput
     | AssistantLsInput
     | AssistantReadFileInput
     | AssistantWriteFileInput
     | AssistantEditFileInput
-    | AssistantGrepInput
-    | AssistantTaskInput
-    | AssistantWriteTodosInput
     | AssistantSearchStatementsInput
     | AssistantSearchExternalSourcesInput
     | AssistantSearchArxivInput
@@ -271,12 +228,7 @@ PDF_CHAT_TOOL_INPUT_TYPES: Mapping[str, type[AssistantToolInput]] = {
     "read_file": AssistantReadFileInput,
     "write_file": AssistantWriteFileInput,
     "edit_file": AssistantEditFileInput,
-    "grep": AssistantGrepInput,
-    "task": AssistantTaskInput,
-    "write_todos": AssistantWriteTodosInput,
-    "list_project_documents": AssistantNoToolInput,
     "search_project": AssistantSearchProjectInput,
-    "read_source": AssistantReadSourceInput,
     "search_statements": AssistantSearchStatementsInput,
     "search_external_sources": AssistantSearchExternalSourcesInput,
     "search_arxiv": AssistantSearchArxivInput,
@@ -297,30 +249,23 @@ def compact_tool_input_summary(
 ) -> AssistantToolInputSummary:
     """Project admitted tool arguments to one bounded display-only sentence."""
 
-    if isinstance(tool_input, AssistantNoToolInput):
-        text = "All project documents"
-    elif isinstance(tool_input, AssistantLsInput):
+    if isinstance(tool_input, AssistantLsInput):
         text = tool_input.path
     elif isinstance(tool_input, AssistantReadFileInput):
-        text = (
-            f"{tool_input.file_path}, starting at offset {tool_input.offset}, "
-            f"up to {tool_input.limit} lines"
-        )
+        location = tool_input.location
+        if location is None:
+            position = f"starting at line {tool_input.start_line}"
+        elif location.kind == "current":
+            position = "current reading position"
+        elif location.kind == "page":
+            position = f"PDF page {location.page}"
+        else:
+            position = f"{location.kind} {location.heading}"
+        text = f"{tool_input.file_path or 'Current PDF'}, {position}, up to {tool_input.limit} lines"
     elif isinstance(tool_input, AssistantWriteFileInput | AssistantEditFileInput):
         text = tool_input.file_path
-    elif isinstance(tool_input, AssistantGrepInput):
-        text = f"Find: {tool_input.pattern} in {tool_input.path or '/'}"
-    elif isinstance(tool_input, AssistantTaskInput):
-        text = f"{tool_input.subagent_type}: {tool_input.description}"
-    elif isinstance(tool_input, AssistantWriteTodosInput):
-        text = f"{len(tool_input.todos)} planned tasks"
     elif isinstance(tool_input, AssistantSearchProjectInput):
         text = f"Query: {tool_input.query}"
-    elif isinstance(tool_input, AssistantReadSourceInput):
-        text = (
-            f"{tool_input.reference} ({tool_input.source}), starting at line "
-            f"{tool_input.offset}, up to {tool_input.limit} lines"
-        )
     elif isinstance(tool_input, AssistantSearchStatementsInput):
         text = f"Query: {tool_input.query}"
     elif isinstance(tool_input, AssistantSearchExternalSourcesInput):
@@ -388,60 +333,6 @@ class AssistantCitationExclusionsData(AssistantPayload):
     aliases: tuple[StrictStr, ...]
 
 
-class AssistantProjectDocumentSummary(AssistantPayload):
-    source: Literal["project"]
-    reference: SourceReference
-    file_path: StrictStr | None = None
-    id: StrictStr
-    title: StrictStr
-
-
-class AssistantProjectDocumentsResult(AssistantPayload):
-    documents: tuple[AssistantProjectDocumentSummary, ...]
-    truncated: StrictBool
-
-
-class AssistantProjectDocumentArtifact(AssistantProjectDocumentSummary):
-    """Internal discovery row retaining status for the tool-result UI."""
-
-    status: ModelDocumentStatus
-
-
-class AssistantProjectDocumentsArtifact(AssistantPayload):
-    documents: tuple[AssistantProjectDocumentArtifact, ...]
-    truncated: StrictBool
-
-
-class AssistantProjectDocumentDisplay(AssistantPayload):
-    """One UUID-free document row admitted for compact tool rendering."""
-
-    title: Annotated[
-        StrictStr,
-        Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
-    ]
-    status: ModelDocumentStatus
-
-
-class AssistantProjectDocumentsDisplayData(AssistantPayload):
-    """Bounded result projection for ``list_project_documents``."""
-
-    tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
-    document_count: NonNegativeStrictInt
-    documents: tuple[AssistantProjectDocumentDisplay, ...] = Field(
-        max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
-    )
-    omitted_count: NonNegativeStrictInt
-    truncated: StrictBool
-
-    @model_validator(mode="after")
-    def require_consistent_document_count(self) -> AssistantProjectDocumentsDisplayData:
-        if self.document_count != len(self.documents) + self.omitted_count:
-            raise ValueError(
-                "document display count must include shown and omitted rows"
-            )
-        return self
-
-
 class AssistantMarkdownLocation(AssistantPayload):
     start_line: StrictInt | None
     end_line: StrictInt | None
@@ -465,7 +356,7 @@ class AssistantRetrievalResult(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
     file_path: StrictStr | None = None
-    offset: NonNegativeStrictInt | None = None
+    start_line: PositiveStrictInt | None = None
     document_id: StrictStr
     document_title: StrictStr
     source_ref: StrictStr
@@ -474,14 +365,6 @@ class AssistantRetrievalResult(AssistantPayload):
     additional_statement_parts: tuple[
         AssistantRetrievalAdditionalStatementPart, ...
     ] = ()
-
-
-class AssistantReadSourceOutput(AssistantPayload):
-    source: SourceName
-    title: StrictStr
-    next_offset: PositiveStrictInt | None
-    text: StrictStr
-    source_ref: Annotated[StrictStr, Field(min_length=1)] | None = None
 
 
 class AssistantStatementSearchNameResolution(AssistantPayload):
@@ -532,7 +415,7 @@ class AssistantStatementSearchMatch(AssistantPayload):
     source: Literal["project"]
     reference: SourceReference
     file_path: StrictStr | None = None
-    offset: NonNegativeStrictInt | None = None
+    start_line: PositiveStrictInt | None = None
     name: StrictStr
     statement: StrictStr
     proof: StrictStr | None
@@ -549,7 +432,7 @@ class AssistantExternalSourceLinkedArticle(AssistantPayload):
     source: ExternalSourceSearchSourceName
     reference: SourceReference
     file_path: StrictStr | None = None
-    offset: NonNegativeStrictInt | None = None
+    start_line: PositiveStrictInt | None = None
     title: StrictStr
 
 
@@ -557,7 +440,7 @@ class AssistantExternalSourceSearchResult(AssistantPayload):
     source: ExternalSourceSearchSourceName
     reference: SourceReference
     file_path: StrictStr | None = None
-    offset: NonNegativeStrictInt | None = None
+    start_line: PositiveStrictInt | None = None
     title: StrictStr
     text: StrictStr
     linked_articles: tuple[AssistantExternalSourceLinkedArticle, ...] = ()
@@ -666,7 +549,7 @@ class AssistantExternalSourceToolArtifact(AssistantPayload):
     )
 
 
-class AssistantExternalReadSourceToolArtifact(AssistantExternalSourceToolArtifact):
+class AssistantExternalReadFileArtifact(AssistantExternalSourceToolArtifact):
     kind: Literal["external"]
 
 
@@ -690,7 +573,7 @@ class AssistantArxivSearchResult(AssistantPayload):
     source: Literal["arxiv"]
     reference: SourceReference
     file_path: StrictStr | None = None
-    offset: NonNegativeStrictInt | None = None
+    start_line: PositiveStrictInt | None = None
     title: StrictStr
     authors: tuple[StrictStr, ...]
     abstract: StrictStr
@@ -845,7 +728,7 @@ type AssistantCitationPreferredTarget = Annotated[
 
 
 class AssistantReadFileCitationSource(AssistantPayload):
-    """Exact drawable range returned by a project ``read_source`` call."""
+    """Exact drawable range returned by a project ``read_file`` call."""
 
     citation_id: StrictStr = Field(alias="citationId")
     document_id: StrictStr = Field(alias="documentId")
@@ -853,6 +736,7 @@ class AssistantReadFileCitationSource(AssistantPayload):
     start_line: PositiveStrictInt = Field(alias="startLine")
     end_line: PositiveStrictInt = Field(alias="endLine")
     target: AssistantCitationLineTarget
+    snippet: StrictStr | None = None
 
     @model_validator(mode="after")
     def require_ordered_range(self) -> AssistantReadFileCitationSource:
@@ -869,7 +753,7 @@ class AssistantReadFileArtifact(AssistantPayload):
     kind: Literal["project"]
     document_id: StrictStr = Field(alias="documentId")
     title: StrictStr
-    requested_offset: PositiveStrictInt = Field(alias="requestedOffset")
+    requested_start_line: PositiveStrictInt = Field(alias="requestedStartLine")
     effective_limit: PositiveStrictInt = Field(alias="effectiveLimit")
     total_lines: PositiveStrictInt = Field(alias="totalLines")
     start_line: PositiveStrictInt = Field(alias="startLine")
@@ -895,14 +779,14 @@ class AssistantReadFileArtifact(AssistantPayload):
         return self
 
 
-type AssistantReadSourceArtifact = Annotated[
-    AssistantReadFileArtifact | AssistantExternalReadSourceToolArtifact,
+type AssistantReadFileResultArtifact = Annotated[
+    AssistantReadFileArtifact | AssistantExternalReadFileArtifact,
     Field(discriminator="kind"),
 ]
 
 
 class AssistantReadFileDisplayData(AssistantPayload):
-    """Bounded actual-result projection for project ``read_source`` calls."""
+    """Bounded actual-result projection for project ``read_file`` calls."""
 
     tool_call_id: StrictStr | None = Field(default=None, alias="toolCallId")
     document_title: Annotated[
@@ -910,7 +794,7 @@ class AssistantReadFileDisplayData(AssistantPayload):
         Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS),
     ]
     show_document_label: StrictBool
-    requested_offset: PositiveStrictInt
+    requested_start_line: PositiveStrictInt
     effective_limit: PositiveStrictInt
     start_line: PositiveStrictInt
     end_line: PositiveStrictInt
@@ -1020,9 +904,7 @@ class AssistantRagSourcesData(AssistantRagSourcesPayload):
 
 
 type AssistantToolOutput = (
-    AssistantProjectDocumentsResult
-    | tuple[AssistantRetrievalResult, ...]
-    | AssistantReadSourceOutput
+    tuple[AssistantRetrievalResult, ...]
     | AssistantStatementSearchResult
     | AssistantExternalSourceSearchOutput
     | AssistantArxivSearchOutput

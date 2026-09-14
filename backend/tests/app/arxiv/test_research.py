@@ -527,9 +527,9 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
             session_factory=session_factory,
         )
         first = await service.read("2012.40076v2", limit=1)
-        second = await service.read("2012.40076v2", offset=2, limit=1)
-        assert second.next_offset is not None
-        third = await service.read("2012.40076v2", offset=second.next_offset, limit=1)
+        second = await service.read("2012.40076v2", start_line=2, limit=1)
+        assert second.next_line is not None
+        third = await service.read("2012.40076v2", start_line=second.next_line, limit=1)
 
     async with session_factory() as session:
         snapshot = await session.get(ArxivReadSnapshot, "2012.40076v2")
@@ -539,12 +539,12 @@ async def test_read_prefers_official_html_and_persists_complete_snapshot(
     assert snapshot.markdown == f"# Introduction\n\n{('word ' * 100).strip()}"
     assert first.renderer is ArxivRenderer.official
     assert first.text == "# Introduction"
-    assert first.next_offset == 2
+    assert first.next_line == 2
     assert second.text == ""
     assert second.canonical_text == ""
-    assert second.next_offset == 3
+    assert second.next_line == 3
     assert third.text == ("word " * 100).strip()
-    assert third.next_offset is None
+    assert third.next_line is None
 
 
 async def test_read_reports_whitespace_only_snapshot_as_unavailable(
@@ -691,9 +691,9 @@ async def test_later_process_reads_persisted_fallback_without_body_request(
             request_gate=ArxivRequestGate(),
             session_factory=session_factory,
         )
-        assert first.next_offset is not None
+        assert first.next_line is not None
         second = await second_service.read(
-            "2012.40076v2", offset=first.next_offset, limit=2
+            "2012.40076v2", start_line=first.next_line, limit=2
         )
 
     assert urls == [
@@ -804,8 +804,8 @@ async def test_invalid_line_window_is_rejected_before_io(session_factory) -> Non
             request_gate=ArxivRequestGate(),
             session_factory=session_factory,
         )
-        with pytest.raises(ArxivResearchContractError, match="offset"):
-            await service.read("2012.40076v2", offset=0)
+        with pytest.raises(ArxivResearchContractError, match="start_line"):
+            await service.read("2012.40076v2", start_line=0)
         with pytest.raises(ArxivResearchContractError, match="limit"):
             await service.read("2012.40076v2", limit=2_001)
 
@@ -1034,14 +1034,14 @@ async def test_current_read_resolves_base_identity_and_seeks_latest_snapshot(
             session_factory=session_factory,
         )
         first = await service.read_current(reference, limit=1)
-        assert first.next_offset == 2
+        assert first.next_line == 2
         second = await service.read_current(
-            reference, offset=first.next_offset, limit=2
+            reference, start_line=first.next_line, limit=2
         )
-        backward = await service.read_current(reference, offset=1, limit=2)
-        forward = await service.read_current(reference, offset=3, limit=1)
+        backward = await service.read_current(reference, start_line=1, limit=2)
+        forward = await service.read_current(reference, start_line=3, limit=1)
         with pytest.raises(ArxivResearchContractError, match="restart at 1"):
-            await service.read_current(reference, offset=4, limit=1)
+            await service.read_current(reference, start_line=4, limit=1)
 
     assert len(requests) == 2
     assert requests[0].url.params["id_list"] == base_id
@@ -1049,11 +1049,11 @@ async def test_current_read_resolves_base_identity_and_seeks_latest_snapshot(
     assert first.versioned_arxiv_id == exact_id
     assert first.text == "# Introduction"
     assert second.text == "\nLatest body"
-    assert second.next_offset is None
+    assert second.next_line is None
     assert backward.text == "# Introduction\n"
-    assert backward.next_offset == 3
+    assert backward.next_line == 3
     assert forward.text == "Latest body"
-    assert forward.next_offset is None
+    assert forward.next_line is None
     assert {item.versioned_arxiv_id for item in (first, second, backward, forward)} == {
         exact_id
     }
@@ -1092,10 +1092,10 @@ async def test_current_read_refreshes_metadata_after_existing_cache_ttl(
         )
         first = await service.read_current("2012.40076v1", limit=1)
         clock.value = 899
-        cached = await service.read_current("2012.40076", offset=3, limit=1)
+        cached = await service.read_current("2012.40076", start_line=3, limit=1)
         assert len(requests) == 3
         clock.value = 900
-        refreshed = await service.read_current("2012.40076v1", offset=3, limit=1)
+        refreshed = await service.read_current("2012.40076v1", start_line=3, limit=1)
 
     assert first.versioned_arxiv_id == cached.versioned_arxiv_id == "2012.40076v2"
     assert cached.text == "/html/2012.40076v2"
@@ -1224,12 +1224,12 @@ async def test_current_read_can_restart_when_an_update_shortens_continuation(
             metadata_cache=BoundedTtlCache(clock=clock),
         )
         first = await service.read_current("2012.40076", limit=3)
-        assert first.next_offset == 4
+        assert first.next_line == 4
         clock.value = 900
         with pytest.raises(ArxivResearchContractError, match="from 1 to 3"):
-            await service.read_current("2012.40076", offset=first.next_offset)
-        restarted = await service.read_current("2012.40076", offset=1)
+            await service.read_current("2012.40076", start_line=first.next_line)
+        restarted = await service.read_current("2012.40076", start_line=1)
 
     assert restarted.versioned_arxiv_id == "2012.40076v3"
     assert restarted.text == "# Introduction\n\nReplacement body."
-    assert restarted.next_offset is None
+    assert restarted.next_line is None

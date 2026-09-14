@@ -401,12 +401,13 @@ async def test_agent_lists_after_unknown_path_and_continues_from_read_result(
                 assert document_path in last_result.content
             elif self.i == 3:
                 assert "First evidence line." in last_result.content
-                assert "lines 1-1 of 2 total" in last_result.content
-                assert "remaining from offset 1" in last_result.content
+                assert "start_line=1; end_line=1; next_line=2" in last_result.content
+                assert "start_line=2)." in last_result.content
                 assert "Second evidence line." not in last_result.content
             elif self.i == 4:
-                assert last_result.content.startswith("2  Second evidence line.")
-                assert "remaining from offset" not in last_result.content
+                assert "start_line=2; end_line=2; next_line=None" in last_result.content
+                assert "\n\nSecond evidence line." in last_result.content
+                assert "Continue with read_file" not in last_result.content
                 assert "First evidence line." not in last_result.content
             return super()._generate(
                 messages, stop=stop, run_manager=run_manager, **kwargs
@@ -435,7 +436,7 @@ async def test_agent_lists_after_unknown_path_and_continues_from_read_result(
                 ],
             ),
             read_message("corrected", document_path, limit=1),
-            read_message("continued", document_path, offset=1, limit=200),
+            read_message("continued", document_path, start_line=2, limit=200),
             AIMessage(content="The two evidence lines were read."),
         ]
     )

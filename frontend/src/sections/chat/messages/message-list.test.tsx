@@ -174,7 +174,7 @@ test("running tool-only assistant output shows activity and responding status", 
     role: "assistant",
     parts: [
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-1",
         state: "input-available",
         input: {},
@@ -243,7 +243,7 @@ test("completed activity is collapsed with independently expandable thoughts", a
     parts: [
       { type: "reasoning", text: "Plan first", state: "done" },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-completed",
         state: "output-available",
         input: { summary: "All project documents" },
@@ -352,7 +352,7 @@ test("empty output exposes only non-copy actions after settlement", async (t) =>
     role: "assistant",
     parts: [
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-hidden",
         state: "input-available",
         input: {},

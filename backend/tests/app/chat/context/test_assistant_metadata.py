@@ -49,24 +49,6 @@ def _retrieve_output() -> dict[str, object]:
     }
 
 
-def _read_output() -> dict[str, object]:
-    return {
-        "document_id": "doc-1",
-        "title": "Notes",
-        "content_type": "ocr_markdown",
-        "line_numbering": "1-indexed",
-        "offset": 1,
-        "limit": 10,
-        "total_lines": 10,
-        "start_line": 1,
-        "end_line": 10,
-        "has_more": False,
-        "next_offset": None,
-        "truncated_by": None,
-        "text": "00001 | Notes",
-    }
-
-
 def _statement_output() -> dict[str, object]:
     return {
         "document_id": "doc-1",
@@ -91,10 +73,10 @@ def _statement_output() -> dict[str, object]:
 def _tool_parts() -> list[dict[str, object]]:
     definitions = [
         (
-            "tool-list_project_documents",
-            {},
-            [{"id": "doc-1", "title": "Notes", "status": "fully_indexed"}],
-            "Listing documents",
+            "tool-ls",
+            {"path": "/documents/"},
+            "/documents/notes.md",
+            "Listing files",
         ),
         (
             "tool-search_project",
@@ -103,9 +85,9 @@ def _tool_parts() -> list[dict[str, object]]:
             "Retrieving context",
         ),
         (
-            "tool-read_source",
-            {"document_id": None},
-            _read_output(),
+            "tool-read_file",
+            {"file_path": "/documents/notes.md"},
+            "1\tNotes",
             "Reading PDF text",
         ),
         (

@@ -20,7 +20,6 @@ from app.chat.agent.tool.registration import (
     canonicalize_pdf_chat_tool_input,
 )
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
-from app.chat.context.read_file_limits import MAX_READ_FILE_LIMIT
 from app.core.config import get_settings
 from app.external_sources.errors import (
     ExternalSourceNotFoundError,
@@ -157,6 +156,11 @@ def test_authorized_provider_tool_schemas_match_exact_closed_contracts() -> None
         for tool in tools
     }
 
+    # Field prose is independently asserted at the final model binding.
+    for schema in schemas.values():
+        for field in schema["properties"].values():
+            assert field.pop("description")
+
     nullable_string = {"anyOf": [{"type": "string"}, {"type": "null"}]}
     nullable_date = {
         "anyOf": [
@@ -276,8 +280,6 @@ def test_tool_descriptions_exclude_deleted_contract_vocabulary() -> None:
         "companions",
         "line_numbering",
         "total_lines",
-        "start_line",
-        "end_line",
         "has_more",
         "truncated_by",
         "content_type",
@@ -292,13 +294,22 @@ def test_tool_descriptions_exclude_deleted_contract_vocabulary() -> None:
 @pytest.mark.parametrize(
     ("tool_name", "valid_input"),
     [
-        ("list_project_documents", {}),
+        ("ls", {"path": "/documents/"}),
         ("search_project", {"query": "q", "scope": "project"}),
         (
             "search_statements",
             {"query": "Theorem 1", "document_id": "doc-1"},
         ),
-        ("read_source", {"source": "project", "reference": "paper.pdf"}),
+        ("read_file", {"file_path": "/documents/paper.md"}),
+        ("write_file", {"file_path": "/notes/notes.md", "content": "Saved note"}),
+        (
+            "edit_file",
+            {
+                "file_path": "/notes/notes.md",
+                "old_string": "Saved",
+                "new_string": "Revised",
+            },
+        ),
         ("search_external_sources", {"query": "q"}),
         ("search_arxiv", {"query": "q"}),
     ],
@@ -342,23 +353,65 @@ def test_external_source_tool_inputs_are_strict_and_bounded() -> None:
         )
 
 
-def test_legacy_read_source_accepts_source_native_reference_and_window() -> None:
-    # Source-native references are synthetic and deliberately non-resolving.
-    for source, reference in (
-        ("project", "Éléments – volume 1 (revised).pdf"),
-        ("arxiv", "math/0312999"),
-        ("arxiv", "2012.40076v2"),
-        ("nlab", "Fixture Čech topic"),
-        ("stacks", "Z0A1"),
-        ("wikipedia", "Fixture Author's theorem"),
-    ):
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/documents/e0a5a4a8-6f71-48c8-b91d-33ac8d004733.md",
+        "/notes/Éléments – volume 1 (revised).md",
+        "/external/arxiv/math%2F0312999.md",
+        "/external/arxiv/2012.40076v2.md",
+        "/external/nlab/Fixture%20%C4%8Cech%20topic.md",
+        "/external/stacks/Z0A1.md",
+        "/external/wikipedia/Fixture%20Author%27s%20theorem.md",
+    ],
+)
+def test_read_file_accepts_exact_virtual_paths_and_one_based_windows(path) -> None:
+    admitted = canonicalize_pdf_chat_tool_input(
+        tool_name="read_file", tool_input={"file_path": path}
+    )
+    assert admitted.file_path == path
+    assert admitted.start_line == 1
+    assert admitted.limit == 100
+    assert admitted.location is None
+    continuation = canonicalize_pdf_chat_tool_input(
+        tool_name="read_file",
+        tool_input={"file_path": path, "start_line": 35, "limit": 29},
+    )
+    assert continuation.start_line == 35
+    assert continuation.limit == 29
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        {"file_path": "/documents/paper.md", "location": {"kind": "page", "page": 40}},
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "chapter", "heading": "3"},
+        },
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "section", "heading": "3.2 Sheaves"},
+        },
+        {"location": {"kind": "current"}},
+    ],
+)
+def test_read_file_accepts_typed_pdf_locations_without_invented_lines(
+    arguments,
+) -> None:
+    admitted = canonicalize_pdf_chat_tool_input(
+        tool_name="read_file", tool_input=arguments
+    )
+    assert admitted.location.model_dump() == arguments["location"]
+    assert admitted.start_line == 1
+
+
+def test_ls_accepts_document_and_artifact_inventory_paths() -> None:
+    for path in ("/", "/documents/", "/notes/"):
         admitted = canonicalize_pdf_chat_tool_input(
-            tool_name="read_source",
-            tool_input={"source": source, "reference": reference},
+            tool_name="ls", tool_input={"path": path}
         )
-        assert admitted.reference == reference
-        assert admitted.offset == 1
-        assert admitted.limit == 200
+        assert admitted.path == path
 
 
 @pytest.mark.parametrize(
@@ -407,7 +460,7 @@ async def test_virtual_external_source_reader_classifies_recoverable_errors(
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source="nlab",
             reference="homotopy",
-            offset=1,
+            start_line=1,
             limit=200,
         )
     if isinstance(error, ExternalSourceNotFoundError):
@@ -434,7 +487,7 @@ async def test_registered_external_source_validation_uses_pydantic_boundary() ->
         )
 
 
-def test_search_arxiv_filters_and_read_source_bounds() -> None:
+def test_search_arxiv_accepts_bounded_bibliographic_filters() -> None:
     admitted = canonicalize_pdf_chat_tool_input(
         tool_name="search_arxiv",
         tool_input={
@@ -447,25 +500,6 @@ def test_search_arxiv_filters_and_read_source_bounds() -> None:
     )
     assert admitted.authors == ("Fixture Author",)
     assert admitted.categories == ("math.AG",)
-    for reference in ("2012.40076", "2012.40076v2", "math/0312999"):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_source",
-            tool_input={"source": "arxiv", "reference": reference, "limit": 2_000},
-        )
-    with pytest.raises(ValueError):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_source",
-            tool_input={"source": "arxiv", "reference": "2012.40076", "limit": 2_001},
-        )
-    with pytest.raises(ValueError, match="unexpected fields"):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_source",
-            tool_input={
-                "source": "arxiv",
-                "reference": "2012.40076",
-                "cursor": "cursor",
-            },
-        )
 
 
 def test_search_statements_tool_requires_document_id(
@@ -580,35 +614,67 @@ def test_project_document_tool_inputs_reject_surrounding_whitespace(
     "arguments",
     [
         {},
-        {"source": "project"},
-        {"reference": "paper.pdf"},
-        {"source": "unknown", "reference": "paper.pdf"},
-        {"source": "project", "reference": "   "},
-        {"source": "project", "reference": "paper.pdf", "offset": 0},
-        {"source": "project", "reference": "paper.pdf", "offset": True},
-        {"source": "project", "reference": "paper.pdf", "limit": 0},
+        {"file_path": "paper.pdf"},
+        {"file_path": "   "},
+        {"file_path": True},
+        {"file_path": "/documents/paper.md", "start_line": True},
+        {"file_path": "/documents/paper.md", "start_line": 0},
+        {"file_path": "/documents/paper.md", "start_line": -1},
+        {"file_path": "/documents/paper.md", "limit": "100"},
+        {"file_path": "/documents/paper.md", "location": {"kind": "page", "page": 0}},
         {
-            "source": "project",
-            "reference": "paper.pdf",
-            "limit": MAX_READ_FILE_LIMIT + 1,
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "page", "page": True},
         },
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "page", "page": "40"},
+        },
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "chapter", "heading": ""},
+        },
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "section", "heading": 3},
+        },
+        {"file_path": "/documents/paper.md", "location": {"kind": "unknown"}},
+        {
+            "file_path": "/documents/paper.md",
+            "location": {"kind": "current", "page": 1},
+        },
+        {
+            "file_path": "/documents/paper.md",
+            "start_line": 40,
+            "location": {"kind": "page", "page": 40},
+        },
+        {"location": {"kind": "page", "page": 40}},
     ],
 )
-def test_read_source_rejects_invalid_public_arguments(arguments) -> None:
+def test_read_file_rejects_invalid_public_arguments_and_locations(arguments) -> None:
     with pytest.raises(ValidationError):
-        canonicalize_pdf_chat_tool_input(tool_name="read_source", tool_input=arguments)
+        canonicalize_pdf_chat_tool_input(tool_name="read_file", tool_input=arguments)
 
 
 def test_search_project_tool_guides_query_rewriting(session_factory) -> None:
-    retrieve_tool = next(
-        item
-        for item in _pdf_chat_tools(session_factory)
-        if item.name == "search_project"
+    tools = _authorized_model_tools(
+        _pdf_chat_tools(session_factory),
+        ExternalSourceAuthorizationSnapshot(enabled_sources=frozenset()),
     )
-    description = " ".join(retrieve_tool.description.lower().split())
-
+    retrieve_tool = next(item for item in tools if item.name == "search_project")
+    query = convert_to_openai_tool(retrieve_tool)["function"]["parameters"][
+        "properties"
+    ]["query"]
+    description = query["description"].lower()
     assert "preserve the user's intent" in description
     assert "concrete entities" in description
-    assert "concise and retrieval-focused" in description
-    assert "do not include" in description
-    assert "markdown, prose, or explanations" in description
+    assert "retrieval-focused" in description
+    assert "no markdown, prose, or explanations" in description
+
+
+def test_read_file_rejects_obsolete_offset_argument() -> None:
+    with pytest.raises(ValueError, match="unexpected fields: offset"):
+        canonicalize_pdf_chat_tool_input(
+            tool_name="read_file",
+            tool_input={"file_path": "/documents/paper.md", "offset": 0},
+        )

@@ -1,6 +1,5 @@
 import type {
   AssistantChatMessage,
-  ProjectDocumentsDisplayData,
   RagSourceData,
   ReadFileDisplayData,
   ExternalSourceToolResultData,
@@ -41,10 +40,6 @@ export type ToolPresentation =
       sources: readonly ToolStatementSourcePreview[];
     }>
   | Readonly<{
-      kind: "documents";
-      result: ProjectDocumentsDisplayData;
-    }>
-  | Readonly<{
       kind: "external-source";
       result: ExternalSourceToolResultData;
     }>;
@@ -70,7 +65,7 @@ export function buildToolPresentation(
     };
   }
 
-  if (part.type === "tool-read_source" || part.type === "tool-read_file") {
+  if (part.type === "tool-read_file") {
     const resultPart = message.parts.find(
       (candidate) =>
         (candidate.type === "data-read-file-result" ||
@@ -85,7 +80,10 @@ export function buildToolPresentation(
       kind: "read",
       result: resultPart.data,
       target: resultPart.data.source
-        ? citationTargetFromReadFileSource(resultPart.data.source)
+        ? citationTargetFromReadFileSource(
+            resultPart.data.source,
+            resultPart.data.preview,
+          )
         : null,
       documentLabel: resultPart.data.show_document_label
         ? resultPart.data.document_title
@@ -136,14 +134,7 @@ export function buildToolPresentation(
       : null;
   }
 
-  const resultPart = message.parts.find(
-    (candidate) =>
-      candidate.type === "data-project-documents-result" &&
-      dataPartMatchesTool(candidate, part.toolCallId),
-  );
-  return resultPart?.type === "data-project-documents-result"
-    ? { kind: "documents", result: resultPart.data }
-    : null;
+  return null;
 }
 
 function ragSourcesForCall(

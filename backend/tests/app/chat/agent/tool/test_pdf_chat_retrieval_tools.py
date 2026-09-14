@@ -3,19 +3,17 @@ from __future__ import annotations
 from uuid import UUID
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 import app.statement_index.context as statement_context_module
 import app.statement_index.name_search as statement_name_search_module
 from app.chat.agent.tool.errors import ModelToolUnavailableError
-from app.chat.agent.tool.project_documents import list_project_documents_impl
 from app.chat.agent.tool.search_project import search_project_impl
 from app.chat.agent.project_files.backends import DocumentsBackend
 from app.chat.agent.tool.search_statements import search_statements_impl
 from app.core.config import get_settings
 from app.documents.alignment.resolver import ResolvedMarkdownGeometry
 from app.documents.enums import DocumentStatus
-from app.documents.models import Document
 from app.documents.regions import AppLineRegion, AppPdfRegion
 from app.projects.models import ProjectDocument
 from app.rag.models import DocumentChunk
@@ -65,71 +63,7 @@ async def _retrieve_seeded_tool_chunks(
     ]
 
 
-async def test_list_project_documents_returns_project_documents(
-    app_factory, session_factory
-) -> None:
-    project_id, first_document_id = await app_factory.create_project_with_document(
-        title="first"
-    )
-    second_document_id = await app_factory.add_project_document(
-        project_id, title="second", status=DocumentStatus.uploaded, with_ocr=False
-    )
-    project = {"id": str(project_id)}
-    first_document = {"id": str(first_document_id)}
-    second_document = {"id": str(second_document_id)}
-    async with session_factory() as session:
-        document = await session.get(Document, UUID(first_document["id"]))
-        assert document is not None
-        document.status = DocumentStatus.ocr_ready
-        await session.commit()
-
-    documents, artifact = await list_project_documents_impl(
-        session_factory=session_factory,
-        project_id=UUID(project["id"]),
-    )
-    document_items = documents["documents"]
-    documents_by_id = {document["id"]: document for document in document_items}
-
-    assert documents["truncated"] is False
-    assert {document["id"] for document in document_items} == {
-        first_document["id"],
-        second_document["id"],
-    }
-    assert documents_by_id[first_document["id"]] == {
-        "id": first_document["id"],
-        "title": "first",
-        "source": "project",
-        "reference": "scoped.pdf",
-        "file_path": f"/documents/{first_document_id}.md",
-    }
-    assert documents_by_id[second_document["id"]] == {
-        "id": second_document["id"],
-        "title": "second",
-        "source": "project",
-        "reference": "second.pdf",
-        "file_path": f"/documents/{second_document_id}.md",
-    }
-    assert {item["status"] for item in artifact["documents"]} == {
-        "ocr_markdown_no_rag_chunks",
-        "no_ocr_markdown",
-    }
-
-
-async def test_list_project_documents_returns_empty_compact_result(
-    app_factory, session_factory
-) -> None:
-    project_id = await app_factory.create_project(name="Empty")
-
-    result, artifact = await list_project_documents_impl(
-        session_factory=session_factory,
-        project_id=project_id,
-    )
-
-    assert result == {"documents": [], "truncated": False}
-    assert artifact == {"documents": [], "truncated": False}
-
-
-async def test_discovery_filename_and_statement_offset_read_the_canonical_passage(
+async def test_statement_search_start_line_reads_the_canonical_passage(
     app_factory, session_factory, monkeypatch
 ) -> None:
     filename = "数学 notes – proof & examples.pdf"
@@ -164,95 +98,31 @@ async def test_discovery_filename_and_statement_offset_read_the_canonical_passag
         )
         await session.commit()
 
-    documents, _ = await list_project_documents_impl(
-        session_factory=session_factory, project_id=project_id
-    )
-    discovered = documents["documents"][0]
-    assert discovered["title"] == "Extracted paper title"
-    assert discovered["reference"] == filename
     matches, _ = await search_statements_impl(
         session_factory=session_factory,
         project_id=project_id,
         query="Theorem 7",
-        document_id=discovered["id"],
+        document_id=str(document_id),
     )
     match = matches["matches"][0]
-    assert (match["source"], match["reference"], match["offset"]) == (
+    assert (match["source"], match["reference"], match["start_line"]) == (
         "project",
         filename,
-        2,
+        3,
     )
-    assert (
-        match["file_path"] == discovered["file_path"] == f"/documents/{document_id}.md"
-    )
+    assert match["file_path"] == f"/documents/{document_id}.md"
     monkeypatch.setattr(
         "app.chat.agent.project_files.backends._context",
         lambda: _pdf_chat_model_call_context(project_id=str(project_id)),
     )
     result = await DocumentsBackend(session_factory).aread(
         match["file_path"].removeprefix("/documents"),
-        offset=match["offset"],
+        offset=match["start_line"] - 1,
         limit=1,
     )
     assert result.error is None
     assert result.file_data["content"] == statement_text
     assert result.next_offset == 3
-
-
-@pytest.mark.parametrize(
-    ("document_count", "expected_count", "expected_truncated"),
-    [
-        (0, 0, False),
-        (1, 1, False),
-        (500, 500, False),
-        (501, 500, True),
-    ],
-)
-async def test_list_project_documents_cap_boundaries(
-    app_factory,
-    session_factory,
-    document_count: int,
-    expected_count: int,
-    expected_truncated: bool,
-) -> None:
-    if document_count:
-        project_id, _ = await app_factory.create_project_with_document(
-            title="document-0"
-        )
-    else:
-        project_id = await app_factory.create_project(name="Empty boundary project")
-    for index in range(1, document_count):
-        await app_factory.add_project_document(
-            project_id,
-            title=f"document-{index}",
-            status=DocumentStatus.uploaded,
-            with_ocr=False,
-        )
-
-    source_query_parameters: list[object] = []
-    engine = session_factory.kw["bind"]
-
-    def capture_sql(conn, cursor, statement, parameters, context, executemany):
-        del conn, cursor, context, executemany
-        if "from documents join project_documents" in statement.lower():
-            source_query_parameters.extend(
-                parameters.values() if isinstance(parameters, dict) else parameters
-            )
-
-    event.listen(engine.sync_engine, "before_cursor_execute", capture_sql)
-    try:
-        result, artifact = await list_project_documents_impl(
-            session_factory=session_factory,
-            project_id=project_id,
-        )
-    finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", capture_sql)
-
-    assert len(result["documents"]) == expected_count
-    assert result["truncated"] is expected_truncated
-    assert len(artifact["documents"]) == expected_count
-    assert artifact["truncated"] is expected_truncated
-    assert 501 in source_query_parameters
 
 
 async def test_search_project_defaults_to_project_and_can_filter_document(
@@ -408,7 +278,7 @@ async def test_search_project_defaults_to_project_and_can_filter_document(
         f"/documents/{second_document['id']}.md",
         f"/documents/{first_document['id']}.md",
     ]
-    assert "offset" not in project_results[0]
+    assert "start_line" not in project_results[0]
     assert set(project_artifact) == {"sources"}
     assert [source["chunkId"] for source in project_artifact["sources"]] == [
         "second-chunk",

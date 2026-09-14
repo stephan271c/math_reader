@@ -23,8 +23,7 @@ subsystems.
   pending summaries, successful/failed states, typed source previews/read
   results, and optional source highlight actions. Raw inputs and outputs are not
   rendered.
-- `tool-presentation.ts`: correlates `tool-read_file` and historical
-  `tool-read_source` with their project-PDF or
+- `tool-presentation.ts`: correlates `tool-read_file` with its project-PDF or
   external-source result data. Result kind selects PDF geometry/navigation or
   source cards; a pending reader uses the generic `Reading source` label.
 - `saved-artifact-result.tsx`: renders a committed artifact receipt as an action
@@ -97,5 +96,8 @@ selection titles.
   older request must not steal focus after a newer citation click.
 - Reasoning and tool-call visibility are presentation options. Tool execution,
   parsing, and authorization are not handled here.
+- Read cards display one-based source lines: `requested_start_line` determines
+  the requested range, while `start_line` and `end_line` describe the actual
+  returned range. No coordinate conversion is needed for these line labels.
 - Sent selection cards reflect persisted message metadata and do not reuse the
   composer's mutable selection state.

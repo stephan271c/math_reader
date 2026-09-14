@@ -6,8 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.chat.agent.tool.types import (
     ExternalSourceSearchSourceName,
-    ExternalReadSourceToolArtifact,
-    ReadSourceModelContent,
+    ExternalReadFileToolArtifact,
+    ReadFileModelContent,
     ExternalSourceSearchModelContent,
     ExternalSourceSearchModelResult,
     ExternalSourceSearchModelSource,
@@ -63,26 +63,26 @@ async def external_source_read_impl(
     session_factory: async_sessionmaker[AsyncSession],
     source: ExternalSourceSearchSourceName,
     reference: str,
-    offset: int = 1,
+    start_line: int = 1,
     settings: Settings | None = None,
     limit: int = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     diagnostic_context: ExternalSourceDiagnosticContext | None = None,
     source_ref_allocator: ExternalSourceCitationRefAllocator | None = None,
-) -> tuple[ReadSourceModelContent, ExternalReadSourceToolArtifact]:
+) -> tuple[ReadFileModelContent, ExternalReadFileToolArtifact]:
     response = await fetch_external_source(
         session_factory=session_factory,
         source=source,
         reference=reference,
-        offset=offset,
+        start_line=start_line,
         limit=limit,
         diagnostic_context=diagnostic_context,
         source_ref_allocator=source_ref_allocator,
     )
-    model_content: ReadSourceModelContent = {
+    model_content: ReadFileModelContent = {
         "source": response.source,
         "title": response.title,
         "text": response.text,
-        "next_offset": response.next_offset,
+        "next_line": response.next_line,
     }
     if response.source_ref is not None:
         model_content["source_ref"] = response.source_ref
@@ -108,7 +108,7 @@ def _search_group_model_source(
                 file_path=external_virtual_path(
                     item.reference.source, item.reference.reference
                 ),
-                offset=item.reference.offset - 1,
+                start_line=item.reference.start_line,
                 linked_articles=[
                     {
                         "title": linked.title,
@@ -117,7 +117,7 @@ def _search_group_model_source(
                         "file_path": external_virtual_path(
                             linked.reference.source, linked.reference.reference
                         ),
-                        "offset": linked.reference.offset - 1,
+                        "start_line": linked.reference.start_line,
                     }
                     for linked in item.linked_articles[
                         :_MAX_MODEL_REFERENCES_PER_RESULT

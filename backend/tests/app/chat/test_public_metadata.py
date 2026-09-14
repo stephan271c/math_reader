@@ -8,15 +8,10 @@ from pydantic import StrictStr, TypeAdapter, ValidationError
 
 from app.chat.assistant_payloads import (
     AssistantSearchArxivInput,
-    AssistantNoToolInput,
-    AssistantReadSourceInput,
-    AssistantLsInput,
     AssistantReadFileInput,
+    AssistantLsInput,
     AssistantWriteFileInput,
     AssistantEditFileInput,
-    AssistantGrepInput,
-    AssistantTaskInput,
-    AssistantWriteTodosInput,
     AssistantSearchExternalSourcesInput,
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
@@ -252,33 +247,30 @@ def test_reasoning_without_duration_is_rejected() -> None:
         )
 
 
-def test_read_source_preserves_exact_reference_and_bounds_display_summary() -> None:
-    reference = " Fixture notes on café widgets " + "x" * 300 + ".pdf "
-    tool_input = AssistantReadSourceInput(source="project", reference=reference)
-    assert tool_input.reference == reference
+def test_read_file_preserves_exact_reference_and_bounds_display_summary() -> None:
+    reference = "/documents/Fixture notes on café widgets " + "x" * 300 + ".md"
+    tool_input = AssistantReadFileInput(file_path=reference)
+    assert tool_input.file_path == reference
     summary = compact_tool_input_summary(tool_input)
     assert len(summary.summary) == TOOL_INPUT_SUMMARY_MAX_CHARS
     assert summary.summary.endswith("…")
 
 
-def test_read_source_summary_distinguishes_continuation_windows() -> None:
+def test_read_file_summary_distinguishes_continuation_windows() -> None:
     first = compact_tool_input_summary(
-        AssistantReadSourceInput(source="arxiv", reference="2012.40071v1")
+        AssistantReadFileInput(file_path="/arxiv/2012.40071v1")
     )
     continued = compact_tool_input_summary(
-        AssistantReadSourceInput(
-            source="arxiv",
-            reference="2012.40071v1",
-            offset=201,
+        AssistantReadFileInput(
+            file_path="/arxiv/2012.40071v1",
+            start_line=202,
             limit=50,
         )
     )
 
-    assert first.summary == (
-        "2012.40071v1 (arxiv), starting at line 1, up to 200 lines"
-    )
+    assert first.summary == ("/arxiv/2012.40071v1, starting at line 1, up to 100 lines")
     assert continued.summary == (
-        "2012.40071v1 (arxiv), starting at line 201, up to 50 lines"
+        "/arxiv/2012.40071v1, starting at line 202, up to 50 lines"
     )
 
 
@@ -626,16 +618,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
         "edit_file": AssistantEditFileInput(
             file_path="/notes/plan.md", old_string="Plan", new_string="Next step"
         ),
-        "grep": AssistantGrepInput(pattern="lemma"),
-        "task": AssistantTaskInput(
-            description="Review proof", subagent_type="general-purpose"
-        ),
-        "write_todos": AssistantWriteTodosInput(todos=()),
-        "list_project_documents": AssistantNoToolInput(),
         "search_project": AssistantSearchProjectInput(query="q", scope="project"),
-        "read_source": AssistantReadSourceInput(
-            source="project", reference="Paper.pdf"
-        ),
         "search_statements": AssistantSearchStatementsInput(
             query="Theorem 1",
             document_id="e0a5a4a8-6f71-48c8-b91d-33ac8d004733",
@@ -695,7 +678,7 @@ def test_failed_tool_part_rejects_raw_input_and_output() -> None:
         TypeAdapter(PublicUiPart).validate_python(
             {
                 "id": "tool-part-1",
-                "type": "tool-read_source",
+                "type": "tool-read_file",
                 "toolCallId": "read-call",
                 "state": "output-error",
                 "input": {"summary": "Document: Notes"},
@@ -710,7 +693,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
     adapter = TypeAdapter(PublicUiPart)
     pending = {
         "id": "tool-pending",
-        "type": "tool-read_source",
+        "type": "tool-read_file",
         "toolCallId": "read-pending",
         "state": "input-available",
         "input": {"summary": "x" * TOOL_INPUT_SUMMARY_MAX_CHARS},
@@ -718,7 +701,7 @@ def test_public_tool_display_text_has_explicit_size_bounds() -> None:
     }
     failed = {
         "id": "tool-failed",
-        "type": "tool-read_source",
+        "type": "tool-read_file",
         "toolCallId": "read-failed",
         "state": "output-error",
         "input": {"summary": "Starting at line 1"},

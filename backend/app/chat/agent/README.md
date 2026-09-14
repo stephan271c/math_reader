@@ -62,8 +62,10 @@ indexes are dependencies, not responsibilities of this package.
    input checkpoint with a fresh assistant-run identity. The adapter resolves one
    model for that run before LangGraph begins model/tool rounds.
 4. `create_deep_agent` provides `ls`, `read_file`, `write_file`, `edit_file`,
-   `grep`, and subagent delegation alongside application retrieval and discovery
-   tools. Middleware selects the admitted model on every round, repairs tool
+   alongside the four application search tools. `tool_contract.py` centralizes
+   model-facing descriptions and input guidance; the application harness profile
+   disables default subagents. Typed locations resolve PDF pages and headings.
+   Middleware selects the admitted model on every round, repairs tool
    history, applies run limits, and records correlated model-call observability.
    Document and external backends authorize reads at execution time; note writes
    commit independently of chat completion.
@@ -100,7 +102,7 @@ nothing.
   must end in an assistant message. SQL selects the preceding accepted assistant
   as the replay base; an explicit absent base means a clean root. No application
   parent traversal or raw checkpoint reconstruction is used.
-- Parent and subagent messages and internal files use the framework's default
+- Messages and internal files use the framework's default
   delta channels. Exact `aget_state` reads reconstruct intermediate checkpoints;
   existing full-value conversations reopen through built-in compatibility.
   Snapshot cadence, writes, and serialization remain framework-owned.
@@ -132,7 +134,7 @@ nothing.
   duplicate a logical model round and is therefore forbidden.
 - Safety tools are registered for internal recovery but hidden from the model.
   Repeated-call accounting derives from the current invocation's messages, so
-  parent and delegated work have separate limits and retries start fresh.
+  retries start fresh.
 - Deep Agents 0.7.13 was selected against current Context7 documentation and the
   published package, and is locked with the existing LangChain dependencies.
   Its middleware replacement-by-name keeps a single tool-call repair handler.
@@ -147,6 +149,33 @@ nothing.
   60-second timeout. Native history offloading writes to the composite backend's
   internal `StateBackend`. Raw tool results and citation artifacts remain intact
   for UI/history consumers; overflow clipping changes only the model projection.
-  The explicit general-purpose subagent receives the same model routing, filesystem tool
-  allowlist, compaction, and service restrictions. No host filesystem backend,
-  execution, deletion, or glob tool is installed.
+  No host filesystem backend, execution, deletion, or glob tool is installed.
+  Model-visible writes and edits are limited to user-requested `/notes/` artifacts.
+  Ordinary answers stay in chat; PDF questions start with semantic retrieval, and
+  contiguous reading follows only when more context is useful. See `tool/README.md`
+  for the full routing and typed-location contract.
+
+
+## Development data after contract changes
+
+Chat payload discriminators and the unused delegation model setting were removed
+in place; payload versions and the current database baseline were not incremented.
+Frontend API artifacts were regenerated from the current backend schema. There is
+no compatibility reader for obsolete local chat data.
+
+This repository has no dedicated development reset wrapper. If an existing local
+database contains obsolete chat/tool settings, stop the development application
+and recreate only its database through the existing Compose PostgreSQL service,
+then apply the current bootstrap. These manual commands **delete all local Math
+Reader database contents**; they are never run automatically:
+
+```sh
+docker compose exec postgres dropdb --force -U postgres math_reader
+docker compose exec postgres createdb -U postgres math_reader
+cd backend
+source .venv/bin/activate
+uv run alembic upgrade head
+```
+
+Use the configured development database connection for the bootstrap; do not run
+this against a database whose contents need to be retained.

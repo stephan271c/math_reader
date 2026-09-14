@@ -33,21 +33,11 @@ StoredToolPartType = Literal[
     "tool-read_file",
     "tool-write_file",
     "tool-edit_file",
-    "tool-grep",
-    "tool-task",
-    "tool-write_todos",
-    "tool-list_project_documents",
     "tool-search_project",
-    "tool-read_source",
     "tool-search_statements",
     "tool-search_external_sources",
     "tool-search_arxiv",
     "tool-unavailable",
-]
-StoredDocumentStatus = Literal[
-    "no_ocr_markdown",
-    "ocr_markdown_no_rag_chunks",
-    "fully_indexed",
 ]
 
 
@@ -99,22 +89,6 @@ class StoredDataPart(StoredPart):
     pass
 
 
-class StoredProjectDocumentDisplay(StoredValue):
-    title: Annotated[StrictStr, Field(max_length=160)]
-    status: StoredDocumentStatus
-
-
-class StoredProjectDocumentsDisplayData(StoredValue):
-    tool_call_id: Annotated[StrictStr, Field(min_length=1)] | None = Field(
-        default=None,
-        alias="toolCallId",
-    )
-    document_count: NonNegativeInt
-    documents: tuple[StoredProjectDocumentDisplay, ...] = Field(max_length=5)
-    omitted_count: NonNegativeInt
-    truncated: StrictBool
-
-
 class StoredStatementSearchNameResolution(StoredValue):
     method: StrictStr
     type_match_method: StrictStr | None
@@ -159,6 +133,7 @@ class StoredReadFileCitationSource(StoredValue):
     start_line: PositiveInt = Field(alias="startLine")
     end_line: PositiveInt = Field(alias="endLine")
     target: StoredCitationLineTarget
+    snippet: StrictStr | None = None
 
 
 class StoredReadFileDisplayData(StoredValue):
@@ -168,7 +143,7 @@ class StoredReadFileDisplayData(StoredValue):
     )
     document_title: Annotated[StrictStr, Field(max_length=160)]
     show_document_label: StrictBool
-    requested_offset: PositiveInt
+    requested_start_line: PositiveInt
     effective_limit: PositiveInt
     start_line: PositiveInt
     end_line: PositiveInt
@@ -292,11 +267,6 @@ class StoredReadFileResultPart(StoredDataPart):
     data: StoredReadFileDisplayData
 
 
-class StoredProjectDocumentsResultPart(StoredDataPart):
-    type: Literal["data-project-documents-result"]
-    data: StoredProjectDocumentsDisplayData
-
-
 class StoredExternalSourceToolResultPart(StoredDataPart):
     type: Literal["data-external-source-tool-result"]
     data: StoredExternalSourceToolDisplayData
@@ -359,7 +329,6 @@ MessagePart = Annotated[
     | StoredStatementSearchSourcePart
     | StoredRagSourcesPart
     | StoredReadFileResultPart
-    | StoredProjectDocumentsResultPart
     | StoredExternalSourceToolResultPart
     | StoredSavedArtifactResultPart
     | StoredCitationExclusionsPart

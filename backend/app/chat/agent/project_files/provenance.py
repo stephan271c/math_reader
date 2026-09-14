@@ -20,18 +20,11 @@ _write_provenance: ContextVar["ArtifactCitationProvenance | None"] = ContextVar(
 @contextmanager
 def capture_file_artifacts() -> Iterator[list[dict[str, Any]]]:
     artifacts: list[dict[str, Any]] = []
-    ancestor = _captured_artifacts.get()
     token = _captured_artifacts.set(artifacts)
     try:
         yield artifacts
     finally:
         _captured_artifacts.reset(token)
-        if ancestor is not None:
-            ancestor.extend(
-                artifact
-                for artifact in artifacts
-                if artifact.get("kind") in {"saved_artifact", "saved_artifacts"}
-            )
 
 
 def record_file_artifact(artifact: dict[str, Any]) -> None:

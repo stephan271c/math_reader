@@ -3344,7 +3344,7 @@
     {
       "deferrable": false,
       "deferred": false,
-      "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'subagent_default'::character varying, 'title_generation'::character varying]::text[]))",
+      "definition": "CHECK (task_kind::text = ANY (ARRAY['agent_chat'::character varying, 'statement_extraction'::character varying, 'title_generation'::character varying]::text[]))",
       "kind": "c",
       "name": "ck_llm_task_selections_task_kind",
       "table": "llm_task_selections",

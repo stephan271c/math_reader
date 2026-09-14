@@ -55,7 +55,7 @@ class PassageObservation:
     identities: tuple[str, ...]
     chunk_key: str
     heading_path: tuple[str, ...]
-    read_offset: int
+    start_line: int
     start_offset: int
     end_offset: int
     canonical_chars: int
@@ -413,13 +413,13 @@ def observe_passage(
     passage_terms: tuple[str, ...],
     markdown: str | None,
 ) -> PassageObservation:
-    """Check citation evidence against canonical source, independently of read offset."""
+    """Check citation evidence against canonical source, independently of read start line."""
 
     return PassageObservation(
         identities=_evaluation_identities(result),
         chunk_key=result.chunk_key,
         heading_path=result.heading_path,
-        read_offset=result.offset,
+        start_line=result.start_line,
         start_offset=result.start_offset,
         end_offset=result.end_offset,
         canonical_chars=len(result.canonical_text),

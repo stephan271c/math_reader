@@ -96,8 +96,8 @@ def test_message_stream_adapter_ignores_tool_calls_and_tool_call_chunks() -> Non
                     content="hidden",
                     tool_calls=[
                         {
-                            "name": "list_project_documents",
-                            "args": {},
+                            "name": "ls",
+                            "args": {"path": "/documents/"},
                             "id": "call-list",
                             "type": "tool_call",
                         }
@@ -115,7 +115,7 @@ def test_message_stream_adapter_ignores_tool_calls_and_tool_call_chunks() -> Non
                     content="hidden",
                     tool_call_chunks=[
                         {
-                            "name": "list_project_documents",
+                            "name": "ls",
                             "args": "{}",
                             "id": "call-list",
                             "index": 0,

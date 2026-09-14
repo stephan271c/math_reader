@@ -1,15 +1,14 @@
 """Typed payload contracts for model-visible PDF chat tools.
 
 Tool functions serialize some shapes as JSON content and return others as UI
-artifacts. Source line numbers are one-indexed; read_file/discovery offsets are
-zero-indexed.
+artifacts. Source line numbers and continuation positions are one-based. Character
+offsets in citation spans remain zero-based.
 """
 
 from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
-from app.chat.context.model_document_status import ModelDocumentStatus
 from app.documents.regions import CitationLineTarget, CitationPreferredTarget
 from app.external_sources.contracts import ExternalSourceEvidence
 from app.statement_index.types import (
@@ -21,40 +20,12 @@ ExternalSourceSearchSourceName = Literal["nlab", "stacks", "wikipedia"]
 SourceName = Literal["project", "arxiv", "nlab", "stacks", "wikipedia"]
 
 
-class ProjectDocumentToolResult(TypedDict):
-    """Project document summary used by the model to choose tool targets."""
-
-    source: Literal["project"]
-    reference: str
-    file_path: str
-    id: str
-    title: str
-
-
-class ProjectDocumentsToolResult(TypedDict):
-    """Bounded document discovery result with no unsupported continuation."""
-
-    documents: list[ProjectDocumentToolResult]
-    truncated: bool
-
-
-class ProjectDocumentArtifactResult(ProjectDocumentToolResult):
-    """Internal document row retaining processing state for UI display."""
-
-    status: ModelDocumentStatus
-
-
-class ProjectDocumentsSourceArtifact(TypedDict):
-    documents: list[ProjectDocumentArtifactResult]
-    truncated: bool
-
-
-class ReadSourceModelContent(TypedDict):
+class ReadFileModelContent(TypedDict):
     """Minimal model-facing window shared by project and external readers."""
 
     source: SourceName
     title: str
-    next_offset: int | None
+    next_line: int | None
     text: str
     source_ref: NotRequired[str]
 
@@ -68,6 +39,7 @@ class ReadFileArtifactSource(TypedDict):
     startLine: int
     endLine: int
     target: CitationLineTarget
+    snippet: NotRequired[str]
 
 
 class ReadFileSourceArtifact(TypedDict):
@@ -76,7 +48,7 @@ class ReadFileSourceArtifact(TypedDict):
     kind: Literal["project"]
     documentId: str
     title: str
-    requestedOffset: int
+    requestedStartLine: int
     effectiveLimit: int
     totalLines: int
     startLine: int
@@ -116,7 +88,7 @@ class RetrievalModelResult(TypedDict):
     source: Literal["project"]
     reference: str
     file_path: str
-    offset: NotRequired[int]
+    start_line: NotRequired[int]
     document_id: str
     document_title: str
     source_ref: str
@@ -163,7 +135,7 @@ class ExternalSourceSearchModelResult(TypedDict):
     source: ExternalSourceSearchSourceName
     reference: str
     file_path: str
-    offset: NotRequired[int]
+    start_line: NotRequired[int]
     title: str
     text: str
     linked_articles: list["ExternalSourceLinkedArticleModel"]
@@ -174,7 +146,7 @@ class ExternalSourceLinkedArticleModel(TypedDict):
     source: ExternalSourceSearchSourceName
     reference: str
     file_path: str
-    offset: NotRequired[int]
+    start_line: NotRequired[int]
     title: str
 
 
@@ -212,7 +184,7 @@ class ExternalSourceToolArtifact(TypedDict):
     entries: list[ExternalSourceArtifactEntry]
 
 
-class ExternalReadSourceToolArtifact(ExternalSourceToolArtifact):
+class ExternalReadFileToolArtifact(ExternalSourceToolArtifact):
     kind: Literal["external"]
 
 
@@ -248,26 +220,21 @@ def external_source_artifact_entry(
 
 # Keep this union aligned with registered tools that return UI artifacts.
 ToolArtifact = (
-    ProjectDocumentsSourceArtifact
-    | RetrievalSourceArtifact
+    RetrievalSourceArtifact
     | ReadFileSourceArtifact
     | _StatementSearchSourcesArtifact
     | ExternalSourceToolArtifact
-    | ExternalReadSourceToolArtifact
+    | ExternalReadFileToolArtifact
 )
 
 
 __all__ = [
-    "ProjectDocumentToolResult",
-    "ProjectDocumentArtifactResult",
-    "ProjectDocumentsToolResult",
-    "ProjectDocumentsSourceArtifact",
     "ReadFileArtifactSource",
-    "ReadSourceModelContent",
+    "ReadFileModelContent",
     "ReadFileSourceArtifact",
     "ExternalSourceArtifactEntry",
     "ExternalSourceSearchSourceName",
-    "ExternalReadSourceToolArtifact",
+    "ExternalReadFileToolArtifact",
     "ExternalSourceSearchModelContent",
     "ExternalSourceSearchModelResult",
     "ExternalSourceSearchModelSource",

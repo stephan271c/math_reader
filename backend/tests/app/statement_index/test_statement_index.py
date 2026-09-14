@@ -1261,7 +1261,7 @@ async def test_statement_search_exact_lookup_returns_statement_relationships_and
                 "source": "project",
                 "reference": "alpha.pdf",
                 "file_path": f"/documents/{first_document_id}.md",
-                "offset": 3,
+                "start_line": 4,
                 "proof": "Proof uses compactness from Lemma 1.",
                 "references": ["Lemma 1"],
                 "used_by": ["Corollary 3"],

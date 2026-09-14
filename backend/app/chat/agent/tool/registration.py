@@ -29,7 +29,6 @@ from app.chat.agent.tool.arxiv import (
 from app.arxiv.research import ArxivResearchServiceError
 from app.chat.agent.external_source_authorization import (
     authorize_local_search_sources,
-    local_external_source_tool_description,
     require_arxiv_authorized,
 )
 from app.chat.agent.tool.document_target import (
@@ -48,7 +47,7 @@ from app.chat.agent.tool.types import (
     ExternalSourceToolArtifact,
 )
 from app.chat.context.types import PdfChatModelCallContext
-from app.chat.project_external_files import known_external_files
+from app.chat.tool_contract import TOOL_DESCRIPTIONS, external_search_description
 from app.core.config import Settings
 from app.rag.embeddings import EmbeddingRuntime
 from app.statement_index.types import StatementSearchSourcesArtifact
@@ -105,6 +104,7 @@ def build_pdf_chat_tools(
 
     @tool(
         args_schema=_SearchProjectRuntimeInput,
+        description=TOOL_DESCRIPTIONS["search_project"],
         response_format="content_and_artifact",
     )
     async def search_project(
@@ -113,16 +113,7 @@ def build_pdf_chat_tools(
         scope: RetrievalTarget,
         document_id: StrictStr | None = None,
     ) -> tuple[str, RetrievalSourceArtifact]:
-        """Find evidence about a topic with semantic retrieval from project PDFs.
-
-        Expand a hit with read_file using its file_path and zero-based offset.
-
-        `scope` is required: `project` searches searchable PDFs and ignores
-        document_id; `document` requires it. Empty output means no match; unavailable
-        means the scope has no searchable PDF. Preserve the user's intent and concrete
-        entities in a concise and retrieval-focused query; do not include Markdown,
-        prose, or explanations.
-        """
+        """Retrieve project PDF evidence."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -143,6 +134,7 @@ def build_pdf_chat_tools(
 
     @tool(
         args_schema=_SearchStatementsRuntimeInput,
+        description=TOOL_DESCRIPTIONS["search_statements"],
         response_format="content_and_artifact",
     )
     async def search_statements(
@@ -150,14 +142,7 @@ def build_pdf_chat_tools(
         runtime: ToolRuntime[PdfChatModelCallContext],
         document_id: StrictStr,
     ) -> tuple[str, StatementSearchSourcesArtifact]:
-        """Find a named statement in an explicit document_id.
-
-        Pass its display name, such as `Theorem 4.5`. Returns up to five ranked,
-        separately citeable matches; an empty list means no indexed name matched.
-        Use each match's file_path and zero-based offset in read_file to
-        expand its context; another valid offset may be chosen. Invalid or
-        inaccessible documents return a corrective error.
-        """
+        """Look up indexed statement names."""
         tool_runtime = PdfChatToolRuntime.from_langchain(
             runtime,
             session_factory=session_factory,
@@ -173,10 +158,7 @@ def build_pdf_chat_tools(
     @tool(
         args_schema=_SearchExternalSourcesRuntimeInput,
         response_format="content_and_artifact",
-        description=local_external_source_tool_description(
-            "search_external_sources",
-            ("nlab", "stacks", "wikipedia"),
-        ),
+        description=external_search_description(("nlab", "stacks", "wikipedia")),
     )
     async def search_external_sources(
         query: StrictStr,
@@ -198,17 +180,13 @@ def build_pdf_chat_tools(
             diagnostic_context=_external_source_diagnostic_context(tool_runtime),
             source_ref_allocator=tool_runtime.external_source_citation_refs,
         )
-        registry = known_external_files(runtime.context)
-        for group in model_result["sources"]:
-            for item in group["results"]:
-                registry.remember(item["source"], item["reference"], item["title"])
-                for linked in item["linked_articles"]:
-                    registry.remember(
-                        linked["source"], linked["reference"], linked["title"]
-                    )
         return json.dumps(model_result), artifact
 
-    @tool(args_schema=_SearchArxivRuntimeInput, response_format="content_and_artifact")
+    @tool(
+        args_schema=_SearchArxivRuntimeInput,
+        response_format="content_and_artifact",
+        description=TOOL_DESCRIPTIONS["search_arxiv"],
+    )
     async def search_arxiv(
         query: StrictStr,
         runtime: ToolRuntime[PdfChatModelCallContext],
@@ -217,14 +195,7 @@ def build_pdf_chat_tools(
         submitted_from: date | None = None,
         submitted_until: date | None = None,
     ) -> tuple[str, ExternalSourceToolArtifact]:
-        """Discover papers using official arXiv bibliographic metadata.
-
-        Pass a non-empty query. Optional authors/categories accept up to eight values;
-        submitted date bounds are inclusive. Returns up to five papers or an empty
-        list. Pass returned file_path to read_file; it resolves the latest
-        available version even when the reference includes a version suffix. Invalid filters or
-        unavailable search return a corrective error.
-        """
+        """Discover arXiv bibliographic records."""
         await require_arxiv_authorized(session_factory)
         if arxiv_research_service is None:
             raise RuntimeError("arXiv research service is unavailable")
@@ -241,9 +212,6 @@ def build_pdf_chat_tools(
             raise ModelToolInputError(arxiv_tool_error_message(exc)) from exc
         except ArxivResearchServiceError as exc:
             raise ModelToolUnavailableError(arxiv_tool_error_message(exc)) from exc
-        registry = known_external_files(runtime.context)
-        for item in content["results"]:
-            registry.remember(item["source"], item["reference"], item["title"])
         return json.dumps(content), artifact
 
     return [

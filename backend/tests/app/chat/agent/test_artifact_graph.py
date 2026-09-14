@@ -1,11 +1,11 @@
-"""The installed Deep Agents stack preserves evidence through parent/child writes."""
+"""The installed Deep Agents stack preserves evidence through artifact writes and edits."""
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.chat.agent.checkpointer import create_memory_checkpointer
 from app.chat.streaming.tool_parts import tool_data_chunks, tool_output_result
 from app.documents.models import Document, DocumentAlignmentPage, DocumentArtifact
-from app.projects.artifact_citations import ArtifactReadEvidence, ArtifactTaskResult
+from app.projects.artifact_citations import ArtifactReadEvidence
 from app.projects.artifacts import ProjectArtifactService
 from doc_processing.layout.artifacts.pdf_line_index import (
     PDF_LINE_INDEX_VERSION,
@@ -19,7 +19,7 @@ from tests.app.chat_agent_helpers import (
 )
 
 
-async def test_real_agent_stack_keeps_pdf_provenance_and_subagent_saved_receipts(
+async def test_real_agent_stack_keeps_pdf_provenance_and_saved_receipts(
     app_factory, session_factory
 ) -> None:
     source_text = "Every finite group has an identity element."
@@ -57,25 +57,17 @@ async def test_real_agent_stack_keeps_pdf_provenance_and_subagent_saved_receipts
 
     citation = f"[source:{document_id}:read:1-1]"
     initial_note = f"# Roadmap\nDraft explanation {citation}."
-    child_note = f"# Follow-up\nDerived explanation {citation}."
+    follow_up_note = f"# Follow-up\nDerived explanation {citation}."
     calls = [
         (
             "read_file",
-            {"file_path": f"/documents/{document_id}.md", "offset": 0, "limit": 1},
-            "parent-read",
+            {"file_path": f"/documents/{document_id}.md", "start_line": 1, "limit": 1},
+            "read-pdf",
         ),
         (
             "write_file",
             {"file_path": "/notes/roadmap.md", "content": initial_note},
-            "parent-write",
-        ),
-        (
-            "task",
-            {
-                "description": "Revise the saved roadmap and save a follow-up using its original source citation.",
-                "subagent_type": "general-purpose",
-            },
-            "parent-task",
+            "write-roadmap",
         ),
         (
             "edit_file",
@@ -84,12 +76,12 @@ async def test_real_agent_stack_keeps_pdf_provenance_and_subagent_saved_receipts
                 "old_string": "Draft explanation",
                 "new_string": "Revised explanation",
             },
-            "child-edit",
+            "edit-roadmap",
         ),
         (
             "write_file",
-            {"file_path": "/notes/follow-up.md", "content": child_note},
-            "child-write",
+            {"file_path": "/notes/follow-up.md", "content": follow_up_note},
+            "write-follow-up",
         ),
     ]
     model = ScriptedToolChatModel(
@@ -101,7 +93,6 @@ async def test_real_agent_stack_keeps_pdf_provenance_and_subagent_saved_receipts
             for name, arguments, call_id in calls
         ]
         + [
-            AIMessage(content="The child saved both notes."),
             AIMessage(content="All notes are saved."),
         ]
     )
@@ -125,27 +116,26 @@ async def test_real_agent_stack_keeps_pdf_provenance_and_subagent_saved_receipts
     assert [(message.name, message.status) for message in messages] == [
         ("read_file", "success"),
         ("write_file", "success"),
-        ("task", "success"),
+        ("edit_file", "success"),
+        ("write_file", "success"),
     ]
-    read, write, task = messages
+    read, write, edit, follow_up_write = messages
     assert read.artifact["exact_source_text"] == source_text
     assert read.artifact["source"]["citationId"] == f"{document_id}:read:1-1"
     assert source_text in read.content and citation in read.content
     assert write.artifact["kind"] == "saved_artifact"
     assert write.artifact["project_id"] == str(project_id)
-    receipt = ArtifactTaskResult.model_validate(task.artifact)
-    assert [item.filename for item in receipt.receipts] == [
-        "roadmap.md",
-        "follow-up.md",
-    ]
-    assert receipt.receipts[0].artifact_id == write.artifact["artifact_id"]
+    assert edit.artifact["kind"] == follow_up_write.artifact["kind"] == "saved_artifact"
+    assert edit.artifact["filename"] == "roadmap.md"
+    assert follow_up_write.artifact["filename"] == "follow-up.md"
+    assert edit.artifact["artifact_id"] == write.artifact["artifact_id"]
     assert result["messages"][-1].content == "All notes are saved."
 
     service = ProjectArtifactService(session_factory)
     roadmap = await service.read_by_filename(project_id, "roadmap.md")
     follow_up = await service.read_by_filename(project_id, "follow-up.md")
     assert roadmap.content == initial_note.replace("Draft", "Revised")
-    assert follow_up.content == child_note
+    assert follow_up.content == follow_up_note
     for artifact in (roadmap, follow_up):
         assert len(artifact.citation_provenance.sources) == 1
         evidence = artifact.citation_provenance.sources[0]

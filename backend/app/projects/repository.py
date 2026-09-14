@@ -27,8 +27,6 @@ from app.documents.models import (
 from app.projects.models import Project, ProjectDocument
 from app.projects.snapshots import ProjectDocumentSnapshot
 
-PROJECT_DOCUMENT_TOOL_LIMIT = 500
-
 
 @dataclass(frozen=True, slots=True)
 class ProjectDocumentSummaryRow:
@@ -325,33 +323,6 @@ class ProjectsRepository:
             )
         return snapshots
 
-    async def list_document_tool_sources(
-        self,
-        project_id: UUID,
-    ) -> tuple[list[ProjectDocumentToolRow], bool]:
-        """Read at most 500 model-tool rows plus one truncation sentinel row."""
-
-        result = await self.session.execute(
-            select(
-                Document.id,
-                Document.title,
-                Document.original_filename,
-                Document.status,
-                func.coalesce(DocumentArtifact.ocr_revision, 0),
-            )
-            .join(ProjectDocument, ProjectDocument.document_id == Document.id)
-            .outerjoin(DocumentArtifact, DocumentArtifact.document_id == Document.id)
-            .where(ProjectDocument.project_id == project_id)
-            .order_by(
-                ProjectDocument.created_at.desc(),
-                ProjectDocument.document_id.desc(),
-            )
-            .limit(PROJECT_DOCUMENT_TOOL_LIMIT + 1)
-        )
-        rows = [ProjectDocumentToolRow(*row) for row in result.all()]
-        truncated = len(rows) > PROJECT_DOCUMENT_TOOL_LIMIT
-        return rows[:PROJECT_DOCUMENT_TOOL_LIMIT], truncated
-
     async def list_document_file_page(
         self,
         project_id: UUID,
@@ -359,7 +330,7 @@ class ProjectsRepository:
         after: UUID | None = None,
         limit: int = 500,
     ) -> list[ProjectDocumentToolRow]:
-        """Page stable file identities so virtual ls/grep cover the whole project."""
+        """Page stable file identities so the virtual inventory covers the whole project."""
         statement = (
             select(
                 Document.id,

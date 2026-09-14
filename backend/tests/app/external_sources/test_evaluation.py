@@ -282,7 +282,7 @@ def test_evaluation_credits_combined_tags_at_passage_rank_and_checks_source_evid
         section_keys=("tag:Z0HS", "tag:Z0HT", "tag:Z0HT:proof"),
         kind="passage",
         heading_path=("Algebra",),
-        offset=34,
+        start_line=34,
         canonical_text=markdown[9:],
         model_text=markdown[9:],
         display_markdown=markdown[9:],
@@ -292,7 +292,7 @@ def test_evaluation_credits_combined_tags_at_passage_rank_and_checks_source_evid
     )
     passage = observe_passage(result, ("module", "proof"), markdown)
     assert set(passage.identities) == {"stacks:Z0HS", "stacks:Z0HT"}
-    assert passage.read_offset != passage.start_offset
+    assert passage.start_line != passage.start_offset
     assert passage.evidence_matches_source
     observation = QueryObservation(
         case_id="combined",
@@ -333,7 +333,7 @@ def test_evaluation_uses_wikipedia_identity_and_case_insensitive_context() -> No
         section_keys=("lead",),
         kind="passage",
         heading_path=(),
-        offset=0,
+        start_line=1,
         canonical_text="Fixture composition",
         model_text="Fixture composition",
         display_markdown="Fixture composition",

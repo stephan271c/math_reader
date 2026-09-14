@@ -8,7 +8,6 @@ import {
   zArtifactAnnotation,
   zPublicCitationExclusionsPart,
   zPublicExternalSourceToolResultPart,
-  zPublicProjectDocumentsResultPart,
   zPublicRagSourcesPart,
   zPublicReadFileResultPart,
   zPublicSavedArtifactResultPart,
@@ -24,7 +23,6 @@ import {
 import { codePointBoundedString } from "@/lib/api/openapi-zod";
 import {
   externalSourceToolDisplayDataSchema,
-  projectDocumentsDisplayDataSchema,
   ragSourcesDataSchema,
   readFileDisplayDataSchema,
   savedArtifactDisplayDataSchema,
@@ -64,10 +62,6 @@ const publicReadFileResultPartIngressSchema =
   zPublicReadFileResultPart.safeExtend({
     data: readFileDisplayDataSchema,
   });
-const publicProjectDocumentsResultPartIngressSchema =
-  zPublicProjectDocumentsResultPart.safeExtend({
-    data: projectDocumentsDisplayDataSchema,
-  });
 const publicExternalSourceToolResultPartIngressSchema =
   zPublicExternalSourceToolResultPart.safeExtend({
     data: externalSourceToolDisplayDataSchema,
@@ -84,7 +78,6 @@ const publicHistoryPartIngressSchema = z.union([
   publicStatementSearchSourcePartIngressSchema,
   publicRagSourcesPartIngressSchema,
   publicReadFileResultPartIngressSchema,
-  publicProjectDocumentsResultPartIngressSchema,
   publicExternalSourceToolResultPartIngressSchema,
   publicSavedArtifactResultPartIngressSchema,
   zPublicStatementMentionAnnotationsPart,

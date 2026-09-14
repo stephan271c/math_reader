@@ -14,7 +14,6 @@ from app.chat.agent.tool.artifacts import (
     retrieval_source_artifact,
 )
 from app.chat.agent.tool.registration import canonicalize_pdf_chat_tool_input
-from app.chat.assistant_payloads import AssistantProjectDocumentsResult
 from app.chat.context.assistant_metadata import AssistantUiPart as AssistantUiPartV4
 from app.chat.streaming import mapper as stream_mapper_module
 from app.chat.streaming.langchain_adapter import AGENT_RUNTIME_STEP_METADATA_KEY
@@ -172,13 +171,13 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
     monkeypatch.setattr(stream_mapper_module, "perf_counter", lambda: now)
     state = AssistantStreamState(execution_started_at=0.0)
     no_input = canonicalize_pdf_chat_tool_input(
-        tool_name="list_project_documents",
-        tool_input={},
+        tool_name="ls",
+        tool_input={"path": "/documents/"},
     )
     empty_output = ToolOutputResult(
         status="success",
-        output=AssistantProjectDocumentsResult(documents=(), truncated=False),
-        tool_name="list_project_documents",
+        output=[],
+        tool_name="ls",
     )
 
     state.append_reasoning_delta("first")
@@ -186,9 +185,9 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
     first_end = state.finish_active_reasoning_part()
     state.start_tool_call(
         tool_call_id="call-1",
-        tool_name="list_project_documents",
+        tool_name="ls",
         tool_input=no_input,
-        title="Listing documents",
+        title="Listing files",
     )
     state.complete_tool_call(
         tool_call_id="call-1",
@@ -201,9 +200,9 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
     second_end = state.finish_active_reasoning_part()
     state.start_tool_call(
         tool_call_id="call-2",
-        tool_name="list_project_documents",
+        tool_name="ls",
         tool_input=no_input,
-        title="Listing documents",
+        title="Listing files",
     )
     state.complete_tool_call(
         tool_call_id="call-2",
@@ -489,8 +488,8 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
                             content="",
                             tool_calls=[
                                 {
-                                    "name": "list_project_documents",
-                                    "args": {},
+                                    "name": "ls",
+                                    "args": {"path": "/documents/"},
                                     "id": "call-list",
                                     "type": "tool_call",
                                 }
@@ -506,10 +505,10 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content='{"documents": [], "truncated": false}',
-                            name="list_project_documents",
+                            content="/documents/paper.md",
+                            name="ls",
                             tool_call_id="call-list",
-                            artifact={"documents": [], "truncated": False},
+                            artifact=None,
                         )
                     ]
                 }
@@ -535,7 +534,6 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
         "text-end",
         "tool-input-available",
         "tool-output-available",
-        "data-project-documents-result",
         "reasoning-start",
         "reasoning-delta",
     ]
@@ -544,14 +542,14 @@ def test_stream_event_mapper_restarts_reasoning_after_tool_result() -> None:
         for chunk in encoded_chunks
         if isinstance(chunk, dict) and chunk["type"] == "reasoning-start"
     ]
-    assert reasoning_starts[1]["id"].endswith("-4")
+    assert reasoning_starts[1]["id"].endswith("-3")
 
 
 def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
+        tool_name="ls",
+        tool_input={"path": "/documents/"},
     )
     mapper = StreamEventMapper(state)
     tool_update = {
@@ -560,10 +558,10 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
             "tools": {
                 "messages": [
                     ToolMessage(
-                        content='{"documents": [], "truncated": false}',
-                        name="list_project_documents",
+                        content="/documents/paper.md",
+                        name="ls",
                         tool_call_id="call-list",
-                        artifact={"documents": [], "truncated": False},
+                        artifact=None,
                     )
                 ]
             }
@@ -575,7 +573,6 @@ def test_stream_event_mapper_ignores_duplicate_completed_tool_outputs() -> None:
 
     assert [event.type for event in first_events] == [
         "tool-output-available",
-        "data-project-documents-result",
     ]
     assert second_events == []
 
@@ -687,14 +684,14 @@ def test_stream_event_mapper_settles_parallel_calls_by_id_without_step_events() 
                             content="",
                             tool_calls=[
                                 {
-                                    "name": "list_project_documents",
-                                    "args": {},
+                                    "name": "ls",
+                                    "args": {"path": "/documents/"},
                                     "id": "call-first",
                                     "type": "tool_call",
                                 },
                                 {
-                                    "name": "list_project_documents",
-                                    "args": {},
+                                    "name": "ls",
+                                    "args": {"path": "/documents/"},
                                     "id": "call-second",
                                     "type": "tool_call",
                                 },
@@ -725,10 +722,10 @@ def test_stream_event_mapper_settles_parallel_calls_by_id_without_step_events() 
                         "tools": {
                             "messages": [
                                 ToolMessage(
-                                    content=('{"documents": [], "truncated": false}'),
-                                    name="list_project_documents",
+                                    content=("/documents/paper.md"),
+                                    name="ls",
                                     tool_call_id=tool_call_id,
-                                    artifact={"documents": [], "truncated": False},
+                                    artifact=None,
                                 )
                             ]
                         }
@@ -773,8 +770,8 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
                             content="",
                             tool_calls=[
                                 {
-                                    "name": "list_project_documents",
-                                    "args": {},
+                                    "name": "ls",
+                                    "args": {"path": "/documents/"},
                                     "id": "call-list",
                                     "type": "tool_call",
                                 }
@@ -793,10 +790,10 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
                     "tools": {
                         "messages": [
                             ToolMessage(
-                                content='{"documents": [], "truncated": false}',
-                                name="list_project_documents",
+                                content="/documents/paper.md",
+                                name="ls",
                                 tool_call_id="call-list",
-                                artifact={"documents": [], "truncated": False},
+                                artifact=None,
                             )
                         ]
                     }
@@ -805,7 +802,6 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
         )
         assert [event.type for event in completion_events] == [
             "tool-output-available",
-            "data-project-documents-result",
         ]
     duplicate_with_bad_args = AIMessage.model_construct(
         content="",
@@ -832,7 +828,7 @@ def test_stream_event_mapper_ignores_owned_tool_input_before_unused_validation(
     assert duplicate_events == []
     assert state.completed().persisted_ui_parts[0].input.model_dump(
         mode="json", exclude_unset=True
-    ) == {"summary": "All project documents"}
+    ) == {"summary": "/documents/"}
 
 
 def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
@@ -860,8 +856,8 @@ def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
     state = AssistantStreamState()
     mapper = StreamEventMapper(state)
     repeated_call = {
-        "name": "list_project_documents",
-        "args": {},
+        "name": "ls",
+        "args": {"path": "/documents/"},
         "id": "call-list",
         "type": "tool_call",
     }
@@ -875,16 +871,16 @@ def test_stream_event_mapper_canonicalizes_each_owned_tool_call_once(
     )
 
     assert [event.type for event in events] == ["tool-input-available"]
-    assert canonicalization_calls == [("list_project_documents", {})]
-    assert title_calls == ["list_project_documents"]
+    assert canonicalization_calls == [("ls", {"path": "/documents/"})]
+    assert title_calls == ["ls"]
     assert len(state.completed().persisted_ui_parts) == 1
 
 
 def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> None:
     state = _state_with_started_tool_call(
         tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input={},
+        tool_name="ls",
+        tool_input={"path": "/documents/"},
     )
     state.completed()
     mapper = StreamEventMapper(state)
@@ -892,8 +888,8 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
         content="",
         tool_calls=[
             {
-                "name": "list_project_documents",
-                "args": {},
+                "name": "ls",
+                "args": {"path": "/documents/"},
                 "id": "call-list",
                 "type": "tool_call",
             }
@@ -913,9 +909,9 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
     ("tool_name", "provider_input", "display_input"),
     [
         (
-            "list_project_documents",
-            {},
-            {"summary": "All project documents"},
+            "ls",
+            {"path": "/documents/"},
+            {"summary": "/documents/"},
         ),
         (
             "search_project",
@@ -935,14 +931,9 @@ def test_stream_event_mapper_keeps_guard_for_owned_call_after_completion() -> No
             {"summary": "Query: Theorem 4.5"},
         ),
         (
-            "read_source",
-            {
-                "source": "project",
-                "reference": "notes.pdf",
-                "offset": 4,
-                "limit": 20,
-            },
-            {"summary": "notes.pdf (project), starting at line 4, up to 20 lines"},
+            "read_file",
+            {"file_path": "/documents/notes.pdf", "start_line": 5, "limit": 20},
+            {"summary": "/documents/notes.pdf, starting at line 5, up to 20 lines"},
         ),
     ],
 )
@@ -1052,34 +1043,24 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
         ),
         (
             {
-                "name": "read_source",
+                "name": "read_file",
                 "args": {
-                    "source": "project",
-                    "reference": "notes.pdf",
-                    "offset": 20,
+                    "file_path": "/documents/notes.pdf",
+                    "start_line": 21,
                     "limit": 10,
                 },
                 "id": "call-read-binding",
                 "type": "tool_call",
             },
             ToolMessage(
-                content=json.dumps(
-                    {
-                        "source": "project",
-                        "title": "Other",
-                        "text": "\n".join(
-                            "Other text" for line_number in range(20, 30)
-                        ),
-                        "next_offset": 30,
-                    }
-                ),
-                name="read_source",
+                content="\n".join("Other text" for line_number in range(20, 30)),
+                name="read_file",
                 tool_call_id="call-read-binding",
                 artifact={
                     "kind": "project",
                     "documentId": "doc-other",
                     "title": "Other",
-                    "requestedOffset": 20,
+                    "requestedStartLine": 20,
                     "effectiveLimit": 10,
                     "totalLines": 30,
                     "startLine": 20,
@@ -1092,26 +1073,18 @@ def test_stream_event_mapper_admits_canonical_tool_inputs(
         # Distinct non-resolving, valid-shape arXiv fixtures exercise binding.
         (
             {
-                "name": "read_source",
+                "name": "read_file",
                 "args": {
-                    "source": "arxiv",
-                    "reference": "2012.40071v1",
-                    "offset": 2,
+                    "file_path": "/arxiv/2012.40071v1",
+                    "start_line": 3,
                     "limit": 1,
                 },
                 "id": "call-arxiv-binding",
                 "type": "tool_call",
             },
             ToolMessage(
-                content=json.dumps(
-                    {
-                        "source": "arxiv",
-                        "title": "Other paper",
-                        "text": "Other paper text.",
-                        "next_offset": None,
-                    }
-                ),
-                name="read_source",
+                content="Other paper text.",
+                name="read_file",
                 tool_call_id="call-arxiv-binding",
                 artifact={
                     "kind": "external",
@@ -1164,13 +1137,13 @@ def test_stream_event_mapper_trusts_app_owned_sibling_projections(
 @pytest.mark.parametrize(
     ("tool_name", "tool_input"),
     [
-        ("list_project_documents", {"query": "wrong tool"}),
+        ("ls", {"query": "wrong tool"}),
         ("search_project", {}),
         ("search_statements", {"query": 7}),
         ("search_project", {"query": "theorem", "scope": "workspace"}),
-        ("read_source", {"source": "project", "reference": 7}),
-        ("read_source", {"offset": 0}),
-        ("read_source", {"limit": 0}),
+        ("read_file", {"file_path": 7}),
+        ("read_file", {"start_line": 1}),
+        ("read_file", {"limit": 0}),
     ],
 )
 def test_stream_event_mapper_safely_summarizes_recoverable_invalid_tool_inputs(
@@ -1256,7 +1229,7 @@ def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content="Unknown tool. Use: read_source, search_statements.",
+                            content="Unknown tool. Use: read_file, search_statements.",
                             name=unknown_name,
                             tool_call_id="call-unknown",
                             status="error",
@@ -1288,16 +1261,16 @@ def test_stream_event_mapper_bounds_unknown_tool_input_and_error_persistence() -
     ("tool_call", "message"),
     [
         (
-            {"name": "read_source", "args": {}, "type": "tool_call"},
+            {"name": "read_file", "args": {}, "type": "tool_call"},
             "id must be a non-empty string",
         ),
         (
-            {"name": "read_source", "args": {}, "id": "", "type": "tool_call"},
+            {"name": "read_file", "args": {}, "id": "", "type": "tool_call"},
             "id must be a non-empty string",
         ),
         (
             {
-                "name": "read_source",
+                "name": "read_file",
                 "args": "{}",
                 "id": "call-read",
                 "type": "tool_call",

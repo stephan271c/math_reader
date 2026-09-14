@@ -369,8 +369,7 @@ def upgrade() -> None:
             name="ck_llm_task_selections_reasoning_effort",
         ),
         sa.CheckConstraint(
-            "task_kind IN ('agent_chat', 'statement_extraction', "
-            "'subagent_default', 'title_generation')",
+            "task_kind IN ('agent_chat', 'statement_extraction', 'title_generation')",
             name="ck_llm_task_selections_task_kind",
         ),
         sa.PrimaryKeyConstraint("task_kind"),

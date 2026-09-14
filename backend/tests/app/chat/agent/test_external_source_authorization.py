@@ -25,6 +25,7 @@ from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailable
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.agent.project_files.source_reader import read_external_file
 from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
+from app.chat.tool_contract import TOOL_ARGUMENT_DESCRIPTIONS
 from app.core.config import get_settings
 from app.external_sources.errors import (
     ExternalSourceNotFoundError,
@@ -191,6 +192,10 @@ async def test_model_tool_schemas_match_static_local_source_contract(
     expected_search_parameters = convert_to_openai_tool(
         PDF_CHAT_TOOL_INPUT_TYPES["search_external_sources"]
     )["function"]["parameters"]
+    for field, description in TOOL_ARGUMENT_DESCRIPTIONS[
+        "search_external_sources"
+    ].items():
+        expected_search_parameters["properties"][field]["description"] = description
     assert search_parameters == expected_search_parameters
 
 
@@ -396,7 +401,7 @@ async def test_execution_guards_reject_explicit_search_and_stale_read(
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source=source,
             reference="homotopy",
-            offset=1,
+            start_line=1,
             limit=10,
         )
 
@@ -470,7 +475,7 @@ async def test_registered_read_contains_missing_reference_errors(
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source="nlab",
             reference="homotopy",
-            offset=1,
+            start_line=1,
             limit=10,
         )
 
@@ -504,7 +509,7 @@ async def test_registered_read_contains_temporary_unavailability(
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source="nlab",
             reference="homotopy",
-            offset=1,
+            start_line=1,
             limit=10,
         )
 
@@ -536,7 +541,7 @@ async def test_execution_guard_rejects_stale_arxiv_read(
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source="arxiv",
             reference="2012.40071",
-            offset=1,
+            start_line=1,
             limit=10,
         )
     assert "search_arxiv" not in {

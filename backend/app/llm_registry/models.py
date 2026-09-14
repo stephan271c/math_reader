@@ -146,8 +146,7 @@ class LlmTaskSelection(Base):
     __tablename__ = "llm_task_selections"
     __table_args__ = (
         CheckConstraint(
-            "task_kind IN ('agent_chat', 'statement_extraction', "
-            "'subagent_default', 'title_generation')",
+            "task_kind IN ('agent_chat', 'statement_extraction', 'title_generation')",
             name="ck_llm_task_selections_task_kind",
         ),
         CheckConstraint(

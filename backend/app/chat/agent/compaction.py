@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
 from time import perf_counter
 from typing import Any, cast
 from uuid import UUID
@@ -44,7 +43,6 @@ from app.chat.observability import (
     ChatObservabilityRecorder,
     new_llm_call_id,
 )
-from app.llm_registry.provenance import ModelExecutionRef
 from app.observability.contracts import CorrelationSnapshot
 from doc_processing.timing import duration_ms
 
@@ -124,10 +122,9 @@ class DynamicPdfChatCompactionMiddleware(AgentMiddleware):
 
     state_schema = SummarizationState
 
-    def __init__(self, *, backend: BackendProtocol, is_subagent: bool = False) -> None:
+    def __init__(self, *, backend: BackendProtocol) -> None:
         super().__init__()
         self.backend = backend
-        self.is_subagent = is_subagent
 
     async def awrap_model_call(
         self,
@@ -138,20 +135,6 @@ class DynamicPdfChatCompactionMiddleware(AgentMiddleware):
         ],
     ) -> ModelResponse[Any] | ExtendedModelResponse[Any]:
         context = _require_context(request.runtime.context)
-        if self.is_subagent:
-            execution_ref = _require_execution_ref(context)
-            context = context.copy()
-            context["contextAccumulator"] = ChatContextRunAccumulator(
-                reasoning_detail_required=(
-                    execution_ref.compatibility.preserve_thinking
-                    or execution_ref.compatibility.thinking_mode == "enabled"
-                    or execution_ref.compatibility.reasoning_effort is not None
-                ),
-            )
-            request = replace(
-                request, runtime=request.runtime.override(context=context)
-            )
-
         engine = _RunSummarization(
             request=request, backend=self.backend, context=context
         )
@@ -504,13 +487,6 @@ def _require_accumulator(
     if not isinstance(accumulator, ChatContextRunAccumulator):
         raise RuntimeError("PDF chat compaction requires context accounting.")
     return accumulator
-
-
-def _require_execution_ref(context: PdfChatModelCallContext) -> ModelExecutionRef:
-    execution_ref = context.get("runModelExecutionRef")
-    if not isinstance(execution_ref, ModelExecutionRef):
-        raise RuntimeError("PDF chat compaction requires run-model provenance.")
-    return execution_ref
 
 
 def _correlation(context: PdfChatModelCallContext) -> CorrelationSnapshot:

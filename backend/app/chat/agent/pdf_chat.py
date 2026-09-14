@@ -15,8 +15,12 @@ from time import perf_counter
 from typing import Any, Literal, Protocol, cast
 from uuid import UUID
 
-from deepagents import create_deep_agent
-from deepagents.middleware.filesystem import FilesystemMiddleware
+from deepagents import (
+    create_deep_agent,
+    HarnessProfile,
+    GeneralPurposeSubagentProfile,
+    register_harness_profile,
+)
 from langchain.agents.middleware import (
     AgentState,
     AgentMiddleware,
@@ -45,9 +49,9 @@ from app.chat.agent.tool_call_safety import (
     canonicalize_pdf_chat_tool_calls,
 )
 from app.chat.agent.tool.registration import build_pdf_chat_tools
+from app.chat.agent.filesystem_tools import build_pdf_chat_filesystem
 from app.chat.agent.project_files import build_project_backend
 from app.chat.agent.provider_retry import (
-    PROVIDER_RETRY_COUNT_METADATA_KEY,
     ProviderRetryKind,
     observe_provider_retries,
 )
@@ -86,8 +90,6 @@ type PdfChatStreamMode = (
     Literal["values", "updates", "messages"] | Sequence[Literal["updates", "messages"]]
 )
 type PdfChatStreamVersion = Literal["v1", "v2"]
-
-_LEGACY_PROVIDER_RETRY_KINDS_METADATA_KEY = "math_reader_provider_retry_kinds"
 
 
 class PdfChatAgent(Protocol):
@@ -167,9 +169,6 @@ class PdfChatAgent(Protocol):
 class PdfChatModelResolver(Protocol):
     """Resolve the concrete model owned by one admitted graph invocation."""
 
-    @property
-    def initial_model(self) -> BaseChatModel: ...
-
     def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel: ...
 
 
@@ -180,6 +179,8 @@ _UNRESOLVED_MODEL_ERROR = (
 
 class _UnresolvedPdfChatModel(BaseChatModel):
     """Framework-required compile model that cannot answer a production call."""
+
+    model: str = "math-reader:pdf-chat"
 
     @property
     def _llm_type(self) -> str:
@@ -222,10 +223,6 @@ class ContextPdfChatModelResolver:
 
     settings: Settings
 
-    @property
-    def initial_model(self) -> BaseChatModel:
-        return _UnresolvedPdfChatModel()
-
     def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
         route = context["agentRuntimeOverride"].resolved_route
         if route is None:
@@ -238,10 +235,6 @@ class FixedPdfChatModelResolver:
     """Return one real model at the same boundary used by production routing."""
 
     model: BaseChatModel
-
-    @property
-    def initial_model(self) -> BaseChatModel:
-        return self.model
 
     def resolve(self, context: PdfChatModelCallContext) -> BaseChatModel:
         del context
@@ -517,45 +510,29 @@ def _compile_pdf_chat_agent(
         arxiv_research_service=arxiv_research_service,
     )
 
-    def application_middleware(*, is_subagent: bool) -> list[ChatAgentMiddleware]:
-        return [
-            FilesystemMiddleware(
-                backend=backend,
-                tools=["ls", "read_file", "write_file", "edit_file", "grep"],
-                # Structured application results must reach stream/history
-                # projection intact; routed app compaction owns their budget.
-                tool_token_limit_before_evict=None,
-            ),
+    # Compile against an application identity so provider-specific harness
+    # defaults cannot change the product surface. The admitted model is installed
+    # on every request by SelectPdfChatModelMiddleware.
+    register_harness_profile(
+        "math-reader:pdf-chat",
+        HarnessProfile(
+            general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False),
+        ),
+    )
+    agent = create_deep_agent(
+        model=_UnresolvedPdfChatModel(),
+        tools=application_tools,
+        backend=backend,
+        middleware=[
+            build_pdf_chat_filesystem(backend=backend, session_factory=session_factory),
             _RoutedSummarizationSlot(),
             SelectPdfChatModelMiddleware(settings=settings),
             *build_tool_call_safety_middleware(),
             ArtifactProvenanceMiddleware(),
             *extra_middleware,
             ExternalSourceToolAuthorizationMiddleware(session_factory=session_factory),
-            DynamicPdfChatCompactionMiddleware(
-                backend=backend, is_subagent=is_subagent
-            ),
+            DynamicPdfChatCompactionMiddleware(backend=backend),
             RecordPdfChatModelCallMiddleware(),
-        ]
-
-    agent = create_deep_agent(
-        model=model_resolver.initial_model,
-        tools=application_tools,
-        backend=backend,
-        middleware=application_middleware(is_subagent=False),
-        subagents=[
-            {
-                "name": "general-purpose",
-                "description": "Research project sources and prepare Markdown artifacts.",
-                "system_prompt": (
-                    "Use project-scoped virtual files. /documents/ and /external/ "
-                    "are source evidence and read-only. Save generated Markdown in "
-                    "/notes/ using flat .md filenames. Other files are internal "
-                    "working material. Preserve citation references from source tools."
-                ),
-                "tools": application_tools,
-                "middleware": application_middleware(is_subagent=True),
-            }
         ],
         context_schema=PdfChatModelCallContext,
         checkpointer=checkpointer,
@@ -691,17 +668,6 @@ class SelectPdfChatModelMiddleware(
 
         def canonicalize_and_annotate(message: BaseMessage) -> BaseMessage:
             annotated = annotate_model_response_message(message, execution_ref)
-            if PROVIDER_RETRY_COUNT_METADATA_KEY in annotated.response_metadata:
-                raise RuntimeError(
-                    "Model output contains reserved provider retry metadata."
-                )
-            annotated.response_metadata.pop(
-                _LEGACY_PROVIDER_RETRY_KINDS_METADATA_KEY,
-                None,
-            )
-            annotated.response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] = len(
-                provider_retry_kinds
-            )
             return canonicalize_pdf_chat_tool_calls(annotated)
 
         return ModelResponse(

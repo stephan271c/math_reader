@@ -62,8 +62,8 @@ def _responses_tool_events() -> list[dict[str, object]]:
         "id": "fc_provider_response_id",
         "type": "function_call",
         "call_id": "call-list",
-        "name": "list_project_documents",
-        "arguments": "{}",
+        "name": "ls",
+        "arguments": '{"path":"/documents/"}',
         "status": "completed",
     }
     return [
@@ -76,13 +76,13 @@ def _responses_tool_events() -> list[dict[str, object]]:
             "type": "response.function_call_arguments.delta",
             "item_id": "fc_provider_response_id",
             "output_index": 0,
-            "delta": "{}",
+            "delta": '{"path":"/documents/"}',
         },
         {
             "type": "response.function_call_arguments.done",
             "item_id": "fc_provider_response_id",
             "output_index": 0,
-            "arguments": "{}",
+            "arguments": '{"path":"/documents/"}',
         },
         {
             "type": "response.output_item.done",
@@ -163,8 +163,8 @@ def _chat_completions_tool_sse() -> str:
                                 "id": "call-list",
                                 "type": "function",
                                 "function": {
-                                    "name": "list_project_documents",
-                                    "arguments": "{}",
+                                    "name": "ls",
+                                    "arguments": '{"path":"/documents/"}',
                                 },
                             }
                         ],
@@ -236,10 +236,9 @@ def _ordered_product_storage(tool_chunks: list[AIMessageChunk]) -> dict[str, obj
                 "tools": {
                     "messages": [
                         ToolMessage(
-                            content='{"documents": [], "truncated": false}',
-                            name="list_project_documents",
+                            content="[]",
+                            name="ls",
                             tool_call_id="call-list",
-                            artifact={"documents": [], "truncated": False},
                         )
                     ]
                 }
@@ -279,15 +278,14 @@ def test_responses_tool_stream_becomes_langchain_tool_chunks_and_ordered_parts()
 
     assert combined.tool_calls == [
         {
-            "name": "list_project_documents",
-            "args": {},
+            "name": "ls",
+            "args": {"path": "/documents/"},
             "id": "call-list",
             "type": "tool_call",
         }
     ]
     assert [part["type"] for part in storage["parts"]] == [
-        "tool-list_project_documents",
-        "data-project-documents-result",
+        "tool-ls",
         "text",
     ]
     assert storage["parts"][-1]["text"] == "done"
@@ -402,8 +400,8 @@ def test_checkpointed_tool_call_and_result_are_converted_on_next_request() -> No
     first_chunks = list(model.stream([HumanMessage(content="list")]))
     checkpointed_ai_message = _aggregate(first_chunks)
     tool_result = ToolMessage(
-        content='{"documents": [], "truncated": false}',
-        name="list_project_documents",
+        content="[]",
+        name="ls",
         tool_call_id="call-list",
         artifact={"private_provenance": "must-not-reach-provider"},
     )
@@ -419,14 +417,14 @@ def test_checkpointed_tool_call_and_result_are_converted_on_next_request() -> No
         {"content": "list", "role": "user", "type": "message"},
         {
             "type": "function_call",
-            "name": "list_project_documents",
-            "arguments": "{}",
+            "name": "ls",
+            "arguments": '{"path":"/documents/"}',
             "call_id": "call-list",
             "id": "fc_provider_response_id",
         },
         {
             "type": "function_call_output",
-            "output": '{"documents": [], "truncated": false}',
+            "output": "[]",
             "call_id": "call-list",
         },
     ]

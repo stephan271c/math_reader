@@ -13,7 +13,6 @@ from doc_processing.llm_io.reasoning import ReasoningControlKind, ReasoningEffor
 class LlmTaskKind(StrEnum):
     AGENT_CHAT = "agent_chat"
     STATEMENT_EXTRACTION = "statement_extraction"
-    SUBAGENT_DEFAULT = "subagent_default"
     TITLE_GENERATION = "title_generation"
 
 

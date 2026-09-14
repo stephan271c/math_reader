@@ -1107,8 +1107,8 @@ def test_openrouter_chat_model_preserves_text_messages_and_nulls_tool_calls() ->
                 tool_calls=[
                     {
                         "id": "call-read",
-                        "name": "read_source",
-                        "args": {"source": "project", "reference": "paper.pdf"},
+                        "name": "read_file",
+                        "args": {"file_path": "/documents/paper.md"},
                     }
                 ],
             ),

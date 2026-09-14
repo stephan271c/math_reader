@@ -152,15 +152,15 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
         session_factory=session_factory,
         source=document.source,
         reference=_native_reference(document),
-        offset=first["next_offset"],
+        start_line=first["next_line"],
         limit=2,
         source_ref_allocator=allocator,
     )
 
     assert first["text"] == ("First [line](https://example.test/raw).\nSecond line.")
-    assert first["next_offset"] == 3
+    assert first["next_line"] == 3
     assert second["text"] == "Third line.\nFourth line."
-    assert second["next_offset"] is None
+    assert second["next_line"] is None
     assert first_artifact["entries"][0]["exact_model_visible_text"] == first["text"]
     assert second_artifact["entries"][0]["exact_model_visible_text"] == second["text"]
     assert first_artifact["entries"][0]["canonical_text"] == (
@@ -171,7 +171,7 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
     )
     first_entry = first_artifact["entries"][0]
     second_entry = second_artifact["entries"][0]
-    expected_keys = {"source", "title", "text", "next_offset", "source_ref"}
+    expected_keys = {"source", "title", "text", "next_line", "source_ref"}
     assert first["source_ref"] == first_entry["source_ref"] == "ext_001"
     assert second["source_ref"] == second_entry["source_ref"] == "ext_002"
     assert set(first) == set(second) == expected_keys
@@ -195,20 +195,20 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=4,
+        start_line=4,
         limit=1,
     )
     backward, _ = await external_source_read_impl(
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=2,
+        start_line=2,
         limit=1,
     )
     assert forward["text"] == "Fourth line."
-    assert forward["next_offset"] is None
+    assert forward["next_line"] is None
     assert backward["text"] == "Second line."
-    assert backward["next_offset"] == 3
+    assert backward["next_line"] == 3
 
     with caplog.at_level(logging.ERROR, logger="app.external_sources.service"):
         with pytest.raises(ExternalSourceInputError, match="4 lines total"):
@@ -216,7 +216,7 @@ async def test_external_source_read_continues_and_seeks_with_changed_limits(
                 session_factory=session_factory,
                 source=document.source,
                 reference=_native_reference(document),
-                offset=5,
+                start_line=5,
             )
     assert not [
         record
@@ -253,7 +253,7 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
         reference=_native_reference(document),
         limit=2,
     )
-    assert first["next_offset"] == 3
+    assert first["next_line"] == 3
 
     async with session_factory() as session:
         stored = await session.get(ExternalSourceDocument, document.id)
@@ -266,11 +266,11 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=first["next_offset"],
+        start_line=first["next_line"],
         limit=2,
     )
     assert continued["text"] == "Two changed.\nThree."
-    assert continued["next_offset"] == 5
+    assert continued["next_line"] == 5
     assert artifact["entries"][0]["canonical_text"] == continued["text"]
 
     async with session_factory() as session:
@@ -285,7 +285,7 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
             session_factory=session_factory,
             source=source,
             reference=_native_reference(document),
-            offset=continued["next_offset"],
+            start_line=continued["next_line"],
         )
     restarted, _ = await external_source_read_impl(
         session_factory=session_factory,
@@ -293,7 +293,7 @@ async def test_read_uses_current_content_when_updates_shift_continuation_positio
         reference=_native_reference(document),
     )
     assert restarted["text"] == "Current only line."
-    assert restarted["next_offset"] is None
+    assert restarted["next_line"] is None
 
 
 @pytest.mark.parametrize(
@@ -499,19 +499,19 @@ Afterward.
             parsed, chunks
         )
 
-    offset = source.splitlines().index("x = y") + 1
+    start_line = source.splitlines().index("x = y") + 1
     content, artifact = await external_source_read_impl(
         session_factory=session_factory,
         source=stored.source,
         reference=_native_reference(stored),
-        offset=offset,
+        start_line=start_line,
         limit=2,
     )
 
     entry = artifact["entries"][0]
     exact_canonical = "x = y\n$$"
     assert content["text"] == exact_canonical
-    assert content["next_offset"] is not None
+    assert content["next_line"] is not None
     assert entry["exact_model_visible_text"] == content["text"]
     assert entry["canonical_text"] == exact_canonical
     assert source[entry["start_offset"] : entry["end_offset"]] == exact_canonical
@@ -606,7 +606,7 @@ async def test_external_source_read_uses_stored_paginated_table_header(
         session_factory=session_factory,
         source=document.source,
         reference=_native_reference(document),
-        offset=2,
+        start_line=2,
         limit=1,
     )
 
@@ -687,22 +687,22 @@ async def test_crlf_size_boundary_bounds_model_text_and_preserves_canonical_evid
     assert entry["exact_model_visible_text"] == content["text"]
     assert entry["canonical_text"] == "\r\n".join(lines[:1000])
     assert len(entry["canonical_text"]) > EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
-    assert content["next_offset"] == (1001 if line_count > 1000 else None)
+    assert content["next_line"] == (1001 if line_count > 1000 else None)
     assert (
         document.markdown[entry["start_offset"] : entry["end_offset"]]
         == entry["canonical_text"]
     )
 
-    if content["next_offset"] is not None:
+    if content["next_line"] is not None:
         final, _ = await external_source_read_impl(
             session_factory=session_factory,
             source=source,
             reference=_native_reference(document),
-            offset=content["next_offset"],
+            start_line=content["next_line"],
             limit=1,
         )
         assert final["text"] == lines[-1]
-        assert final["next_offset"] is None
+        assert final["next_line"] is None
 
 
 @pytest.mark.parametrize("source", ("nlab", "stacks", "wikipedia"))
@@ -730,12 +730,12 @@ async def test_blank_line_window_retains_evidence_and_advances_to_following_cont
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=2,
+        start_line=2,
         limit=1,
     )
     entry = artifact["entries"][0]
     assert content["text"] == ""
-    assert content["next_offset"] == 3
+    assert content["next_line"] == 3
     assert entry["exact_model_visible_text"] == ""
     assert entry["canonical_text"] == "\n"
     assert entry["display_markdown"].strip()
@@ -745,11 +745,11 @@ async def test_blank_line_window_retains_evidence_and_advances_to_following_cont
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=content["next_offset"],
+        start_line=content["next_line"],
         limit=1,
     )
     assert after["text"] == "After."
-    assert after["next_offset"] is None
+    assert after["next_line"] is None
 
 
 async def test_external_source_read_projects_resolved_display_markdown(
@@ -870,18 +870,18 @@ async def test_external_source_read_size_bound_continues_at_first_unread_line(
         limit=3,
     )
     assert first["text"] == lines[0]
-    assert first["next_offset"] == 2
+    assert first["next_line"] == 2
     assert first_artifact["entries"][0]["canonical_text"] == lines[0]
 
     second, _ = await external_source_read_impl(
         session_factory=session_factory,
         source=source,
         reference=_native_reference(document),
-        offset=first["next_offset"],
+        start_line=first["next_line"],
         limit=3,
     )
     assert second["text"] == lines[1]
-    assert second["next_offset"] == 3
+    assert second["next_line"] == 3
 
 
 async def test_external_source_read_marks_and_consumes_an_overlong_line(
@@ -925,7 +925,7 @@ async def test_external_source_read_marks_and_consumes_an_overlong_line(
     )
     assert len(first["text"]) <= EXTERNAL_SOURCE_READ_MAX_TOTAL_CHARS
     assert "[line truncated to fit total character limit]" in first["text"]
-    assert first["next_offset"] == 2
+    assert first["next_line"] == 2
     canonical = first_artifact["entries"][0]["canonical_text"]
     assert canonical
     assert set(canonical) == {"x"}
@@ -940,11 +940,11 @@ async def test_external_source_read_marks_and_consumes_an_overlong_line(
         session_factory=session_factory,
         source=document.source,
         reference=_native_reference(document),
-        offset=first["next_offset"],
+        start_line=first["next_line"],
         limit=1,
     )
     assert second["text"] == "Beta"
-    assert second["next_offset"] is None
+    assert second["next_line"] is None
 
 
 async def test_resolved_section_link_becomes_article_line_reference(
@@ -996,7 +996,7 @@ async def test_resolved_section_link_becomes_article_line_reference(
         section_keys=(),
         kind="document",
         heading_path=(),
-        offset=1,
+        start_line=1,
         canonical_text="See [[Zephyr–Nimbus fixtures#Section B]].",
         model_text="See Zephyr–Nimbus fixtures, section B.",
         display_markdown="See [Zephyr–Nimbus fixtures](https://ncatlab.org/nlab/show/Zephyr%E2%80%93Nimbus+fixtures#Section+B).",
@@ -1031,12 +1031,12 @@ async def test_resolved_section_link_becomes_article_line_reference(
     assert linked["title"] == target.title
     assert linked["source"] == "nlab"
     assert linked["reference"] == "Zephyr-Nimbus fixture"
-    assert linked["offset"] == 3
+    assert linked["start_line"] == 4
     fetched, _ = await external_source_read_impl(
         session_factory=session_factory,
         source=linked["source"],
         reference=linked["reference"],
-        offset=linked["offset"] + 1,
+        start_line=linked["start_line"],
         limit=2,
     )
     assert fetched["text"] == "## Section B\nB."
@@ -1100,7 +1100,7 @@ Complete statement conclusion.
     result = searched["sources"][0]["results"][0]
     assert result["source"] == "stacks"
     assert result["reference"] == "fixture-descent.tex"
-    assert result["offset"] == projected.offset - 1
+    assert result["start_line"] == projected.start_line
     assert search_artifact["entries"][0]["canonical_url"].endswith("/tag/ZE01")
     search_entry = search_artifact["entries"][0]
     assert search_entry["display_markdown"] == projected.display_markdown
@@ -1110,7 +1110,7 @@ Complete statement conclusion.
         session_factory=session_factory,
         source=result["source"],
         reference=result["reference"],
-        offset=result["offset"] + 1,
+        start_line=result["start_line"],
         limit=20,
     )
     assert "Complete statement before the tagged item." in fetched["text"]
@@ -1122,7 +1122,7 @@ Complete statement conclusion.
     assert fetch_entry["exact_model_visible_text"] == fetched["text"]
 
 
-async def test_combined_stacks_passage_discovers_every_tag_at_its_own_read_offset(
+async def test_combined_stacks_passage_discovers_every_tag_at_its_own_start_line(
     session_factory: async_sessionmaker[AsyncSession],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1191,7 +1191,7 @@ The second statement is independent of the first.
         )
         result = searched["sources"][0]["results"][0]
         expected_line = source.count("\n", 0, section.start_offset) + 1
-        assert result["offset"] == expected_line - 1
+        assert result["start_line"] == expected_line
         assert result["text"] == chunk.model_text
         [evidence] = artifact["entries"]
         assert evidence["section_label_or_tag"] == section.tag
@@ -1212,7 +1212,7 @@ The second statement is independent of the first.
             session_factory=session_factory,
             source=result["source"],
             reference=result["reference"],
-            offset=result["offset"] + 1,
+            start_line=result["start_line"],
             limit=1,
         )
         [read_evidence] = fetch_artifact["entries"]
@@ -1255,7 +1255,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         section_keys=(),
         kind="section",
         heading_path=("Definition",),
-        offset=1,
+        start_line=1,
         canonical_text=markdown,
         model_text=markdown,
         display_markdown=markdown,
@@ -1283,7 +1283,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
     result = content["sources"][0]["results"][0]
     assert result["source"] == "wikipedia"
     assert result["reference"] == "Zeta widget (fixture)"
-    assert result["offset"] == 0
+    assert result["start_line"] == 1
     [search_evidence] = artifact["entries"]
     assert result["source_ref"] == search_evidence["source_ref"] == "ext_001"
     assert search_evidence["article_id"] == article_id
@@ -1298,7 +1298,7 @@ async def test_wikipedia_search_and_fetch_use_source_native_article_key(
         session_factory=session_factory,
         source=result["source"],
         reference=result["reference"],
-        offset=result["offset"] + 1,
+        start_line=result["start_line"],
         limit=10,
         source_ref_allocator=allocator,
     )

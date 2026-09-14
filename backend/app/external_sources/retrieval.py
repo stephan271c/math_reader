@@ -68,7 +68,7 @@ class ExternalSourceSearchResult:
     section_keys: tuple[str, ...]
     kind: str
     heading_path: tuple[str, ...]
-    offset: int
+    start_line: int
     canonical_text: str
     model_text: str
     display_markdown: str
@@ -255,7 +255,7 @@ class ExternalSourceRetrievalService:
             section_keys=tuple(chunk.represented_section_keys),
             kind=chunk.kind,
             heading_path=tuple(chunk.heading_path),
-            offset=_markdown_line_offset(
+            start_line=_markdown_start_line(
                 document.markdown,
                 section.start_offset,
             ),
@@ -317,7 +317,7 @@ class ExternalSourceRetrievalService:
                     section_keys=tuple(chunk.represented_section_keys),
                     kind=chunk.kind,
                     heading_path=tuple(chunk.heading_path),
-                    offset=_markdown_line_offset(
+                    start_line=_markdown_start_line(
                         document.markdown,
                         chunk.start_offset,
                     ),
@@ -639,7 +639,7 @@ def _project_result(
         section_keys=tuple(chunk.represented_section_keys),
         kind=chunk.kind,
         heading_path=tuple(chunk.heading_path),
-        offset=_markdown_line_offset(document.markdown, chunk.start_offset),
+        start_line=_markdown_start_line(document.markdown, chunk.start_offset),
         canonical_text=document.markdown[chunk.start_offset : chunk.end_offset],
         model_text=chunk.model_text,
         display_markdown=chunk.display_markdown,
@@ -667,7 +667,7 @@ def _document_references(
     )
 
 
-def _markdown_line_offset(markdown: str, character_offset: int) -> int:
+def _markdown_start_line(markdown: str, character_offset: int) -> int:
     """Translate a stored zero-based character boundary to a one-based line."""
 
     return markdown.count("\n", 0, character_offset) + 1

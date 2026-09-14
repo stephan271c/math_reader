@@ -21,7 +21,6 @@ from app.chat.assistant_payloads import (
     AssistantLineRegion,
     AssistantMarkdownLocation,
     AssistantPayload,
-    AssistantProjectDocumentsDisplayData,
     AssistantPdfRegion,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
@@ -90,12 +89,7 @@ type AssistantToolPartType = Literal[
     "tool-read_file",
     "tool-write_file",
     "tool-edit_file",
-    "tool-grep",
-    "tool-task",
-    "tool-write_todos",
-    "tool-list_project_documents",
     "tool-search_project",
-    "tool-read_source",
     "tool-search_statements",
     "tool-search_external_sources",
     "tool-search_arxiv",
@@ -154,11 +148,6 @@ class AssistantReadFileResultPart(_AssistantDataPart):
     data: AssistantReadFileDisplayData
 
 
-class AssistantProjectDocumentsResultPart(_AssistantDataPart):
-    type: Literal["data-project-documents-result"]
-    data: AssistantProjectDocumentsDisplayData
-
-
 class AssistantExternalSourceToolResultPart(_AssistantDataPart):
     type: Literal["data-external-source-tool-result"]
     data: AssistantExternalSourceToolDisplayData
@@ -189,7 +178,6 @@ type AssistantUiPart = Annotated[
     | AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
-    | AssistantProjectDocumentsResultPart
     | AssistantExternalSourceToolResultPart
     | AssistantSavedArtifactResultPart
     | AssistantCitationExclusionsPart
@@ -469,7 +457,6 @@ def assistant_data_part(
         "data-statement-search-source",
         "data-rag-sources",
         "data-read-file-result",
-        "data-project-documents-result",
         "data-external-source-tool-result",
         "data-saved-artifact-result",
         "data-citation-exclusions",
@@ -478,7 +465,6 @@ def assistant_data_part(
     data: AssistantStatementSearchSourceData
     | AssistantRagSourcesData
     | AssistantReadFileDisplayData
-    | AssistantProjectDocumentsDisplayData
     | AssistantExternalSourceToolDisplayData
     | AssistantSavedArtifactDisplayData
     | AssistantCitationExclusionsData,
@@ -486,7 +472,6 @@ def assistant_data_part(
     AssistantStatementSearchSourcePart
     | AssistantRagSourcesPart
     | AssistantReadFileResultPart
-    | AssistantProjectDocumentsResultPart
     | AssistantExternalSourceToolResultPart
     | AssistantSavedArtifactResultPart
     | AssistantCitationExclusionsPart
@@ -523,12 +508,6 @@ def assistant_data_part(
         data, AssistantReadFileDisplayData
     ):
         return AssistantReadFileResultPart.model_construct(_fields_set=fields, **values)
-    if part_type == "data-project-documents-result" and isinstance(
-        data, AssistantProjectDocumentsDisplayData
-    ):
-        return AssistantProjectDocumentsResultPart.model_construct(
-            _fields_set=fields, **values
-        )
     if part_type == "data-external-source-tool-result" and isinstance(
         data, AssistantExternalSourceToolDisplayData
     ):

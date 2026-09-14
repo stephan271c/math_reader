@@ -510,8 +510,8 @@ async def test_read_file_reads_default_window(
         document_id=str(document_id),
     )
 
-    assert set(result) == {"source", "title", "text", "next_offset"}
-    assert result["next_offset"] == 201
+    assert set(result) == {"source", "title", "text", "next_line"}
+    assert result["next_line"] == 201
     assert result["text"].splitlines()[0] == "Line 1"
     assert result["text"].splitlines()[-1] == "Line 200"
 
@@ -536,7 +536,7 @@ async def test_read_file_allows_project_document(
         document_id=str(second_document_id),
     )
 
-    assert set(result) == {"source", "title", "text", "next_offset"}
+    assert set(result) == {"source", "title", "text", "next_line"}
     assert result["text"] == "Second document markdown."
 
 
@@ -582,11 +582,11 @@ async def test_read_file_exposes_one_exact_range_citation_source(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=4,
+        start_line=4,
         limit=5,
     )
 
-    assert set(result) == {"source", "title", "text", "next_offset"}
+    assert set(result) == {"source", "title", "text", "next_line"}
     assert artifact["startLine"] == 4
     assert artifact["endLine"] == 8
     assert observed_spans == [expected_span]
@@ -596,6 +596,7 @@ async def test_read_file_exposes_one_exact_range_citation_source(
         "title": "paper.pdf",
         "startLine": 4,
         "endLine": 8,
+        "snippet": markdown[expected_span[0] : expected_span[1]],
         "target": {
             "kind": "lines",
             "regions": [
@@ -814,12 +815,12 @@ async def test_read_file_honors_source_line_limit_and_preserves_canonical_long_l
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=3,
+        start_line=3,
         limit=1,
     )
 
     lines = result["text"].splitlines()
-    assert result["next_offset"] == 4
+    assert result["next_line"] == 4
     assert lines == ["x" * (MAX_READ_FILE_LINE_CHARS + 1)]
 
 
@@ -838,7 +839,7 @@ async def test_read_file_reports_line_limit_truncation(
         limit=2,
     )
 
-    assert result["next_offset"] == 3
+    assert result["next_line"] == 3
     assert result["text"].splitlines() == ["Alpha", "Beta"]
 
 
@@ -860,7 +861,7 @@ async def test_read_file_reports_total_char_truncation(
 
     text = result["text"]
     assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
-    assert result["next_offset"] == 25
+    assert result["next_line"] == 25
     assert len(text.splitlines()) == 24
 
 
@@ -882,20 +883,20 @@ async def test_read_file_truncates_single_line_that_exceeds_total_char_limit(
 
     text = result["text"]
     assert len(text) <= MAX_READ_FILE_TOTAL_CHARS
-    assert result["next_offset"] == 2
+    assert result["next_line"] == 2
     assert text.startswith("x")
     assert text.endswith("[line truncated to fit total character limit]")
 
 
 @pytest.mark.parametrize(
-    ("offset", "next_offset", "returned_line_count"),
+    ("start_line", "next_line", "returned_line_count"),
     [(1, 2001, 2000), (2000, None, 102)],
 )
 async def test_read_file_clamps_limit(
     app_factory,
     session_factory,
-    offset: int,
-    next_offset: int | None,
+    start_line: int,
+    next_line: int | None,
     returned_line_count: int,
 ) -> None:
     markdown = "\n".join(f"Line {index}" for index in range(1, 2102))
@@ -907,21 +908,21 @@ async def test_read_file_clamps_limit(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=offset,
+        start_line=start_line,
         limit=9999,
     )
 
-    assert result["next_offset"] == next_offset
+    assert result["next_line"] == next_line
     assert len(result["text"].splitlines()) == returned_line_count
-    assert artifact["requestedOffset"] == offset
+    assert artifact["requestedStartLine"] == start_line
     assert artifact["effectiveLimit"] == 2000
 
 
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [
-        ("offset", 0, "offset must be greater than or equal to 1"),
-        ("offset", -1, "offset must be greater than or equal to 1"),
+        ("start_line", 0, "start_line must be at least 1"),
+        ("start_line", -1, "start_line must be at least 1"),
         ("limit", 0, "limit must be greater than or equal to 1"),
         ("limit", -1, "limit must be greater than or equal to 1"),
     ],
@@ -1033,7 +1034,7 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=2,
+        start_line=2,
         limit=2,
     )
 
@@ -1041,12 +1042,12 @@ async def test_read_file_falls_back_to_page_ordered_raw_pdf_lines(
         "Page one B",
         "Page two",
     ]
-    assert result["next_offset"] is None
+    assert result["next_line"] is None
     assert artifact == {
         "kind": "project",
         "documentId": str(document_id),
         "title": "paper.pdf",
-        "requestedOffset": 2,
+        "requestedStartLine": 2,
         "effectiveLimit": 2,
         "totalLines": 3,
         "startLine": 2,
@@ -1072,7 +1073,7 @@ async def test_later_read_uses_new_ocr_after_raw_pdf_fallback(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=1,
+        start_line=1,
         limit=1,
     )
     await app_factory.add_artifact(document_id, ocr_markdown="OCR first\nOCR second")
@@ -1080,14 +1081,14 @@ async def test_later_read_uses_new_ocr_after_raw_pdf_fallback(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=2,
+        start_line=2,
         limit=1,
     )
     separate_run = await read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=2,
+        start_line=2,
         limit=1,
     )
 
@@ -1192,7 +1193,7 @@ async def test_read_file_bounds_page_extraction_failure_as_unavailable(
     assert "cyclic" not in str(exc_info.value)
 
 
-async def test_read_file_rejects_offset_beyond_document(
+async def test_read_file_rejects_start_line_beyond_document(
     app_factory,
     session_factory,
 ) -> None:
@@ -1205,7 +1206,7 @@ async def test_read_file_rejects_offset_beyond_document(
             session_factory=session_factory,
             project_id=project_id,
             document_id=str(document_id),
-            offset=3,
+            start_line=3,
         )
 
 
@@ -1222,7 +1223,7 @@ async def test_current_content_can_shift_or_invalidate_continuation(
         document_id=str(document_id),
         limit=1,
     )
-    assert first["next_offset"] == 2
+    assert first["next_line"] == 2
     await app_factory.add_artifact(
         document_id, ocr_markdown="Inserted\nFirst\nSecond\nThird"
     )
@@ -1230,7 +1231,7 @@ async def test_current_content_can_shift_or_invalidate_continuation(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=first["next_offset"],
+        start_line=first["next_line"],
         limit=1,
     )
     assert continued["text"] == "First"
@@ -1240,19 +1241,19 @@ async def test_current_content_can_shift_or_invalidate_continuation(
             session_factory=session_factory,
             project_id=project_id,
             document_id=str(document_id),
-            offset=continued["next_offset"],
+            start_line=continued["next_line"],
         )
     restarted = await read_file_impl(
         session_factory=session_factory,
         project_id=project_id,
         document_id=str(document_id),
-        offset=1,
+        start_line=1,
     )
     assert restarted == {
         "source": "project",
         "title": "changing.pdf",
         "text": "Only line",
-        "next_offset": None,
+        "next_line": None,
     }
 
 
@@ -1279,5 +1280,5 @@ async def test_shortened_long_line_does_not_claim_full_line_geometry(
     )
     assert result["text"].endswith("[line truncated to fit total character limit]")
     assert len(result["text"]) <= MAX_READ_FILE_TOTAL_CHARS
-    assert result["next_offset"] is None
+    assert result["next_line"] is None
     assert artifact["source"] is None

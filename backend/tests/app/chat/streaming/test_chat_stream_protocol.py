@@ -89,7 +89,7 @@ def test_read_file_stream_projects_one_public_exact_range_source() -> None:
             {
                 "document_title": "Paper",
                 "show_document_label": False,
-                "requested_offset": 20,
+                "requested_start_line": 20,
                 "effective_limit": 10,
                 "start_line": 20,
                 "end_line": 29,

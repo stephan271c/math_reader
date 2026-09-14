@@ -19,6 +19,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.chat.agent.tool.types import ExternalSourceSearchSourceName
 from app.chat.agent.tool.errors import ModelToolUnavailableError
 from app.chat.assistant_payloads import PDF_CHAT_TOOL_INPUT_TYPES
+from app.chat.tool_contract import (
+    TOOL_ARGUMENT_DESCRIPTIONS,
+    external_search_description,
+)
 from app.external_sources.models import ExternalSourcePreferenceSource
 from app.settings.external_sources import ExternalSourceSettingsService
 
@@ -30,12 +34,6 @@ LOCAL_EXTERNAL_SOURCE_ORDER: tuple[ExternalSourceSearchSourceName, ...] = (
     "stacks",
     "wikipedia",
 )
-_SOURCE_LABELS = {
-    "nlab": "nLab",
-    "stacks": "Stacks Project",
-    "arxiv": "arXiv",
-    "wikipedia": "Wikipedia",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +154,8 @@ def _with_closed_model_contract(
             schema = getattr(schema, "model_json_schema")()
     closed_schema = deepcopy(schema)
     closed_schema["additionalProperties"] = False
+    for field, description in TOOL_ARGUMENT_DESCRIPTIONS.get(tool.name, {}).items():
+        closed_schema["properties"][field]["description"] = description
     return tool.model_copy(update={"args_schema": closed_schema})
 
 
@@ -190,7 +190,7 @@ async def authorize_local_search_sources(
         if not authorization.allows(ExternalSourcePreferenceSource(source))
     )
     if disabled:
-        labels = _format_source_labels(disabled)
+        labels = ", ".join(disabled)
         raise ModelToolUnavailableError(
             f"{labels} access is disabled. Choose an enabled source or update External "
             "sources settings."
@@ -203,34 +203,8 @@ def _with_local_model_contract(
     name: str,
     enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
 ) -> BaseTool:
-    description = local_external_source_tool_description(name, enabled_sources)
+    description = external_search_description(enabled_sources)
     return tool.model_copy(update={"description": description})
-
-
-def local_external_source_tool_description(
-    tool_name: str | None,
-    enabled_sources: tuple[ExternalSourceSearchSourceName, ...],
-) -> str:
-    labels = _format_source_labels(enabled_sources)
-    if tool_name != "search_external_sources":
-        raise ValueError(f"Unsupported external discovery tool {tool_name!r}.")
-    return (
-        f"Search enabled sources: {labels}. Pass a non-empty query. Omit sources "
-        "(default []) to search all, or pass an enabled subset. Each reports "
-        "success, no_results, or error independently, with up to five results "
-        "per source. Read an article or linked article by passing its returned "
-        "file_path to read_file, with its zero-based offset when "
-        "supplied. You can also choose another valid offset."
-    )
-
-
-def _format_source_labels(sources: Sequence[str]) -> str:
-    labels = [_SOURCE_LABELS[source] for source in sources]
-    if len(labels) == 1:
-        return labels[0]
-    if len(labels) == 2:
-        return f"{labels[0]} and {labels[1]}"
-    return f"{', '.join(labels[:-1])}, and {labels[-1]}"
 
 
 __all__ = [
@@ -241,6 +215,5 @@ __all__ = [
     "authorized_model_tools",
     "authorize_local_search_sources",
     "load_external_source_authorization",
-    "local_external_source_tool_description",
     "require_arxiv_authorized",
 ]

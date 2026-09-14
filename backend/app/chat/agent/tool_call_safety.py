@@ -245,15 +245,6 @@ def _pdf_tool_validation_error(request: ToolCallRequest) -> ToolMessage | None:
             tool_name,
             exc.error_count(),
         )
-        if tool_name == "read_source":
-            fields = {error["loc"][0] for error in exc.errors() if error["loc"]}
-            if fields & {"offset", "limit"}:
-                guidance = "Use a one-based offset >= 1 and limit from 1 to 2000, or restart at offset 1."
-            else:
-                guidance = "Copy the matching source/reference pair from document context, listing, or search; remove unknown fields."
-            return _error_tool_message(
-                request, f"Invalid read_source arguments. {guidance}"
-            )
         return _error_tool_message(
             request,
             (
@@ -391,8 +382,8 @@ def _last_tool_message_positions(messages: Sequence[object]) -> dict[str, int]:
 class RepeatedToolCallMiddleware(AgentMiddleware[AgentState[Any], Any, Any]):
     """Derive a bounded repetition window from this invocation's messages.
 
-    Children own their message histories; a new human message starts a fresh
-    turn. No mutable middleware state is shared across concurrent invocations.
+    A new human message starts a fresh turn. No mutable middleware state is
+    shared across concurrent invocations.
     """
 
     def __init__(self, *, threshold: int = REPEATED_TOOL_CALL_THRESHOLD) -> None:

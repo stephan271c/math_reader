@@ -105,8 +105,9 @@ their own sessions.
 ## Key invariants
 
 - Upload and arXiv import admission preserve the exact stored filename as the
-  `read_source(source="project", reference=...)` identity. Project membership
-  constraints reject duplicate filenames, including concurrent admissions, with
+  document inventory label. Chat tools identify each document by its stable
+  `/documents/{document_id}.md` path. Project membership constraints reject
+  duplicate filenames, including concurrent admissions, with
   HTTP 409 `document_filename_conflict`. The rejected document, artifacts, and
   provenance roll back before any processing is queued; a matching filename in
   another project remains valid. Extracted display titles do not rename files.

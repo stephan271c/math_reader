@@ -85,7 +85,7 @@ def _result(*, source: ExternalSource, public_key: str) -> ExternalSourceSearchR
         section_keys=("private-section-key",),
         kind="lemma",
         heading_path=("Private heading",),
-        offset=7,
+        start_line=7,
         canonical_text=canonical_text,
         model_text="Exact source-derived passage.",
         display_markdown="Exact **source-derived** passage.",
@@ -109,7 +109,7 @@ async def test_search_items_preserve_ordered_model_text(
     location = ExternalSourceReadReference(
         source="nlab",
         reference="pages/42/content.md",
-        offset=1,
+        start_line=1,
     )
 
     async def locations(_session, references):
@@ -584,7 +584,7 @@ async def test_search_external_sources_serializes_direct_read_reference(
                                 "reference": ExternalSourceReadReference(
                                     source="stacks",
                                     reference=stacks.source_key,
-                                    offset=7,
+                                    start_line=7,
                                 ),
                                 "title": stacks.title,
                                 "text": stacks.model_text,
@@ -645,7 +645,7 @@ async def test_search_external_sources_serializes_direct_read_reference(
     }
     assert result["reference"] == "internal/path.tex"
     assert result["source"] == "stacks"
-    assert result["offset"] == 6
+    assert result["start_line"] == 7
     assert result["file_path"] == "/external/stacks/internal%2Fpath.tex.md"
     assert "read_ref" not in result
     assert artifact["entries"][0]["canonical_url"] == stacks.canonical_url
@@ -709,7 +709,7 @@ async def test_stacks_fetch_uses_persisted_tagged_proof_owner() -> None:
         session_factory=_unit_session_factory_for(session),  # type: ignore[arg-type]
         source=document.source,
         reference=document.source_key,
-        offset=2,
+        start_line=2,
         limit=1,
     )
 

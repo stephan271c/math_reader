@@ -13,9 +13,9 @@ from app.chat.agent.tool.arxiv import arxiv_read_impl, arxiv_tool_error_message
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.external_sources import external_source_read_impl
 from app.chat.agent.tool.types import (
-    ExternalReadSourceToolArtifact,
+    ExternalReadFileToolArtifact,
     ExternalSourceSearchSourceName,
-    ReadSourceModelContent,
+    ReadFileModelContent,
 )
 from app.chat.context.types import PdfChatModelCallContext
 from app.core.config import Settings
@@ -36,9 +36,9 @@ async def read_external_file(
     context: PdfChatModelCallContext,
     source: str,
     reference: str,
-    offset: int,
+    start_line: int,
     limit: int,
-) -> tuple[ReadSourceModelContent, ExternalReadSourceToolArtifact]:
+) -> tuple[ReadFileModelContent, ExternalReadFileToolArtifact]:
     if source == "arxiv":
         await require_arxiv_authorized(session_factory)
         if arxiv_research_service is None:
@@ -47,7 +47,7 @@ async def read_external_file(
             return await arxiv_read_impl(
                 service=arxiv_research_service,
                 reference=reference,
-                offset=offset,
+                start_line=start_line,
                 limit=limit,
             )
         except ArxivResearchContractError as exc:
@@ -61,7 +61,7 @@ async def read_external_file(
             session_factory=session_factory,
             source=local_source,
             reference=reference,
-            offset=offset,
+            start_line=start_line,
             limit=limit,
             settings=settings,
             diagnostic_context=ExternalSourceDiagnosticContext(

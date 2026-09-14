@@ -322,7 +322,7 @@ for (const height of [760, 400]) {
                   effective_limit: 2,
                   end_line: 2,
                   preview: "Original PDF passage",
-                  requested_offset: 0,
+                  requested_start_line: 1,
                   show_document_label: true,
                   start_line: 1,
                   total_lines: 2,

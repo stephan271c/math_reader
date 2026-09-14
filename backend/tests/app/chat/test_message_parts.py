@@ -10,8 +10,7 @@ import app.chat.message_parts_v1 as message_parts_v1
 from app.chat.assistant_payloads import (
     AssistantCitationPdfTarget,
     AssistantPdfRegion,
-    AssistantProjectDocumentDisplay,
-    AssistantProjectDocumentsDisplayData,
+    AssistantReadFileDisplayData,
     AssistantRagCitationSource,
     AssistantRagSourcesData,
     AssistantStatementMentionAnnotationsData,
@@ -19,7 +18,7 @@ from app.chat.assistant_payloads import (
 )
 from app.chat.context.assistant_metadata import (
     AssistantMessageMetadata,
-    AssistantProjectDocumentsResultPart,
+    AssistantReadFileResultPart,
     AssistantReasoningPart,
     AssistantRagSourcesPart,
     AssistantStatementSearchSourcePart,
@@ -49,7 +48,7 @@ def _assistant_ui_parts() -> tuple[
     AssistantTextPart
     | AssistantReasoningPart
     | AssistantToolOutputPart
-    | AssistantProjectDocumentsResultPart
+    | AssistantReadFileResultPart
     | AssistantStatementMentionAnnotationsPart,
     ...,
 ]:
@@ -67,27 +66,26 @@ def _assistant_ui_parts() -> tuple[
         ),
         AssistantToolOutputPart.model_validate(
             {
-                "type": "tool-list_project_documents",
+                "type": "tool-read_file",
                 "toolCallId": "call-provider-42",
                 "state": "output-available",
-                "title": "Listing documents",
-                "input": {"summary": "All project documents"},
+                "title": "Reading file",
+                "input": {"summary": "/documents/paper.md"},
             }
         ),
-        AssistantProjectDocumentsResultPart(
-            type="data-project-documents-result",
+        AssistantReadFileResultPart(
+            type="data-read-file-result",
             id="project-card-1",
-            data=AssistantProjectDocumentsDisplayData(
+            data=AssistantReadFileDisplayData(
                 toolCallId="call-provider-42",
-                document_count=1,
-                documents=(
-                    AssistantProjectDocumentDisplay(
-                        title="Topology Notes",
-                        status="fully_indexed",
-                    ),
-                ),
-                omitted_count=0,
-                truncated=False,
+                document_title="Topology Notes",
+                show_document_label=False,
+                requested_start_line=1,
+                effective_limit=1,
+                start_line=1,
+                end_line=1,
+                total_lines=1,
+                preview="Read source preview",
             ),
         ),
         AssistantTextPart(
@@ -157,8 +155,8 @@ def test_assistant_parts_round_trip_separately_in_original_order() -> None:
     assert [part["type"] for part in stored["parts"]] == [
         "text",
         "reasoning",
-        "tool-list_project_documents",
-        "data-project-documents-result",
+        "tool-read_file",
+        "data-read-file-result",
         "text",
         "data-statement-mention-annotations",
     ]
@@ -849,7 +847,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
         {
             "ui_parts": [
                 {
-                    "type": "tool-read_source",
+                    "type": "tool-read_file",
                     "toolCallId": "  provider/error:opaque  ",
                     "state": "output-error",
                     "title": "Reading file",
@@ -903,7 +901,7 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
                         "toolCallId": "call-read",
                         "document_title": "Topology",
                         "show_document_label": False,
-                        "requested_offset": 1,
+                        "requested_start_line": 1,
                         "effective_limit": 1,
                         "start_line": 1,
                         "end_line": 1,

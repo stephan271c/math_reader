@@ -22,7 +22,6 @@ from app.chat import message_parts_v1 as stored
 from app.chat.assistant_payloads import (
     EXTERNAL_SOURCE_ARTIFACT_MAX_ENTRIES,
     EXTERNAL_SOURCE_SEARCH_MAX_SOURCES,
-    TOOL_DOCUMENT_DISPLAY_MAX_COUNT,
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
     TOOL_ERROR_TEXT_MAX_CHARS,
     TOOL_INPUT_SUMMARY_MAX_CHARS,
@@ -33,7 +32,6 @@ from app.chat.context.message_metadata_types import (
     HumanChatMessageMetadataDecodeError,
     human_metadata_from_storage,
 )
-from app.chat.context.model_document_status import ModelDocumentStatus
 from app.chat.context.selection_types import (
     ChatSelection,
 )
@@ -211,34 +209,20 @@ class PublicReadFileCitationSource(_PublicMetadataModel):
     start_line: PositiveInt = Field(alias="startLine")
     end_line: PositiveInt = Field(alias="endLine")
     regions: list[CitationRegionRead] = Field(min_length=1)
+    snippet: StrictStr | None = None
 
 
 class PublicReadFileDisplayData(_PublicMetadataModel):
     tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     document_title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
     show_document_label: bool
-    requested_offset: PositiveInt
+    requested_start_line: PositiveInt
     effective_limit: PositiveInt
     start_line: PositiveInt
     end_line: PositiveInt
     total_lines: PositiveInt
     preview: StrictStr = Field(max_length=TOOL_RESULT_PREVIEW_MAX_CHARS)
     source: PublicReadFileCitationSource | None = None
-
-
-class PublicProjectDocumentDisplay(_PublicMetadataModel):
-    title: StrictStr = Field(max_length=TOOL_DOCUMENT_TITLE_MAX_CHARS)
-    status: ModelDocumentStatus
-
-
-class PublicProjectDocumentsDisplayData(_PublicMetadataModel):
-    tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
-    document_count: NonNegativeInt
-    documents: list[PublicProjectDocumentDisplay] = Field(
-        max_length=TOOL_DOCUMENT_DISPLAY_MAX_COUNT
-    )
-    omitted_count: NonNegativeInt
-    truncated: bool
 
 
 class PublicExternalSourceArtifactEntry(_PublicMetadataModel):
@@ -318,11 +302,6 @@ class PublicReadFileResultPart(_PublicToolDataPart):
     data: PublicReadFileDisplayData
 
 
-class PublicProjectDocumentsResultPart(_PublicToolDataPart):
-    type: Literal["data-project-documents-result"]
-    data: PublicProjectDocumentsDisplayData
-
-
 class PublicSavedArtifactDisplayData(_PublicMetadataModel):
     tool_call_id: NonBlankStr | MISSING = Field(default=MISSING, alias="toolCallId")
     project_id: NonBlankStr
@@ -365,7 +344,6 @@ PublicUiPart = Annotated[
     | PublicStatementSearchSourcePart
     | PublicRagSourcesPart
     | PublicReadFileResultPart
-    | PublicProjectDocumentsResultPart
     | PublicExternalSourceToolResultPart
     | PublicSavedArtifactResultPart
     | PublicCitationExclusionsPart
@@ -556,25 +534,6 @@ def _project_ui_part(part: stored.MessagePart) -> object:
             id=public_part_id,
             data=project_public_read_file_data(part.data),
         )
-    if isinstance(part, stored.StoredProjectDocumentsResultPart):
-        data_values: dict[str, Any] = {
-            **_tool_correlation(part.data),
-            "document_count": part.data.document_count,
-            "documents": [
-                PublicProjectDocumentDisplay.model_construct(
-                    title=document.title,
-                    status=document.status,
-                )
-                for document in part.data.documents
-            ],
-            "omitted_count": part.data.omitted_count,
-            "truncated": part.data.truncated,
-        }
-        return PublicProjectDocumentsResultPart.model_construct(
-            type=part.type,
-            id=public_part_id,
-            data=PublicProjectDocumentsDisplayData.model_construct(**data_values),
-        )
     if isinstance(part, stored.StoredExternalSourceToolResultPart):
         return PublicExternalSourceToolResultPart.model_construct(
             type=part.type,
@@ -617,12 +576,10 @@ def _tool_correlation(
     data: assistant.AssistantStatementSearchSourceData
     | assistant.AssistantRagSourcesData
     | assistant.AssistantReadFileDisplayData
-    | assistant.AssistantProjectDocumentsDisplayData
     | assistant.AssistantExternalSourceToolDisplayData
     | stored.StoredStatementSearchSourceData
     | stored.StoredRagSourcesData
     | stored.StoredReadFileDisplayData
-    | stored.StoredProjectDocumentsDisplayData
     | stored.StoredExternalSourceToolDisplayData
     | stored.StoredSavedArtifactDisplayData,
 ) -> dict[str, object]:
@@ -807,11 +764,12 @@ def project_public_read_file_data(
             start_line=source.start_line,
             end_line=source.end_line,
             regions=_project_citation_regions(source.target),
+            snippet=source.snippet,
         )
     values: dict[str, Any] = {
         "document_title": value.document_title,
         "show_document_label": value.show_document_label,
-        "requested_offset": value.requested_offset,
+        "requested_start_line": value.requested_start_line,
         "effective_limit": value.effective_limit,
         "start_line": value.start_line,
         "end_line": value.end_line,

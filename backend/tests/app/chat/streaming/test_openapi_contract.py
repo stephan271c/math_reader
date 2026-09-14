@@ -262,12 +262,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "tool-read_file",
         "tool-write_file",
         "tool-edit_file",
-        "tool-grep",
-        "tool-task",
-        "tool-write_todos",
-        "tool-list_project_documents",
         "tool-search_project",
-        "tool-read_source",
         "tool-search_statements",
         "tool-search_external_sources",
         "tool-search_arxiv",
@@ -275,7 +270,6 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "data-statement-search-source",
         "data-rag-sources",
         "data-read-file-result",
-        "data-project-documents-result",
         "data-saved-artifact-result",
         "data-citation-exclusions",
         "data-external-source-tool-result",
@@ -458,9 +452,9 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
     read_display = components["PublicReadFileDisplayData"]
     assert read_display["properties"]["preview"]["maxLength"] == 800
     assert "source" not in read_display["required"]
-    read_source = components["PublicReadFileCitationSource"]
-    assert read_source["additionalProperties"] is False
-    assert set(read_source["properties"]) == {
+    read_file = components["PublicReadFileCitationSource"]
+    assert read_file["additionalProperties"] is False
+    assert set(read_file["properties"]) == {
         "citationId",
         "documentId",
         "title",
@@ -468,10 +462,8 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "endLine",
         "regions",
     }
-    assert set(read_source["required"]) == set(read_source["properties"])
-    assert read_source["properties"]["regions"]["minItems"] == 1
-    project_documents_display = components["PublicProjectDocumentsDisplayData"]
-    assert project_documents_display["properties"]["documents"]["maxItems"] == 5
+    assert set(read_file["required"]) == set(read_file["properties"])
+    assert read_file["properties"]["regions"]["minItems"] == 1
     mention = components["PublicStatementMentionOccurrence"]
     assert set(mention["required"]) == {
         "text_part_id",

@@ -169,12 +169,13 @@ export const zArtifactRetrievalEvidence = z.strictObject({
 /**
  * AssistantReadFileCitationSource
  *
- * Exact drawable range returned by a project ``read_source`` call.
+ * Exact drawable range returned by a project ``read_file`` call.
  */
 export const zAssistantReadFileCitationSource = z.strictObject({
     citationId: z.string(),
     documentId: z.string(),
     endLine: z.int().gte(1),
+    snippet: z.string().nullish(),
     startLine: z.int().gte(1),
     target: zAssistantCitationLineTarget,
     title: z.string().max(160)
@@ -191,7 +192,7 @@ export const zAssistantReadFileArtifact = z.strictObject({
     endLine: z.int().gte(1),
     exact_source_text: z.string().nullish(),
     kind: z.literal('project'),
-    requestedOffset: z.int().gte(1),
+    requestedStartLine: z.int().gte(1),
     source: zAssistantReadFileCitationSource.nullable(),
     startLine: z.int().gte(1),
     title: z.string(),
@@ -264,12 +265,7 @@ export const zAssistantToolPartType = z.enum([
     'tool-read_file',
     'tool-write_file',
     'tool-edit_file',
-    'tool-grep',
-    'tool-task',
-    'tool-write_todos',
-    'tool-list_project_documents',
     'tool-search_project',
-    'tool-read_source',
     'tool-search_statements',
     'tool-search_external_sources',
     'tool-search_arxiv',
@@ -658,7 +654,6 @@ export const zGlmOcrPreference = z.strictObject({
 export const zLlmTaskKind = z.enum([
     'agent_chat',
     'statement_extraction',
-    'subagent_default',
     'title_generation'
 ]);
 
@@ -1130,38 +1125,6 @@ export const zPublicExternalSourceToolResultPart = z.strictObject({
 });
 
 /**
- * PublicProjectDocumentDisplay
- */
-export const zPublicProjectDocumentDisplay = z.strictObject({
-    status: z.enum([
-        'no_ocr_markdown',
-        'ocr_markdown_no_rag_chunks',
-        'fully_indexed'
-    ]),
-    title: z.string().max(160)
-});
-
-/**
- * PublicProjectDocumentsDisplayData
- */
-export const zPublicProjectDocumentsDisplayData = z.strictObject({
-    document_count: z.int().gte(0),
-    documents: z.array(zPublicProjectDocumentDisplay).max(5),
-    omitted_count: z.int().gte(0),
-    toolCallId: z.string().min(1).optional(),
-    truncated: z.boolean()
-});
-
-/**
- * PublicProjectDocumentsResultPart
- */
-export const zPublicProjectDocumentsResultPart = z.strictObject({
-    data: zPublicProjectDocumentsDisplayData,
-    id: z.string().min(1),
-    type: z.literal('data-project-documents-result')
-});
-
-/**
  * PublicReasoningPart
  */
 export const zPublicReasoningPart = z.strictObject({
@@ -1518,6 +1481,7 @@ export const zPublicReadFileCitationSource = z.strictObject({
     documentId: z.string().min(1),
     endLine: z.int().gte(1),
     regions: z.array(zCitationRegionRead).min(1),
+    snippet: z.string().nullish(),
     startLine: z.int().gte(1),
     title: z.string().max(160)
 });
@@ -1530,7 +1494,7 @@ export const zPublicReadFileDisplayData = z.strictObject({
     effective_limit: z.int().gte(1),
     end_line: z.int().gte(1),
     preview: z.string().max(800),
-    requested_offset: z.int().gte(1),
+    requested_start_line: z.int().gte(1),
     show_document_label: z.boolean(),
     source: zPublicReadFileCitationSource.nullish(),
     start_line: z.int().gte(1),
@@ -1589,7 +1553,6 @@ export const zChatAssistantHistoryMessageRead = z.strictObject({
         zPublicStatementSearchSourcePart,
         zPublicRagSourcesPart,
         zPublicReadFileResultPart,
-        zPublicProjectDocumentsResultPart,
         zPublicExternalSourceToolResultPart,
         zPublicSavedArtifactResultPart,
         zPublicCitationExclusionsPart,

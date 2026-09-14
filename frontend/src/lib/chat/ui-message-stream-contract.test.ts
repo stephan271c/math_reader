@@ -437,8 +437,7 @@ test("tool-rich live and history messages share citation-bearing part indices", 
       "reasoning",
       "text",
       "tool-search_project",
-      "tool-list_project_documents",
-      "data-project-documents-result",
+      "tool-ls",
       "data-rag-sources",
       "text",
       "data-statement-mention-annotations",
@@ -453,7 +452,7 @@ test("tool-rich live and history messages share citation-bearing part indices", 
   if (annotationPart?.type !== "data-statement-mention-annotations") return;
   const occurrence = annotationPart.data.occurrences[0];
   assert.ok(occurrence);
-  assert.equal(occurrence.text_part_index, 6);
+  assert.equal(occurrence.text_part_index, 5);
   assert.equal(liveMessage.parts[occurrence.text_part_index]?.type, "text");
 
   const page = chatHistoryPageIngressSchema.parse({
@@ -488,21 +487,11 @@ test("tool-rich live and history messages share citation-bearing part indices", 
           },
           {
             id: "tool-part-3",
-            type: "tool-list_project_documents",
+            type: "tool-ls",
             toolCallId: "tool-list",
             state: "output-available",
             input: { summary: "List documents" },
             title: "List documents",
-          },
-          {
-            type: "data-project-documents-result",
-            id: "tool-list",
-            data: {
-              document_count: 0,
-              documents: [],
-              omitted_count: 0,
-              truncated: false,
-            },
           },
           {
             type: "data-rag-sources",
@@ -528,19 +517,19 @@ test("tool-rich live and history messages share citation-bearing part indices", 
             },
           },
           {
-            id: "text-6",
+            id: "text-5",
             type: "text",
             text: "😀 See Theorem 4.5.",
             state: "done",
           },
           {
-            id: "annotations-7",
+            id: "annotations-6",
             type: "data-statement-mention-annotations",
             data: {
               occurrences: annotationPart.data.occurrences.map(
                 ({ text_part_index: _index, ...item }) => ({
                   ...item,
-                  text_part_id: "text-6",
+                  text_part_id: "text-5",
                 }),
               ),
             },
@@ -570,7 +559,7 @@ test("tool-rich live and history messages share citation-bearing part indices", 
   const liveProjection = buildAssistantCitationProjection(liveMessage);
   const historyProjection = buildAssistantCitationProjection(historyMessage);
   assert.equal(
-    liveProjection.annotations[6]?.markdown,
+    liveProjection.annotations[5]?.markdown,
     "😀 See Theorem 4.5 [2](citation:doc-1%3Astatement%3A4).",
   );
   assert.deepEqual(historyProjection, liveProjection);

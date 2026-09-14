@@ -3,11 +3,13 @@
 This package integrates exact-version arXiv acquisition with application
 documents. It validates requests, downloads remote artifacts, translates
 transport errors, persists exact product identity, and emits safe diagnostics.
-It also owns HTML research reads. `read_source(source="arxiv", reference=...)`
-accepts a base or versioned identifier, resolves the current version through the
-existing metadata cache, and reads its immutable Markdown snapshot. A supplied
-version suffix does not pin a research read. The model receives unnumbered text
-and a document-relative `next_offset`; exact version and renderer stay in artifacts.
+It also owns HTML research reads. `search_arxiv` returns a virtual
+`/external/arxiv/...md` path for each paper. `read_file` opens that path using a
+one-based `start_line` and a line limit, resolves the current version through
+the existing metadata cache, and reads its immutable Markdown snapshot. A supplied
+version suffix does not pin a research read. The model receives raw source text
+and one-based `next_line` continuation metadata; exact version and renderer stay
+in artifacts.
 
 The project-scoped HTTP route and post-commit OCR dispatch live in
 `app.projects.routes`. Generic document creation belongs to `app.ingestion` and
@@ -82,7 +84,7 @@ those pins. Message deletion releases them by cascade.
 Research metadata uses the same bounded fifteen-minute cache and request gate as
 search. Continuations do not force an upstream refresh. Once metadata expires,
 reads may resolve a newer version and line positions can shift; an out-of-range
-offset gives corrective guidance to restart at 1. If the current version cannot
+start line gives corrective guidance to restart at 1. If the current version cannot
 be resolved or acquired, the reader reports unavailable instead of serving an
 older snapshot. Existing exact snapshot rows remain independent and retain the
 actually read evidence for stored conversations.

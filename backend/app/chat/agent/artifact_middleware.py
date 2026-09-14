@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Any
@@ -15,15 +14,12 @@ from langgraph.types import Command
 from app.chat.agent.project_files.provenance import (
     artifact_write_provenance,
     capture_file_artifacts,
-    current_artifact_write_provenance,
-    record_file_artifact,
 )
 from app.chat.assistant_payloads import (
     TOOL_DOCUMENT_TITLE_MAX_CHARS,
     AssistantExternalSourceToolArtifact,
     AssistantRagSourcesPayload,
     AssistantReadFileArtifact,
-    AssistantSavedArtifactReceipt,
     AssistantStatementSearchArtifact,
     AssistantStatementSearchResult,
     AssistantStatementSearchSourceData,
@@ -34,7 +30,6 @@ from app.projects.artifact_citations import (
     ArtifactReadEvidence,
     ArtifactRetrievalEvidence,
     ArtifactStatementEvidence,
-    ArtifactTaskResult,
 )
 
 
@@ -56,9 +51,7 @@ class ArtifactProvenanceMiddleware(AgentMiddleware):
             capture_file_artifacts() as artifacts,
         ):
             result = await handler(request)
-        result = _attach_artifact(result, request, artifacts)
-        _share_source_evidence(result)
-        return result
+        return _attach_artifact(result, request, artifacts)
 
     def wrap_tool_call(
         self,
@@ -70,41 +63,14 @@ class ArtifactProvenanceMiddleware(AgentMiddleware):
             capture_file_artifacts() as artifacts,
         ):
             result = handler(request)
-        result = _attach_artifact(result, request, artifacts)
-        _share_source_evidence(result)
-        return result
+        return _attach_artifact(result, request, artifacts)
 
 
 def _available_provenance(request: ToolCallRequest) -> ArtifactCitationProvenance:
-    inherited = current_artifact_write_provenance() or ArtifactCitationProvenance()
-    # Only writes and delegation consume historical evidence. Every tool still
-    # captures its own result and shares newly observed sources with its parent.
-    if request.tool_call["name"] not in {"write_file", "edit_file", "task"}:
-        return inherited
-    return provenance_from_messages(request.state["messages"]).with_additional(
-        inherited
-    )
-
-
-def _share_source_evidence(result: ToolMessage | Command[Any]) -> None:
-    messages = (
-        [result]
-        if isinstance(result, ToolMessage)
-        else result.update.get("messages", [])
-        if isinstance(result.update, dict)
-        else []
-    )
-    provenance = provenance_from_messages(messages)
-    if provenance.sources:
-        # The child capture has closed; this reaches an enclosing task capture.
-        record_file_artifact(
-            {
-                "kind": "source_evidence",
-                "citation_provenance": provenance.model_dump(
-                    mode="json", by_alias=True
-                ),
-            }
-        )
+    # Reads and searches attach their own evidence; only writes consume history.
+    if request.tool_call["name"] not in {"write_file", "edit_file"}:
+        return ArtifactCitationProvenance()
+    return provenance_from_messages(request.state["messages"])
 
 
 def provenance_from_messages(
@@ -124,7 +90,7 @@ def provenance_from_messages(
         artifact = message.artifact
         if not isinstance(artifact, dict):
             continue
-        if artifact.get("kind") in {"saved_artifact_read", "saved_artifacts"}:
+        if artifact.get("kind") == "saved_artifact_read":
             observed = ArtifactCitationProvenance.model_validate(
                 artifact["citation_provenance"]
             )
@@ -142,7 +108,6 @@ def provenance_from_messages(
             )
         elif "entries" in artifact and message.name in {
             "read_file",
-            "read_source",
             "search_external_sources",
             "search_arxiv",
         }:
@@ -223,11 +188,7 @@ def _original_read_text(
 ) -> str:
     if artifact.exact_source_text is not None:
         return artifact.exact_source_text
-    text = _message_text(message)
-    if message.name == "read_source":
-        output = json.loads(text)
-        return output["text"]
-    return text
+    return _message_text(message)
 
 
 def _attach_artifact(
@@ -237,34 +198,11 @@ def _attach_artifact(
 ) -> ToolMessage | Command[Any]:
     if not artifacts:
         return result
-    if request.tool_call["name"] == "task":
-        receipts = []
-        provenance = ArtifactCitationProvenance()
-        for captured in artifacts:
-            if captured["kind"] == "saved_artifact":
-                receipts.append(AssistantSavedArtifactReceipt.model_validate(captured))
-            elif captured["kind"] == "source_evidence":
-                provenance = provenance.with_additional(
-                    ArtifactCitationProvenance.model_validate(
-                        captured["citation_provenance"]
-                    )
-                )
-        artifact = ArtifactTaskResult(
-            receipts=tuple(receipts),
-            citation_provenance=(
-                ArtifactCitationProvenance()
-                if isinstance(result, ToolMessage) and result.status == "error"
-                else provenance
-            ),
-        ).model_dump(mode="json", by_alias=True)
-    else:
-        if len(artifacts) != 1:
-            raise RuntimeError(
-                "A virtual file tool must emit exactly one result artifact."
-            )
-        artifact = artifacts[0]
+    if len(artifacts) != 1:
+        raise RuntimeError("A virtual file tool must emit exactly one result artifact.")
+    artifact = artifacts[0]
     if isinstance(result, ToolMessage):
-        if result.status == "error" and artifact.get("kind") != "saved_artifacts":
+        if result.status == "error":
             return result
         return _with_read_citation_metadata(result, artifact)
     if isinstance(result.update, dict):

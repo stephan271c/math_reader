@@ -81,12 +81,12 @@ class ExternalSourceReadReference:
 
     source: Literal["nlab", "stacks", "wikipedia"]
     reference: str
-    offset: int = 1
+    start_line: int = 1
 
     def __post_init__(self) -> None:
         if not self.reference.strip():
             raise ValueError("external-source read reference must not be blank")
-        if type(self.offset) is not int or self.offset < 1:
+        if type(self.start_line) is not int or self.start_line < 1:
             raise ValueError("external-source first line must be a positive integer")
 
 

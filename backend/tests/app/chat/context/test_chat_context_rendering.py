@@ -102,12 +102,14 @@ def test_pdf_chat_prompt_states_source_reading_and_citation_policy() -> None:
     assert "statement indexes, or internal provenance" in prompt
     assert "Read sources using their returned file_path" in prompt
     assert "source_ref identifies evidence for citation" in prompt
+    assert "Only create or edit Markdown under /notes/" in prompt
+    assert "when the user explicitly asks" in prompt
+    assert "otherwise answer only in chat" in prompt
+    assert "Save generated Markdown" not in prompt
     for tool_local_term in (
         "scope='current_pdf'",
         "scope='document'",
-        "search_statements",
         "read_file(",
-        "list_project_documents",
         "next_offset",
         "next_read_ref",
     ):
@@ -155,7 +157,7 @@ def test_pdf_chat_prompt_includes_baseline_manifest_and_initial_page() -> None:
     assert "Document id: 00000000-0000-0000-0000-000000000001" in prompt
     assert "file_path: /documents/00000000-0000-0000-0000-000000000001.md" in prompt
     assert 'source="project" reference="数学 notes &amp; proof.pdf"' in prompt
-    assert "offset: 200" in prompt
+    assert "start_line: 201" in prompt
     assert "OCR markdown line window for this page: 201-246 (high)" in prompt
     assert "read_file(" not in prompt
 
@@ -204,7 +206,7 @@ def test_generated_context_messages_precede_human_message() -> None:
     content = str(messages[0].content)
     assert 'source="project" reference="Active Paper.pdf"' in content
     assert f"file_path: /documents/{document_id}.md" in content
-    assert "offset: 9" in content
+    assert "start_line: 10" in content
     assert "Selected theorem text" in content
     assert isinstance(messages[1], HumanMessage)
     assert messages[1].content == "Explain this"
@@ -706,7 +708,7 @@ def test_mentioned_rendering_uses_enclosing_document_and_all_children() -> None:
     assert 'source="project" reference="Historical &amp; Paper.pdf"' in rendered
     assert "- Theorem 2" in rendered
     assert "markdown_lines: 10-12" in rendered
-    assert "offset: 9" in rendered
+    assert "start_line: 10" in rendered
     assert "proof_markdown_lines: 14-18" in rendered
     assert "references: Lemma 1" in rendered
     assert "- Corollary 3" in rendered

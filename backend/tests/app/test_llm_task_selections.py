@@ -1130,7 +1130,6 @@ async def test_task_selection_api_has_closed_task_kinds(
     assert {row["taskKind"] for row in response.json()} == {
         "agent_chat",
         "statement_extraction",
-        "subagent_default",
         "title_generation",
     }
 

@@ -12,7 +12,6 @@ from app.chat.agent.artifact_middleware import (
     provenance_from_messages,
 )
 from app.chat.agent.project_files.provenance import (
-    artifact_write_provenance,
     current_artifact_write_provenance,
     record_file_artifact,
 )
@@ -24,7 +23,7 @@ def _pdf_artifact() -> dict:
         "kind": "project",
         "documentId": "paper-1",
         "title": "Paper",
-        "requestedOffset": 4,
+        "requestedStartLine": 4,
         "effectiveLimit": 2,
         "totalLines": 10,
         "startLine": 4,
@@ -78,7 +77,9 @@ def _request(name: str, *, messages: list | None = None, call_id: str = "call-1"
     )
 
 
-@pytest.mark.parametrize("name", ["ls", "grep", "read_file", "search_project"])
+@pytest.mark.parametrize(
+    "name", ["ls", "read_file", "search_project", "search_statements"]
+)
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_source_and_discovery_tools_do_not_traverse_historical_messages(
     name, asynchronous
@@ -110,43 +111,39 @@ async def test_source_and_discovery_tools_do_not_traverse_historical_messages(
     assert current_artifact_write_provenance() is None
 
 
-@pytest.mark.parametrize("name", ["write_file", "edit_file", "task"])
+@pytest.mark.parametrize("name", ["write_file", "edit_file"])
 @pytest.mark.parametrize("asynchronous", [False, True])
-async def test_write_consumers_merge_parent_and_local_evidence(name, asynchronous):
-    parent = provenance_from_messages(
-        [
-            ToolMessage(
-                "Parent read",
-                tool_call_id="parent",
-                name="read_file",
-                artifact=_pdf_artifact(),
-            )
-        ]
-    )
-    child_read = ToolMessage(
-        "Child read",
-        tool_call_id="child",
-        name="read_file",
-        artifact=_external_artifact(),
-    )
-    local = provenance_from_messages([child_read])
+async def test_write_consumers_use_observed_historical_evidence(name, asynchronous):
+    reads = [
+        ToolMessage(
+            "PDF read",
+            tool_call_id="pdf",
+            name="read_file",
+            artifact=_pdf_artifact(),
+        ),
+        ToolMessage(
+            "External read",
+            tool_call_id="external",
+            name="read_file",
+            artifact=_external_artifact(),
+        ),
+    ]
+    observed = provenance_from_messages(reads)
 
     def handler(request):
-        assert current_artifact_write_provenance() == local.with_additional(parent)
+        assert current_artifact_write_provenance() == observed
         return ToolMessage("Completed", tool_call_id="call-1", name=name)
 
     middleware = ArtifactProvenanceMiddleware()
-    with artifact_write_provenance(parent):
-        request = _request(name, messages=[child_read])
-        if asynchronous:
+    request = _request(name, messages=reads)
+    if asynchronous:
 
-            async def async_handler(request):
-                return handler(request)
+        async def async_handler(request):
+            return handler(request)
 
-            await middleware.awrap_tool_call(request, async_handler)
-        else:
-            middleware.wrap_tool_call(request, handler)
-        assert current_artifact_write_provenance() == parent
+        await middleware.awrap_tool_call(request, async_handler)
+    else:
+        middleware.wrap_tool_call(request, handler)
     assert current_artifact_write_provenance() is None
 
 
@@ -394,7 +391,7 @@ def test_arxiv_link_preserves_the_observed_unlocated_external_snapshot():
 
 def test_repeated_pdf_reads_with_different_limits_keep_the_same_source_citable():
     artifact = _pdf_artifact()
-    longer_request = {**artifact, "requestedOffset": 3, "effectiveLimit": 10}
+    longer_request = {**artifact, "requestedStartLine": 3, "effectiveLimit": 10}
     provenance = provenance_from_messages(
         [
             ToolMessage(
@@ -478,59 +475,3 @@ def test_retrieval_rank_and_score_changes_do_not_make_original_evidence_ambiguou
     assert len(conflict.sources) == 2
     assert conflict.unambiguous_sources() == ()
     assert conflict.public_parts()[0].data.canonical_ids == ["paper-1:chunk:chunk_001"]
-
-
-@pytest.mark.parametrize("status", ["success", "error"])
-@pytest.mark.asyncio
-async def test_subagent_task_returns_committed_receipts_and_successful_source_evidence(
-    status,
-):
-    middleware = ArtifactProvenanceMiddleware()
-    receipt = {
-        "kind": "saved_artifact",
-        "project_id": "00000000-0000-0000-0000-000000000001",
-        "artifact_id": "00000000-0000-0000-0000-000000000002",
-        "filename": "notes.md",
-        "title": "Notes",
-        "updated_at": "2026-09-11T12:00:00Z",
-    }
-
-    async def child_read(request):
-        record_file_artifact(_external_artifact())
-        return ToolMessage(
-            "Original source lemma.", tool_call_id="child-read", name="read_file"
-        )
-
-    async def child_write(request):
-        assert (
-            current_artifact_write_provenance().sources[0].entry.source_ref == "ext_001"
-        )
-        record_file_artifact(receipt)
-        return ToolMessage(
-            "Saved notes.", tool_call_id="child-write", name="write_file"
-        )
-
-    async def task_handler(request):
-        read = await middleware.awrap_tool_call(
-            _request("read_file", call_id="child-read"), child_read
-        )
-        await middleware.awrap_tool_call(
-            _request("write_file", call_id="child-write", messages=[read]), child_write
-        )
-        return ToolMessage(
-            "See [source:ext_001].", tool_call_id="call-1", name="task", status=status
-        )
-
-    result = await middleware.awrap_tool_call(_request("task"), task_handler)
-    assert result.artifact["kind"] == "saved_artifacts"
-    assert result.artifact["receipts"] == [receipt]
-    if status == "success":
-        sources = provenance_from_messages([result]).sources
-        assert sources[0].entry.exact_model_visible_text == "Original source lemma."
-        parent_write = await middleware.awrap_tool_call(
-            _request("write_file", call_id="child-write", messages=[result]),
-            child_write,
-        )
-        assert parent_write.artifact == receipt
-    else:
-        assert result.artifact["citation_provenance"]["sources"] == []

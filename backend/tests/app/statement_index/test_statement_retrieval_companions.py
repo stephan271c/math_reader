@@ -267,7 +267,7 @@ async def test_companion_artifacts_keep_primary_and_disconnected_targets_separat
     assert model_result["text"] == result.text
     assert model_result["source"] == "project"
     assert model_result["reference"] == "paper.pdf"
-    assert model_result["offset"] == result.markdown_start_line - 1
+    assert model_result["start_line"] == result.markdown_start_line
     assert model_result["source_ref"] == result.chunk_id
     assert model_result["additional_statement_parts"] == [
         {

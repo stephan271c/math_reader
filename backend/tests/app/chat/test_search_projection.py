@@ -8,13 +8,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.schema import CreateIndex
 
 from app.chat.assistant_payloads import (
-    AssistantProjectDocumentDisplay,
-    AssistantProjectDocumentsDisplayData,
+    AssistantReadFileDisplayData,
     AssistantStatementMentionAnnotationsData,
     AssistantStatementMentionOccurrence,
 )
 from app.chat.context.assistant_metadata import (
-    AssistantProjectDocumentsResultPart,
+    AssistantReadFileResultPart,
     AssistantReasoningPart,
     AssistantStatementMentionAnnotationsPart,
     AssistantTextPart,
@@ -73,7 +72,7 @@ def test_assistant_projection_admits_only_ordered_answer_text() -> None:
             ),
             AssistantToolErrorPart.model_validate(
                 {
-                    "type": "tool-list_project_documents",
+                    "type": "tool-read_file",
                     "toolCallId": "private-call",
                     "state": "output-error",
                     "title": "PRIVATE tool title cobalt",
@@ -81,19 +80,18 @@ def test_assistant_projection_admits_only_ordered_answer_text() -> None:
                     "errorText": "PRIVATE tool failure tungsten",
                 }
             ),
-            AssistantProjectDocumentsResultPart(
-                type="data-project-documents-result",
+            AssistantReadFileResultPart(
+                type="data-read-file-result",
                 id="source-card",
-                data=AssistantProjectDocumentsDisplayData(
-                    document_count=1,
-                    documents=(
-                        AssistantProjectDocumentDisplay(
-                            title="PRIVATE source filename uranium.pdf",
-                            status="fully_indexed",
-                        ),
-                    ),
-                    omitted_count=0,
-                    truncated=False,
+                data=AssistantReadFileDisplayData(
+                    document_title="PRIVATE source filename uranium.pdf",
+                    show_document_label=False,
+                    requested_start_line=1,
+                    effective_limit=1,
+                    start_line=1,
+                    end_line=1,
+                    total_lines=1,
+                    preview="Read source preview",
                 ),
             ),
             AssistantTextPart(type="text", text=second, state="done"),

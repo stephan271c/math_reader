@@ -113,7 +113,7 @@ test("tool-local source projection isolates data parts by tool call ID", () => {
   }
 });
 
-test("unified project read selects its artifact among external results", () => {
+test("project virtual-file read selects its artifact among external results", () => {
   const message: AssistantChatMessage = {
     id: "assistant-read",
     role: "assistant",
@@ -129,7 +129,7 @@ test("unified project read selects its artifact among external results", () => {
         },
       },
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-1",
         state: "output-available",
         input: { summary: "Starting at line 9, up to 20 lines" },
@@ -141,7 +141,7 @@ test("unified project read selects its artifact among external results", () => {
         data: {
           document_title: "Other Notes",
           show_document_label: true,
-          requested_offset: 9,
+          requested_start_line: 9,
           effective_limit: 20,
           start_line: 9,
           end_line: 12,
@@ -182,7 +182,7 @@ test("read_file projection builds one exact-range navigation target", () => {
         data: {
           document_title: "Notes",
           show_document_label: false,
-          requested_offset: 1,
+          requested_start_line: 1,
           effective_limit: 5,
           start_line: 1,
           end_line: 5,
@@ -209,6 +209,7 @@ test("read_file projection builds one exact-range navigation target", () => {
   if (presentation?.kind === "read") {
     assert.equal(presentation.target?.kind, "read");
     assert.equal(presentation.target?.label, "Lines 1–5");
+    assert.equal(presentation.target?.snippet, "text");
     assert.deepEqual(presentation.target?.pageIndices, [0]);
     assert.ok(presentation.target);
     assert.equal(
@@ -294,49 +295,6 @@ test("statement projection retains its preview and hydratable target", () => {
   }
 });
 
-test("document-list projection contains only bounded public summaries", () => {
-  const message: AssistantChatMessage = {
-    id: "assistant-list",
-    role: "assistant",
-    parts: [
-      {
-        type: "tool-list_project_documents",
-        toolCallId: "list-1",
-        state: "output-available",
-        input: { summary: "All project documents" },
-        output: null,
-      },
-      {
-        type: "data-project-documents-result",
-        id: "list-1",
-        data: {
-          document_count: 7,
-          documents: [
-            { title: "Alpha", status: "fully_indexed" },
-            { title: "Beta", status: "ocr_markdown_no_rag_chunks" },
-          ],
-          omitted_count: 5,
-          truncated: true,
-        },
-      },
-    ],
-  };
-  const toolPart = message.parts[0];
-  assert.ok("toolCallId" in toolPart);
-
-  const presentation = buildToolPresentation(message, toolPart);
-
-  assert.equal(presentation?.kind, "documents");
-  if (presentation?.kind === "documents") {
-    assert.equal(presentation.result.document_count, 7);
-    assert.equal(presentation.result.omitted_count, 5);
-    assert.deepEqual(
-      presentation.result.documents.map((document) => document.title),
-      ["Alpha", "Beta"],
-    );
-  }
-});
-
 test("read_file selects its retained external evidence among project results", () => {
   const message: AssistantChatMessage = {
     id: "assistant-external-source",
@@ -356,7 +314,7 @@ test("read_file selects its retained external evidence among project results", (
           toolCallId: "another-project-read",
           document_title: "Other Notes",
           show_document_label: true,
-          requested_offset: 1,
+          requested_start_line: 1,
           effective_limit: 20,
           start_line: 1,
           end_line: 1,
@@ -408,7 +366,7 @@ test("restored arXiv projection retains exact text and stable source identity", 
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "arxiv-1",
         state: "output-available",
         input: { summary: "arXiv: 2012.40076v2" },

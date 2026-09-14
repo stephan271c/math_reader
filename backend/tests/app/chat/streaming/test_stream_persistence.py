@@ -6,8 +6,6 @@ from uuid import uuid4
 
 import pytest
 from app.chat.assistant_payloads import (
-    AssistantProjectDocumentsResult,
-    AssistantProjectDocumentSummary,
     AssistantToolInputSummary,
     AssistantStatementSearchResult,
 )
@@ -334,11 +332,11 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
                 type="reasoning", text="trace", state="done", duration_ms=1
             ),
             AssistantToolOutputPart(
-                type="tool-list_project_documents",
+                type="tool-ls",
                 toolCallId="call-list",
-                title="Listing documents",
+                title="Listing files",
                 state="output-available",
-                input=AssistantToolInputSummary(summary="All project documents"),
+                input=AssistantToolInputSummary(summary="/documents/"),
             ),
             AssistantTextPart(
                 type="text",
@@ -466,8 +464,8 @@ async def test_repository_json_is_detached_from_completed_stream_state(
                             tool_calls=[
                                 {
                                     "id": opaque_provider_id,
-                                    "name": "list_project_documents",
-                                    "args": {},
+                                    "name": "ls",
+                                    "args": {"path": "/documents/"},
                                     "type": "tool_call",
                                 },
                                 {
@@ -488,9 +486,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
     )
     tool_input_event = events[0]
     assert isinstance(tool_input_event, ToolInputAvailableChunk)
-    assert tool_input_event.input == AssistantToolInputSummary(
-        summary="All project documents"
-    )
+    assert tool_input_event.input == AssistantToolInputSummary(summary="/documents/")
     statement_input_event = events[1]
     assert isinstance(statement_input_event, ToolInputAvailableChunk)
     assert statement_input_event.input == AssistantToolInputSummary(
@@ -500,18 +496,8 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         tool_call_id=opaque_provider_id,
         output_result=ToolOutputResult(
             status="success",
-            output=AssistantProjectDocumentsResult(
-                documents=(
-                    AssistantProjectDocumentSummary(
-                        source="project",
-                        reference="doc-1",
-                        id="doc-1",
-                        title="Notes",
-                    ),
-                ),
-                truncated=False,
-            ),
-            tool_name="list_project_documents",
+            output=[],
+            tool_name="ls",
         ),
         data_chunks=(),
     )
@@ -565,7 +551,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
             dict[str, Any],
             stored.parts_json["parts"][1],
         )
-        assert stored_tool["input"] == {"summary": "All project documents"}
+        assert stored_tool["input"] == {"summary": "/documents/"}
         assert stored_tool["tool_call_id"] == opaque_provider_id
         assert stored_tool["id"].startswith(f"part-{completed.assistant_message_id}-")
         assert len(stored_tool["id"]) <= 255
@@ -574,7 +560,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         projected = _serialize_public_message(stored)
         projected_tool = projected.parts[0].model_dump(mode="json")
         projected_statement = projected.parts[1].model_dump(mode="json")
-        assert projected_tool["input"] == {"summary": "All project documents"}
+        assert projected_tool["input"] == {"summary": "/documents/"}
         assert "output" not in projected_tool
         assert projected_statement["input"] == {"summary": "Query: Theorem 1.1"}
         stored_tool["title"] = "ORM mutation"

@@ -18,7 +18,7 @@ class LineWindow:
     total_lines: int
     end_line: int
     has_more: bool
-    next_offset: int | None
+    next_line: int | None
     truncated_by: Literal["line_limit", "total_chars"] | None
     text: str
     canonical_text: str
@@ -27,7 +27,7 @@ class LineWindow:
 def render_line_window(
     lines: list[str],
     *,
-    offset: int,
+    start_line: int,
     limit: int,
 ) -> LineWindow:
     """Render a bounded source-line window after caller-owned validation."""
@@ -35,10 +35,10 @@ def render_line_window(
     rendered: list[str] = []
     canonical_lines: list[str] = []
     rendered_chars = 0
-    next_line = offset
+    next_line = start_line
     truncated_by: Literal["line_limit", "total_chars"] | None = None
     source_lines_read = 0
-    for line_number, line in enumerate(lines[offset - 1 :], start=offset):
+    for line_number, line in enumerate(lines[start_line - 1 :], start=start_line):
         if source_lines_read >= limit:
             truncated_by = "line_limit"
             next_line = line_number
@@ -75,7 +75,7 @@ def render_line_window(
         total_lines=total_lines,
         end_line=next_line - 1,
         has_more=has_more,
-        next_offset=next_line if has_more else None,
+        next_line=next_line if has_more else None,
         truncated_by=truncated_by,
         text="\n".join(rendered),
         canonical_text="\n".join(canonical_lines),

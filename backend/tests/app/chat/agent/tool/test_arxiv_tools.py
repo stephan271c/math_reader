@@ -7,7 +7,6 @@ from uuid import uuid4
 
 import pytest
 from langchain.tools import ToolRuntime
-from pydantic import ValidationError
 
 from app.arxiv.research import (
     ArxivHtmlResponseError,
@@ -25,7 +24,6 @@ from app.chat.agent.tool.arxiv import arxiv_read_impl, search_arxiv_impl
 from app.chat.agent.tool.errors import ModelToolInputError, ModelToolUnavailableError
 from app.chat.agent.tool.registration import (
     build_pdf_chat_tools,
-    canonicalize_pdf_chat_tool_input,
 )
 from app.chat.agent.project_files.source_reader import read_external_file
 from app.core.config import get_settings
@@ -64,10 +62,10 @@ class _Service:
         self,
         reference: str,
         *,
-        offset: int,
+        start_line: int,
         limit: int,
     ) -> ArxivReadWindow:
-        self.read_args = (reference, offset, limit)
+        self.read_args = (reference, start_line, limit)
         return ArxivReadWindow(
             versioned_arxiv_id="2012.40076v2",
             title="Exact Paper",
@@ -76,7 +74,7 @@ class _Service:
             fetched_at=datetime(2024, 2, 3, tzinfo=UTC),
             text="## Main theorem\nExact $x+y$ window.",
             canonical_text="## Main theorem\nExact $x+y$ window.",
-            next_offset=4,
+            next_line=4,
         )
 
 
@@ -92,10 +90,10 @@ class _FailingService:
         self,
         reference: str,
         *,
-        offset: int,
+        start_line: int,
         limit: int,
     ) -> ArxivReadWindow:
-        del reference, offset, limit
+        del reference, start_line, limit
         raise self.error
 
 
@@ -189,7 +187,7 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
     content, artifact = await arxiv_read_impl(
         service=service,  # type: ignore[arg-type]
         reference="2012.40076v1",
-        offset=2,
+        start_line=2,
         limit=900,
     )
 
@@ -198,7 +196,7 @@ async def test_arxiv_read_persists_exact_model_visible_window_and_renderer() -> 
         "source": "arxiv",
         "title": "Exact Paper",
         "text": "## Main theorem\nExact $x+y$ window.",
-        "next_offset": 4,
+        "next_line": 4,
     }
     assert artifact["kind"] == "external"
     assert artifact["entries"][0]["exact_model_visible_text"] == content["text"]
@@ -219,16 +217,18 @@ async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> No
             self,
             reference: str,
             *,
-            offset: int,
+            start_line: int,
             limit: int,
         ) -> ArxivReadWindow:
-            result = await super().read_current(reference, offset=offset, limit=limit)
-            return replace(result, text="", canonical_text="", next_offset=3)
+            result = await super().read_current(
+                reference, start_line=start_line, limit=limit
+            )
+            return replace(result, text="", canonical_text="", next_line=3)
 
     content, artifact = await arxiv_read_impl(
         service=BlankLineService(),  # type: ignore[arg-type]
         reference="2012.40076",
-        offset=2,
+        start_line=2,
         limit=1,
     )
 
@@ -236,7 +236,7 @@ async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> No
         "source": "arxiv",
         "title": "Exact Paper",
         "text": "",
-        "next_offset": 3,
+        "next_line": 3,
     }
     assert artifact["kind"] == "external"
     entry = artifact["entries"][0]
@@ -275,46 +275,46 @@ async def test_arxiv_read_preserves_blank_line_evidence_and_continuation() -> No
             "safe size limit",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivMetadataUnavailableError("secret metadata URL"),
             "metadata is temporarily unavailable",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivMetadataResponseError("secret metadata body"),
             "metadata is temporarily unavailable",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivHtmlUnavailableError(
                 ((ArxivRenderer.official, "secret renderer URL"),)
             ),
             "paper text is unavailable",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivHtmlResponseError("secret renderer body"),
             "paper text is unavailable",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivHtmlConversionError("secret converted payload"),
             "paper text is unavailable",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivRendererIdentityError("secret redirect URL"),
             "could not be verified",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivResearchContractError("secret line-window payload"),
             "request is invalid",
         ),
         (
-            "read_source",
+            "read_file",
             ArxivReadPositionError(
-                "arXiv offset 4 is beyond the paper. Choose a one-based offset "
+                "arXiv start_line 4 is beyond the paper. Choose a start_line "
                 "from 1 to 3, or restart at 1."
             ),
             "from 1 to 3",
@@ -351,7 +351,7 @@ async def test_arxiv_search_and_virtual_reader_return_sanitized_recoverable_erro
                 context=_pdf_chat_model_call_context(project_id=str(uuid4())),
                 source="arxiv",
                 reference="2012.40076v1",
-                offset=1,
+                start_line=1,
                 limit=200,
             )
 
@@ -359,14 +359,6 @@ async def test_arxiv_search_and_virtual_reader_return_sanitized_recoverable_erro
     assert guidance in message
     assert "secret" not in message
     assert len(message) <= 180
-
-
-def test_legacy_arxiv_source_read_rejects_schema_invalid_input() -> None:
-    with pytest.raises(ValidationError):
-        canonicalize_pdf_chat_tool_input(
-            tool_name="read_source",
-            tool_input={"source": "arxiv", "reference": "2012.40076v1", "offset": 0},
-        )
 
 
 @pytest.mark.parametrize("error", (RuntimeError("defect"), asyncio.CancelledError()))
@@ -384,6 +376,6 @@ async def test_virtual_arxiv_reader_does_not_hide_unexpected_or_cancelled_errors
             context=_pdf_chat_model_call_context(project_id=str(uuid4())),
             source="arxiv",
             reference="2012.40076v1",
-            offset=1,
+            start_line=1,
             limit=200,
         )

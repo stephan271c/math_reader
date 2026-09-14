@@ -38,7 +38,6 @@ from app.chat.streaming.protocol import (
     DataCitationExclusionsChunk,
     DataRagSourcesChunk,
     DataReadFileResultChunk,
-    DataProjectDocumentsResultChunk,
     DataExternalSourceToolResultChunk,
     DataSavedArtifactResultChunk,
     DataStatementSearchSourceChunk,
@@ -264,7 +263,6 @@ class AssistantStreamState:
             DataStatementSearchSourceChunk
             | DataRagSourcesChunk
             | DataReadFileResultChunk
-            | DataProjectDocumentsResultChunk
             | DataExternalSourceToolResultChunk
             | DataSavedArtifactResultChunk
             | DataCitationExclusionsChunk,

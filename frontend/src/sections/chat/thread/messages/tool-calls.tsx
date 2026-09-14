@@ -18,7 +18,7 @@ type ToolPart = Extract<PdfChatPart, { toolCallId: string }>;
 function toolTitle(part: ToolPart): string {
   return (
     part.title ??
-    (part.type === "tool-read_source" || part.type === "tool-read_file"
+    (part.type === "tool-read_file"
       ? "Reading source"
       : getToolName(part).replaceAll("_", " "))
   );
@@ -171,7 +171,7 @@ function ToolPresentationDetails({
 
   if (presentation.kind === "read") {
     const { result } = presentation;
-    const effectiveEnd = result.requested_offset + result.effective_limit - 1;
+    const effectiveEnd = result.requested_start_line + result.effective_limit - 1;
     return (
       <div className="space-y-2 border-t border-border px-3 py-2">
         {presentation.documentLabel ? (
@@ -180,7 +180,7 @@ function ToolPresentationDetails({
           </p>
         ) : null}
         <p className="text-xs text-muted-foreground">
-          Requested lines {result.requested_offset}–{effectiveEnd}; read lines{" "}
+          Requested lines {result.requested_start_line}–{effectiveEnd}; read lines{" "}
           {result.start_line}–{result.end_line} of {result.total_lines}.
         </p>
         <p className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-card p-2 text-xs text-foreground/80">
@@ -315,34 +315,6 @@ function ToolPresentationDetails({
       </SourceResultsWindow>
     );
   }
-
-  const { result } = presentation;
-  return (
-    <div className="space-y-2 border-t border-border px-3 py-2">
-      <p className="text-xs text-muted-foreground">
-        {result.document_count} document
-        {result.document_count === 1 ? "" : "s"} returned
-        {result.truncated ? "; more are available" : ""}.
-      </p>
-      {result.documents.length ? (
-        <ul className="space-y-1 text-xs">
-          {result.documents.map((document, index) => (
-            <li key={`${document.title}-${index}`} className="flex gap-2">
-              <span className="min-w-0 flex-1 truncate">{document.title}</span>
-              <span className="shrink-0 text-muted-foreground">
-                {documentStatusLabel(document.status)}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {result.omitted_count ? (
-        <p className="text-xs text-muted-foreground">
-          and {result.omitted_count} more
-        </p>
-      ) : null}
-    </div>
-  );
 }
 
 function SourcePreviewRow({
@@ -400,17 +372,6 @@ function SourceMarker({
       Source {index + 1}
     </CitationButton>
   );
-}
-
-function documentStatusLabel(status: string): string {
-  switch (status) {
-    case "fully_indexed":
-      return "Indexed";
-    case "ocr_markdown_no_rag_chunks":
-      return "Text ready";
-    default:
-      return "Text unavailable";
-  }
 }
 
 function externalSourceLabel(

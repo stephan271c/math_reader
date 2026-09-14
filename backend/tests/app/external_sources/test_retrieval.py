@@ -260,7 +260,10 @@ async def test_exact_tag_selects_source_opening_with_reverse_alphabetical_tags(
             expected.start_offset,
             expected.end_offset,
         )
-        assert result.offset == parsed.markdown.count("\n", 0, section.start_offset) + 1
+        assert (
+            result.start_line
+            == parsed.markdown.count("\n", 0, section.start_offset) + 1
+        )
 
     nested = next(section for section in parsed.sections if section.tag == "ZZZZ")
     assert opening.start_offset < nested.start_offset < opening.end_offset
@@ -328,7 +331,7 @@ async def test_exact_title_projects_only_complete_persisted_chunk() -> None:
     assert projected.section_keys == ("lead",)
     assert projected.kind == "passage"
     assert projected.heading_path == ("Synthetic",)
-    assert projected.offset == 2
+    assert projected.start_line == 2
     assert projected.canonical_text == "Canonical chunk text."
     assert projected.model_text == "Readable chunk text."
     assert projected.display_markdown == "Readable **chunk** text."

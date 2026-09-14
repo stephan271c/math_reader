@@ -352,7 +352,7 @@ def render_mentioned_statements_context(
         if line_range is not None:
             lines.append(f"  markdown_lines: {line_range}")
         if statement.markdown_start_line is not None:
-            lines.append(f"  offset: {statement.markdown_start_line - 1}")
+            lines.append(f"  start_line: {statement.markdown_start_line}")
         proof_line_range = _format_line_range(
             statement.proof_markdown_start_line,
             statement.proof_markdown_end_line,
@@ -419,7 +419,7 @@ def _render_current_pdf_context(
     if current_pdf.reference is not None:
         lines.append(f'source="project" reference="{_xml_attr(current_pdf.reference)}"')
         if start_line is not None:
-            lines.append(f"offset: {start_line - 1}")
+            lines.append(f"start_line: {start_line}")
     lines.append(f"</{tag}>")
     return "\n".join(lines)
 

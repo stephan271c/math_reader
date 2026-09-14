@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
 from typing import Literal
 from uuid import UUID, uuid4
@@ -25,17 +24,12 @@ from tests.app.chat_streaming_helpers import (
 )
 
 
-_READ_SOURCE_OUTPUT = {
-    "source": "project",
-    "title": "Notes",
-    "next_offset": None,
-    "text": "Notes",
-}
-_READ_SOURCE_ARTIFACT = {
+_READ_FILE_OUTPUT = "Notes"
+_READ_FILE_ARTIFACT = {
     "kind": "project",
     "documentId": "doc-1",
     "title": "Notes",
-    "requestedOffset": 1,
+    "requestedStartLine": 1,
     "effectiveLimit": 200,
     "totalLines": 1,
     "startLine": 1,
@@ -119,8 +113,8 @@ class _ToolAgent:
                 content="",
                 tool_calls=[
                     {
-                        "name": "read_source",
-                        "args": {"source": "project", "reference": "notes.pdf"},
+                        "name": "read_file",
+                        "args": {"file_path": "/documents/notes.pdf"},
                         "id": "call-read",
                         "type": "tool_call",
                     }
@@ -135,14 +129,14 @@ class _ToolAgent:
         }
         tool_result = ToolMessage(
             content=(
-                json.dumps(_READ_SOURCE_OUTPUT)
+                _READ_FILE_OUTPUT
                 if self.status == "success"
                 else DOCUMENT_TEXT_UNAVAILABLE_MESSAGE
             ),
-            name="read_source",
+            name="read_file",
             tool_call_id="call-read",
             status=self.status,
-            artifact=_READ_SOURCE_ARTIFACT if self.status == "success" else None,
+            artifact=_READ_FILE_ARTIFACT if self.status == "success" else None,
         )
         yield {
             "type": "updates",
@@ -227,12 +221,12 @@ async def test_retained_run_persists_completed_tool_state(
     expected_ui_parts = [
         {
             "id": f"part-{messages[1]['id']}-0",
-            "type": "tool-read_source",
+            "type": "tool-read_file",
             "toolCallId": "call-read",
             "input": {
-                "summary": "notes.pdf (project), starting at line 1, up to 200 lines"
+                "summary": "/documents/notes.pdf, starting at line 1, up to 100 lines"
             },
-            "title": "Reading source",
+            "title": "Reading file",
             **expected_completion,
         },
     ]
@@ -246,7 +240,7 @@ async def test_retained_run_persists_completed_tool_state(
                         "toolCallId": "call-read",
                         "document_title": "Notes",
                         "show_document_label": False,
-                        "requested_offset": 1,
+                        "requested_start_line": 1,
                         "effective_limit": 200,
                         "start_line": 1,
                         "end_line": 1,

@@ -14,8 +14,8 @@ mention metadata consumed here.
 
 - `contracts.ts` validates RAG sources, statement-search sources, mention
   annotations, and PDF/line regions at untrusted-data boundaries.
-- `targets.ts` defines chunk and statement citation targets and adapts typed
-  message parts or compact statement citation-target responses into them.
+- `targets.ts` defines chunk, read-line, and statement citation targets and adapts
+  typed message parts or compact statement citation-target responses into them.
 - `citation-index.ts` deduplicates targets and provides lookup by canonical ID,
   source reference, or an unambiguous chunk ID.
 - `projection.ts` is the main message-level pipeline. It combines source parts
@@ -32,7 +32,9 @@ mention metadata consumed here.
 - `statement-citation-target-hydration.ts` fetches only statement identity and
   preferred navigation geometry when a mention has no location data.
 - `citation-button.tsx` is the shared visual control used for inline citations
-  and source-row citations.
+  and source-row citations. Document previews use the shared 500 ms hover delay
+  and render the target's snippet as Markdown. Read-line sources retain the exact
+  cited Markdown; older messages use their saved tool preview.
 
 Tests live beside these modules. `test-fixtures.ts` supplies representative
 chunk and statement targets for this directory and sibling chat tests.

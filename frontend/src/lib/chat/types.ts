@@ -5,7 +5,6 @@ import type {
   ChatThreadDetailRead,
   ChatThreadRenameRead,
   ChatThreadSummaryRead,
-  PublicProjectDocumentsDisplayData,
   PublicReadFileDisplayData,
   PublicSavedArtifactDisplayData,
   PublicChatSelection,
@@ -59,7 +58,6 @@ export type ReadFileDisplayData = PublicReadFileDisplayData;
 export type ReadFileCitationSourceData = NonNullable<
   ReadFileDisplayData["source"]
 >;
-export type ProjectDocumentsDisplayData = PublicProjectDocumentsDisplayData;
 export type SavedArtifactDisplayData = PublicSavedArtifactDisplayData;
 export type CitationExclusionsData = PublicCitationExclusionsData;
 
@@ -75,7 +73,6 @@ export type PdfChatDataParts = {
   "statement-search-source": StatementSearchSourceData;
   "rag-sources": RagSourcesData;
   "read-file-result": ReadFileDisplayData;
-  "project-documents-result": ProjectDocumentsDisplayData;
   "external-source-tool-result": ExternalSourceToolResultData;
   "saved-artifact-result": SavedArtifactDisplayData;
 };
@@ -97,27 +94,7 @@ export interface PdfChatTools extends UITools {
     input: { summary: string };
     output: null;
   };
-  grep: {
-    input: { summary: string };
-    output: null;
-  };
-  task: {
-    input: { summary: string };
-    output: null;
-  };
-  write_todos: {
-    input: { summary: string };
-    output: null;
-  };
-  list_project_documents: {
-    input: { summary: string };
-    output: null;
-  };
   search_project: {
-    input: { summary: string };
-    output: null;
-  };
-  read_source: {
     input: { summary: string };
     output: null;
   };

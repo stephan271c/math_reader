@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  citationTargetFromReadFileSource,
   citationTargetFromStatementCitationTarget,
   citationTargetFromStatementMention,
   citationTargetsFromMessageParts,
@@ -64,7 +65,7 @@ test("read results expose one dedicated exact-range citation target", () => {
       data: {
         document_title: "Alpha Notes",
         show_document_label: false,
-        requested_offset: 20,
+        requested_start_line: 20,
         effective_limit: 10,
         start_line: 20,
         end_line: 29,
@@ -93,8 +94,26 @@ test("read results expose one dedicated exact-range citation target", () => {
       endLine: 29,
       pageIndices: [2],
       regions: [{ page_index: 2, bbox_2d: [1, 2, 3, 4] }],
+      snippet: "Exact text",
     },
   ]);
+});
+
+test("read citation previews preserve complete source Markdown beyond the tool summary", () => {
+  const snippet = `**Adjoints**: $F \\cong G$.\n\n${"Full passage. ".repeat(100)}\n\nFinal cited line.`;
+  const target = citationTargetFromReadFileSource(
+    {
+      citationId: "doc-1:read:20-29",
+      documentId: "doc-1",
+      title: "Alpha Notes",
+      startLine: 20,
+      endLine: 29,
+      regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+      snippet,
+    },
+    "Short tool summary…",
+  );
+  assert.equal(target.snippet, snippet);
 });
 
 test("RAG sources ignore entries without drawable regions", () => {

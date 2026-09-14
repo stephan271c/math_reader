@@ -22,7 +22,6 @@ from app.chat.assistant_payloads import (
     AssistantRagSourcesData,
     AssistantReadFileArtifact,
     AssistantReadFileDisplayData,
-    AssistantSavedArtifactReceipt,
     AssistantStatementSearchSourceData,
 )
 from app.chat.public_metadata import (
@@ -179,7 +178,7 @@ class ArtifactCitationProvenance(_OriginalEvidence):
                 data = AssistantReadFileDisplayData(
                     document_title=source.title[:TOOL_DOCUMENT_TITLE_MAX_CHARS],
                     show_document_label=True,
-                    requested_offset=source.requested_offset,
+                    requested_start_line=source.requested_start_line,
                     effective_limit=source.effective_limit,
                     start_line=source.start_line,
                     end_line=source.end_line,
@@ -261,16 +260,6 @@ class ArtifactCitationProvenance(_OriginalEvidence):
         return AssistantCitationExclusionsData(
             canonicalIds=tuple(sorted(canonical_ids)), aliases=tuple(sorted(aliases))
         )
-
-
-class ArtifactTaskResult(_OriginalEvidence):
-    """Committed subagent writes and original evidence handed back to its caller."""
-
-    kind: Literal["saved_artifacts"] = "saved_artifacts"
-    receipts: tuple[AssistantSavedArtifactReceipt, ...] = ()
-    citation_provenance: ArtifactCitationProvenance = Field(
-        default_factory=ArtifactCitationProvenance
-    )
 
 
 def _source_references(source: ArtifactSourceEvidence) -> set[str]:

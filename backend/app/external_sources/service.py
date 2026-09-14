@@ -1,6 +1,6 @@
 """Chat-facing adapter over local external-source retrieval and line reading.
 
-Model-visible reads use source-native names and document-relative line offsets.
+Model-visible reads use source-native names and document-relative start lines.
 Artifact identities and retrieval diagnostics stay behind this boundary.
 """
 
@@ -119,7 +119,7 @@ class ExternalSourceFetchResponse:
     source: ExternalSourceServiceSource
     title: str
     text: str
-    next_offset: int | None
+    next_line: int | None
     evidence: ExternalSourceEvidence
     source_ref: str | None
 
@@ -242,7 +242,7 @@ async def fetch_external_source(
     session_factory: async_sessionmaker[AsyncSession],
     source: ExternalSourceServiceSource,
     reference: str,
-    offset: int = 1,
+    start_line: int = 1,
     limit: int = EXTERNAL_SOURCE_READ_DEFAULT_LIMIT,
     diagnostic_context: ExternalSourceDiagnosticContext | None = None,
     source_ref_allocator: ExternalSourceCitationRefAllocator | None = None,
@@ -254,7 +254,7 @@ async def fetch_external_source(
             session_factory=session_factory,
             source=source,
             reference=reference,
-            offset=offset,
+            start_line=start_line,
             limit=limit,
             source_ref_allocator=(
                 source_ref_allocator or ExternalSourceCitationRefAllocator()
@@ -291,7 +291,7 @@ async def _fetch_external_source(
     session_factory: async_sessionmaker[AsyncSession],
     source: ExternalSourceServiceSource,
     reference: str,
-    offset: int,
+    start_line: int,
     limit: int,
     source_ref_allocator: ExternalSourceCitationRefAllocator,
 ) -> ExternalSourceFetchResponse:
@@ -302,10 +302,8 @@ async def _fetch_external_source(
             f"External-source limit must be between 1 and {EXTERNAL_SOURCE_READ_MAX_LIMIT}."
         )
 
-    if type(offset) is not int or offset < 1:
-        raise ExternalSourceInputError(
-            "External-source offset must be a positive one-based line; restart at 1."
-        )
+    if type(start_line) is not int or start_line < 1:
+        raise ExternalSourceInputError("External-source start_line must be at least 1.")
     if not isinstance(reference, str) or not reference.strip():
         raise ExternalSourceInputError(
             "Copy an exact source/reference pair from search_external_sources."
@@ -337,7 +335,9 @@ async def _fetch_external_source(
                 "The article has no readable text. Use another search result or try later."
             )
 
-        window = _read_markdown_lines(document.markdown, offset=offset, limit=limit)
+        window = _read_markdown_lines(
+            document.markdown, start_line=start_line, limit=limit
+        )
         source_ref = (
             source_ref_allocator.reserve(1)[0]
             if source_value in CITABLE_EXTERNAL_SOURCES
@@ -345,7 +345,7 @@ async def _fetch_external_source(
         )
         start_offset, end_offset = _line_window_character_span(
             document.markdown,
-            start_line=offset,
+            start_line=start_line,
             end_line=window.end_line,
             truncated_by=window.truncated_by,
             canonical_text=window.canonical_text,
@@ -413,33 +413,10 @@ async def _fetch_external_source(
             source=source_value.value,  # type: ignore[arg-type]
             title=document.title,
             text=model_text,
-            next_offset=window.next_offset,
+            next_line=window.next_line,
             evidence=evidence,
             source_ref=source_ref,
         )
-
-
-async def read_local_source_markdown(
-    *,
-    session_factory: async_sessionmaker[AsyncSession],
-    source: ExternalSource,
-    reference: str,
-) -> str | None:
-    """Read one exact stored article, without retrieval or citation side effects."""
-
-    try:
-        async with session_factory() as session:
-            document = await _resolve_read_document(
-                session,
-                select(ExternalSourceDocument),
-                source=source,
-                reference=reference,
-            )
-            return document.markdown if document is not None else None
-    except _TEMPORARY_STORAGE_ERRORS as exc:
-        raise ExternalSourceUnavailableError(
-            "External-source storage is temporarily unavailable."
-        ) from exc
 
 
 async def _resolve_read_document(
@@ -474,7 +451,7 @@ async def _resolve_read_document(
     if document is not None:
         return document
     # Stacks tags are source-owned unique identities in the existing catalog.
-    # A tag locates its containing chapter; offset always remains chapter-relative.
+    # A tag locates its containing chapter; start_line always remains chapter-relative.
     if re.fullmatch(r"[0-9A-Z]{4}", reference):
         return (
             (
@@ -539,7 +516,7 @@ async def _search_items(
                     reference=_native_read_reference(
                         result.source.value, result.source_key, result.canonical_url
                     ),
-                    offset=result.offset,
+                    start_line=result.start_line,
                 ),
                 title=result.title,
                 text=result.model_text[:EXTERNAL_SOURCE_SEARCH_RESULT_MAX_CHARS],
@@ -920,26 +897,26 @@ async def _read_reference_locations(
             reference=_native_read_reference(
                 document.source, document.source_key, document.canonical_url
             ),
-            offset=_markdown_line_offset(document.markdown, character_offset),
+            start_line=_markdown_start_line(document.markdown, character_offset),
         )
     return locations
 
 
-def _markdown_line_offset(markdown: str, character_offset: int) -> int:
+def _markdown_start_line(markdown: str, character_offset: int) -> int:
     return markdown.count("\n", 0, character_offset) + 1
 
 
-def _read_markdown_lines(markdown: str, *, offset: int, limit: int) -> LineWindow:
+def _read_markdown_lines(markdown: str, *, start_line: int, limit: int) -> LineWindow:
     lines = markdown.splitlines()
     total_lines = len(lines)
-    if offset > total_lines:
+    if start_line > total_lines:
         raise ExternalSourceInputError(
-            f"External-source offset {offset} is beyond the article "
-            f"({total_lines} lines total). Choose a one-based offset from 1 to "
+            f"External-source start_line {start_line} is beyond the article "
+            f"({total_lines} lines total). Choose a start_line from 1 to "
             f"{total_lines}, or restart at 1."
         )
 
-    return render_line_window(lines, offset=offset, limit=limit)
+    return render_line_window(lines, start_line=start_line, limit=limit)
 
 
 _TEMPORARY_STORAGE_ERRORS = (
@@ -1048,6 +1025,5 @@ __all__ = [
     "ExternalSourceUnavailableError",
     "encode_article_id",
     "fetch_external_source",
-    "read_local_source_markdown",
     "search_external_sources",
 ]

@@ -121,7 +121,7 @@ class ArxivReadWindow:
     fetched_at: datetime
     text: str
     canonical_text: str
-    next_offset: int | None
+    next_line: int | None
 
 
 class _KeyedReadLocks:
@@ -290,13 +290,13 @@ class ArxivResearchService:
         self,
         reference: str,
         *,
-        offset: int = 1,
+        start_line: int = 1,
         limit: int = ARXIV_READ_DEFAULT_LIMIT,
     ) -> ArxivReadWindow:
         """Resolve current metadata before reading its immutable exact snapshot.
 
         A supplied version suffix does not pin research reads. Metadata freshness
-        uses the existing fifteen-minute cache; updates may shift line offsets.
+        uses the existing fifteen-minute cache; updates may shift line positions.
         """
 
         try:
@@ -305,10 +305,8 @@ class ArxivResearchService:
             raise ArxivResearchContractError(
                 "Use an arXiv identifier from search_arxiv with source='arxiv'."
             ) from exc
-        if type(offset) is not int or offset < 1:
-            raise ArxivReadPositionError(
-                "arXiv offset must be a positive one-based line; restart at 1."
-            )
+        if type(start_line) is not int or start_line < 1:
+            raise ArxivReadPositionError("arXiv start_line must be at least 1.")
         if type(limit) is not int or not 1 <= limit <= ARXIV_READ_MAX_LIMIT:
             raise ArxivResearchContractError(
                 f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}."
@@ -319,20 +317,20 @@ class ArxivResearchService:
             limit=1,
         )
         exact_id = results[0].versioned_arxiv_id
-        return await self.read(exact_id, offset=offset, limit=limit)
+        return await self.read(exact_id, start_line=start_line, limit=limit)
 
     async def read(
         self,
         versioned_arxiv_id: str,
         *,
-        offset: int = 1,
+        start_line: int = 1,
         limit: int = ARXIV_READ_DEFAULT_LIMIT,
     ) -> ArxivReadWindow:
         """Read one already resolved exact-version snapshot."""
 
         exact_id = admit_versioned_arxiv_id(versioned_arxiv_id)
-        if type(offset) is not int or offset < 1:
-            raise ArxivReadPositionError("arXiv read offset must be a positive integer")
+        if type(start_line) is not int or start_line < 1:
+            raise ArxivReadPositionError("arXiv start_line must be at least 1.")
         if type(limit) is not int or not 1 <= limit <= ARXIV_READ_MAX_LIMIT:
             raise ArxivResearchContractError(
                 f"arXiv read limit must be from 1 to {ARXIV_READ_MAX_LIMIT}"
@@ -350,12 +348,12 @@ class ArxivResearchService:
         lines = snapshot.markdown.splitlines()
         if not snapshot.markdown.strip():
             raise ArxivResearchServiceError("The arXiv snapshot has no readable text.")
-        if offset > len(lines):
+        if start_line > len(lines):
             raise ArxivReadPositionError(
-                f"arXiv offset {offset} is beyond the paper. Choose a one-based "
-                f"offset from 1 to {len(lines)}, or restart at 1."
+                f"arXiv start_line {start_line} is beyond the paper. Choose a "
+                f"start_line from 1 to {len(lines)}, or restart at 1."
             )
-        window = render_line_window(lines, offset=offset, limit=limit)
+        window = render_line_window(lines, start_line=start_line, limit=limit)
         return ArxivReadWindow(
             versioned_arxiv_id=snapshot.versioned_arxiv_id,
             title=snapshot.title,
@@ -364,7 +362,7 @@ class ArxivResearchService:
             fetched_at=snapshot.fetched_at,
             text=window.text,
             canonical_text=window.canonical_text,
-            next_offset=window.next_offset,
+            next_line=window.next_line,
         )
 
     async def _load_and_touch_snapshot(

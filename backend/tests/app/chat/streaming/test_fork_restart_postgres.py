@@ -74,14 +74,6 @@ async def test_fork_reopens_after_source_deletion_with_transcript_citations_and_
         responses=[
             _call(
                 "write_file",
-                {
-                    "file_path": "/scratch/work.md",
-                    "content": "Private working evidence",
-                },
-                "save-scratch",
-            ),
-            _call(
-                "write_file",
                 {"file_path": "/notes/proof.md", "content": "Committed project proof"},
                 "save-note",
             ),
@@ -89,22 +81,13 @@ async def test_fork_reopens_after_source_deletion_with_transcript_citations_and_
                 "read_file",
                 {
                     "file_path": document_virtual_path(document_id),
-                    "offset": 0,
+                    "start_line": 1,
                     "limit": 1,
                 },
                 "read-evidence",
             ),
             AIMessage(content="Evidence is available."),
             AIMessage(content="Annotation reviewed."),
-            _call(
-                "edit_file",
-                {
-                    "file_path": "/scratch/work.md",
-                    "old_string": "Private working evidence",
-                    "new_string": "Later private source change",
-                },
-                "change-scratch",
-            ),
             _call(
                 "edit_file",
                 {
@@ -128,9 +111,32 @@ async def test_fork_reopens_after_source_deletion_with_transcript_citations_and_
             yield saver
 
     def assembled_agent(*, checkpointer, session_factory, **kwargs):
-        return create_test_pdf_chat_agent(
+        agent = create_test_pdf_chat_agent(
             model=model, checkpointer=checkpointer, session_factory=session_factory
         )
+        seed_turn_input = agent.aseed_turn_input
+
+        async def seed_checkpoint_files(agent_input, config):
+            seeded = await seed_turn_input(agent_input, config)
+            # Checkpoint file state is internal; public writes only save notes.
+            content = {
+                "Prepare the evidence": "Private working evidence",
+                "Make a later change": "Later private source change",
+            }.get(agent_input["messages"][-1].content)
+            if content is None:
+                return seeded
+            return await agent.aupdate_state(
+                seeded,
+                {
+                    "files": {
+                        "/scratch/work.md": {"content": content, "encoding": "utf-8"}
+                    }
+                },
+                as_node="__start__",
+            )
+
+        monkeypatch.setattr(agent, "aseed_turn_input", seed_checkpoint_files)
+        return agent
 
     monkeypatch.setattr(
         "app.chat.agent.runtime.generate_checkpointer", persistent_checkpointer

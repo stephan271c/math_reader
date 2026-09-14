@@ -24,7 +24,6 @@ from app.chat.assistant_payloads import (
     AssistantCitationPdfTarget as CitationPdfTarget,
     AssistantRagCitationSource as RagCitationSource,
     AssistantRagSourcesData as RagSourcesData,
-    AssistantProjectDocumentsDisplayData as ProjectDocumentsDisplayData,
     AssistantReadFileDisplayData as ReadFileDisplayData,
     AssistantSavedArtifactDisplayData,
     AssistantExternalSourceToolDisplayData as ExternalSourceToolDisplayData,
@@ -238,13 +237,6 @@ class DataReadFileResultChunk(StreamChunkModel):
         )
 
 
-class DataProjectDocumentsResultChunk(StreamChunkModel):
-    type: Literal["data-project-documents-result"] = "data-project-documents-result"
-    id: str
-    data: ProjectDocumentsDisplayData
-    transient: bool | None = None
-
-
 class DataSavedArtifactResultChunk(StreamChunkModel):
     type: Literal["data-saved-artifact-result"] = "data-saved-artifact-result"
     id: str
@@ -325,7 +317,6 @@ StreamChunk = Annotated[
     | DataStatementSearchSourceChunk
     | DataRagSourcesChunk
     | DataReadFileResultChunk
-    | DataProjectDocumentsResultChunk
     | DataExternalSourceToolResultChunk
     | DataSavedArtifactResultChunk
     | DataCitationExclusionsChunk

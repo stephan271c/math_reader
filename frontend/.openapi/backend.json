@@ -865,9 +865,9 @@
             "title": "Kind",
             "type": "string"
           },
-          "requestedOffset": {
+          "requestedStartLine": {
             "minimum": 1.0,
-            "title": "Requestedoffset",
+            "title": "Requestedstartline",
             "type": "integer"
           },
           "source": {
@@ -914,7 +914,7 @@
           "kind",
           "documentId",
           "title",
-          "requestedOffset",
+          "requestedStartLine",
           "effectiveLimit",
           "totalLines",
           "startLine",
@@ -927,7 +927,7 @@
       },
       "AssistantReadFileCitationSource": {
         "additionalProperties": false,
-        "description": "Exact drawable range returned by a project ``read_source`` call.",
+        "description": "Exact drawable range returned by a project ``read_file`` call.",
         "properties": {
           "citationId": {
             "title": "Citationid",
@@ -941,6 +941,17 @@
             "minimum": 1.0,
             "title": "Endline",
             "type": "integer"
+          },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
           },
           "startLine": {
             "minimum": 1.0,
@@ -1099,12 +1110,7 @@
           "tool-read_file",
           "tool-write_file",
           "tool-edit_file",
-          "tool-grep",
-          "tool-task",
-          "tool-write_todos",
-          "tool-list_project_documents",
           "tool-search_project",
-          "tool-read_source",
           "tool-search_statements",
           "tool-search_external_sources",
           "tool-search_arxiv",
@@ -1370,9 +1376,6 @@
                 },
                 {
                   "$ref": "#/components/schemas/PublicReadFileResultPart"
-                },
-                {
-                  "$ref": "#/components/schemas/PublicProjectDocumentsResultPart"
                 },
                 {
                   "$ref": "#/components/schemas/PublicExternalSourceToolResultPart"
@@ -2810,7 +2813,6 @@
         "enum": [
           "agent_chat",
           "statement_extraction",
-          "subagent_default",
           "title_generation"
         ],
         "title": "LlmTaskKind",
@@ -4353,96 +4355,6 @@
         "title": "PublicExternalSourceToolResultPart",
         "type": "object"
       },
-      "PublicProjectDocumentDisplay": {
-        "additionalProperties": false,
-        "properties": {
-          "status": {
-            "enum": [
-              "no_ocr_markdown",
-              "ocr_markdown_no_rag_chunks",
-              "fully_indexed"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "title": {
-            "maxLength": 160,
-            "title": "Title",
-            "type": "string"
-          }
-        },
-        "required": [
-          "title",
-          "status"
-        ],
-        "title": "PublicProjectDocumentDisplay",
-        "type": "object"
-      },
-      "PublicProjectDocumentsDisplayData": {
-        "additionalProperties": false,
-        "properties": {
-          "document_count": {
-            "minimum": 0.0,
-            "title": "Document Count",
-            "type": "integer"
-          },
-          "documents": {
-            "items": {
-              "$ref": "#/components/schemas/PublicProjectDocumentDisplay"
-            },
-            "maxItems": 5,
-            "title": "Documents",
-            "type": "array"
-          },
-          "omitted_count": {
-            "minimum": 0.0,
-            "title": "Omitted Count",
-            "type": "integer"
-          },
-          "toolCallId": {
-            "minLength": 1,
-            "title": "Toolcallid",
-            "type": "string"
-          },
-          "truncated": {
-            "title": "Truncated",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "document_count",
-          "documents",
-          "omitted_count",
-          "truncated"
-        ],
-        "title": "PublicProjectDocumentsDisplayData",
-        "type": "object"
-      },
-      "PublicProjectDocumentsResultPart": {
-        "additionalProperties": false,
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/PublicProjectDocumentsDisplayData"
-          },
-          "id": {
-            "minLength": 1,
-            "title": "Id",
-            "type": "string"
-          },
-          "type": {
-            "const": "data-project-documents-result",
-            "title": "Type",
-            "type": "string"
-          }
-        },
-        "required": [
-          "id",
-          "type",
-          "data"
-        ],
-        "title": "PublicProjectDocumentsResultPart",
-        "type": "object"
-      },
       "PublicRagCitationSource": {
         "additionalProperties": false,
         "properties": {
@@ -4621,6 +4533,17 @@
             "title": "Regions",
             "type": "array"
           },
+          "snippet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snippet"
+          },
           "startLine": {
             "minimum": 1.0,
             "title": "Startline",
@@ -4666,9 +4589,9 @@
             "title": "Preview",
             "type": "string"
           },
-          "requested_offset": {
+          "requested_start_line": {
             "minimum": 1.0,
-            "title": "Requested Offset",
+            "title": "Requested Start Line",
             "type": "integer"
           },
           "show_document_label": {
@@ -4704,7 +4627,7 @@
         "required": [
           "document_title",
           "show_document_label",
-          "requested_offset",
+          "requested_start_line",
           "effective_limit",
           "start_line",
           "end_line",

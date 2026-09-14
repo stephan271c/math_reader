@@ -5,7 +5,6 @@ import json
 from langchain_core.messages import AIMessage, ToolMessage
 import pytest
 
-from app.chat.agent.provider_retry import PROVIDER_RETRY_COUNT_METADATA_KEY
 from app.chat.message_parts_v1 import MessagePartsDocumentV1
 from tests.e2e.live_model_evidence import (
     LiveModelEvidenceError,
@@ -13,7 +12,6 @@ from tests.e2e.live_model_evidence import (
     _require_arxiv_path,
     _require_sources_path,
     _require_persisted_final_answer,
-    _provider_retry_count,
     _scenario_classification,
     _persisted_correlations,
     _tool_calls,
@@ -35,7 +33,7 @@ def _successful_result(
     article_id: str = SYNTHETIC_ARXIV_ID,
 ) -> ToolMessage:
     return ToolMessage(
-        content=json.dumps(content),
+        content=content["text"] if name == "read_file" else json.dumps(content),
         name=name,
         tool_call_id=call_id,
         status="success",
@@ -58,7 +56,7 @@ def _successful_result(
                     }
                 ],
             }
-            if name == "read_source"
+            if name == "read_file"
             else {"entries": []}
         ),
     )
@@ -119,6 +117,7 @@ def _search_arxiv_content(
                 "updated": "2013-01-02",
                 "source": "arxiv",
                 "reference": reference,
+                "file_path": f"/external/arxiv/{reference}.md",
             }
         ]
     }
@@ -128,8 +127,6 @@ def _arxiv_read_content(
     *, title: str = "A Completely Invented Paper Title"
 ) -> dict[str, object]:
     return {
-        "next_offset": None,
-        "source": "arxiv",
         "text": "Every invented lantern has a synthetic blue edge.",
         "title": title,
     }
@@ -254,12 +251,12 @@ def test_arxiv_evidence_links_read_to_later_matching_search_result() -> None:
             tool_calls=[
                 _call(
                     "read-1",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 )
             ],
         ),
-        _successful_result("read-1", "read_source", _arxiv_read_content()),
+        _successful_result("read-1", "read_file", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -293,14 +290,14 @@ def test_arxiv_evidence_accepts_arbitrary_title_but_skips_unrelated_read() -> No
             tool_calls=[
                 _call(
                     "read-unrelated",
-                    "read_source",
-                    {"source": "arxiv", "reference": UNRELATED_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{UNRELATED_ARXIV_ID}.md"},
                 )
             ],
         ),
         _successful_result(
             "read-unrelated",
-            "read_source",
+            "read_file",
             _arxiv_read_content(title="A Different Invented Paper"),
             article_id=UNRELATED_ARXIV_ID,
         ),
@@ -309,14 +306,14 @@ def test_arxiv_evidence_accepts_arbitrary_title_but_skips_unrelated_read() -> No
             tool_calls=[
                 _call(
                     "read-matching",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 )
             ],
         ),
         _successful_result(
             "read-matching",
-            "read_source",
+            "read_file",
             _arxiv_read_content(title=arbitrary_title),
         ),
     )
@@ -337,12 +334,12 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
             tool_calls=[
                 _call(
                     "read-early",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 )
             ],
         ),
-        _successful_result("read-early", "read_source", _arxiv_read_content()),
+        _successful_result("read-early", "read_file", _arxiv_read_content()),
         AIMessage(
             content="",
             tool_calls=[
@@ -358,7 +355,7 @@ def test_arxiv_read_before_search_does_not_satisfy_scenario() -> None:
 
     calls, results = _tool_calls(messages)
 
-    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_file"):
         _require_arxiv_path(calls, results)
 
 
@@ -374,19 +371,19 @@ def test_search_arxiv_and_read_in_same_ai_message_do_not_satisfy_scenario() -> N
                 ),
                 _call(
                     "read-early",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 ),
             ],
         ),
         _successful_result("search-1", "search_arxiv", _search_arxiv_content()),
-        _successful_result("read-early", "read_source", _arxiv_read_content()),
+        _successful_result("read-early", "read_file", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
 
     assert calls[0]["result_message_index"] > calls[1]["message_index"]
-    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_file"):
         _require_arxiv_path(calls, results)
 
 
@@ -416,21 +413,21 @@ def test_arxiv_invalid_search_or_read_does_not_satisfy_scenario(
             tool_calls=[
                 _call(
                     "read-1",
-                    "read_source",
-                    {"source": "arxiv", "reference": read_id},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{read_id}.md"},
                 )
             ],
         ),
         (
-            _failed_result("read-1", "read_source")
+            _failed_result("read-1", "read_file")
             if invalid_path == "failed_read"
-            else _successful_result("read-1", "read_source", _arxiv_read_content())
+            else _successful_result("read-1", "read_file", _arxiv_read_content())
         ),
     )
 
     calls, results = _tool_calls(messages)
 
-    with pytest.raises(LiveModelEvidenceError, match="followed by read_source"):
+    with pytest.raises(LiveModelEvidenceError, match="followed by read_file"):
         _require_arxiv_path(calls, results)
 
 
@@ -446,24 +443,24 @@ def test_arxiv_premature_read_can_recover_with_later_model_round() -> None:
                 ),
                 _call(
                     "read-premature",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 ),
             ],
         ),
         _successful_result("search-1", "search_arxiv", _search_arxiv_content()),
-        _successful_result("read-premature", "read_source", _arxiv_read_content()),
+        _successful_result("read-premature", "read_file", _arxiv_read_content()),
         AIMessage(
             content="",
             tool_calls=[
                 _call(
                     "read-corrected",
-                    "read_source",
-                    {"source": "arxiv", "reference": SYNTHETIC_ARXIV_ID},
+                    "read_file",
+                    {"file_path": f"/external/arxiv/{SYNTHETIC_ARXIV_ID}.md"},
                 )
             ],
         ),
-        _successful_result("read-corrected", "read_source", _arxiv_read_content()),
+        _successful_result("read-corrected", "read_file", _arxiv_read_content()),
     )
 
     calls, results = _tool_calls(messages)
@@ -522,51 +519,6 @@ def test_duplicate_tool_call_id_is_rejected() -> None:
 
     with pytest.raises(LiveModelEvidenceError, match="not unique"):
         _tool_calls(messages)
-
-
-def test_provider_retries_remain_internal_to_one_logical_model_round() -> None:
-    message = AIMessage(
-        content="",
-        response_metadata={PROVIDER_RETRY_COUNT_METADATA_KEY: 25},
-        tool_calls=[
-            _call(
-                "search-1",
-                "search_external_sources",
-                {"query": "category theory", "sources": ["nlab", "stacks"]},
-            )
-        ],
-    )
-    messages = (
-        message,
-        _successful_result("search-1", "search_external_sources", _sources_content()),
-    )
-    calls, _ = _tool_calls(messages)
-    sequence = _attempt_sequence(messages, calls)
-
-    assert [item for item in sequence if item["kind"] == "model_call"] == [
-        {"kind": "model_call", "model_round": 1, "status": "success"},
-    ]
-    assert _provider_retry_count(messages) == 25
-    assert (
-        _scenario_classification(calls, corrected=False, provider_retry_count=25)
-        == "recovered"
-    )
-
-
-@pytest.mark.parametrize(
-    "response_metadata",
-    ({}, {PROVIDER_RETRY_COUNT_METADATA_KEY: "two"}),
-)
-def test_provider_retry_diagnostics_are_optional(
-    response_metadata: dict[str, object],
-) -> None:
-    messages = (AIMessage(content="answer", response_metadata=response_metadata),)
-
-    assert _attempt_sequence(messages, ()) == [
-        {"kind": "model_call", "model_round": 1, "status": "success"},
-        {"kind": "final_answer", "non_empty": True},
-    ]
-    assert _provider_retry_count(messages) == 0
 
 
 def test_repeated_attempts_retain_persisted_ids_and_companion_correlations() -> None:

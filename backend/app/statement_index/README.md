@@ -81,11 +81,12 @@ Deliberate statement search retains its forgiving lookup rules. Stored assistant
 annotations are immutable history: this policy applies when new annotations are
 created; it does not rewrite earlier answers.
 
-Each model-facing statement match includes `source="project"` and the document's
-exact stored filename as `reference`, so `read_source` can expand its context.
+Each model-facing statement match includes the document's virtual `file_path`.
 When its accepted character span resolves in current OCR Markdown, the result
-also includes a one-based suggested line `offset`; otherwise the position is
-omitted. This locator is independent of the existing `source_ref` citation marker.
+also includes a `start_line` starting at 1; pass both to `read_file` when more
+surrounding context is useful. An unavailable position is omitted. The stored
+filename remains a display reference, while `source_ref` identifies citation
+evidence independently of the reading location.
 
 ## Key invariants
 

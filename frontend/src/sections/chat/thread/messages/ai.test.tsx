@@ -31,13 +31,13 @@ test("assistant loading indicator exposes an accessible status", () => {
   );
 });
 
-test("pending unified reader has a generic source label before input arrives", () => {
+test("pending virtual-file reader has a generic source label before input arrives", () => {
   const message: AssistantChatMessage = {
     id: "assistant-pending-read",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "pending-read",
         state: "input-streaming",
       },
@@ -65,7 +65,7 @@ test("restored Wikipedia evidence renders artifact Markdown safely", async () =>
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "wikipedia-fetch",
         state: "output-available",
         input: { summary: "Wikipedia: Synthetic Fixture Article" },
@@ -184,7 +184,7 @@ test("restored arXiv evidence shows exact text and canonical link", async () => 
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "arxiv-read",
         state: "output-available",
         input: { summary: "arXiv: 2012.40076v2" },
@@ -302,7 +302,7 @@ test("activity uses stable active labels and preserves disclosure state when ser
         state: "streaming",
       },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-activity",
         state: "input-available",
         input: { summary: "List available documents" },
@@ -555,7 +555,7 @@ test("three persisted reasoning blocks retain independent durations around tools
         providerMetadata: { mathReader: { durationMs: 1_000 } },
       },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-three-thoughts",
         state: "output-available",
         input: { summary: "List documents" },
@@ -568,7 +568,7 @@ test("three persisted reasoning blocks retain independent durations around tools
         providerMetadata: { mathReader: { durationMs: 2_000 } },
       },
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-three-thoughts",
         state: "output-available",
         input: { summary: "Read source" },
@@ -615,21 +615,11 @@ test("structured tool results do not split one completed activity disclosure", (
         providerMetadata: { mathReader: { durationMs: 2_000 } },
       },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-ordered-parts",
         state: "output-available",
         input: { summary: "List documents in order" },
         output: null,
-      },
-      {
-        type: "data-project-documents-result",
-        id: "list-ordered-parts-result",
-        data: {
-          document_count: 1,
-          documents: [{ title: "Notes", status: "fully_indexed" }],
-          omitted_count: 0,
-          truncated: false,
-        },
       },
       {
         type: "reasoning",
@@ -638,7 +628,7 @@ test("structured tool results do not split one completed activity disclosure", (
         providerMetadata: { mathReader: { durationMs: 3_000 } },
       },
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-ordered-parts",
         state: "output-available",
         input: { summary: "Read the relevant source" },
@@ -650,7 +640,7 @@ test("structured tool results do not split one completed activity disclosure", (
         data: {
           document_title: "Notes",
           show_document_label: false,
-          requested_offset: 1,
+          requested_start_line: 1,
           effective_limit: 5,
           start_line: 1,
           end_line: 5,
@@ -679,7 +669,7 @@ test("structured tool results do not split one completed activity disclosure", (
   assert.ok(view.getByText("Thought for 2 s"));
   assert.ok(view.getByText("Thought for 3 s"));
   const listStatus = view.getByRole("status", {
-    name: "list project documents: Completed",
+    name: "ls: Completed",
   });
   const readStatus = view.getByRole("status", {
     name: "Reading source: Completed",
@@ -703,21 +693,11 @@ test("user-visible assistant text is the only activity segment boundary", () => 
         providerMetadata: { mathReader: { durationMs: 2_000 } },
       },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-before-response",
         state: "output-available",
         input: { summary: "List documents" },
         output: null,
-      },
-      {
-        type: "data-project-documents-result",
-        id: "list-before-response-result",
-        data: {
-          document_count: 0,
-          documents: [],
-          omitted_count: 0,
-          truncated: false,
-        },
       },
       { type: "text", text: "I found the relevant document.", state: "done" },
       {
@@ -727,7 +707,7 @@ test("user-visible assistant text is the only activity segment boundary", () => 
         providerMetadata: { mathReader: { durationMs: 3_000 } },
       },
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-after-response",
         state: "output-available",
         input: { summary: "Read the source" },
@@ -780,7 +760,7 @@ test("tool summaries expose their current state and relevant context", () => {
     role: "assistant",
     parts: [
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-1",
         state: "output-available",
         input: { summary: "Listed project documents" },
@@ -1087,13 +1067,13 @@ test("statement tool markers hydrate missing geometry before navigation", async 
   await waitFor(() => assert.deepEqual(highlighted, ["doc-1"]));
 });
 
-test("read and document-list cards render bounded result summaries", async () => {
+test("read cards render bounded summaries and inventory calls remain compact", async () => {
   const message: AssistantChatMessage = {
     id: "assistant-tool-summaries",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-1",
         state: "output-available",
         input: { summary: "Starting at line 9, up to 20 lines" },
@@ -1106,7 +1086,7 @@ test("read and document-list cards render bounded result summaries", async () =>
         data: {
           document_title: "Notes",
           show_document_label: false,
-          requested_offset: 9,
+          requested_start_line: 9,
           effective_limit: 20,
           start_line: 9,
           end_line: 12,
@@ -1115,7 +1095,7 @@ test("read and document-list cards render bounded result summaries", async () =>
         },
       },
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-no-target",
         state: "output-available",
         input: { summary: "Starting at line 1, up to 5 lines" },
@@ -1128,7 +1108,7 @@ test("read and document-list cards render bounded result summaries", async () =>
         data: {
           document_title: "Notes",
           show_document_label: false,
-          requested_offset: 1,
+          requested_start_line: 1,
           effective_limit: 5,
           start_line: 1,
           end_line: 5,
@@ -1137,22 +1117,12 @@ test("read and document-list cards render bounded result summaries", async () =>
         },
       },
       {
-        type: "tool-list_project_documents",
+        type: "tool-ls",
         toolCallId: "list-1",
         state: "output-available",
         input: { summary: "All project documents" },
         output: null,
         title: "Listing documents",
-      },
-      {
-        type: "data-project-documents-result",
-        id: "list-1",
-        data: {
-          document_count: 7,
-          documents: [{ title: "Notes", status: "fully_indexed" }],
-          omitted_count: 6,
-          truncated: true,
-        },
       },
     ],
   };
@@ -1192,14 +1162,8 @@ test("read and document-list cards render bounded result summaries", async () =>
   const listCard = view.getByRole("status", {
     name: "Listing documents: Completed",
   });
-  await user.click(expandableSummary(listCard));
-  assert.match(
-    listCard.textContent ?? "",
-    /7 documents returned; more are available/,
-  );
-  assert.match(listCard.textContent ?? "", /and 6 more/);
-  assert.match(listCard.textContent ?? "", /Notes/);
-  assert.match(listCard.textContent ?? "", /Indexed/);
+  assert.equal(listCard.querySelector("summary"), null);
+  assert.match(listCard.textContent ?? "", /All project documents/);
 
   const noTargetCard = view.getByRole("status", {
     name: "Reading PDF markdown without geometry: Completed",
@@ -1218,14 +1182,14 @@ test("read and document-list cards render bounded result summaries", async () =>
   );
 });
 
-test("unified project read renders one exact-range marker and navigates all regions", async () => {
+test("project virtual-file read renders one exact-range marker and navigates all regions", async () => {
   const highlighted: unknown[] = [];
   const message: AssistantChatMessage = {
     id: "assistant-read-source",
     role: "assistant",
     parts: [
       {
-        type: "tool-read_source",
+        type: "tool-read_file",
         toolCallId: "read-source-1",
         state: "output-available",
         input: { summary: "Starting at line 20, up to 10 lines" },
@@ -1238,7 +1202,7 @@ test("unified project read renders one exact-range marker and navigates all regi
         data: {
           document_title: "Other Notes",
           show_document_label: true,
-          requested_offset: 20,
+          requested_start_line: 20,
           effective_limit: 10,
           start_line: 20,
           end_line: 29,

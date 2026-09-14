@@ -8,7 +8,6 @@ import pytest
 
 from app.chat.routes import RESUMABLE_STREAM_ID_HEADER
 from app.chat.streaming.protocol import (
-    DataProjectDocumentsResultChunk,
     DataRagSourcesChunk,
     DataStatementMentionAnnotationsChunk,
     ErrorChunk,
@@ -190,21 +189,12 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
         ),
         ToolInputAvailableChunk(
             toolCallId="tool-list",
-            toolName="list_project_documents",
+            toolName="ls",
             input={"summary": "List documents"},
             title="List documents",
             providerMetadata={"mathReader": {"partId": "tool-part-3"}},
         ),
         ToolOutputAvailableChunk(toolCallId="tool-list", output=None),
-        DataProjectDocumentsResultChunk(
-            id="tool-list",
-            data={
-                "document_count": 0,
-                "documents": [],
-                "omitted_count": 0,
-                "truncated": False,
-            },
-        ),
         ToolOutputAvailableChunk(toolCallId="tool-rag", output=None),
         DataRagSourcesChunk(
             id="tool-rag",
@@ -235,7 +225,7 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
         ),
         TextStartChunk(
             id="text-assistant-statement-annotations",
-            providerMetadata={"mathReader": {"partId": "text-6"}},
+            providerMetadata={"mathReader": {"partId": "text-5"}},
         ),
         TextDeltaChunk(
             id="text-assistant-statement-annotations",
@@ -243,11 +233,11 @@ def _tool_statement_annotation_contract_chunks() -> list[StreamChunk]:
         ),
         TextEndChunk(id="text-assistant-statement-annotations"),
         DataStatementMentionAnnotationsChunk(
-            id="annotations-7",
+            id="annotations-6",
             data={
                 "occurrences": [
                     {
-                        "text_part_index": 6,
+                        "text_part_index": 5,
                         "start_utf16": 7,
                         "end_utf16": 18,
                         "overlap_group": None,

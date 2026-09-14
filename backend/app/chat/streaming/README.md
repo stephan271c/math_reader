@@ -79,10 +79,10 @@ parallel streaming pipeline from them.
 - A tool-call ID is admitted once, and its output must match the registered tool
   name. Tool inputs, known outputs, and citation artifacts are validated before
   they are streamed or persisted; unsupported tool inputs are rejected.
-- `read_source` admits one compact output and a source-specific artifact:
+- `read_file` returns contiguous source text and a source-specific artifact:
   `kind: project` retains PDF geometry and line-range display data, while
   `kind: external` retains article evidence and arXiv acquisition provenance.
-  Both use the sole `tool-read_source` lifecycle part. Existing project and
+  Both use the `tool-read_file` lifecycle part. Project and
   external data-part types preserve navigation, citation previews, and snapshot
   references through storage and Fork without retaining a second reader schema.
 - The assistant message ID is shared by the start chunk, stream metadata,

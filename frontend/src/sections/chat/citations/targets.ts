@@ -224,6 +224,7 @@ export function citationTargetFromStatementSearchSource(
 
 export function citationTargetFromReadFileSource(
   source: ReadFileCitationSourceData,
+  preview: string,
 ): ReadCitationTarget {
   return {
     id: source.citationId,
@@ -234,6 +235,8 @@ export function citationTargetFromReadFileSource(
     startLine: source.startLine,
     endLine: source.endLine,
     ...targetGeometry(source.regions),
+    // Older messages only saved the short tool preview, sometimes with gutters.
+    snippet: source.snippet ?? preview.replace(/^\d{5,} \| ?/gm, ""),
   };
 }
 
@@ -258,7 +261,9 @@ export function citationTargetsFromMessageParts(
     }
 
     if (part.type === "data-read-file-result" && part.data.source) {
-      targets.push(citationTargetFromReadFileSource(part.data.source));
+      targets.push(
+        citationTargetFromReadFileSource(part.data.source, part.data.preview),
+      );
       continue;
     }
 

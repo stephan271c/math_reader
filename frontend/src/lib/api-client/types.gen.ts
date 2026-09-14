@@ -457,9 +457,9 @@ export type AssistantReadFileArtifact = {
      */
     kind: 'project';
     /**
-     * Requestedoffset
+     * Requestedstartline
      */
-    requestedOffset: number;
+    requestedStartLine: number;
     source: AssistantReadFileCitationSource | null;
     /**
      * Startline
@@ -482,7 +482,7 @@ export type AssistantReadFileArtifact = {
 /**
  * AssistantReadFileCitationSource
  *
- * Exact drawable range returned by a project ``read_source`` call.
+ * Exact drawable range returned by a project ``read_file`` call.
  */
 export type AssistantReadFileCitationSource = {
     /**
@@ -497,6 +497,10 @@ export type AssistantReadFileCitationSource = {
      * Endline
      */
     endLine: number;
+    /**
+     * Snippet
+     */
+    snippet?: string | null;
     /**
      * Startline
      */
@@ -572,7 +576,7 @@ export type AssistantStatementSearchSourceData = {
     toolCallId?: string | null;
 };
 
-export type AssistantToolPartType = 'tool-ls' | 'tool-read_file' | 'tool-write_file' | 'tool-edit_file' | 'tool-grep' | 'tool-task' | 'tool-write_todos' | 'tool-list_project_documents' | 'tool-search_project' | 'tool-read_source' | 'tool-search_statements' | 'tool-search_external_sources' | 'tool-search_arxiv' | 'tool-unavailable';
+export type AssistantToolPartType = 'tool-ls' | 'tool-read_file' | 'tool-write_file' | 'tool-edit_file' | 'tool-search_project' | 'tool-search_statements' | 'tool-search_external_sources' | 'tool-search_arxiv' | 'tool-unavailable';
 
 /**
  * CatalogRead
@@ -727,7 +731,7 @@ export type ChatAssistantHistoryMessageRead = {
     /**
      * Parts
      */
-    parts: Array<PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicProjectDocumentsResultPart | PublicExternalSourceToolResultPart | PublicSavedArtifactResultPart | PublicCitationExclusionsPart | PublicStatementMentionAnnotationsPart>;
+    parts: Array<PublicTextPart | PublicReasoningPart | PublicToolPart | PublicStatementSearchSourcePart | PublicRagSourcesPart | PublicReadFileResultPart | PublicExternalSourceToolResultPart | PublicSavedArtifactResultPart | PublicCitationExclusionsPart | PublicStatementMentionAnnotationsPart>;
     /**
      * Role
      */
@@ -1505,7 +1509,7 @@ export type GlmOcrPreference = {
 /**
  * LlmTaskKind
  */
-export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'subagent_default' | 'title_generation';
+export type LlmTaskKind = 'agent_chat' | 'statement_extraction' | 'title_generation';
 
 /**
  * ManualModelCreate
@@ -2314,61 +2318,6 @@ export type PublicExternalSourceToolResultPart = {
 };
 
 /**
- * PublicProjectDocumentDisplay
- */
-export type PublicProjectDocumentDisplay = {
-    /**
-     * Status
-     */
-    status: 'no_ocr_markdown' | 'ocr_markdown_no_rag_chunks' | 'fully_indexed';
-    /**
-     * Title
-     */
-    title: string;
-};
-
-/**
- * PublicProjectDocumentsDisplayData
- */
-export type PublicProjectDocumentsDisplayData = {
-    /**
-     * Document Count
-     */
-    document_count: number;
-    /**
-     * Documents
-     */
-    documents: Array<PublicProjectDocumentDisplay>;
-    /**
-     * Omitted Count
-     */
-    omitted_count: number;
-    /**
-     * Toolcallid
-     */
-    toolCallId?: string;
-    /**
-     * Truncated
-     */
-    truncated: boolean;
-};
-
-/**
- * PublicProjectDocumentsResultPart
- */
-export type PublicProjectDocumentsResultPart = {
-    data: PublicProjectDocumentsDisplayData;
-    /**
-     * Id
-     */
-    id: string;
-    /**
-     * Type
-     */
-    type: 'data-project-documents-result';
-};
-
-/**
  * PublicRagCitationSource
  */
 export type PublicRagCitationSource = {
@@ -2478,6 +2427,10 @@ export type PublicReadFileCitationSource = {
      */
     regions: Array<CitationRegionRead>;
     /**
+     * Snippet
+     */
+    snippet?: string | null;
+    /**
      * Startline
      */
     startLine: number;
@@ -2508,9 +2461,9 @@ export type PublicReadFileDisplayData = {
      */
     preview: string;
     /**
-     * Requested Offset
+     * Requested Start Line
      */
-    requested_offset: number;
+    requested_start_line: number;
     /**
      * Show Document Label
      */

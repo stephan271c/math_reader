@@ -359,7 +359,7 @@ def statement_search_model_result(
         "source_ref": _statement_citation_id(statement),
     }
     if record.markdown_start_line is not None:
-        result["offset"] = record.markdown_start_line - 1
+        result["start_line"] = record.markdown_start_line
     return result
 
 

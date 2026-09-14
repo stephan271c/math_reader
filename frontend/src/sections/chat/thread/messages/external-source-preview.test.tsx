@@ -15,6 +15,7 @@ import userEvent from "@testing-library/user-event";
 import { ExternalSourceCitationMarker } from "@/sections/chat/citations/external-source-citation-preview";
 import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover-provider";
 import { CitationButton } from "@/sections/chat/citations/citation-button";
+import { citationTargetsFromMessageParts } from "@/sections/chat/citations/targets";
 import type {
   ChunkCitationTarget,
   ExternalSourceCitationTarget,
@@ -233,6 +234,57 @@ test("statement citation hover renders stored Markdown and math", async (t) => {
   assert.ok(preview.querySelector(".max-h-80.overflow-y-auto"));
   assert.equal(marker.getAttribute("title"), null);
   await unmountPreview(view);
+});
+
+test("read-line citations render their saved passage after the shared 500 ms delay", async (t) => {
+  const advance = installFakeWindowTimers(t);
+  const [readTarget] = citationTargetsFromMessageParts([
+    {
+      type: "data-read-file-result",
+      id: "call-read",
+      data: {
+        document_title: "Basic Category Theory",
+        show_document_label: true,
+        requested_start_line: 3150,
+        effective_limit: 60,
+        start_line: 3150,
+        end_line: 3209,
+        total_lines: 4000,
+        preview: "**Adjoints** are unique up to isomorphism: $F \\cong G$.",
+        source: {
+          citationId: "document-1:read:3150-3209",
+          documentId: "document-1",
+          title: "Basic Category Theory",
+          startLine: 3150,
+          endLine: 3209,
+          regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
+        },
+      },
+    },
+  ]);
+  assert.equal(readTarget?.kind, "read");
+  const view = render(
+    <CitationPreviewPopoverProvider>
+      <CitationButton target={readTarget}>
+        Basic Category Theory: lines 3150–3209
+      </CitationButton>
+    </CitationPreviewPopoverProvider>,
+  );
+  t.after(() => unmountPreview(view));
+  const marker = view.getByRole("button", {
+    name: "Basic Category Theory: lines 3150–3209",
+  });
+  fireEvent.pointerEnter(marker);
+  act(() => advance(499));
+  assert.equal(view.queryByRole("tooltip"), null);
+  act(() => advance(1));
+  const preview = await view.findByRole("tooltip");
+  assert.equal(
+    (await within(preview).findByText("Adjoints")).tagName,
+    "STRONG",
+  );
+  assert.ok(preview.querySelector(".katex"));
+  assert.ok(within(preview).getByText("Lines 3150–3209"));
 });
 
 test("document citation markers transfer shared preview ownership", async () => {

@@ -9,8 +9,6 @@ export const aiSdkPdfChatDataPartSchemas = {
   "data-citation-exclusions": pdfChatDataPartSchemas["citation-exclusions"],
   "data-external-source-tool-result":
     pdfChatDataPartSchemas["external-source-tool-result"],
-  "data-project-documents-result":
-    pdfChatDataPartSchemas["project-documents-result"],
   "data-rag-sources": pdfChatDataPartSchemas["rag-sources"],
   "data-read-file-result": pdfChatDataPartSchemas["read-file-result"],
   "data-saved-artifact-result": pdfChatDataPartSchemas["saved-artifact-result"],

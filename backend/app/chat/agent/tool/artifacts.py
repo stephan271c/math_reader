@@ -104,7 +104,7 @@ def retrieval_model_result(
         ],
     }
     if item.markdown_start_line is not None:
-        result["offset"] = item.markdown_start_line - 1
+        result["start_line"] = item.markdown_start_line
     return result
 
 

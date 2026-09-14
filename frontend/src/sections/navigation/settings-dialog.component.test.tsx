@@ -265,29 +265,28 @@ test("settings dialog shows extraction defaults and saves concurrency overrides"
       return Response.json({ models: [] });
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json(
-        ["agent_chat", "statement_extraction", "subagent_default"].map(
-          (taskKind) =>
-            taskKind === "statement_extraction"
-              ? {
-                  taskKind,
-                  configured: true,
-                  available: true,
-                  providerSlug: "openai",
-                  providerDisplayName: "OpenAI",
-                  modelDisplayName: "Environment extraction model",
-                  remoteModelId: "environment-extraction-model",
-                  reasoningEffort: null,
-                }
-              : {
-                  taskKind,
-                  configured: false,
-                  available: false,
-                  providerSlug: null,
-                  providerDisplayName: null,
-                  modelDisplayName: null,
-                  remoteModelId: null,
-                  reasoningEffort: null,
-                },
+        ["agent_chat", "statement_extraction"].map((taskKind) =>
+          taskKind === "statement_extraction"
+            ? {
+                taskKind,
+                configured: true,
+                available: true,
+                providerSlug: "openai",
+                providerDisplayName: "OpenAI",
+                modelDisplayName: "Environment extraction model",
+                remoteModelId: "environment-extraction-model",
+                reasoningEffort: null,
+              }
+            : {
+                taskKind,
+                configured: false,
+                available: false,
+                providerSlug: null,
+                providerDisplayName: null,
+                modelDisplayName: null,
+                remoteModelId: null,
+                reasoningEffort: null,
+              },
         ),
       );
     }
@@ -553,16 +552,6 @@ test("statement extraction routes include Responses and save symbolic selections
       remoteModelId: "glm-5.3",
       providerDisplayName: "Z.ai",
       modelDisplayName: "GLM-5.3",
-      reasoningEffort: null,
-    },
-    {
-      taskKind: "subagent_default",
-      configured: false,
-      available: false,
-      providerSlug: null,
-      remoteModelId: null,
-      providerDisplayName: null,
-      modelDisplayName: null,
       reasoningEffort: null,
     },
   ];
@@ -1823,18 +1812,16 @@ test("manual connections keep manual model management during automatic refresh",
     }
     if (request.url.endsWith("/llm/task-selections")) {
       return Response.json(
-        ["agent_chat", "statement_extraction", "subagent_default"].map(
-          (taskKind) => ({
-            taskKind,
-            configured: false,
-            available: false,
-            providerSlug: null,
-            providerDisplayName: null,
-            modelDisplayName: null,
-            remoteModelId: null,
-            reasoningEffort: null,
-          }),
-        ),
+        ["agent_chat", "statement_extraction"].map((taskKind) => ({
+          taskKind,
+          configured: false,
+          available: false,
+          providerSlug: null,
+          providerDisplayName: null,
+          modelDisplayName: null,
+          remoteModelId: null,
+          reasoningEffort: null,
+        })),
       );
     }
     if (request.url.endsWith("/llm/route-options"))

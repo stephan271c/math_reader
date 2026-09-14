@@ -154,11 +154,11 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
             **assistant.metadata_json,
             "ui_parts": [
                 {
-                    "type": "tool-list_project_documents",
+                    "type": "tool-ls",
                     "toolCallId": "list-private",
                     "state": "output-available",
-                    "input": {"summary": "All project documents"},
-                    "title": "Listing documents",
+                    "input": {"summary": "/documents/"},
+                    "title": "Listing files",
                 },
                 {
                     "type": "data-rag-sources",
@@ -217,11 +217,11 @@ async def test_retained_submit_returns_raw_ai_sdk_stream_and_persists(
     assert public_messages[1]["parts"] == [
         {
             "id": f"part-{messages[1]['id']}-0",
-            "type": "tool-list_project_documents",
+            "type": "tool-ls",
             "toolCallId": "list-private",
             "state": "output-available",
-            "input": {"summary": "All project documents"},
-            "title": "Listing documents",
+            "input": {"summary": "/documents/"},
+            "title": "Listing files",
         },
         {
             "type": "data-rag-sources",
@@ -394,7 +394,7 @@ async def test_retained_bad_external_read_file_recovers_and_stays_private(
         "toolCallId": "call-private-external-source",
         "state": "output-error",
         "input": {
-            "summary": "/external/nlab/private.md, starting at offset 0, up to 100 lines"
+            "summary": "/external/nlab/private.md, starting at line 1, up to 100 lines"
         },
         "title": "Reading file",
         "errorText": "Error: Source reference was not found. Copy file_path from source discovery.",

@@ -241,7 +241,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
   let requestUrl = "";
   const compactCompletedToolPart = {
     id: "stored-tool",
-    type: "tool-list_project_documents",
+    type: "tool-ls",
     toolCallId: "list-1",
     state: "output-available",
     input: { summary: "All project documents" },
@@ -355,7 +355,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
       },
     },
     {
-      type: "tool-list_project_documents",
+      type: "tool-ls",
       toolCallId: "list-1",
       callProviderMetadata: { mathReader: { partId: "stored-tool" } },
       state: "output-available",
@@ -509,7 +509,7 @@ test("history ingress rejects a malformed non-citation display part", async () =
                   data: {
                     document_title: "Notes",
                     show_document_label: false,
-                    requested_offset: 1,
+                    requested_start_line: 1,
                     effective_limit: 10,
                     start_line: 1,
                     end_line: 2,

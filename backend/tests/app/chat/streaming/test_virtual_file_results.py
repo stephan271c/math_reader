@@ -35,8 +35,8 @@ ARTIFACT_ID = "10000000-0000-4000-8000-000000000003"
         ("ls", {"path": "/documents/"}, "/documents/"),
         (
             "read_file",
-            {"file_path": "/documents/paper.md", "offset": 0, "limit": 25},
-            "/documents/paper.md, starting at offset 0, up to 25 lines",
+            {"file_path": "/documents/paper.md", "start_line": 1, "limit": 25},
+            "/documents/paper.md, starting at line 1, up to 25 lines",
         ),
         (
             "write_file",
@@ -53,16 +53,6 @@ ARTIFACT_ID = "10000000-0000-4000-8000-000000000003"
             },
             "/notes/roadmap.md",
         ),
-        (
-            "grep",
-            {"pattern": "lemma", "path": "/documents/", "max_count": 5},
-            "Find: lemma in /documents/",
-        ),
-        (
-            "task",
-            {"description": "Summarize the proof", "subagent_type": "general-purpose"},
-            "general-purpose: Summarize the proof",
-        ),
     ],
 )
 def test_native_file_inputs_have_bounded_public_summaries(name, arguments, summary):
@@ -77,7 +67,7 @@ def test_native_pdf_read_preserves_exact_window_navigation(from_saved_note):
         "kind": "project",
         "documentId": "pdf-one",
         "title": "Paper",
-        "requestedOffset": 3,
+        "requestedStartLine": 3,
         "effectiveLimit": 2,
         "totalLines": 9,
         "startLine": 3,
@@ -248,39 +238,3 @@ def test_internal_file_writes_and_failed_note_writes_do_not_emit_receipts():
         ),
     ):
         assert tool_data_chunks(message.tool_call_id, tool_output_result(message)) == ()
-
-
-@pytest.mark.parametrize("status", ["success", "error"])
-def test_task_receipts_survive_a_later_child_failure(status):
-    receipts = [
-        {
-            "kind": "saved_artifact",
-            "project_id": PROJECT_ID,
-            "artifact_id": ARTIFACT_ID,
-            "filename": "roadmap.md",
-            "title": "A roadmap",
-            "updated_at": "2026-09-11T12:00:00Z",
-        },
-        {
-            "kind": "saved_artifact",
-            "project_id": PROJECT_ID,
-            "artifact_id": "10000000-0000-4000-8000-000000000004",
-            "filename": "proof.md",
-            "title": "Proof",
-            "updated_at": "2026-09-11T12:01:00Z",
-        },
-    ]
-    result = tool_output_result(
-        ToolMessage(
-            name="task",
-            tool_call_id="delegated",
-            status=status,
-            content="Finished" if status == "success" else "Later step failed",
-            artifact={"kind": "saved_artifacts", "receipts": receipts},
-        )
-    )
-    chunks = tool_data_chunks("delegated", result)
-    assert [chunk.type for chunk in chunks] == ["data-saved-artifact-result"] * 2
-    assert [chunk.data.artifact_id for chunk in chunks] == [
-        receipt["artifact_id"] for receipt in receipts
-    ]

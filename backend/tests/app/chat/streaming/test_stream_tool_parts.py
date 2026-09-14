@@ -6,10 +6,8 @@ import pytest
 from langchain_core.messages import ToolMessage
 
 from app.chat.assistant_payloads import (
-    AssistantReadSourceOutput,
-    AssistantNoToolInput,
-    AssistantProjectDocumentsResult,
-    AssistantReadSourceInput,
+    AssistantLsInput,
+    AssistantSearchProjectInput,
     AssistantRetrievalResult,
     AssistantStatementSearchResult,
 )
@@ -147,28 +145,28 @@ def test_tool_step_ledger_tracks_each_tool_lifecycle_once() -> None:
     assert ledger.owns_tool_call("call-list") is False
     started = ledger.start_tool_call(
         tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input=AssistantNoToolInput(),
+        tool_name="ls",
+        tool_input=AssistantLsInput(path="/documents/"),
     )
     duplicate = ledger.start_tool_call(
         tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input=AssistantNoToolInput(),
+        tool_name="ls",
+        tool_input=AssistantLsInput(path="/documents/"),
     )
     completed = ledger.complete_tool_call(
         "call-list",
         ToolOutputResult(
             status="success",
-            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
-            tool_name="list_project_documents",
+            output=[],
+            tool_name="ls",
         ),
     )
     repeated_completion = ledger.complete_tool_call(
         "call-list",
         ToolOutputResult(
             status="success",
-            output=AssistantProjectDocumentsResult(documents=(), truncated=False),
-            tool_name="list_project_documents",
+            output=[],
+            tool_name="ls",
         ),
     )
 
@@ -189,7 +187,7 @@ def test_tool_step_ledger_missing_tool_call_id_raises() -> None:
             ToolOutputResult(
                 status="success",
                 output=[],
-                tool_name="read_source",
+                tool_name="read_file",
             ),
         )
 
@@ -198,8 +196,8 @@ def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None
     ledger = ToolStepLedger()
     ledger.start_tool_call(
         tool_call_id="call-list",
-        tool_name="list_project_documents",
-        tool_input=AssistantNoToolInput(),
+        tool_name="ls",
+        tool_input=AssistantLsInput(path="/documents/"),
     )
 
     with pytest.raises(ChatStreamArtifactContractError) as exc_info:
@@ -208,22 +206,22 @@ def test_tool_step_ledger_rejects_output_for_different_registered_tool() -> None
             ToolOutputResult(
                 status="success",
                 output=(),
-                tool_name="read_source",
+                tool_name="read_file",
             ),
         )
 
     error = str(exc_info.value)
     assert "call-list" in error
-    assert "list_project_documents" in error
-    assert "read_source" in error
+    assert "ls" in error
+    assert "read_file" in error
 
 
 def test_tool_step_ledger_rejects_mismatched_known_output_before_completion() -> None:
     ledger = ToolStepLedger()
     ledger.start_tool_call(
         tool_call_id="call-read",
-        tool_name="read_source",
-        tool_input=AssistantReadSourceInput(source="project", reference="Paper.pdf"),
+        tool_name="search_project",
+        tool_input=AssistantSearchProjectInput(query="lemma", scope="project"),
     )
 
     with pytest.raises(
@@ -235,35 +233,11 @@ def test_tool_step_ledger_rejects_mismatched_known_output_before_completion() ->
             ToolOutputResult(
                 status="success",
                 output=None,
-                tool_name="read_source",
+                tool_name="search_project",
             ),
         )
 
     assert ledger.is_completed("call-read") is False
-
-
-def test_read_source_ledger_rejects_output_for_another_collection() -> None:
-    ledger = ToolStepLedger()
-    ledger.start_tool_call(
-        tool_call_id="call-read",
-        tool_name="read_source",
-        tool_input=AssistantReadSourceInput(source="project", reference="Paper.pdf"),
-    )
-    with pytest.raises(ChatStreamArtifactContractError, match="source must match"):
-        ledger.complete_tool_call(
-            "call-read",
-            ToolOutputResult(
-                status="success",
-                tool_name="read_source",
-                output=AssistantReadSourceOutput(
-                    source="nlab",
-                    title="Fixture nLab article",
-                    text="Fixture article text.",
-                    next_offset=None,
-                ),
-            ),
-        )
-    assert not ledger.is_completed("call-read")
 
 
 def test_statement_tool_output_sse_emits_only_compact_completion_marker() -> None:
@@ -450,20 +424,13 @@ def test_raw_and_canonical_known_tool_checks_share_current_output_policy(
 
 
 def test_read_file_tool_output_sse_emits_only_compact_completion_marker() -> None:
-    output = AssistantReadSourceOutput.model_validate(
-        {
-            "source": "project",
-            "title": "Paper",
-            "next_offset": None,
-            "text": "First line",
-        }
-    )
+    output = "First line"
     chunk = stream_tool_output_chunk(
         "call-read",
         ToolOutputResult(
             status="success",
             output=output,
-            tool_name="read_source",
+            tool_name="read_file",
         ),
     )
 
@@ -499,7 +466,7 @@ def test_tool_output_result_rejects_missing_or_empty_tool_message_name(
 @pytest.mark.parametrize(
     ("tool_name", "expected_title"),
     [
-        ("read_source", "Reading source"),
+        ("read_file", "Reading file"),
         ("invented_lookup", "Unavailable tool"),
     ],
 )

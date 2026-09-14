@@ -2,8 +2,8 @@
 
 `search_external_sources` discovers stored nLab, Stacks, and Wikipedia evidence.
 Each tool result and resolved linked article supplies `source`, `reference`,
-`file_path`, and a suggested zero-based `offset` for `read_file`. Discovery remains separate from
-reading and citation: `reference` locates an article; an existing `source_ref`
+`file_path`, and a suggested one-based `start_line` for `read_file`. Discovery
+remains separate from reading and citation: `reference` locates an article; an existing `source_ref`
 supports the exact `[source:...]` answer citation syntax.
 
 References use nLab canonical page names, Stacks canonical chapter keys or tags,
@@ -11,16 +11,16 @@ and Wikipedia canonical article names. Display titles and aliases are not reader
 identities. Source keys are unique per collection. nLab also enforces unique
 canonical page URLs in the database, because its mirror source keys are file
 paths; page names resolve through those URLs. Stacks tags locate a containing
-chapter, and every offset is chapter-relative. Discovery of a section therefore
-returns its chapter reference with the section's document-relative offset.
+chapter, and every start line is chapter-relative. Discovery of a section therefore
+returns its chapter reference with the section's document-relative start line.
 
-The service loads current stored content on every read. Its internal offsets are
-one-based; the virtual filesystem translates zero-based tool offsets and
-continuations at the boundary. Updates may move line positions. No content hash
-or encrypted read token is required. The service returns `source`, `title`,
-unnumbered LF-normalized `text`, `next_offset`, and supported `source_ref`; the
-filesystem middleware numbers the model-visible source lines. Artifacts retain
-raw canonical spans, including original line endings. The internal default
+The service loads current stored content on every read. All application readers
+and tools use one-based `start_line` and `next_line`. Only the Deep Agents backend
+adapter translates its zero-based library protocol. Updates may move line
+positions. No content hash or encrypted read token is required. The service returns `source`, `title`,
+unnumbered LF-normalized `text`, `next_line`, and supported `source_ref`; the
+application tool returns raw source text with line-range and continuation metadata.
+Artifacts retain raw canonical spans, including original line endings. The internal default
 window is 200 lines, capped at 2,000 and the shared output-size
 bound. Continuation uses the last actually consumed line. Oversized first lines
 include an explicit truncation marker; artifact canonical evidence covers only

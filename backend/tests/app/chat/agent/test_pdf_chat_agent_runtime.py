@@ -39,7 +39,6 @@ from app.chat.agent.pdf_chat import (
     create_pdf_chat_agent as create_production_pdf_chat_agent,
 )
 from app.chat.agent.provider_retry import (
-    PROVIDER_RETRY_COUNT_METADATA_KEY,
     ProviderRetryKind,
     astream_provider_call,
 )
@@ -298,8 +297,10 @@ async def test_seeded_turn_input_checkpoint_can_start_sibling_attempts(
                     content="",
                     tool_calls=[
                         {
-                            "name": "read_source",
-                            "args": {"source": "project", "reference": "paper.pdf"},
+                            "name": "read_file",
+                            "args": {
+                                "file_path": "/documents/00000000-0000-0000-0000-000000000001.md"
+                            },
                             "id": "call-1",
                             "type": "tool_call",
                         }
@@ -497,7 +498,6 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
                 AIMessage(
                     content="handled",
                     response_metadata={
-                        "math_reader_provider_retry_kinds": ["transient_same_route"],
                         "provider_metadata": "preserved",
                     },
                 )
@@ -512,11 +512,7 @@ async def test_run_model_is_representation_safe_through_langgraph_request(
     if handled_request.model is not model:
         raise AssertionError("Model middleware received the wrong model.")
     assert response.result[0].content == "handled"
-    assert "math_reader_provider_retry_kinds" not in (
-        response.result[0].response_metadata
-    )
     assert response.result[0].response_metadata["provider_metadata"] == "preserved"
-    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 0
     for value in (model, run_context, runtime, handled_request):
         _assert_credential_not_rendered(value, credential)
 
@@ -597,17 +593,12 @@ async def test_protocol_correction_is_retained_for_later_run_model_rounds(
     assert model_execution_ref_from_message(response.result[0]).api_protocol == (
         "responses"
     )
-    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 1
     assert model_execution_ref_from_message(later_response.result[0]).api_protocol == (
         "responses"
     )
-    assert (
-        later_response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY]
-        == 0
-    )
 
 
-async def test_transient_provider_recovery_retains_aggregate_retry_count(
+async def test_transient_provider_recovery_returns_successful_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.chat.runs.agent_runtime import AgentRuntimeOverride
@@ -675,7 +666,8 @@ async def test_transient_provider_recovery_retains_aggregate_retry_count(
     response = await SelectPdfChatModelMiddleware().awrap_model_call(request, handle)
 
     assert attempts == 2
-    assert response.result[0].response_metadata[PROVIDER_RETRY_COUNT_METADATA_KEY] == 1
+    assert response.result[0].content == "recovered answer"
+    assert model_execution_ref_from_message(response.result[0]) == execution_ref
 
 
 async def test_exhausted_provider_retries_emit_sanitized_ordered_diagnostics(
@@ -1297,8 +1289,6 @@ async def test_agent_binds_only_public_and_custom_tools(session_factory) -> None
         "ls",
         "write_file",
         "edit_file",
-        "grep",
-        "task",
         "search_project",
         "search_statements",
         "read_file",
@@ -1354,7 +1344,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                         "name": "read_file",
                         "args": {
                             "file_path": f"/documents/{document_id}.md",
-                            "offset": 0,
+                            "start_line": 1,
                             "limit": 1,
                         },
                         "id": "call-read-first",
@@ -1369,7 +1359,7 @@ async def test_agent_loop_recovers_uses_multiple_tool_families_and_continues(
                         "name": "read_file",
                         "args": {
                             "file_path": f"/documents/{document_id}.md",
-                            "offset": 1,
+                            "start_line": 2,
                             "limit": 1,
                         },
                         "id": "call-read-continuation",

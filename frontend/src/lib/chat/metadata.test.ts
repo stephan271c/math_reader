@@ -104,7 +104,7 @@ const compactPublicParts = [
     duration_ms: 7_000,
   },
   {
-    type: "tool-list_project_documents",
+    type: "tool-ls",
     toolCallId: "list-input",
     state: "input-available",
     input: { summary: "Listing project documents" },
@@ -118,7 +118,7 @@ const compactPublicParts = [
     title: "Retrieved context",
   },
   {
-    type: "tool-read_source",
+    type: "tool-read_file",
     toolCallId: "read-error",
     state: "output-error",
     input: { summary: "Starting at line 1, up to 10 lines" },
@@ -199,7 +199,7 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
       title: "Retrieved context",
     },
     {
-      type: "tool-read_source",
+      type: "tool-read_file",
       toolCallId: "read-error",
       state: "output-error",
       input: { summary: "Starting at line 1, up to 10 lines" },
@@ -229,7 +229,7 @@ test("history reasoning durations map into the live provider metadata shape", ()
   ]);
 });
 
-test("unified external reader retains exact evidence and citation identity through history", () => {
+test("external virtual-file reader retains exact evidence and citation identity through history", () => {
   const data = {
     toolCallId: "read-external",
     source_statuses: [],
@@ -248,7 +248,7 @@ test("unified external reader retains exact evidence and citation identity throu
   };
   const adapted = adaptPublicUiParts([
     {
-      type: "tool-read_source",
+      type: "tool-read_file",
       toolCallId: "read-external",
       state: "output-available",
       input: { summary: "Stacks: ZT06 synthetic test entry" },
@@ -257,7 +257,7 @@ test("unified external reader retains exact evidence and citation identity throu
     { type: "data-external-source-tool-result", id: "read-result", data },
   ]);
 
-  assert.equal(adapted[0]?.type, "tool-read_source");
+  assert.equal(adapted[0]?.type, "tool-read_file");
   assert.deepEqual(adapted[1], {
     type: "data-external-source-tool-result",
     id: "read-result",
@@ -410,7 +410,7 @@ test("generated history admission rejects blank part IDs and annotation snippets
     { type: "text", id: "", text: "Answer", state: "done" },
     { type: "reasoning", id: "", text: "Reasoning", state: "done" },
     {
-      type: "tool-read_source",
+      type: "tool-read_file",
       id: "",
       toolCallId: "read",
       state: "input-available",
@@ -483,7 +483,7 @@ test("completed public tool parts require their real display summary", () => {
 test("completed request summaries and bounded result data survive history decode", () => {
   const adapted = adaptPublicUiParts([
     {
-      type: "tool-read_source",
+      type: "tool-read_file",
       toolCallId: "read-current",
       state: "output-available",
       input: { summary: "Starting at line 20, up to 10 lines" },
@@ -495,7 +495,7 @@ test("completed request summaries and bounded result data survive history decode
       data: {
         document_title: "Notes",
         show_document_label: false,
-        requested_offset: 20,
+        requested_start_line: 20,
         effective_limit: 10,
         start_line: 20,
         end_line: 29,
@@ -511,21 +511,11 @@ test("completed request summaries and bounded result data survive history decode
         },
       },
     },
-    {
-      type: "data-project-documents-result",
-      id: "list-current",
-      data: {
-        document_count: 2,
-        documents: [{ title: "Notes", status: "fully_indexed" }],
-        omitted_count: 1,
-        truncated: false,
-      },
-    },
   ] as unknown as PublicUiParts);
 
   assert.deepEqual(withoutStablePartIdentity(adapted), [
     {
-      type: "tool-read_source",
+      type: "tool-read_file",
       toolCallId: "read-current",
       state: "output-available",
       input: { summary: "Starting at line 20, up to 10 lines" },
@@ -538,7 +528,7 @@ test("completed request summaries and bounded result data survive history decode
       data: {
         document_title: "Notes",
         show_document_label: false,
-        requested_offset: 20,
+        requested_start_line: 20,
         effective_limit: 10,
         start_line: 20,
         end_line: 29,
@@ -552,16 +542,6 @@ test("completed request summaries and bounded result data survive history decode
           endLine: 29,
           regions: [{ page_index: 2, rect: { x0: 1, y0: 2, x1: 3, y1: 4 } }],
         },
-      },
-    },
-    {
-      type: "data-project-documents-result",
-      id: "list-current",
-      data: {
-        document_count: 2,
-        documents: [{ title: "Notes", status: "fully_indexed" }],
-        omitted_count: 1,
-        truncated: false,
       },
     },
   ]);
@@ -610,7 +590,7 @@ test("backend-valid non-BMP display text survives history adaptation", () => {
       data: {
         document_title: title,
         show_document_label: false,
-        requested_offset: 1,
+        requested_start_line: 1,
         effective_limit: 1,
         start_line: 1,
         end_line: 1,

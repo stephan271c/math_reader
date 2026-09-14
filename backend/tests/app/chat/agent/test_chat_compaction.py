@@ -502,6 +502,61 @@ async def test_provider_overflow_compacts_and_retries_only_model(compactor, erro
     assert accumulator.last_compaction is not None
 
 
+@pytest.mark.parametrize("tool_name", ["read_file", "search_project"])
+async def test_overflow_summarizes_oversized_tool_group_without_native_read_hints(
+    compactor, tmp_path, tool_name
+):
+    source_text = "Exact evidence [source:source-17]. " + "x" * 80_000
+    source_artifact = {"citation": "source-17"}
+    arguments = (
+        {"file_path": "/documents/paper.md", "start_line": 1, "limit": 100}
+        if tool_name == "read_file"
+        else {"query": "evidence", "scope": "project"}
+    )
+    source = ToolMessage(
+        source_text,
+        name=tool_name,
+        tool_call_id="source-read",
+        artifact=source_artifact,
+    )
+    messages = [
+        *_long_history(),
+        AIMessage(
+            "",
+            tool_calls=[{"name": tool_name, "args": arguments, "id": "source-read"}],
+        ),
+        source,
+    ]
+    request, _ = _request(
+        messages=messages,
+        model=_SummaryModel(summaries=[AIMessage("Source source-17 retained.")]),
+        threshold=100_000,
+    )
+    calls = []
+
+    async def provider(prepared):
+        calls.append(prepared)
+        if len(calls) == 1:
+            raise ContextOverflowError("input exceeds capacity")
+        return ModelResponse(result=[AIMessage("recovered")])
+
+    response = await compactor.awrap_model_call(request, provider)
+
+    assert len(calls) == 2
+    assert isinstance(response, ExtendedModelResponse)
+    event = response.command.update[SUMMARIZATION_EVENT_KEY]
+    assert event["cutoff_index"] == len(messages)
+    assert calls[1].messages == [messages[0], event["summary_message"]]
+    assert "source-17" in event["summary_message"].text
+    assert "offset" not in event["summary_message"].text
+    assert "messages" not in response.command.update
+    assert request.state["messages"] == messages
+    assert source.content == source_text
+    assert source.artifact == source_artifact
+    archive = tmp_path.joinpath(event["file_path"].lstrip("/")).read_text()
+    assert source_text in archive
+
+
 async def test_second_overflow_is_not_retried(compactor):
     request, accumulator = _request(
         messages=_long_history(), model=_SummaryModel(), threshold=100_000

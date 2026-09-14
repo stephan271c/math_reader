@@ -13,7 +13,7 @@ from app.arxiv.repository import ArxivReadSnapshotDraft, ArxivReadSnapshotReposi
 from app.chat.assistant_payloads import (
     AssistantExternalSourceArtifactEntry,
     AssistantExternalSourceToolDisplayData,
-    AssistantReadSourceInput,
+    AssistantReadFileInput,
 )
 from app.chat.context.assistant_metadata import (
     AssistantExternalSourceToolResultPart,
@@ -100,12 +100,12 @@ async def test_cleanup_is_bounded_and_preserves_artifacts_across_forks(
                         AssistantTextPart(type="text", text="Answer", state="done"),
                         assistant_tool_output_part(
                             assistant_tool_input_part(
-                                tool_name="read_source",
+                                tool_name="read_file",
                                 tool_call_id="read-arxiv",
-                                tool_input=AssistantReadSourceInput(
-                                    source="arxiv", reference=pinned_id
+                                tool_input=AssistantReadFileInput(
+                                    file_path=f"/external/arxiv/{pinned_id}.md"
                                 ),
-                                title="Reading source",
+                                title="Reading file",
                             ),
                             error_text=None,
                         ),

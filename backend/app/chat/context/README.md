@@ -84,8 +84,8 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   tuple/list transformations and must not leak mutable aliases.
 - Persisted message shapes are compact current-baseline contracts. Canonical codecs
   decode strictly; assistant metadata rejects unknown fields.
-- PDF page indexes and `read_file` offsets are zero-based; OCR Markdown line
-  numbers remain one-based. A page cannot exist without a document identity.
+- PDF geometry uses page indexes; source reads, context, and citation ranges use
+  line numbers starting at 1. A page cannot exist without a document identity.
 - Generated turn blocks have a stable order: added documents, changed
   documents, reading position, mentioned statements, active selections, and chat
   annotations. Attachment quotation/comment fields escape structural delimiters
@@ -114,7 +114,7 @@ and tools, `ChatRepository`, streaming persistence, and history projection.
   selection text itself is preserved.
 - Initial/current PDF positions, document changes, and mentioned statements carry
   the same stored filename reference and virtual file path. An aligned reading
-  position also supplies its zero-based starting `offset`, so an already-open
+  position also supplies its `start_line`, so an already-open
   document can be read directly. A filename is distinct from the mutable display title and from
   an evidence `source_ref` used in citation markers.
 - Source reads use current content; OCR updates can move continuation positions.

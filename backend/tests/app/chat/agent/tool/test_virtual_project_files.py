@@ -1,19 +1,22 @@
-"""Exercise native filesystem tools against project storage and source services."""
+"""Exercise application filesystem tools against project storage and source services."""
 
 from datetime import UTC, datetime
 import json
 
-from deepagents.middleware.filesystem import FilesystemMiddleware
 from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.arxiv.research import ArxivReadWindow
 from app.chat.agent.project_files import build_project_backend
+from app.chat.agent.filesystem_tools import build_pdf_chat_filesystem
 from app.chat.agent.tool.registration import build_pdf_chat_tools
 from app.chat.context.types import PdfChatModelCallContext
 from app.chat.virtual_paths import document_virtual_path, external_virtual_path
 from app.core.config import get_settings
-from app.external_sources.models import ExternalSourcePreferenceSource
+from app.external_sources.models import (
+    ExternalSourceDocument,
+    ExternalSourcePreferenceSource,
+)
 from app.projects.artifacts import ProjectArtifactService
 from app.settings.external_sources import ExternalSourceSettingsService
 from doc_processing.arxiv.research import ArxivMetadataResult, ArxivRenderer
@@ -25,7 +28,7 @@ from tests.app.rag.embedding_runtime import StubEmbeddingRuntime
 
 
 class ArticleService:
-    """External boundary fixture; grep must never cause remote reads."""
+    """External boundary fixture with recorded explicit reads."""
 
     def __init__(self):
         self.reads = []
@@ -44,11 +47,11 @@ class ArticleService:
             ),
         )
 
-    async def read_current(self, reference, *, offset, limit):
-        self.reads.append((reference, offset, limit))
+    async def read_current(self, reference, *, start_line, limit):
+        self.reads.append((reference, start_line, limit))
         lines = ["Article heading", "External roadmap", "Exact proof", "Last line"]
-        text = "\n".join(lines[offset - 1 : offset - 1 + limit])
-        end = min(offset - 1 + limit, len(lines))
+        text = "\n".join(lines[start_line - 1 : start_line - 1 + limit])
+        end = min(start_line - 1 + limit, len(lines))
         return ArxivReadWindow(
             versioned_arxiv_id="2012.40076v2",
             title="A useful article",
@@ -57,7 +60,7 @@ class ArticleService:
             fetched_at=datetime(2024, 1, 1, tzinfo=UTC),
             text=text,
             canonical_text=text,
-            next_offset=end + 1 if end < len(lines) else None,
+            next_line=end + 1 if end < len(lines) else None,
         )
 
 
@@ -81,11 +84,7 @@ async def run_tools(session_factory, project_id, calls, *, backend=None, service
             arxiv_research_service=service,
         ),
         middleware=[
-            FilesystemMiddleware(
-                backend=backend,
-                tools=["ls", "read_file", "write_file", "edit_file", "grep"],
-                tool_token_limit_before_evict=20_000,
-            )
+            build_pdf_chat_filesystem(backend=backend, session_factory=session_factory)
         ],
         context_schema=PdfChatModelCallContext,
     )
@@ -99,7 +98,7 @@ async def run_tools(session_factory, project_id, calls, *, backend=None, service
     ], result
 
 
-async def test_native_tools_read_sources_create_grep_edit_and_overwrite_notes(
+async def test_application_tools_read_sources_create_list_edit_and_overwrite_notes(
     session_factory, app_factory
 ):
     project_id, document_id = await app_factory.create_project_with_ocr_document(
@@ -113,10 +112,10 @@ async def test_native_tools_read_sources_create_grep_edit_and_overwrite_notes(
         project_id,
         [
             ("ls", {"path": "/documents/"}),
-            ("read_file", {"file_path": document_path, "offset": 1, "limit": 1}),
+            ("read_file", {"file_path": document_path, "start_line": 2, "limit": 1}),
             ("search_arxiv", {"query": "roadmap"}),
-            ("ls", {"path": "/external/"}),
-            ("read_file", {"file_path": external_path, "offset": 1, "limit": 2}),
+            ("ls", {"path": "/"}),
+            ("read_file", {"file_path": external_path, "start_line": 2, "limit": 2}),
             (
                 "write_file",
                 {
@@ -124,7 +123,7 @@ async def test_native_tools_read_sources_create_grep_edit_and_overwrite_notes(
                     "content": "# My roadmap\nDraft next step",
                 },
             ),
-            ("grep", {"pattern": "roadmap", "path": "/", "output_mode": "content"}),
+            ("ls", {"path": "/notes/"}),
             (
                 "edit_file",
                 {
@@ -138,45 +137,28 @@ async def test_native_tools_read_sources_create_grep_edit_and_overwrite_notes(
                 "write_file",
                 {"file_path": "/notes/roadmap.md", "content": "Replacement roadmap"},
             ),
-            (
-                "write_file",
-                {
-                    "file_path": "/scratch/work.md",
-                    "content": "Private working material",
-                },
-            ),
-            ("read_file", {"file_path": "/scratch/work.md"}),
         ],
         service=service,
     )
 
-    assert all(
-        message.status == "success"
-        for index, message in enumerate(messages)
-        if index != 6
-    )
-    assert messages[6].status == "error"
-    assert "only retained read windows were searched" in messages[6].content
+    assert all(message.status == "success" for message in messages)
     assert document_path in messages[0].content
     assert (
         "PDF roadmap" in messages[1].content
         and "Paper heading" not in messages[1].content
     )
-    assert "offset 2" in messages[1].content
+    assert "next_line=3" in messages[1].content
     assert json.loads(messages[2].content)["results"][0]["file_path"] == external_path
-    assert external_path in messages[3].content
+    assert "/documents/" in messages[3].content
+    assert "/notes/" in messages[3].content
+    assert "/external/" not in messages[3].content
     assert (
         "External roadmap" in messages[4].content
         and "Article heading" not in messages[4].content
     )
     assert service.reads == [("2012.40076v2", 2, 2)]
-    assert all(
-        path in messages[6].content
-        for path in (document_path, external_path, "/notes/roadmap.md")
-    )
+    assert "/notes/roadmap.md" in messages[6].content
     assert "Verified next step" in messages[8].content
-    assert "Private working material" in messages[-1].content
-    assert "/scratch/work.md" in state["files"]
     assert "/notes/roadmap.md" not in state["files"]
     saved = await ProjectArtifactService(session_factory).list(project_id)
     assert [item.filename for item in saved.items] == ["roadmap.md"]
@@ -277,15 +259,53 @@ async def test_external_reads_check_enabled_sources_without_crawling(
                 {"file_path": external_virtual_path("arxiv", "2012.40076v2")},
             ),
             (
-                "grep",
-                {"pattern": "roadmap", "path": "/external/", "output_mode": "content"},
+                "ls",
+                {"path": "/external/"},
             ),
         ],
         service=service,
     )
     assert messages[0].status == "error" and "disabled" in messages[0].content
-    assert messages[1].status == "success"
+    assert messages[1].status == "error"
+    assert "search_external_sources" in messages[1].content
+    assert "search_arxiv" in messages[1].content
     assert service.reads == []
+
+
+async def test_external_inventory_is_unavailable_and_known_local_paths_read_directly(
+    session_factory, app_factory
+):
+    project_id = await app_factory.create_project()
+    async with session_factory() as session:
+        session.add(
+            ExternalSourceDocument(
+                source="nlab",
+                source_key="pages/synthetic-fixture-concept.md",
+                title="Synthetic fixture concept",
+                canonical_url="https://ncatlab.org/nlab/show/synthetic+fixture+concept",
+                markdown="Local article heading\nExact local passage\nContinuation",
+            )
+        )
+        await session.commit()
+    file_path = external_virtual_path("nlab", "synthetic fixture concept")
+    messages, _ = await run_tools(
+        session_factory,
+        project_id,
+        [
+            ("ls", {"path": path})
+            for path in ("/external", "/external/", "/external/nlab/", file_path)
+        ]
+        + [("read_file", {"file_path": file_path, "start_line": 2, "limit": 1})],
+    )
+    for message in messages[:-1]:
+        assert message.status == "error"
+        assert "search_external_sources" in message.content
+        assert "search_arxiv" in message.content
+        assert "Exact local passage" not in message.content
+    assert messages[-1].status == "success"
+    assert "Exact local passage" in messages[-1].content
+    assert "Local article heading" not in messages[-1].content
+    assert "next_line=3" in messages[-1].content
 
 
 def test_external_paths_preserve_encoded_references():

@@ -10,8 +10,6 @@ import {
   zDocumentStatementCitationTargetRead,
   zPublicExternalSourceArtifactEntry,
   zPublicExternalSourceToolDisplayData,
-  zPublicProjectDocumentDisplay,
-  zPublicProjectDocumentsDisplayData,
   zPublicRagCitationSource,
   zPublicRagCompanionTarget,
   zPublicRagSourcesData,
@@ -49,10 +47,6 @@ const publicRagCitationSourceSchema = zPublicRagCitationSource.safeExtend({
 const publicReadFileCitationSourceSchema =
   zPublicReadFileCitationSource.safeExtend({
     regions: z.array(citationRegionIngressSchema).min(1).max(64),
-    title: codePointBoundedString(160),
-  });
-const publicProjectDocumentDisplaySchema =
-  zPublicProjectDocumentDisplay.safeExtend({
     title: codePointBoundedString(160),
   });
 const publicExternalSourceArtifactEntrySchema =
@@ -152,10 +146,6 @@ export const externalSourceToolDisplayDataSchema =
         }
       });
     });
-export const projectDocumentsDisplayDataSchema =
-  zPublicProjectDocumentsDisplayData.safeExtend({
-    documents: z.array(publicProjectDocumentDisplaySchema).max(5),
-  });
 export const savedArtifactDisplayDataSchema =
   zPublicSavedArtifactDisplayData.safeExtend({
     filename: codePointBoundedString(255).min(1),
@@ -185,7 +175,6 @@ export const readFileDisplayDataSchema = zPublicReadFileDisplayData
 export const pdfChatDataPartSchemas = {
   "citation-exclusions": zPublicCitationExclusionsData,
   "external-source-tool-result": externalSourceToolDisplayDataSchema,
-  "project-documents-result": projectDocumentsDisplayDataSchema,
   "rag-sources": ragSourcesDataSchema,
   "read-file-result": readFileDisplayDataSchema,
   "saved-artifact-result": savedArtifactDisplayDataSchema,

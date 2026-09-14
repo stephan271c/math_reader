@@ -20,8 +20,8 @@ from app.arxiv.research import (
 )
 from app.chat.agent.tool.types import (
     ExternalSourceToolArtifact,
-    ExternalReadSourceToolArtifact,
-    ReadSourceModelContent,
+    ExternalReadFileToolArtifact,
+    ReadFileModelContent,
     external_source_artifact_entry,
 )
 from app.external_sources.contracts import ExternalSourceEvidence
@@ -97,8 +97,7 @@ def arxiv_tool_error_message(
     if isinstance(error, ArxivResearchContractError):
         return (
             "The arXiv request is invalid. Copy file_path from search_arxiv. "
-            "Correct search filters or choose a valid zero-based read_file "
-            "offset; restart at offset 0."
+            "Correct search filters or set read_file start_line to at least 1."
         )
     return (
         "arXiv is temporarily unavailable. Try again later, or use a local or "
@@ -158,14 +157,14 @@ async def arxiv_read_impl(
     *,
     service: ArxivResearchService,
     reference: str,
-    offset: int = 1,
+    start_line: int = 1,
     limit: int = 200,
-) -> tuple[ReadSourceModelContent, ExternalReadSourceToolArtifact]:
+) -> tuple[ReadFileModelContent, ExternalReadFileToolArtifact]:
     """Read the metadata-resolved current paper and retain exact provenance."""
 
     result = await service.read_current(
         reference,
-        offset=offset,
+        start_line=start_line,
         limit=limit,
     )
     return _read_model_content(result), {
@@ -210,12 +209,12 @@ def _search_model_result(result: ArxivMetadataResult) -> ArxivSearchModelResult:
     }
 
 
-def _read_model_content(result: ArxivReadWindow) -> ReadSourceModelContent:
+def _read_model_content(result: ArxivReadWindow) -> ReadFileModelContent:
     return {
         "source": "arxiv",
         "title": result.title,
         "text": result.text,
-        "next_offset": result.next_offset,
+        "next_line": result.next_line,
     }
 
 

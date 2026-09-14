@@ -55,7 +55,6 @@ _RETRYABLE_PROVIDER_ERRORS = (
 )
 
 T = TypeVar("T")
-PROVIDER_RETRY_COUNT_METADATA_KEY = "math_reader_provider_retry_count"
 
 
 class ProviderRetryKind(StrEnum):
@@ -340,7 +339,6 @@ def _supports_async_close(value: object) -> TypeGuard[_AsyncClosable]:
 
 
 __all__ = [
-    "PROVIDER_RETRY_COUNT_METADATA_KEY",
     "ProviderRetryKind",
     "astream_provider_call",
     "langchain_chunk_has_usable_output",

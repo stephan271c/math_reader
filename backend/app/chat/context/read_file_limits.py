@@ -1,6 +1,6 @@
 """Shared source-reading line-count bounds for tool defaults and context hints.
 
-Internal source-reader offsets are one-indexed; limits are line counts
+Source readers use line numbers starting at 1; limits are line counts
 and renderer hints clamp to ``MAX_READ_FILE_LIMIT`` to stay inside tool policy.
 """
 
