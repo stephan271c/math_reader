@@ -651,7 +651,7 @@ test("project row delete cancels active row rename before opening dialog", async
     fireEvent.click(view.getByRole("menuitem", { name: "Delete" }));
   });
 
-  const dialog = view.getByRole("dialog", { name: "Delete project?" });
+  const dialog = await view.findByRole("dialog", { name: "Delete project?" });
   assert.deepEqual(renameCalls, []);
   assert.equal(view.queryAllByLabelText("Rename project Project 2").length, 0);
   assert.match(dialog.textContent ?? "", /Project 1/);
