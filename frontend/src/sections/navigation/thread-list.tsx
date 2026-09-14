@@ -2,7 +2,6 @@
 
 import { Pencil, Trash2 } from "lucide-react";
 
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HoverScrollText } from "@/components/ui/hover-scroll-text";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
@@ -54,26 +53,16 @@ function ThreadActionMenu({
       triggerClassName="opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
       triggerLabel={`Thread actions for ${thread.title}`}
     >
-      {(actionSelection) => (
-        <>
-          <DropdownMenuItem
-            textValue="Rename"
-            onSelect={actionSelection(onRename)}
-          >
-            <Pencil className="size-4" />
-            Rename
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50 dark:text-red-400 dark:focus:bg-red-950/50 dark:data-[highlighted]:bg-red-950/50"
-            disabled={deleting}
-            textValue="Delete"
-            onSelect={actionSelection(onDelete)}
-          >
-            <Trash2 className="size-4" />
-            Delete
-          </DropdownMenuItem>
-        </>
-      )}
+      <SidebarOverflowMenu.Item icon={Pencil} onAction={onRename}>
+        Rename
+      </SidebarOverflowMenu.Item>
+      <SidebarOverflowMenu.DestructiveItem
+        disabled={deleting}
+        icon={Trash2}
+        onAction={onDelete}
+      >
+        Delete
+      </SidebarOverflowMenu.DestructiveItem>
     </SidebarOverflowMenu>
   );
 }

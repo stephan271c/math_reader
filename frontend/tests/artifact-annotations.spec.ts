@@ -21,6 +21,166 @@ const artifact = {
 };
 const quote = "Inspect bold Unicode 🧮 carefully";
 
+test.describe("deleted artifact quotations", () => {
+  test.use({
+    expectedBrowserErrors: {
+      entries: [
+        {
+          message:
+            "Failed to load resource: the server responded with a status of 404",
+          urlPath: `/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts/${artifact.id}`,
+        },
+      ],
+    },
+  });
+
+  test("deleting a source hides its markers while its quotation remains editable and sendable after reload", async ({
+    page,
+  }) => {
+    const log = await setupSidebarWorkflowMocks(page, {
+      includeThreadRead: true,
+    });
+    let deleted = false;
+    let missingReads = 0;
+    await page.route(
+      `${API_ORIGIN}/api/v1/projects/${PROJECT_ALPHA_ID}/artifacts**`,
+      async (route) => {
+        if (
+          !new URL(route.request().url()).pathname.endsWith(`/${artifact.id}`)
+        ) {
+          await fulfillJson(route, {
+            items: deleted ? [] : [artifact],
+            next_cursor: null,
+          });
+        } else if (route.request().method() === "DELETE") {
+          deleted = true;
+          await route.fulfill({ status: 204 });
+        } else if (deleted) {
+          missingReads += 1;
+          await fulfillJson(
+            route,
+            {
+              error: {
+                code: "project_artifact_not_found",
+                message: "Project artifact not found.",
+                request_id: "deleted-source-test",
+              },
+            },
+            404,
+          );
+        } else {
+          await fulfillJson(route, {
+            ...artifact,
+            content: `# Notes\n\n${quote}.`,
+            citation_parts: [],
+          });
+        }
+      },
+    );
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+    );
+    await openSelectedProjectDetail(page, "Alpha Project");
+    await openProjectDocumentsView(page, "Alpha Project");
+    await page
+      .getByRole("button", { name: "Open Reading notes", exact: true })
+      .click();
+    const viewer = page.getByTestId("artifact-viewer");
+    const body = viewer.locator("[data-chat-annotation-source]");
+    await expect(body.locator(".markdown-content")).toBeVisible();
+    await selectText(page, body, quote);
+    await viewer
+      .getByRole("button", { name: "Add to context", exact: true })
+      .click();
+    const editor = page.getByPlaceholder("Add optional comment");
+    await editor.fill("Keep this quotation");
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    const marker = page.getByRole("button", {
+      name: "Edit artifact annotation 1",
+      exact: true,
+    });
+    await expect(marker).toBeVisible();
+
+    await page
+      .getByRole("button", { name: "Artifact actions for Reading notes" })
+      .click();
+    await page.getByRole("menuitem", { name: "Remove", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Remove artifact?" })
+      .getByRole("button", { name: "Remove", exact: true })
+      .click();
+    await expect(viewer).toHaveCount(0);
+    await expect(marker).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Close notes.md", exact: true }),
+    ).toHaveCount(0);
+
+    const badge = page.getByRole("button", {
+      name: "1 artifact annotation",
+      exact: true,
+    });
+    const pencil = page.getByRole("button", {
+      name: "Edit artifact annotation 1 comment",
+      exact: true,
+    });
+    const review = page.getByLabel("1 artifact annotation review", {
+      exact: true,
+    });
+    await badge.click();
+    await expect(review.getByText(quote, { exact: true })).toBeVisible();
+    await pencil.click();
+    await expect(editor).toHaveValue("Keep this quotation");
+    await expect(viewer).toHaveCount(0);
+    await editor.fill("Still editable after deletion");
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    expect(missingReads).toBe(0);
+
+    await page.reload();
+    await badge.click();
+    await pencil.click();
+    await expect.poll(() => missingReads).toBe(1);
+    await expect(viewer).toHaveCount(0);
+    await expect(marker).toHaveCount(0);
+    await expect(page.getByText("Could not load this artifact.")).toHaveCount(
+      0,
+    );
+    await expect(editor).toHaveValue("Still editable after deletion");
+    await editor.fill("Send the preserved quotation");
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => log.startBodies.length).toBe(1);
+    expect(log.startBodies[0]).toMatchObject({
+      command: "submit",
+      text: "",
+      chat_annotations: [
+        {
+          source_role: "artifact",
+          source_artifact_id: artifact.id,
+          source_filename: artifact.filename,
+          source_updated_at: artifact.updated_at,
+          selected_text: quote,
+          comment: "Send the preserved quotation",
+        },
+      ],
+    });
+    await expect(
+      page.getByRole("button", { name: "Stop", exact: true }),
+    ).toHaveCount(0);
+    await badge.click();
+    await expect(review.getByText(quote, { exact: true })).toBeVisible();
+    await expect(
+      review.getByText("Send the preserved quotation", { exact: true }),
+    ).toBeVisible();
+    await expect(pencil).toHaveCount(0);
+  });
+});
+
 test.describe("artifact source availability", () => {
   test.use({
     expectedBrowserErrors: {

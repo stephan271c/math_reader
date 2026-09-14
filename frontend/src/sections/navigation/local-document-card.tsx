@@ -8,7 +8,6 @@ export function LocalDocumentCard({ item }: { item: LocalDocumentListItem }) {
   return (
     <DocumentRow
       active={item.active}
-      closeAction={item.closeAction}
       openAction={item.cardAction}
       status={item.status}
       title={item.title ?? "Local document"}

@@ -42,3 +42,9 @@ class ProjectArtifactPageRead(BaseModel):
 
     items: list[ProjectArtifactSummaryRead]
     next_cursor: UUID | None
+
+
+class ProjectArtifactUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=255)

@@ -91,6 +91,56 @@ async def test_artifacts_are_scoped_by_project_in_service_and_api(
     ).status_code == 404
 
 
+async def test_artifact_api_renames_titles_and_removes_only_the_scoped_artifact(
+    session_factory, client
+) -> None:
+    first_id, second_id = uuid4(), uuid4()
+    async with session_factory.begin() as session:
+        session.add_all(
+            [
+                Project(id=first_id, name="Editable notes"),
+                Project(id=second_id, name="Other notes"),
+            ]
+        )
+    service = ProjectArtifactService(session_factory)
+    first = await service.write_file(first_id, "notes.md", "Keep this content")
+    second = await service.write_file(second_id, "notes.md", "Other content")
+
+    rename = await client.patch(
+        f"/api/v1/projects/{first_id}/artifacts/{first.id}",
+        json={"title": "Renamed notes"},
+    )
+
+    assert rename.status_code == 200
+    assert rename.json()["title"] == "Renamed notes"
+    assert rename.json()["filename"] == "notes.md"
+    assert "content" not in rename.json()
+    assert (await service.read(first_id, first.id)).updated_at > first.updated_at
+    assert (
+        await client.patch(
+            f"/api/v1/projects/{second_id}/artifacts/{first.id}",
+            json={"title": "Wrong project"},
+        )
+    ).status_code == 404
+    assert (
+        await client.patch(
+            f"/api/v1/projects/{first_id}/artifacts/{first.id}",
+            json={"title": ""},
+        )
+    ).status_code == 422
+
+    assert (
+        await client.delete(f"/api/v1/projects/{second_id}/artifacts/{first.id}")
+    ).status_code == 404
+    assert (
+        await client.delete(f"/api/v1/projects/{first_id}/artifacts/{first.id}")
+    ).status_code == 204
+    assert (
+        await client.get(f"/api/v1/projects/{first_id}/artifacts/{first.id}")
+    ).status_code == 404
+    assert (await service.read(second_id, second.id)).content == "Other content"
+
+
 @pytest.mark.parametrize(
     "filename",
     [

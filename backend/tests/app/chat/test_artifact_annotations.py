@@ -101,9 +101,7 @@ def test_artifact_annotation_rejects_invalid_snapshot(changes):
         artifact_annotation(**changes)
 
 
-@pytest.mark.parametrize(
-    "invalid_source", ["foreign_project", "missing", "wrong_filename"]
-)
+@pytest.mark.parametrize("invalid_source", ["foreign_project", "wrong_filename"])
 async def test_artifact_annotation_admission_requires_a_project_owned_file(
     session_factory, app_factory, invalid_source
 ):
@@ -115,7 +113,7 @@ async def test_artifact_annotation_admission_requires_a_project_owned_file(
         "Text",
     )
     annotation = artifact_annotation(
-        source_artifact_id=uuid4() if invalid_source == "missing" else artifact.id,
+        source_artifact_id=artifact.id,
         source_filename="different.md"
         if invalid_source == "wrong_filename"
         else artifact.filename,
@@ -131,8 +129,9 @@ async def test_artifact_annotation_admission_requires_a_project_owned_file(
             )
 
 
-async def test_artifact_only_first_turn_keeps_captured_version_after_overwrite(
-    session_factory, app_factory
+@pytest.mark.parametrize("source_change", ["overwrite", "delete"])
+async def test_artifact_only_first_turn_keeps_captured_version_after_source_change(
+    session_factory, app_factory, source_change
 ):
     project_id, thread_id = await app_factory.create_thread()
     service = ProjectArtifactService(session_factory)
@@ -144,7 +143,13 @@ async def test_artifact_only_first_turn_keeps_captured_version_after_overwrite(
         source_updated_at=artifact.updated_at,
         selected_text="Original rendered quote",
     )
-    await service.write_file(project_id, "notes.md", "New content")
+    if source_change == "delete":
+        await service.delete(project_id, artifact.id)
+        # A replacement at the same filename must not inherit the old quotation.
+        replacement = await service.write_file(project_id, "notes.md", "New content")
+        assert replacement.id != artifact.id
+    else:
+        await service.write_file(project_id, "notes.md", "New content")
     async with session_factory() as session:
         prepared = await ChatRunService(
             session, _FakeCheckpointHistory(), settings=chat_run_settings()

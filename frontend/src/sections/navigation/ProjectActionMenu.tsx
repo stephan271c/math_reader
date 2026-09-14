@@ -2,7 +2,6 @@
 
 import { Pencil, Trash2 } from "lucide-react";
 
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarOverflowMenu } from "@/sections/navigation/sidebar-overflow-menu";
 
 interface ProjectActionMenuProps {
@@ -28,25 +27,12 @@ export function ProjectActionMenu({
       triggerClassName="text-muted-foreground"
       triggerLabel={`Project actions for ${projectName}`}
     >
-      {(actionSelection) => (
-        <>
-          <DropdownMenuItem
-            textValue="Rename"
-            onSelect={actionSelection(onRename)}
-          >
-            <Pencil className="size-4" />
-            Rename
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="text-red-600 focus:bg-red-50 data-[highlighted]:bg-red-50 dark:text-red-400 dark:focus:bg-red-950/50 dark:data-[highlighted]:bg-red-950/50"
-            textValue="Delete"
-            onSelect={actionSelection(onDelete)}
-          >
-            <Trash2 className="size-4" />
-            Delete
-          </DropdownMenuItem>
-        </>
-      )}
+      <SidebarOverflowMenu.Item icon={Pencil} onAction={onRename}>
+        Rename
+      </SidebarOverflowMenu.Item>
+      <SidebarOverflowMenu.DestructiveItem icon={Trash2} onAction={onDelete}>
+        Delete
+      </SidebarOverflowMenu.DestructiveItem>
     </SidebarOverflowMenu>
   );
 }

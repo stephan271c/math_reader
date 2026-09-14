@@ -47,9 +47,8 @@ export async function openOrActivateProjectDocument(
 }
 
 export async function closeProjectDocument(page: Page, title: string) {
-  const card = projectDocumentCard(page, title);
-  await card
-    .getByRole("button", { exact: true, name: `Document actions for ${title}` })
+  await page
+    .getByRole("navigation", { name: "Open documents" })
+    .getByRole("button", { exact: true, name: `Close ${title}` })
     .click();
-  await page.getByRole("menuitem", { exact: true, name: "Close" }).click();
 }

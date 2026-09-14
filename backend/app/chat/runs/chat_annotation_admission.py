@@ -1,4 +1,4 @@
-"""Authorize quotations against the latest response or a project-owned artifact."""
+"""Admit quotation snapshots; validate artifact ownership while sources exist."""
 
 from collections.abc import Sequence
 from uuid import UUID
@@ -34,19 +34,27 @@ async def admit_text_annotations(
     artifacts = [item for item in requests if isinstance(item, ArtifactAnnotation)]
     if artifacts:
         rows = await session.execute(
-            select(ProjectMarkdownArtifact.id, ProjectMarkdownArtifact.filename).where(
-                ProjectMarkdownArtifact.project_id == project_id,
+            select(
+                ProjectMarkdownArtifact.id,
+                ProjectMarkdownArtifact.project_id,
+                ProjectMarkdownArtifact.filename,
+            ).where(
                 ProjectMarkdownArtifact.id.in_(
                     {item.source_artifact_id for item in artifacts}
                 ),
             )
         )
-        filenames = {artifact_id: filename for artifact_id, filename in rows}
+        sources = {row.id: row for row in rows}
         for item in artifacts:
-            if filenames.get(item.source_artifact_id) != item.source_filename:
+            source = sources.get(item.source_artifact_id)
+            if source is not None and (
+                source.project_id != project_id
+                or source.filename != item.source_filename
+            ):
                 raise ChatAnnotationContextInvalidError()
     # Like chat quotations, rendered text is user-owned context. Preserve the
-    # captured version and quote even if a later agent turn overwrote the file.
+    # captured version and quote even if the source was overwritten or deleted.
+    # Missing sources grant no file access; only the supplied text is retained.
     return tuple(requests)
 
 

@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { CircleAlert, Pencil } from "lucide-react";
 
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { SidebarOverflowMenu } from "./sidebar-overflow-menu";
 
 test("sidebar overflow menu maps label, alignment, row isolation, and action focus", async () => {
@@ -28,17 +28,21 @@ test("sidebar overflow menu maps label, alignment, row isolation, and action foc
           }}
           triggerLabel="More row actions"
         >
-          {(actionSelection) => (
-            <DropdownMenuItem
-              textValue="Act"
-              onSelect={actionSelection(() => {
-                actionCalls += 1;
-                focusTarget?.focus();
-              })}
-            >
-              Act
-            </DropdownMenuItem>
-          )}
+          <SidebarOverflowMenu.Item
+            icon={Pencil}
+            onAction={() => {
+              actionCalls += 1;
+              focusTarget?.focus();
+            }}
+          >
+            Act
+          </SidebarOverflowMenu.Item>
+          <SidebarOverflowMenu.DestructiveItem
+            icon={CircleAlert}
+            onAction={() => {}}
+          >
+            Destroy
+          </SidebarOverflowMenu.DestructiveItem>
         </SidebarOverflowMenu>
       </div>
       <button
@@ -56,6 +60,12 @@ test("sidebar overflow menu maps label, alignment, row isolation, and action foc
   await user.click(trigger);
   const openMenu = view.getByRole("menu");
   assert.equal(openMenu.getAttribute("data-align"), "end");
+  assert.equal(
+    view
+      .getByRole("menuitem", { name: "Destroy" })
+      .classList.contains("text-red-600"),
+    true,
+  );
   assert.equal(triggerIntents, 1);
   assert.deepEqual(rowEvents, []);
 

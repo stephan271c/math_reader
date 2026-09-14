@@ -22,6 +22,8 @@ and rich-message concerns; this level coordinates them.
   plus PDF source geometry/navigation adapters.
 - `annotations/`: previous-response selection capture, exact transcript ranges,
   draft source markers, and scroll-to-quotation editing.
+  Artifact quotations and comments survive source deletion; missing sources have
+  no viewer or markers, while their captured text remains editable and sendable.
 - `messages/`: assistant-ui thread traversal and action admission. It maps
   runtime messages to role-specific renderers and owns edit, retry, reload, and
   the single thread-level activity indicator.

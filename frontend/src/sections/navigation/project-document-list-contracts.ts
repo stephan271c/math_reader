@@ -32,10 +32,6 @@ export interface ProjectDocumentListItem {
   active: boolean;
   actionsDisabled: boolean;
   cardAction: DocumentCardAction;
-  closeAction?: {
-    label: string;
-    onClick: () => void;
-  };
   error?: string | null;
   id: string;
   removeAction: {
@@ -51,10 +47,6 @@ export interface ProjectDocumentListItem {
 export interface LocalDocumentListItem {
   active: boolean;
   cardAction: DocumentCardAction;
-  closeAction: {
-    label: string;
-    onClick: () => void;
-  };
   id: string;
   retryUploadAction?: {
     label: string;
@@ -176,7 +168,6 @@ function retryActionForIntent(
 
 export function buildProjectDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
-  closeDocument: (documentId: string) => void;
   onRemoveDocument?: (document: ProjectDocumentSummaryRead) => void;
   onRetryProcessing: (intent: DocumentProcessingRetryIntent) => void;
   openDocument: (document: ProjectDocumentSummaryRead) => void;
@@ -214,12 +205,6 @@ export function buildProjectDocumentListItems(options: {
       active,
       actionsDisabled: options.removingDocumentId === document.id,
       cardAction,
-      closeAction: openDocumentViewerId
-        ? {
-            label: `Close ${document.title}`,
-            onClick: () => options.closeDocument(openDocumentViewerId),
-          }
-        : undefined,
       error: viewerDocument?.error,
       id: document.id,
       removeAction: {
@@ -240,7 +225,6 @@ export function buildProjectDocumentListItems(options: {
 
 export function buildLocalDocumentListItems(options: {
   activateDocument: (documentId: string) => void;
-  closeDocument: (documentId: string) => void;
   localUploadRowStateByViewerId?: LocalDocumentUploadListStateByViewerId;
   projectDocuments: ProjectDocumentSummaryRead[];
   retryUpload: (viewerDocumentId: string) => void;
@@ -256,10 +240,6 @@ export function buildLocalDocumentListItems(options: {
       cardAction: {
         label: `Activate ${document.name}`,
         onClick: () => options.activateDocument(document.id),
-      },
-      closeAction: {
-        label: `Close ${document.name}`,
-        onClick: () => options.closeDocument(document.id),
       },
       id: document.id,
       retryUploadAction:

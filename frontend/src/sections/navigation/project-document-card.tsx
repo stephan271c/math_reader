@@ -13,7 +13,6 @@ export function ProjectDocumentCard({
     <DocumentRow
       active={item.active}
       actionsDisabled={item.actionsDisabled}
-      closeAction={item.closeAction}
       openAction={item.cardAction}
       removeAction={item.removeAction}
       status={item.status}

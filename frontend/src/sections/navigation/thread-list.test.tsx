@@ -20,6 +20,14 @@ const threadB: ThreadListItem = {
   title: "Thread B (3)",
 };
 
+async function settleDeferredUpdates() {
+  await act(async () => {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+  });
+}
+
 test("thread rows keep the title primary and isolate the overflow menu from selection", async () => {
   const events: string[] = [];
   const user = userEvent.setup();
@@ -111,6 +119,7 @@ test("thread list supports keyboard rename start, editing, submission, and cance
   act(() => actionsButton.focus());
   await user.keyboard("[ArrowDown]");
   await user.keyboard("[Enter]");
+  await settleDeferredUpdates();
   let input = view.getByRole("textbox", {
     name: "Rename thread Thread A (2)",
   });
@@ -124,6 +133,7 @@ test("thread list supports keyboard rename start, editing, submission, and cance
     }),
   );
   await user.click(view.getByRole("menuitem", { name: "Rename" }));
+  await settleDeferredUpdates();
   input = view.getByRole("textbox", {
     name: "Rename thread Thread A (2)",
   });
@@ -180,6 +190,7 @@ test("thread actions target the opened row without retaining a stale target", as
   );
   const menu = view.getByRole("menu");
   await user.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+  await settleDeferredUpdates();
 
   assert.deepEqual(events, ["delete:thread-2"]);
   assert.equal(view.queryByRole("menu"), null);

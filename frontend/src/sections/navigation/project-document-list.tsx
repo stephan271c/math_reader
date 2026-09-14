@@ -25,7 +25,6 @@ interface ProjectDocumentListProps {
   viewerIdentity: NavigationViewerIdentity;
   viewerState: ViewerState;
   activateDocument: (documentId: string) => void;
-  closeDocument: (documentId: string) => Promise<void>;
   openDocument: (document: ProjectDocumentSummaryRead) => Promise<void>;
   requestRemoveDocument: (document: ProjectDocumentSummaryRead) => void;
   retryUpload: (viewerDocumentId: string) => void;
@@ -35,9 +34,6 @@ interface ProjectDocumentListProps {
 export function ProjectDocumentList(props: ProjectDocumentListProps) {
   const projectItems = buildProjectDocumentListItems({
     activateDocument: props.activateDocument,
-    closeDocument: (documentId) => {
-      void props.closeDocument(documentId);
-    },
     onRemoveDocument: props.requestRemoveDocument,
     onRetryProcessing: (intent) => {
       void props.onRetryProcessing(intent);
@@ -53,9 +49,6 @@ export function ProjectDocumentList(props: ProjectDocumentListProps) {
   });
   const localItems = buildLocalDocumentListItems({
     activateDocument: props.activateDocument,
-    closeDocument: (documentId) => {
-      void props.closeDocument(documentId);
-    },
     localUploadRowStateByViewerId: props.localUploadRowStateByViewerId,
     projectDocuments: props.projectDocuments,
     retryUpload: props.retryUpload,

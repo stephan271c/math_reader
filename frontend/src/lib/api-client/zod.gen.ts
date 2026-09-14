@@ -759,6 +759,13 @@ export const zProjectArtifactPageRead = z.strictObject({
 });
 
 /**
+ * ProjectArtifactUpdate
+ */
+export const zProjectArtifactUpdate = z.strictObject({
+    title: z.string().min(1).max(255)
+});
+
+/**
  * ProjectCreate
  */
 export const zProjectCreate = z.strictObject({
@@ -2223,6 +2230,16 @@ export const zListProjectArtifactsQuery = z.object({
  */
 export const zListProjectArtifactsResponse = zProjectArtifactPageRead;
 
+export const zDeleteProjectArtifactPath = z.object({
+    project_id: z.uuid(),
+    artifact_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zDeleteProjectArtifactResponse = z.void();
+
 export const zGetProjectArtifactPath = z.object({
     project_id: z.uuid(),
     artifact_id: z.uuid()
@@ -2232,6 +2249,18 @@ export const zGetProjectArtifactPath = z.object({
  * Successful Response
  */
 export const zGetProjectArtifactResponse = zProjectArtifactRead;
+
+export const zUpdateProjectArtifactBody = zProjectArtifactUpdate;
+
+export const zUpdateProjectArtifactPath = z.object({
+    project_id: z.uuid(),
+    artifact_id: z.uuid()
+});
+
+/**
+ * Successful Response
+ */
+export const zUpdateProjectArtifactResponse = zProjectArtifactSummaryRead;
 
 export const zListProjectChatThreadsPath = z.object({
     project_id: z.uuid()

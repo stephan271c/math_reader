@@ -46,9 +46,6 @@ function list(
           : {},
       }}
       activateDocument={() => events.push("activate")}
-      closeDocument={async () => {
-        events.push("close");
-      }}
       openDocument={async () => {
         events.push("open");
       }}

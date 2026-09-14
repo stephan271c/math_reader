@@ -77,7 +77,6 @@ function projectDocumentListProps(
 
   return {
     activateDocument: () => {},
-    closeDocument: async () => {},
     onRetryProcessing: async () => {},
     openDocument: async () => {},
     pendingArxivImports: [],
@@ -269,7 +268,6 @@ test("buildProjectDocumentListItems opens unopened documents through the card ac
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRemoveDocument: (targetDocument) =>
       removedDocumentIds.push(targetDocument.id),
     onRetryProcessing: () => {},
@@ -281,7 +279,6 @@ test("buildProjectDocumentListItems opens unopened documents through the card ac
   });
 
   assert.equal(item.cardAction.label, "Open doc-1.pdf");
-  assert.equal(item.closeAction, undefined);
   assert.equal(item.removeAction.label, "Remove doc-1.pdf");
 
   item.cardAction.onClick();
@@ -291,7 +288,7 @@ test("buildProjectDocumentListItems opens unopened documents through the card ac
   assert.deepEqual(removedDocumentIds, ["doc-1"]);
 });
 
-test("buildProjectDocumentListItems only exposes close for an ID in the rendered open state", () => {
+test("buildProjectDocumentListItems ignores stale snapshots outside the rendered open state", () => {
   const document = documentFixture("doc-1");
   const viewerState: ViewerState = {
     activeDocumentId: null,
@@ -308,7 +305,6 @@ test("buildProjectDocumentListItems only exposes close for an ID in the rendered
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
@@ -322,13 +318,11 @@ test("buildProjectDocumentListItems only exposes close for an ID in the rendered
 
   assert.equal(item.active, false);
   assert.equal(item.cardAction.label, "Open doc-1.pdf");
-  assert.equal(item.closeAction, undefined);
 });
 
-test("buildProjectDocumentListItems exposes Close without active styling for an open inactive document", () => {
+test("buildProjectDocumentListItems activates an open inactive document without styling it active", () => {
   const document = documentFixture("doc-1");
   const activatedDocumentIds: string[] = [];
-  const closedDocumentIds: string[] = [];
   const viewerState: ViewerState = {
     openDocumentIds: ["temp-1"],
     activeDocumentId: null,
@@ -344,7 +338,6 @@ test("buildProjectDocumentListItems exposes Close without active styling for an 
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
-    closeDocument: (documentId) => closedDocumentIds.push(documentId),
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
@@ -355,16 +348,13 @@ test("buildProjectDocumentListItems exposes Close without active styling for an 
     viewerState,
   });
 
-  assert.ok(item.closeAction);
   assert.equal(item.active, false);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
   assert.equal(item.status.tone, "ready");
 
   item.cardAction.onClick();
-  item.closeAction?.onClick();
 
   assert.deepEqual(activatedDocumentIds, ["temp-1"]);
-  assert.deepEqual(closedDocumentIds, ["temp-1"]);
 });
 
 test("ProjectDocumentList marks an actually open active project document current", () => {
@@ -387,7 +377,6 @@ test("ProjectDocumentList marks an actually open active project document current
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [document],
@@ -407,7 +396,6 @@ test("ProjectDocumentList marks an actually open active project document current
   );
 
   assert.equal(item.active, true);
-  assert.ok(item.closeAction);
   assert.equal(item.cardAction.label, "Activate doc-1.pdf");
   assert.match(html, /aria-current="true" aria-label="Activate doc-1\.pdf"/);
 });
@@ -436,7 +424,6 @@ test("buildProjectDocumentListItems keeps viewer-local status labels separate fr
 
   const items = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRetryProcessing: () => {},
     openDocument: () => {},
     projectDocuments: [loadingDocument, errorDocument],
@@ -464,7 +451,6 @@ test("buildProjectDocumentListItems composes document status and retry policy", 
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
@@ -514,7 +500,6 @@ test("buildProjectDocumentListItems offers processing for uploaded documents", (
 
   const [item] = buildProjectDocumentListItems({
     activateDocument: () => {},
-    closeDocument: () => {},
     onRetryProcessing: (intent) => retryRequests.push(intent),
     openDocument: () => {},
     projectDocuments: [document],
@@ -560,7 +545,6 @@ test("buildLocalDocumentListItems exposes local upload retry policy", () => {
 
   const [item] = buildLocalDocumentListItems({
     activateDocument: (documentId) => activatedDocumentIds.push(documentId),
-    closeDocument: () => {},
     localUploadRowStateByViewerId: localUploadListState("temp-1", {
       status: "error",
     }),

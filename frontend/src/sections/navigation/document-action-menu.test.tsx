@@ -17,7 +17,7 @@ async function settleDeferredUpdates() {
   });
 }
 
-test("document actions expose close and remove without selecting the card", async () => {
+test("document actions expose details and remove without selecting the card", async () => {
   const events: string[] = [];
   const user = userEvent.setup();
   const view = render(
@@ -25,9 +25,9 @@ test("document actions expose close and remove without selecting the card", asyn
       "div",
       { onClick: () => events.push("card") },
       createElement(DocumentActionMenu, {
-        closeAction: {
-          label: "Close Paper",
-          onClick: () => events.push("close"),
+        detailsAction: {
+          label: "Processing details",
+          onClick: () => events.push("details"),
         },
         documentTitle: "Paper",
         removeAction: {
@@ -46,14 +46,14 @@ test("document actions expose close and remove without selecting the card", asyn
     within(view.getByRole("menu"))
       .getAllByRole("menuitem")
       .map((item) => item.textContent?.trim()),
-    ["Close", "Remove"],
+    ["Processing details", "Remove"],
   );
   assert.deepEqual(events, []);
 
-  await user.click(view.getByRole("menuitem", { name: "Close" }));
+  await user.click(view.getByRole("menuitem", { name: "Processing details" }));
   await settleDeferredUpdates();
   await waitFor(() => assert.equal(view.queryByRole("menu"), null));
-  assert.deepEqual(events, ["close"]);
+  assert.deepEqual(events, ["details"]);
 
   await user.click(
     view.getByRole("button", { name: "Document actions for Paper" }),
@@ -61,30 +61,7 @@ test("document actions expose close and remove without selecting the card", asyn
   await user.click(view.getByRole("menuitem", { name: "Remove" }));
   await settleDeferredUpdates();
   await waitFor(() => assert.equal(view.queryByRole("menu"), null));
-  assert.deepEqual(events, ["close", "remove"]);
-});
-
-test("local document actions expose close without a remove command", async () => {
-  const user = userEvent.setup();
-  const view = render(
-    createElement(DocumentActionMenu, {
-      closeAction: { label: "Close Local", onClick: () => {} },
-      documentTitle: "Local",
-    }),
-  );
-
-  await user.click(
-    view.getByRole("button", { name: "Document actions for Local" }),
-  );
-  await settleDeferredUpdates();
-
-  const menu = view.getByRole("menu");
-  assert.ok(within(menu).getByRole("menuitem", { name: "Close" }));
-  assert.equal(within(menu).queryByRole("menuitem", { name: "Remove" }), null);
-
-  await user.keyboard("[Escape]");
-  await settleDeferredUpdates();
-  await waitFor(() => assert.equal(view.queryByRole("menu"), null));
+  assert.deepEqual(events, ["details", "remove"]);
 });
 
 test("document remove-only actions preserve disabled state and callback mapping", async () => {

@@ -39,6 +39,13 @@ def validate_artifact_filename(filename: str) -> None:
         )
 
 
+def validate_artifact_title(title: str) -> None:
+    if not 1 <= len(title) <= 255 or "\x00" in title:
+        raise InvalidProjectArtifactError(
+            "Artifact titles must contain 1–255 characters without NUL bytes."
+        )
+
+
 class ProjectArtifactService:
     """Own independent transactions so saved work outlives any chat transaction.
 
@@ -131,10 +138,7 @@ class ProjectArtifactService:
                 "Artifact content cannot contain NUL bytes."
             )
         display_title = title if title is not None else filename[:-3]
-        if not 1 <= len(display_title) <= 255 or "\x00" in display_title:
-            raise InvalidProjectArtifactError(
-                "Artifact titles must contain 1–255 characters without NUL bytes."
-            )
+        validate_artifact_title(display_title)
         async with self._session_factory.begin() as session:
             await self._require_project(session, project_id)
             statement = insert(ProjectMarkdownArtifact).values(
@@ -165,6 +169,44 @@ class ProjectArtifactService:
             ).one()
             result = ProjectArtifactRead.model_validate(artifact)
         return result
+
+    async def rename(
+        self, project_id: UUID, artifact_id: UUID, title: str
+    ) -> ProjectArtifactSummaryRead:
+        validate_artifact_title(title)
+        async with self._session_factory.begin() as session:
+            await self._require_project(session, project_id)
+            artifact = await session.scalar(
+                select(ProjectMarkdownArtifact)
+                .where(
+                    ProjectMarkdownArtifact.project_id == project_id,
+                    ProjectMarkdownArtifact.id == artifact_id,
+                )
+                .with_for_update()
+            )
+            if artifact is None:
+                raise ProjectArtifactNotFoundError()
+            artifact.title = title
+            artifact.updated_at = func.clock_timestamp()
+            await session.flush()
+            await session.refresh(artifact)
+            result = ProjectArtifactSummaryRead.model_validate(artifact)
+        return result
+
+    async def delete(self, project_id: UUID, artifact_id: UUID) -> None:
+        async with self._session_factory.begin() as session:
+            await self._require_project(session, project_id)
+            artifact = await session.scalar(
+                select(ProjectMarkdownArtifact)
+                .where(
+                    ProjectMarkdownArtifact.project_id == project_id,
+                    ProjectMarkdownArtifact.id == artifact_id,
+                )
+                .with_for_update()
+            )
+            if artifact is None:
+                raise ProjectArtifactNotFoundError()
+            await session.delete(artifact)
 
     async def edit_file(
         self,

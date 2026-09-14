@@ -24,7 +24,6 @@ export function DocumentRow({
   active = false,
   actionsDisabled = false,
   children,
-  closeAction,
   openAction,
   removeAction,
   status,
@@ -33,7 +32,6 @@ export function DocumentRow({
   active?: boolean;
   actionsDisabled?: boolean;
   children?: ReactNode;
-  closeAction?: RowAction;
   openAction?: RowAction;
   removeAction?: RowAction;
   status: DocumentRowStatus;
@@ -117,7 +115,6 @@ export function DocumentRow({
           ) : null}
           <DocumentActionMenu
             triggerRef={menuTriggerRef}
-            closeAction={closeAction}
             disabled={actionsDisabled}
             documentTitle={title}
             removeAction={removeAction}

@@ -6,6 +6,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { queryKeys } from "@/lib/query-keys";
 import {
   useProjectArtifact,
   useProjectArtifacts,
@@ -79,6 +80,44 @@ test("artifact paging preserves visible rows and cursor on failure, then retries
   );
   assert.deepEqual(cursors, [null, "first", "first"]);
   hook.unmount();
+});
+
+test("a deleted artifact clears cached source content without a query error", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+  });
+  queryClient.setQueryData(queryKeys.projectArtifact("project-a", "deleted"), {
+    ...artifact("deleted"),
+    content: "Previously rendered source",
+    citation_parts: [],
+  });
+  globalThis.fetch = async () =>
+    Response.json(
+      {
+        error: {
+          code: "project_artifact_not_found",
+          message: "Project artifact not found.",
+          request_id: "test",
+        },
+      },
+      { status: 404 },
+    );
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => useProjectArtifact("http://api.test", "project-a", "deleted"),
+    { wrapper },
+  );
+  t.after(() => {
+    hook.unmount();
+    queryClient.clear();
+    globalThis.fetch = originalFetch;
+  });
+  await waitFor(() => assert.equal(hook.result.current.data, null));
+  assert.equal(hook.result.current.isError, false);
+  assert.equal(hook.result.current.isSuccess, true);
 });
 
 test("switching projects cancels old artifact reads and never displays old content", async (t) => {

@@ -160,4 +160,8 @@ export const mutationKeys = {
   uploadDocument: () => ["backend", "projects", "documents", "upload"] as const,
   removeProjectDocument: () =>
     ["backend", "projects", "documents", "remove"] as const,
+  updateProjectArtifact: () =>
+    ["backend", "projects", "artifacts", "update"] as const,
+  deleteProjectArtifact: () =>
+    ["backend", "projects", "artifacts", "delete"] as const,
 };

@@ -150,7 +150,6 @@ export function ProjectDocumentsContent({
                 !projectDocumentsQuery.isError
               }
               activateDocument={activateDocument}
-              closeDocument={closeDocument}
               localUploadRowStateByViewerId={localUploadRowStateByViewerId}
               openDocument={openDocument}
               pendingArxivImports={pendingArxivImports}

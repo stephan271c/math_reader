@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,10 @@ import { useStatementCitationTargetHydration } from "@/sections/chat/citations/s
 import { CitationPreviewPopoverProvider } from "@/sections/chat/citations/citation-preview-popover-provider";
 import { usePdfViewerHighlights } from "@/sections/pdf-viewer/pdf-viewer-highlight-context";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
-import type { WorkspaceArtifactSelection } from "./workspace-artifact-context";
+import {
+  useWorkspaceArtifact,
+  type WorkspaceArtifactSelection,
+} from "./workspace-artifact-context";
 
 export function ArtifactViewer({
   selection,
@@ -34,6 +37,10 @@ export function ArtifactViewer({
     selection.projectId,
     selection.artifactId,
   );
+  const { closeArtifact } = useWorkspaceArtifact();
+  useEffect(() => {
+    if (query.data === null) closeArtifact(selection.artifactId);
+  }, [closeArtifact, query.data, selection.artifactId]);
   const { highlightBackendDocumentRegions, reserveDocumentHighlightFocus } =
     usePdfViewerHighlights();
   const hydrateCitation = useStatementCitationTargetHydration(apiUrl);
@@ -82,6 +89,8 @@ export function ArtifactViewer({
       }
     })();
   };
+
+  if (query.data === null) return null;
 
   return (
     <section
