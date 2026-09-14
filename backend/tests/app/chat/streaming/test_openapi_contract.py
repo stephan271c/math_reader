@@ -236,7 +236,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "checkpoint_actions",
         "parts",
         "citation_context",
-        "activity_duration_ms",
+        "activity_segment_durations_ms",
         "context_snapshot",
     }
     assert set(assistant["required"]) == {"id", "role", "parts"}
@@ -324,7 +324,7 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
 
     for content_part_name in ("PublicTextPart", "PublicReasoningPart"):
         assert "state" in components[content_part_name]["required"]
-    assert "duration_ms" not in components["PublicReasoningPart"]["required"]
+    assert "duration_ms" in components["PublicReasoningPart"]["required"]
     pending_tool = components["PublicToolInputPart"]
     completed_tool = components["PublicToolOutputPart"]
     failed_tool = components["PublicToolErrorPart"]

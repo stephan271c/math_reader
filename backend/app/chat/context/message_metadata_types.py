@@ -31,10 +31,15 @@ class StreamMessageMetadata(TypedDict, total=False):
     """Ephemeral presentation context that is not owned by stream identity."""
 
     citation_context: NotRequired[CitationContextMetadata]
-    activity_duration_ms: NotRequired[
+    activity_segment_durations_ms: NotRequired[
         Annotated[
-            StrictInt,
-            Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+            list[
+                Annotated[
+                    StrictInt,
+                    Field(ge=0, le=MAX_ASSISTANT_ACTIVITY_DURATION_MS),
+                ]
+            ],
+            Field(min_length=1),
         ]
     ]
     context_snapshot: NotRequired[ChatContextSnapshot]

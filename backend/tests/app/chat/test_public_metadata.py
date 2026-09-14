@@ -144,23 +144,23 @@ def test_timed_assistant_metadata_requires_complete_consistent_activity_timing()
         state="done",
         duration_ms=18,
     )
-    with pytest.raises(ValidationError, match="aggregate activity duration"):
+    with pytest.raises(ValidationError, match="requires segment durations"):
         AssistantMessageMetadata(ui_parts=(reasoning,), checkpoint_id=_checkpoint_id())
     with pytest.raises(ValidationError, match="cannot exceed"):
         AssistantMessageMetadata(
             ui_parts=(reasoning,),
             checkpoint_id=_checkpoint_id(),
-            activity_duration_ms=17,
+            activity_segment_durations_ms=(17,),
         )
-    with pytest.raises(ValidationError, match="reasoning or tool activity"):
+    with pytest.raises(ValidationError, match="require reasoning or tool activity"):
         AssistantMessageMetadata(
             ui_parts=(AssistantTextPart(type="text", text="Answer", state="done"),),
             checkpoint_id=_checkpoint_id(),
-            activity_duration_ms=17,
+            activity_segment_durations_ms=(17,),
         )
 
 
-def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> None:
+def test_timed_assistant_metadata_projects_segment_and_part_durations() -> None:
     metadata = AssistantMessageMetadata(
         ui_parts=(
             AssistantReasoningPart(
@@ -172,7 +172,7 @@ def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> Non
             AssistantTextPart(type="text", text="Answer", state="done"),
         ),
         checkpoint_id=_checkpoint_id(),
-        activity_duration_ms=42,
+        activity_segment_durations_ms=(42,),
     )
 
     assert _public_dump(metadata) == {
@@ -191,32 +191,65 @@ def test_timed_assistant_metadata_projects_aggregate_and_part_durations() -> Non
                 "state": "done",
             },
         ],
-        "activity_duration_ms": 42,
+        "activity_segment_durations_ms": [42],
     }
 
 
-def test_reasoning_without_duration_preserves_state() -> None:
-    metadata = AssistantMessageMetadata(
-        ui_parts=(
-            AssistantReasoningPart(
-                type="reasoning",
-                text="Untimed thought",
-                state="done",
-            ),
+def test_activity_segment_duration_count_matches_text_separated_work() -> None:
+    parts = (
+        AssistantReasoningPart(
+            type="reasoning",
+            text="First thought",
+            state="done",
+            duration_ms=4,
         ),
-        checkpoint_id=_checkpoint_id(),
+        AssistantReasoningPart(
+            type="reasoning",
+            text="Shorter follow-up thought",
+            state="done",
+            duration_ms=2,
+        ),
+        AssistantTextPart(type="text", text="Intermediate response", state="done"),
+        AssistantReasoningPart(
+            type="reasoning",
+            text="Second thought",
+            state="done",
+            duration_ms=5,
+        ),
     )
 
-    assert _public_dump(metadata) == {
-        "ui_parts": [
+    with pytest.raises(ValidationError, match="duration count must match"):
+        AssistantMessageMetadata(
+            ui_parts=parts,
+            checkpoint_id=_checkpoint_id(),
+            activity_segment_durations_ms=(9,),
+        )
+
+    for durations in ((3, 5), (4, 4)):
+        with pytest.raises(ValidationError, match="cannot exceed"):
+            AssistantMessageMetadata(
+                ui_parts=parts,
+                checkpoint_id=_checkpoint_id(),
+                activity_segment_durations_ms=durations,
+            )
+
+    metadata = AssistantMessageMetadata(
+        ui_parts=parts,
+        checkpoint_id=_checkpoint_id(),
+        activity_segment_durations_ms=(4, 5),
+    )
+    assert metadata.activity_segment_durations_ms == (4, 5)
+
+
+def test_reasoning_without_duration_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="duration_ms"):
+        AssistantReasoningPart.model_validate(
             {
                 "type": "reasoning",
-                "id": f"part-{ASSISTANT_MESSAGE_ID}-0",
                 "text": "Untimed thought",
                 "state": "done",
             }
-        ]
-    }
+        )
 
 
 def test_read_source_preserves_exact_reference_and_bounds_display_summary() -> None:
@@ -522,6 +555,7 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
     metadata = AssistantMessageMetadata(
         ui_parts=(completed,),
         checkpoint_id=_checkpoint_id(),
+        activity_segment_durations_ms=(1,),
     )
 
     dumped = _public_dump(metadata)
@@ -536,7 +570,8 @@ def test_new_completed_tool_part_retains_only_bounded_input_summary() -> None:
                 "title": "Using statement search",
                 "input": {"summary": "Query: Theorem 4.5"},
             }
-        ]
+        ],
+        "activity_segment_durations_ms": [1],
     }
     assert all("output" not in part for part in dumped["ui_parts"])
     assert "document_id" not in str(dumped)
@@ -559,6 +594,7 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
     metadata = AssistantMessageMetadata(
         ui_parts=(completed,),
         checkpoint_id=_checkpoint_id(),
+        activity_segment_durations_ms=(1,),
     )
 
     dumped = _public_dump(metadata)
@@ -574,7 +610,8 @@ def test_new_failed_tool_part_retains_summary_and_safe_error_only() -> None:
                 "input": {"summary": "Query: Theorem 4.5"},
                 "errorText": "Unable to complete this tool call.",
             }
-        ]
+        ],
+        "activity_segment_durations_ms": [1],
     }
     assert "output" not in dumped["ui_parts"][0]
 
@@ -627,6 +664,7 @@ def test_every_canonical_tool_lifecycle_round_trips_to_public_projection() -> No
             metadata = AssistantMessageMetadata(
                 ui_parts=(part,),
                 checkpoint_id=_checkpoint_id(),
+                activity_segment_durations_ms=(1,),
             )
             dumped = _public_dump(metadata)
             projected = dumped["ui_parts"][0]
@@ -1004,6 +1042,22 @@ def test_unknown_top_level_internal_metadata_is_rejected() -> None:
             message_id=message_id,
             role=ChatMessageRole.ai,
             metadata=raw,
+        )
+
+
+def test_legacy_aggregate_activity_duration_is_rejected() -> None:
+    message_id = uuid4()
+    with pytest.raises(
+        CurrentChatMessageMetadataInvalidError,
+        match=rf"Stored assistant message {message_id} metadata is undecodable",
+    ):
+        project_public_chat_message_metadata(
+            message_id=message_id,
+            role=ChatMessageRole.ai,
+            metadata={
+                "checkpoint_id": _checkpoint_id(),
+                "activity_duration_ms": 17,
+            },
         )
 
 

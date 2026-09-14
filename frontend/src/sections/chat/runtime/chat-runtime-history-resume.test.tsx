@@ -368,12 +368,14 @@ test(
     window.sessionStorage.setItem(resumableKey(threadA), STREAM_ID_A);
     const canonicalAssistant = {
       ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_A, "ai", "Final answer"),
+      activity_segment_durations_ms: [31],
       parts: [
         {
           id: "reasoning-assistant-lifecycle",
           type: "reasoning" as const,
           text: "Before tool",
           state: "done" as const,
+          duration_ms: 11,
         },
         {
           id: "tool-lifecycle",
@@ -412,6 +414,7 @@ test(
           type: "reasoning" as const,
           text: "After tool",
           state: "done" as const,
+          duration_ms: 7,
         },
         {
           id: "text-assistant-lifecycle",
@@ -474,7 +477,7 @@ test(
         within(mountedAssistant).getAllByText(
           /^(?:Worked(?: for .+)?|Work details)$/,
         ).length,
-        2,
+        1,
       );
       assert.deepEqual(assistantPartMarkers(runtime), expectedPartMarkers);
     }, boundedWait);
@@ -804,6 +807,7 @@ test(
       onResumeRequest: () => {
         canonicalMessages.push({
           ...historyMessage(threadA, ASSISTANT_MESSAGE_ID_B, "ai", answer),
+          activity_segment_durations_ms: [31],
           parts: [
             {
               id: `text-${ASSISTANT_MESSAGE_ID_B}`,
@@ -816,6 +820,7 @@ test(
               type: "reasoning",
               text: "Checking",
               state: "done",
+              duration_ms: 11,
             },
             {
               id: "tool-part-1",
@@ -894,9 +899,10 @@ test(
     await act(async () => replayMetadata());
     await waitFor(() => {
       assert.equal(runtime.observation.getThread(threadA).isRunning, true);
-      assert.equal(
-        assembledAssistantMessage(runtime).metadata?.activity_duration_ms,
-        31,
+      assert.deepEqual(
+        assembledAssistantMessage(runtime).metadata
+          ?.activity_segment_durations_ms,
+        [31],
       );
       assert.equal(
         within(harness.container).getByRole("button", {

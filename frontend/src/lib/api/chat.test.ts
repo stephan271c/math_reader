@@ -280,7 +280,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
             ],
           },
           {
-            activity_duration_ms: 18_000,
+            activity_segment_durations_ms: [18_000],
             id: assistantMessageId,
             parts: [
               {
@@ -401,7 +401,7 @@ test("bounded canonical reads preserve stable message ids and ordered UI parts",
   ]);
   assert.equal(page.messages[1].metadata?.citation_context, undefined);
   assert.deepEqual(page.messages[1].metadata, {
-    activity_duration_ms: 18_000,
+    activity_segment_durations_ms: [18_000],
   });
 });
 
@@ -460,6 +460,35 @@ test("canonical reads reject an invalid server revision", async () => {
       () => getChatThreadHistoryPageForApi(apiUrl, threadId),
     ),
     /canonical_revision/,
+  );
+});
+
+test("history ingress rejects legacy aggregate activity timing", async () => {
+  await assert.rejects(
+    withMockFetch(
+      async () =>
+        jsonResponse({
+          canonical_revision: 1,
+          has_more: false,
+          messages: [
+            {
+              activity_duration_ms: 18_000,
+              id: assistantMessageId,
+              parts: [
+                {
+                  id: "stored-answer",
+                  type: "text",
+                  text: "Answer",
+                  state: "done",
+                },
+              ],
+              role: "ai",
+            },
+          ],
+          next_cursor: null,
+        }),
+      () => getChatThreadHistoryPageForApi(apiUrl, threadId),
+    ),
   );
 });
 

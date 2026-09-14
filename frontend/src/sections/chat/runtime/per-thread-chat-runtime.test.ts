@@ -538,6 +538,7 @@ test(
     );
     const canonicalAssistant = {
       ...historyMessage(threadA, ASSISTANT_MESSAGE_ID, "ai", "Answer"),
+      activity_segment_durations_ms: [1],
       parts: [
         {
           id: `${ASSISTANT_MESSAGE_ID}:text:0`,
@@ -550,6 +551,7 @@ test(
           type: "reasoning" as const,
           text: "Checking",
           state: "done" as const,
+          duration_ms: 1,
         },
         {
           id: `${ASSISTANT_MESSAGE_ID}:tool:0`,
@@ -592,7 +594,10 @@ test(
           text: "Checking",
           state: "done",
           providerMetadata: {
-            mathReader: { partId: `${ASSISTANT_MESSAGE_ID}:reasoning:0` },
+            mathReader: {
+              durationMs: 1,
+              partId: `${ASSISTANT_MESSAGE_ID}:reasoning:0`,
+            },
           },
         },
         {

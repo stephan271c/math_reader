@@ -78,7 +78,7 @@ class CompletedAssistant:
     assistant_message_id: UUID
     emitted_text: str
     persisted_ui_parts: tuple[AssistantUiPart, ...]
-    activity_duration_ms: int | None
+    activity_segment_durations_ms: tuple[int, ...]
 
 
 @dataclass(slots=True)
@@ -157,8 +157,11 @@ class AssistantStreamState:
     )
     _tool_part_indexes: dict[str, int] = field(default_factory=dict, repr=False)
     _completed: CompletedAssistant | None = field(default=None, repr=False)
-    _activity_observed: bool = field(default=False, repr=False)
-    _activity_duration_ms: int | None = field(default=None, repr=False)
+    _activity_segment_started_at: float | None = field(default=None, repr=False)
+    _activity_segment_durations_ms: list[int] = field(
+        default_factory=list,
+        repr=False,
+    )
 
     def append_text_delta(self, text: str) -> list[StreamChunk]:
         """Append user-visible assistant text and emit matching text-part events."""
@@ -341,7 +344,9 @@ class AssistantStreamState:
                 assistant_message_id=self.assistant_message_id,
                 emitted_text="".join(self._text_fragments),
                 persisted_ui_parts=tuple(persisted_ui_parts),
-                activity_duration_ms=self._activity_duration_ms,
+                activity_segment_durations_ms=tuple(
+                    self._activity_segment_durations_ms
+                ),
             )
             self._ordered_ui_parts.clear()
             self._tool_part_indexes.clear()
@@ -406,24 +411,29 @@ class AssistantStreamState:
             raise RuntimeError("Durable reasoning part is missing its live lifecycle.")
         return events
 
-    def settle_activity(self) -> int | None:
-        """Freeze the aggregate work envelope once at its semantic boundary."""
+    def settle_activity(self) -> None:
+        """Freeze the current work segment at its semantic boundary."""
 
         self._require_in_progress()
-        if not self._activity_observed:
-            return None
-        if self._activity_duration_ms is None:
-            self._activity_duration_ms = _bounded_duration_ms(
-                self.execution_started_at,
+        if self._activity_segment_started_at is None:
+            return
+        self._activity_segment_durations_ms.append(
+            _bounded_duration_ms(
+                self._activity_segment_started_at,
                 perf_counter(),
             )
-        return self._activity_duration_ms
+        )
+        self._activity_segment_started_at = None
 
-    def _resume_activity(self) -> None:
+    def _resume_activity(self, started_at: float | None = None) -> None:
         """Reopen timing when work continues after an earlier text boundary."""
 
-        self._activity_observed = True
-        self._activity_duration_ms = None
+        if self._activity_segment_started_at is None:
+            self._activity_segment_started_at = (
+                self.execution_started_at
+                if not self._activity_segment_durations_ms and not self._text_fragments
+                else (started_at if started_at is not None else perf_counter())
+            )
 
     def _start_text_part(self) -> str:
         self.text_part_count += 1
@@ -444,7 +454,7 @@ class AssistantStreamState:
             self.assistant_message_id,
             len(self._ordered_ui_parts),
         )
-        self._resume_activity()
+        self._resume_activity(started_at)
         active_part = _PersistedContentPartBuilder(
             part_type="reasoning",
             part_id=self.reasoning_part_id,

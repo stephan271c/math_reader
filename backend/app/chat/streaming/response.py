@@ -415,7 +415,9 @@ async def stream_chat_run(
                     turn_id=prepared.turn_id,
                     emitted_text=completed_assistant.emitted_text,
                     persisted_ui_parts=completed_assistant.persisted_ui_parts,
-                    activity_duration_ms=completed_assistant.activity_duration_ms,
+                    activity_segment_durations_ms=(
+                        completed_assistant.activity_segment_durations_ms or None
+                    ),
                     citation_context=citation_context,
                     replacement_plan=prepared.replacement_plan,
                     canonical_checkpoint=canonical_checkpoint,
@@ -452,9 +454,9 @@ async def stream_chat_run(
             )
 
         terminal_metadata: dict[str, object] = {}
-        if completed_assistant.activity_duration_ms is not None:
-            terminal_metadata["activity_duration_ms"] = (
-                completed_assistant.activity_duration_ms
+        if completed_assistant.activity_segment_durations_ms:
+            terminal_metadata["activity_segment_durations_ms"] = list(
+                completed_assistant.activity_segment_durations_ms
             )
         if persisted_context_snapshot is not None:
             terminal_metadata["context_snapshot"] = persisted_context_snapshot
@@ -462,7 +464,7 @@ async def stream_chat_run(
             yield MessageMetadataChunk(
                 messageMetadata=terminal_metadata  # type: ignore[arg-type]
             )
-        if completed_assistant.activity_duration_ms is not None:
+        if completed_assistant.activity_segment_durations_ms:
             _log_completed_activity_timing(completed_assistant)
         if annotation_part is not None:
             yield DataStatementMentionAnnotationsChunk(
@@ -523,19 +525,19 @@ def _timing_status(outcome: RetainedChatRunOutcome) -> ChatStreamDeliveryStatus:
 
 
 def _log_completed_activity_timing(completed_assistant: CompletedAssistant) -> None:
-    activity_duration_ms = completed_assistant.activity_duration_ms
-    if activity_duration_ms is None:
-        raise RuntimeError("Completed activity timing is missing its duration.")
-    logger.info(
-        "Assistant activity timing settled. assistant_message_id=%s duration_ms=%d",
-        completed_assistant.assistant_message_id,
-        activity_duration_ms,
-    )
+    for segment_index, segment_duration_ms in enumerate(
+        completed_assistant.activity_segment_durations_ms
+    ):
+        logger.info(
+            "Assistant activity segment timing settled. assistant_message_id=%s "
+            "segment_index=%d duration_ms=%d",
+            completed_assistant.assistant_message_id,
+            segment_index,
+            segment_duration_ms,
+        )
     for part_index, part in enumerate(completed_assistant.persisted_ui_parts):
         if not isinstance(part, AssistantReasoningPart):
             continue
-        if part.duration_ms is None:
-            raise RuntimeError("Timed reasoning diagnostics require a duration.")
         logger.info(
             "Assistant reasoning timing settled. assistant_message_id=%s "
             "part_index=%d duration_ms=%d",

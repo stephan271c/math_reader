@@ -1318,11 +1318,15 @@
         "additionalProperties": false,
         "description": "Consumer-shaped assistant history row with ordered UI parts only.",
         "properties": {
-          "activity_duration_ms": {
-            "maximum": 604800000.0,
-            "minimum": 0.0,
-            "title": "Activity Duration Ms",
-            "type": "integer"
+          "activity_segment_durations_ms": {
+            "items": {
+              "maximum": 604800000.0,
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "minItems": 1,
+            "title": "Activity Segment Durations Ms",
+            "type": "array"
           },
           "checkpoint_actions": {
             "description": "Omitted for owned turns; fork allows only another fork; none disables checkpoint actions.",
@@ -4768,7 +4772,8 @@
           "type",
           "id",
           "text",
-          "state"
+          "state",
+          "duration_ms"
         ],
         "title": "PublicReasoningPart",
         "type": "object"

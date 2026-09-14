@@ -516,6 +516,12 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
         next(chunk for chunk in chunks if chunk["type"] == "reasoning-delta")["delta"]
         == "Plan exactly."
     )
+    terminal_metadata = next(
+        chunk["messageMetadata"]
+        for chunk in chunks
+        if chunk["type"] == "message-metadata"
+    )
+    assert len(terminal_metadata["activity_segment_durations_ms"]) == 1
 
     messages = await _messages(client, thread["id"])
     reasoning_part, text_part = messages[-1]["parts"]
@@ -527,7 +533,14 @@ async def test_retained_reasoning_lifecycle_matches_canonical_history(
         "duration_ms": reasoning_part["duration_ms"],
     }
     assert isinstance(reasoning_part["duration_ms"], int)
-    assert messages[-1]["activity_duration_ms"] >= reasoning_part["duration_ms"]
+    assert (
+        messages[-1]["activity_segment_durations_ms"][0]
+        >= reasoning_part["duration_ms"]
+    )
+    assert (
+        messages[-1]["activity_segment_durations_ms"]
+        == terminal_metadata["activity_segment_durations_ms"]
+    )
     assert text_part == {
         "id": f"part-{messages[-1]['id']}-1",
         "type": "text",

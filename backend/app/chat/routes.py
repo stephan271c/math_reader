@@ -964,8 +964,11 @@ def _serialize_public_message(
         values["checkpoint_actions"] = metadata.checkpoint_actions
     if metadata is not None and "citation_context" in metadata.model_fields_set:
         values["citation_context"] = metadata.citation_context
-    if metadata is not None and "activity_duration_ms" in metadata.model_fields_set:
-        values["activity_duration_ms"] = metadata.activity_duration_ms
+    if (
+        metadata is not None
+        and "activity_segment_durations_ms" in metadata.model_fields_set
+    ):
+        values["activity_segment_durations_ms"] = metadata.activity_segment_durations_ms
     if metadata is not None and "context_snapshot" in metadata.model_fields_set:
         values["context_snapshot"] = metadata.context_snapshot
     return ChatAssistantHistoryMessageRead.model_construct(**values)

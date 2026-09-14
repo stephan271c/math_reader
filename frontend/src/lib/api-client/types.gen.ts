@@ -703,9 +703,9 @@ export type ChatAnnotationLocator = {
  */
 export type ChatAssistantHistoryMessageRead = {
     /**
-     * Activity Duration Ms
+     * Activity Segment Durations Ms
      */
-    activity_duration_ms?: number;
+    activity_segment_durations_ms?: Array<number>;
     /**
      * Checkpoint Actions
      *
@@ -2552,7 +2552,7 @@ export type PublicReasoningPart = {
     /**
      * Duration Ms
      */
-    duration_ms?: number;
+    duration_ms: number;
     /**
      * Id
      */

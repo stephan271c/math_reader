@@ -317,7 +317,7 @@ test("activity uses stable active labels and preserves disclosure state when ser
 
   const completed: AssistantChatMessage = {
     ...running,
-    metadata: { activity_duration_ms: 18_000 },
+    metadata: { activity_segment_durations_ms: [18_000] },
     parts: running.parts.map((part) =>
       part.type === "reasoning"
         ? {
@@ -353,7 +353,7 @@ test("a replacement assistant in the same slot receives the active default discl
   const completed: AssistantChatMessage = {
     id: "assistant-completed-before-regenerate",
     role: "assistant",
-    metadata: { activity_duration_ms: 4_000 },
+    metadata: { activity_segment_durations_ms: [4_000] },
     parts: [
       {
         type: "reasoning",
@@ -409,7 +409,7 @@ test("a replacement assistant does not inherit expanded reasoning in the same sl
   const first: AssistantChatMessage = {
     id: "assistant-expanded-before-replacement",
     role: "assistant",
-    metadata: { activity_duration_ms: 6_000 },
+    metadata: { activity_segment_durations_ms: [6_000] },
     parts: [
       {
         type: "reasoning",
@@ -422,7 +422,7 @@ test("a replacement assistant does not inherit expanded reasoning in the same sl
   const replacement: AssistantChatMessage = {
     id: "assistant-collapsed-after-replacement",
     role: "assistant",
-    metadata: { activity_duration_ms: 7_000 },
+    metadata: { activity_segment_durations_ms: [7_000] },
     parts: [
       {
         type: "reasoning",
@@ -510,7 +510,7 @@ test("three persisted reasoning blocks retain independent durations around tools
   const message: AssistantChatMessage = {
     id: "assistant-three-thoughts",
     role: "assistant",
-    metadata: { activity_duration_ms: 12_000 },
+    metadata: { activity_segment_durations_ms: [12_000] },
     parts: [
       {
         type: "reasoning",
@@ -560,13 +560,20 @@ test("three persisted reasoning blocks retain independent durations around tools
   assert.ok(view.getByText("Thought for 3 s"));
 });
 
-test("assistant parts render chronologically and group only adjacent activity", () => {
+test("structured tool results do not split one completed activity disclosure", () => {
   const message: AssistantChatMessage = {
     id: "assistant-ordered-parts",
     role: "assistant",
+    metadata: {
+      activity_segment_durations_ms: [12_000],
+    },
     parts: [
-      { type: "text", text: "Answer before activity", state: "done" },
-      { type: "reasoning", text: "Inspect the documents", state: "done" },
+      {
+        type: "reasoning",
+        text: "Inspect the documents",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
       {
         type: "tool-list_project_documents",
         toolCallId: "list-ordered-parts",
@@ -574,7 +581,43 @@ test("assistant parts render chronologically and group only adjacent activity", 
         input: { summary: "List documents in order" },
         output: null,
       },
-      { type: "text", text: "Answer after activity", state: "done" },
+      {
+        type: "data-project-documents-result",
+        id: "list-ordered-parts-result",
+        data: {
+          document_count: 1,
+          documents: [{ title: "Notes", status: "fully_indexed" }],
+          omitted_count: 0,
+          truncated: false,
+        },
+      },
+      {
+        type: "reasoning",
+        text: "Read the relevant source",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 3_000 } },
+      },
+      {
+        type: "tool-read_source",
+        toolCallId: "read-ordered-parts",
+        state: "output-available",
+        input: { summary: "Read the relevant source" },
+        output: null,
+      },
+      {
+        type: "data-read-file-result",
+        id: "read-ordered-parts-result",
+        data: {
+          document_title: "Notes",
+          show_document_label: false,
+          requested_offset: 1,
+          effective_limit: 5,
+          start_line: 1,
+          end_line: 5,
+          total_lines: 5,
+          preview: "00001 | Relevant source text",
+        },
+      },
     ],
   };
   const view = renderAssistantMessages(
@@ -586,24 +629,91 @@ test("assistant parts render chronologically and group only adjacent activity", 
     [{ message }],
   );
 
-  const before = view.getByText("Answer before activity");
-  const activity = view.getByText("Work details").closest("details");
-  const after = view.getByText("Answer after activity");
+  const activity = view.getByText("Worked for 12 s").closest("details");
   assert.ok(activity instanceof HTMLElement);
+  assert.equal(view.queryByText("Work details"), null);
+  assert.ok(view.getByText("Thought for 2 s"));
+  assert.ok(view.getByText("Thought for 3 s"));
+  const listStatus = view.getByRole("status", {
+    name: "list project documents: Completed",
+  });
+  const readStatus = view.getByRole("status", {
+    name: "Reading source: Completed",
+  });
+  assert.equal(activity.contains(listStatus), true);
+  assert.equal(activity.contains(readStatus), true);
+});
+
+test("user-visible assistant text is the only activity segment boundary", () => {
+  const message: AssistantChatMessage = {
+    id: "assistant-interleaved-response",
+    role: "assistant",
+    metadata: {
+      activity_segment_durations_ms: [4_000, 6_000],
+    },
+    parts: [
+      {
+        type: "reasoning",
+        text: "Inspect the documents",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 2_000 } },
+      },
+      {
+        type: "tool-list_project_documents",
+        toolCallId: "list-before-response",
+        state: "output-available",
+        input: { summary: "List documents" },
+        output: null,
+      },
+      {
+        type: "data-project-documents-result",
+        id: "list-before-response-result",
+        data: {
+          document_count: 0,
+          documents: [],
+          omitted_count: 0,
+          truncated: false,
+        },
+      },
+      { type: "text", text: "I found the relevant document.", state: "done" },
+      {
+        type: "reasoning",
+        text: "Inspect the source",
+        state: "done",
+        providerMetadata: { mathReader: { durationMs: 3_000 } },
+      },
+      {
+        type: "tool-read_source",
+        toolCallId: "read-after-response",
+        state: "output-available",
+        input: { summary: "Read the source" },
+        output: null,
+      },
+    ],
+  };
+  const view = renderAssistantMessages(
+    {
+      clearTransientHighlightOwner: () => true,
+      highlightBackendDocumentRegions: async () => true,
+      reserveDocumentHighlightFocus: () => ({ isCurrent: () => true }),
+    },
+    [{ message }],
+  );
+
+  const firstActivity = view.getByText("Worked for 4 s").closest("details");
+  const response = view.getByText("I found the relevant document.");
+  const secondActivity = view.getByText("Worked for 6 s").closest("details");
+  assert.ok(firstActivity instanceof HTMLElement);
+  assert.ok(secondActivity instanceof HTMLElement);
   assert.notEqual(
-    before.compareDocumentPosition(activity) & Node.DOCUMENT_POSITION_FOLLOWING,
+    firstActivity.compareDocumentPosition(response) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
     0,
   );
   assert.notEqual(
-    activity.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING,
+    response.compareDocumentPosition(secondActivity) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
     0,
-  );
-  assert.equal(view.getAllByText("Work details").length, 1);
-  assert.ok(view.getByText("Thought details"));
-  assert.ok(
-    view.getByRole("status", {
-      name: "list project documents: Completed",
-    }),
   );
 });
 

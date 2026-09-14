@@ -82,7 +82,8 @@ test("history and fork receipts render an action without model text and open the
   const open = view.getByRole("button", {
     name: "Open saved artifact: Summary",
   });
-  assert.equal(open.closest("details"), null);
+  assert.ok(open.closest("details"));
+  assert.ok(view.getByText("Work details"));
   assert.ok(view.getByText("Saved · summary.md"));
   await act(async () => {
     fireEvent.click(open);

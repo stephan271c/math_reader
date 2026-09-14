@@ -44,15 +44,16 @@ type AssistantMessageContentProps = Pick<
 };
 
 type AssistantPart = AssistantChatMessage["parts"][number];
-type AssistantToolPart = Extract<AssistantPart, { toolCallId: string }>;
-type AssistantActivityPart =
-  Extract<AssistantPart, { type: "reasoning" }> | AssistantToolPart;
-type IndexedAssistantActivityPart = {
-  part: AssistantActivityPart;
+type IndexedAssistantPart = {
+  part: AssistantPart;
   index: number;
 };
 type AssistantTranscriptSegment =
-  | { type: "activity"; parts: IndexedAssistantActivityPart[] }
+  | {
+      type: "activity";
+      activityIndex: number;
+      parts: IndexedAssistantPart[];
+    }
   | { type: "part"; part: AssistantPart; index: number };
 
 const MAX_ASSISTANT_ACTIVITY_DURATION_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -74,6 +75,17 @@ function reasoningDurationMs(part: {
   const mathReader = (providerMetadata as { mathReader?: unknown }).mathReader;
   if (!mathReader || typeof mathReader !== "object") return null;
   return boundedDuration((mathReader as { durationMs?: unknown }).durationMs);
+}
+
+function activitySegmentDurationsMs(
+  value: unknown,
+  segmentCount: number,
+): number[] | null {
+  if (!Array.isArray(value) || value.length !== segmentCount) return null;
+  const durations = value.map(boundedDuration);
+  return durations.every((duration) => duration !== null)
+    ? (durations as number[])
+    : null;
 }
 
 function assistantPartId(part: AssistantPart, index: number): string {
@@ -106,19 +118,43 @@ function assistantTranscriptSegments(
   parts: AssistantChatMessage["parts"],
 ): AssistantTranscriptSegment[] {
   const segments: AssistantTranscriptSegment[] = [];
-  for (const [index, part] of parts.entries()) {
-    if (part.type === "reasoning" || isToolUIPart(part)) {
-      const activityPart: IndexedAssistantActivityPart = { part, index };
-      const previous = segments.at(-1);
-      if (previous?.type === "activity") {
-        previous.parts.push(activityPart);
-      } else {
-        segments.push({ type: "activity", parts: [activityPart] });
-      }
+  let pendingNonTextParts: IndexedAssistantPart[] = [];
+  let activityIndex = 0;
+
+  const flushNonTextParts = () => {
+    if (pendingNonTextParts.length === 0) return;
+    if (
+      pendingNonTextParts.some(
+        ({ part }) => part.type === "reasoning" || isToolUIPart(part),
+      )
+    ) {
+      segments.push({
+        type: "activity",
+        activityIndex,
+        parts: pendingNonTextParts,
+      });
+      activityIndex += 1;
     } else {
+      segments.push(
+        ...pendingNonTextParts.map(({ part, index }) => ({
+          type: "part" as const,
+          part,
+          index,
+        })),
+      );
+    }
+    pendingNonTextParts = [];
+  };
+
+  for (const [index, part] of parts.entries()) {
+    if (part.type === "text" && part.text) {
+      flushNonTextParts();
       segments.push({ type: "part", part, index });
+    } else {
+      pendingNonTextParts.push({ part, index });
     }
   }
+  flushNonTextParts();
   return segments;
 }
 
@@ -155,8 +191,13 @@ export function AssistantMessageContent({
   const lastActivitySegmentIndex = transcriptSegments.findLastIndex(
     (segment) => segment.type === "activity",
   );
-  const persistedActivityDurationMs = boundedDuration(
-    message.metadata?.activity_duration_ms,
+  const activitySegmentCount = transcriptSegments.reduce(
+    (count, segment) => count + Number(segment.type === "activity"),
+    0,
+  );
+  const persistedActivitySegmentDurationsMs = activitySegmentDurationsMs(
+    message.metadata?.activity_segment_durations_ms,
+    activitySegmentCount,
   );
 
   const handleCitationClick = useCallback(
@@ -205,36 +246,53 @@ export function AssistantMessageContent({
         if (segment.type === "activity") {
           const first = segment.parts[0];
           const isLastActivity = segmentIndex === lastActivitySegmentIndex;
+          const segmentDurationMs =
+            persistedActivitySegmentDurationsMs?.[segment.activityIndex] ??
+            null;
           return (
             <AssistantActivity
               key={`${message.id}-activity-${assistantPartId(first.part, first.index)}`}
               active={
                 isLastActivity &&
                 isLoading &&
-                persistedActivityDurationMs === null
+                persistedActivitySegmentDurationsMs === null
               }
-              durationMs={isLastActivity ? persistedActivityDurationMs : null}
+              durationMs={segmentDurationMs}
             >
-              {segment.parts.map(({ part, index }) =>
-                part.type === "reasoning" ? (
-                  <ReasoningDisclosure
-                    key={`${message.id}-reasoning-${assistantPartId(part, index)}`}
-                    isStreaming={part.state === "streaming"}
-                    text={part.text}
-                    durationMs={reasoningDurationMs(part)}
-                    interrupted={part.state === "streaming" && !isLoading}
-                  />
-                ) : (
-                  <ToolResult
-                    key={`${message.id}-tool-${assistantPartId(part, index)}`}
-                    messageId={message.id}
-                    part={part}
-                    presentation={buildToolPresentation(message, part)}
-                    selectedCitationId={selectedCitationId}
-                    onCitationClick={handleCitationClick}
-                  />
-                ),
-              )}
+              {segment.parts.map(({ part, index }) => {
+                if (part.type === "reasoning") {
+                  return (
+                    <ReasoningDisclosure
+                      key={`${message.id}-reasoning-${assistantPartId(part, index)}`}
+                      isStreaming={part.state === "streaming"}
+                      text={part.text}
+                      durationMs={reasoningDurationMs(part)}
+                      interrupted={part.state === "streaming" && !isLoading}
+                    />
+                  );
+                }
+                if (isToolUIPart(part)) {
+                  return (
+                    <ToolResult
+                      key={`${message.id}-tool-${assistantPartId(part, index)}`}
+                      messageId={message.id}
+                      part={part}
+                      presentation={buildToolPresentation(message, part)}
+                      selectedCitationId={selectedCitationId}
+                      onCitationClick={handleCitationClick}
+                    />
+                  );
+                }
+                if (part.type === "data-saved-artifact-result") {
+                  return (
+                    <SavedArtifactResult
+                      key={`${message.id}-artifact-${assistantPartId(part, index)}`}
+                      receipt={part.data}
+                    />
+                  );
+                }
+                return null;
+              })}
             </AssistantActivity>
           );
         }

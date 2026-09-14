@@ -142,8 +142,11 @@ function toMessage(message: ValidatedChatHistoryMessage): PdfChatMessage {
       ...(message.checkpoint_actions
         ? { checkpoint_actions: message.checkpoint_actions }
         : {}),
-      ...(message.activity_duration_ms !== undefined
-        ? { activity_duration_ms: message.activity_duration_ms }
+      ...(message.activity_segment_durations_ms !== undefined
+        ? {
+            activity_segment_durations_ms:
+              message.activity_segment_durations_ms,
+          }
         : {}),
       ...(assistantCitationContext
         ? { citation_context: assistantCitationContext }

@@ -128,7 +128,7 @@ class PublicReasoningPart(_PublicMetadataModel):
     id: NonBlankStr
     text: StrictStr
     state: Literal["done"]
-    duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
+    duration_ms: BoundedAssistantDurationMs
 
 
 class PublicToolInputSummary(_PublicMetadataModel):
@@ -389,7 +389,10 @@ class PublicChatMessageMetadata(_PublicMetadataModel):
         default=MISSING, min_length=1
     )
     citation_context: PublicCitationContext | MISSING = MISSING
-    activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
+    activity_segment_durations_ms: list[BoundedAssistantDurationMs] | MISSING = Field(
+        default=MISSING,
+        min_length=1,
+    )
     context_snapshot: ChatContextSnapshot | MISSING = MISSING
     checkpoint_actions: Literal["none", "fork"] | MISSING = MISSING
 
@@ -461,8 +464,10 @@ def project_public_assistant_metadata(
         values["citation_context"] = PublicCitationContext.model_construct(
             current_pdf_document_id=(metadata.citation_context.current_pdf_document_id)
         )
-    if metadata.activity_duration_ms is not None:
-        values["activity_duration_ms"] = metadata.activity_duration_ms
+    if metadata.activity_segment_durations_ms is not None:
+        values["activity_segment_durations_ms"] = list(
+            metadata.activity_segment_durations_ms
+        )
     if metadata.context_snapshot is not None:
         values["context_snapshot"] = metadata.context_snapshot
     if not values:
@@ -511,13 +516,6 @@ def _project_ui_part(part: stored.MessagePart) -> object:
             id=public_part_id, type=part.type, text=part.text, state="done"
         )
     if isinstance(part, stored.StoredReasoningPart):
-        if part.duration_ms is None:
-            return PublicReasoningPart.model_construct(
-                type=part.type,
-                id=public_part_id,
-                text=part.text,
-                state="done",
-            )
         return PublicReasoningPart.model_construct(
             type=part.type,
             id=public_part_id,

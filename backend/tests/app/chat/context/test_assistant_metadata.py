@@ -220,7 +220,12 @@ def _annotation_part() -> dict[str, object]:
 
 def test_assistant_metadata_storage_round_trips_only_message_level_fields() -> None:
     raw_parts = [
-        {"type": "reasoning", "text": " exact reasoning ", "state": "done"},
+        {
+            "type": "reasoning",
+            "text": " exact reasoning ",
+            "state": "done",
+            "duration_ms": 7,
+        },
         {"type": "text", "text": " exact answer\n", "state": "done"},
         *_tool_parts(),
         *_data_parts(),
@@ -231,6 +236,7 @@ def test_assistant_metadata_storage_round_trips_only_message_level_fields() -> N
         "ui_parts": raw_parts,
         "citation_context": {"current_pdf_document_id": "doc-1"},
         "checkpoint_id": "checkpoint-1",
+        "activity_segment_durations_ms": [9, 17],
     }
     admitted = AssistantMessageMetadata.model_validate(raw)
     stored = assistant_metadata_to_storage(admitted)
@@ -240,10 +246,12 @@ def test_assistant_metadata_storage_round_trips_only_message_level_fields() -> N
     assert stored == {
         "citation_context": {"current_pdf_document_id": "doc-1"},
         "checkpoint_id": "checkpoint-1",
+        "activity_segment_durations_ms": [9, 17],
     }
     assert hydrated.ui_parts == ()
     assert hydrated.citation_context == admitted.citation_context
     assert hydrated.checkpoint_id == admitted.checkpoint_id
+    assert hydrated.activity_segment_durations_ms == (9, 17)
     assert assistant_metadata_to_storage(hydrated) == stored
 
 

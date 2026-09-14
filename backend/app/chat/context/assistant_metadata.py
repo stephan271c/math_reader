@@ -11,7 +11,6 @@ from pydantic import (
     StrictInt,
     StrictStr,
     ValidationError,
-    field_validator,
     model_validator,
 )
 
@@ -83,15 +82,7 @@ class AssistantReasoningPart(_CanonicalAssistantValue):
     type: Literal["reasoning"]
     text: StrictStr
     state: Literal["done"]
-    # Optional only for duration-free rows written before activity timing existed.
-    duration_ms: AssistantDurationMs | None = None
-
-    @field_validator("duration_ms", mode="before")
-    @classmethod
-    def reject_explicit_null_duration(cls, value: object) -> object:
-        if value is None:
-            raise ValueError("duration_ms must be omitted rather than null")
-        return value
+    duration_ms: AssistantDurationMs
 
 
 type AssistantToolPartType = Literal[
@@ -265,8 +256,11 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
     checkpoint_id: StrictStr | None = None
     # The initial fork owns a completed boundary, but no replayable input turn.
     fork_seed: Literal[True] | None = None
-    # Optional only for text-only responses and duration-free legacy rows.
-    activity_duration_ms: AssistantDurationMs | None = None
+    # Text-only responses have no activity segments and omit this field.
+    activity_segment_durations_ms: tuple[AssistantDurationMs, ...] | None = Field(
+        default=None,
+        min_length=1,
+    )
     context_snapshot: ChatContextSnapshot | None = None
 
     @model_validator(mode="before")
@@ -277,7 +271,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
                 "citation_context",
                 "checkpoint_id",
                 "fork_seed",
-                "activity_duration_ms",
+                "activity_segment_durations_ms",
                 "context_snapshot",
             ):
                 if name in value and value[name] is None:
@@ -291,9 +285,9 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
         # boundary, so cross-part validation belongs only to ingress values that
         # explicitly carry ``ui_parts``.
         if "ui_parts" not in self.model_fields_set:
-            if self.activity_duration_ms is not None:
-                _validate_duration_value(
-                    "activity_duration_ms", self.activity_duration_ms
+            if self.activity_segment_durations_ms is not None:
+                _validate_activity_segment_durations(
+                    activity_segment_durations_ms=self.activity_segment_durations_ms,
                 )
             return self
         _validate_statement_mention_part_references(
@@ -302,7 +296,7 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
         )
         _validate_activity_timing(
             ui_parts=self.ui_parts,
-            activity_duration_ms=self.activity_duration_ms,
+            activity_segment_durations_ms=self.activity_segment_durations_ms,
         )
         return self
 
@@ -310,48 +304,64 @@ class AssistantMessageMetadata(_CanonicalAssistantValue):
 def _validate_activity_timing(
     *,
     ui_parts: Sequence[AssistantUiPart],
-    activity_duration_ms: int | None,
+    activity_segment_durations_ms: Sequence[int] | None = None,
 ) -> None:
-    if activity_duration_ms is not None:
-        _validate_duration_value("activity_duration_ms", activity_duration_ms)
-    reasoning_parts = [
-        part for part in ui_parts if isinstance(part, AssistantReasoningPart)
-    ]
-    for part in reasoning_parts:
-        if part.duration_ms is not None:
-            _validate_duration_value("duration_ms", part.duration_ms)
-    timed_reasoning_parts = [
-        part for part in reasoning_parts if part.duration_ms is not None
-    ]
-    if activity_duration_ms is None:
-        if timed_reasoning_parts:
-            raise ValueError(
-                "reasoning duration requires an aggregate activity duration"
-            )
-        # All timing fields absent is the admitted duration-free legacy shape.
-        return
-
-    has_tool_activity = any(
-        isinstance(
-            part,
-            AssistantToolInputPart | AssistantToolOutputPart | AssistantToolErrorPart,
-        )
-        for part in ui_parts
-    )
-    has_reasoning_activity = any(part.text for part in reasoning_parts)
-    if not has_tool_activity and not has_reasoning_activity:
-        raise ValueError("activity duration requires reasoning or tool activity")
-    for part in reasoning_parts:
-        if not part.text:
+    max_reasoning_durations_ms: list[int] = []
+    segment_has_activity = False
+    for part in ui_parts:
+        if isinstance(part, AssistantTextPart) and part.text:
+            segment_has_activity = False
             continue
-        if part.duration_ms is None:
-            raise ValueError(
-                "timed assistant metadata requires every reasoning duration"
+        if not isinstance(
+            part,
+            AssistantReasoningPart
+            | AssistantToolInputPart
+            | AssistantToolOutputPart
+            | AssistantToolErrorPart,
+        ):
+            continue
+        if not segment_has_activity:
+            max_reasoning_durations_ms.append(0)
+            segment_has_activity = True
+        if isinstance(part, AssistantReasoningPart):
+            max_reasoning_durations_ms[-1] = max(
+                max_reasoning_durations_ms[-1], part.duration_ms
             )
-        if part.duration_ms > activity_duration_ms:
+
+    if not max_reasoning_durations_ms:
+        if activity_segment_durations_ms is not None:
             raise ValueError(
-                "reasoning duration cannot exceed aggregate activity duration"
+                "activity segment durations require reasoning or tool activity"
             )
+        return
+    if activity_segment_durations_ms is None:
+        raise ValueError("assistant activity requires segment durations")
+    if len(activity_segment_durations_ms) != len(max_reasoning_durations_ms):
+        raise ValueError(
+            "activity segment duration count must match activity runs separated "
+            "by assistant text"
+        )
+    _validate_activity_segment_durations(
+        activity_segment_durations_ms=activity_segment_durations_ms,
+    )
+
+    for reasoning_duration_ms, segment_duration_ms in zip(
+        max_reasoning_durations_ms, activity_segment_durations_ms, strict=True
+    ):
+        if reasoning_duration_ms > segment_duration_ms:
+            raise ValueError(
+                "reasoning duration cannot exceed its activity segment duration"
+            )
+
+
+def _validate_activity_segment_durations(
+    *,
+    activity_segment_durations_ms: Sequence[int],
+) -> None:
+    if not activity_segment_durations_ms:
+        raise ValueError("activity segment durations must not be empty")
+    for duration in activity_segment_durations_ms:
+        _validate_duration_value("activity_segment_durations_ms", duration)
 
 
 def _validate_duration_value(name: str, value: object) -> None:
@@ -533,7 +543,7 @@ def assistant_message_metadata(
     ui_parts: Sequence[AssistantUiPart],
     citation_context: AssistantCitationContext | None,
     checkpoint_id: str,
-    activity_duration_ms: int | None = None,
+    activity_segment_durations_ms: Sequence[int] | None = None,
     context_snapshot: ChatContextSnapshot | None = None,
 ) -> AssistantMessageMetadata:
     """Construct current canonical assistant metadata once before persistence."""
@@ -558,15 +568,15 @@ def assistant_message_metadata(
         raise ValueError("Assistant checkpoint id must be nonblank.")
     _validate_activity_timing(
         ui_parts=ui_parts,
-        activity_duration_ms=activity_duration_ms,
+        activity_segment_durations_ms=activity_segment_durations_ms,
     )
     fields_set = {"checkpoint_id"}
     if ui_parts:
         fields_set.add("ui_parts")
     if citation_context is not None:
         fields_set.add("citation_context")
-    if activity_duration_ms is not None:
-        fields_set.add("activity_duration_ms")
+    if activity_segment_durations_ms is not None:
+        fields_set.add("activity_segment_durations_ms")
     if context_snapshot is not None:
         fields_set.add("context_snapshot")
     return AssistantMessageMetadata.model_construct(
@@ -574,6 +584,10 @@ def assistant_message_metadata(
         ui_parts=tuple(ui_parts),
         citation_context=citation_context,
         checkpoint_id=checkpoint_id,
-        activity_duration_ms=activity_duration_ms,
+        activity_segment_durations_ms=(
+            None
+            if activity_segment_durations_ms is None
+            else tuple(activity_segment_durations_ms)
+        ),
         context_snapshot=context_snapshot,
     )

@@ -82,7 +82,7 @@ def _success_contract_chunks() -> list[StreamChunk]:
                 ],
             },
         ),
-        MessageMetadataChunk(messageMetadata={"activity_duration_ms": 31}),
+        MessageMetadataChunk(messageMetadata={"activity_segment_durations_ms": [31]}),
         FinishChunk(finishReason="stop"),
     ]
 

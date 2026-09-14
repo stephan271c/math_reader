@@ -166,7 +166,10 @@ class ChatAssistantHistoryMessageRead(BaseModel):
     )
     parts: list[PublicUiPart] = Field(min_length=1)
     citation_context: PublicCitationContext | MISSING = MISSING
-    activity_duration_ms: BoundedAssistantDurationMs | MISSING = MISSING
+    activity_segment_durations_ms: list[BoundedAssistantDurationMs] | MISSING = Field(
+        default=MISSING,
+        min_length=1,
+    )
     context_snapshot: ChatContextSnapshot | MISSING = MISSING
 
 

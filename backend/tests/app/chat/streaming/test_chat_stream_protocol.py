@@ -139,8 +139,17 @@ def test_timing_stream_chunks_reject_noncanonical_durations(
     with pytest.raises(ValidationError):
         MessageMetadataChunk.model_validate(
             {
-                "messageMetadata": {"activity_duration_ms": invalid_duration},
+                "messageMetadata": {
+                    "activity_segment_durations_ms": [invalid_duration]
+                },
             }
+        )
+
+
+def test_timing_stream_chunks_reject_empty_activity_segments() -> None:
+    with pytest.raises(ValidationError):
+        MessageMetadataChunk.model_validate(
+            {"messageMetadata": {"activity_segment_durations_ms": []}}
         )
 
 
@@ -149,7 +158,11 @@ def test_timing_stream_chunks_use_stable_reasoning_id_and_message_metadata() -> 
         id="reasoning-stable",
         providerMetadata={"mathReader": {"durationMs": 23}},
     )
-    activity_end = MessageMetadataChunk(messageMetadata={"activity_duration_ms": 57})
+    activity_end = MessageMetadataChunk(
+        messageMetadata={
+            "activity_segment_durations_ms": [23, 31],
+        }
+    )
 
     assert reasoning_end.model_dump(mode="json", by_alias=True, exclude_none=True) == {
         "type": "reasoning-end",
@@ -158,7 +171,9 @@ def test_timing_stream_chunks_use_stable_reasoning_id_and_message_metadata() -> 
     }
     assert activity_end.model_dump(mode="json", by_alias=True) == {
         "type": "message-metadata",
-        "messageMetadata": {"activity_duration_ms": 57},
+        "messageMetadata": {
+            "activity_segment_durations_ms": [23, 31],
+        },
     }
 
 

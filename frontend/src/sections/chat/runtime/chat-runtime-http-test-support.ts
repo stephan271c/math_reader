@@ -94,6 +94,7 @@ export function historyMessage(
 }
 
 export type ChatHistoryFixtureMessage = Readonly<{
+  activity_segment_durations_ms?: ChatAssistantHistoryMessageRead["activity_segment_durations_ms"];
   citation_context?: ChatAssistantHistoryMessageRead["citation_context"];
   content: string;
   created_at: string;

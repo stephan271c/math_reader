@@ -75,7 +75,7 @@ class StoredReasoningPart(StoredPart):
     type: Literal["reasoning"]
     text: StrictStr
     state: Literal["completed"]
-    duration_ms: DurationMs | None = None
+    duration_ms: DurationMs
 
 
 class StoredToolPart(StoredPart):

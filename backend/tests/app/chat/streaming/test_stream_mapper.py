@@ -162,14 +162,14 @@ def test_assistant_stream_state_persists_ordered_reasoning_segments() -> None:
         {"type": "reasoning", "text": "again", "state": "done"},
     )
     assert all(isinstance(part["duration_ms"], int) for part in dumped)
-    assert completed.activity_duration_ms is not None
+    assert len(completed.activity_segment_durations_ms) == 1
 
 
 def test_three_reasoning_blocks_have_independent_monotonic_durations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    readings = iter([1.0, 3.0, 5.0, 7.0, 9.0, 12.0, 13.0, 14.0])
-    monkeypatch.setattr(stream_mapper_module, "perf_counter", readings.__next__)
+    now = 1.0
+    monkeypatch.setattr(stream_mapper_module, "perf_counter", lambda: now)
     state = AssistantStreamState(execution_started_at=0.0)
     no_input = canonicalize_pdf_chat_tool_input(
         tool_name="list_project_documents",
@@ -182,6 +182,7 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
     )
 
     state.append_reasoning_delta("first")
+    now = 3.0
     first_end = state.finish_active_reasoning_part()
     state.start_tool_call(
         tool_call_id="call-1",
@@ -194,7 +195,9 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
         output_result=empty_output,
         data_chunks=(),
     )
+    now = 5.0
     state.append_reasoning_delta("second")
+    now = 7.0
     second_end = state.finish_active_reasoning_part()
     state.start_tool_call(
         tool_call_id="call-2",
@@ -207,8 +210,11 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
         output_result=empty_output,
         data_chunks=(),
     )
+    now = 9.0
     state.append_reasoning_delta("third")
+    now = 12.0
     answer_events = state.append_text_delta("answer")
+    now = 14.0
     state.finish_active_content_parts()
 
     completed = state.completed()
@@ -217,10 +223,50 @@ def test_three_reasoning_blocks_have_independent_monotonic_durations(
     ]
     assert [part.text for part in reasoning_parts] == ["first", "second", "third"]
     assert [part.duration_ms for part in reasoning_parts] == [2_000, 2_000, 3_000]
-    assert completed.activity_duration_ms == 13_000
+    assert completed.activity_segment_durations_ms == (12_000,)
     assert first_end[0].provider_metadata.math_reader.duration_ms == 2_000
     assert second_end[0].provider_metadata.math_reader.duration_ms == 2_000
     assert answer_events[0].provider_metadata.math_reader.duration_ms == 3_000
+
+
+def test_activity_segment_durations_follow_visible_text_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1.0
+    monkeypatch.setattr(stream_mapper_module, "perf_counter", lambda: now)
+    state = AssistantStreamState(execution_started_at=0.0)
+
+    state.append_reasoning_delta("first thought")
+    now = 3.0
+    state.append_text_delta("intermediate response")
+    now = 7.0
+    state.append_reasoning_delta("second thought")
+    now = 12.0
+    state.append_text_delta("final response")
+    now = 20.0
+    state.finish_active_content_parts()
+
+    completed = state.completed()
+    assert completed.activity_segment_durations_ms == (3_000, 5_000)
+
+
+def test_activity_after_initial_visible_text_starts_at_the_activity_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1.0
+    monkeypatch.setattr(stream_mapper_module, "perf_counter", lambda: now)
+    state = AssistantStreamState(execution_started_at=0.0)
+
+    state.append_text_delta("preface")
+    now = 5.0
+    state.append_reasoning_delta("thought")
+    now = 9.0
+    state.append_text_delta("answer")
+    now = 13.0
+    state.finish_active_content_parts()
+
+    completed = state.completed()
+    assert completed.activity_segment_durations_ms == (4_000,)
 
 
 def test_assistant_stream_state_completed_assembles_streamed_text_once() -> None:
@@ -312,7 +358,7 @@ def test_assistant_stream_state_allows_interleaved_text_and_reasoning() -> None:
         {"type": "reasoning", "text": "trace", "state": "done"},
         {"type": "text", "text": "after", "state": "done"},
     )
-    assert completed.activity_duration_ms is not None
+    assert len(completed.activity_segment_durations_ms) == 1
 
 
 def test_reasoning_to_text_settles_reasoning_before_final_answer() -> None:

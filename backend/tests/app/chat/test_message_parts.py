@@ -825,6 +825,24 @@ def test_representative_v1_documents_decode_hydrate_and_project() -> None:
         assert len(public_parts) == len(hydrated.parts)
 
 
+def test_reasoning_without_duration_is_not_a_current_stored_part() -> None:
+    with pytest.raises(MessagePartsDecodeError):
+        message_parts_from_storage(
+            {
+                "schema_version": MESSAGE_PARTS_SCHEMA_VERSION,
+                "parts": [
+                    {
+                        "id": "reasoning-1",
+                        "type": "reasoning",
+                        "text": "Untimed legacy thought",
+                        "state": "completed",
+                    }
+                ],
+            },
+            message_id=ASSISTANT_MESSAGE_ID,
+        )
+
+
 def test_current_writer_part_families_survive_the_full_history_chain() -> None:
     base_parts = _assistant_ui_parts()
     additional = AssistantMessageMetadata.model_validate(
@@ -917,7 +935,8 @@ def test_current_writer_part_families_survive_the_full_history_chain() -> None:
                         ],
                     },
                 },
-            ]
+            ],
+            "activity_segment_durations_ms": [1],
         }
     ).ui_parts
     ui_parts = (*base_parts[:-1], *additional, base_parts[-1])

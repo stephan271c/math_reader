@@ -97,7 +97,12 @@ function withoutStablePartIdentity(parts: readonly unknown[]): unknown[] {
 
 const compactPublicParts = [
   { type: "text", text: "Persisted text", state: "done" },
-  { type: "reasoning", text: "Persisted reasoning", state: "done" },
+  {
+    type: "reasoning",
+    text: "Persisted reasoning",
+    state: "done",
+    duration_ms: 7_000,
+  },
   {
     type: "tool-list_project_documents",
     toolCallId: "list-input",
@@ -177,7 +182,14 @@ test("compact public UI parts adapt without exposing tool payloads", () => {
   );
 
   assert.deepEqual(withoutStablePartIdentity(adapted), [
-    ...compactPublicParts.slice(0, 3),
+    compactPublicParts[0],
+    {
+      type: "reasoning",
+      text: "Persisted reasoning",
+      state: "done",
+      providerMetadata: { mathReader: { durationMs: 7_000 } },
+    },
+    compactPublicParts[2],
     {
       type: "tool-search_project",
       toolCallId: "retrieve-output",

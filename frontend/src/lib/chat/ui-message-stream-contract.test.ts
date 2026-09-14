@@ -89,33 +89,40 @@ function transportFor(bodyChunks: Uint8Array[]) {
 test("live citation exclusions preserve canonical targets and block conflicted aliases", async () => {
   const message = messageWithRagSources(
     "Shared [source:shared], canonical [source:doc-2:chunk:chunk_001].",
-    [chunkCitationTarget({
-      documentId: "doc-2",
-      chunkId: "chunk_001",
-      sourceRef: "shared",
-      pageIndices: [2],
-    })],
+    [
+      chunkCitationTarget({
+        documentId: "doc-2",
+        chunkId: "chunk_001",
+        sourceRef: "shared",
+        pageIndices: [2],
+      }),
+    ],
   );
-  const bytes = new TextEncoder().encode([
-    { type: "start", messageId: message.id },
-    message.parts[0],
-    { type: "text-start", id: "answer" },
-    {
-      type: "text-delta",
-      id: "answer",
-      delta: "Shared [source:shared], canonical [source:doc-2:chunk:chunk_001].",
-    },
-    { type: "text-end", id: "answer" },
-    {
-      type: "data-citation-exclusions",
-      id: "restored-note-conflict",
-      data: {
-        canonicalIds: ["doc-1:chunk:chunk_001"],
-        aliases: ["shared", "chunk_001"],
+  const bytes = new TextEncoder().encode(
+    [
+      { type: "start", messageId: message.id },
+      message.parts[0],
+      { type: "text-start", id: "answer" },
+      {
+        type: "text-delta",
+        id: "answer",
+        delta:
+          "Shared [source:shared], canonical [source:doc-2:chunk:chunk_001].",
       },
-    },
-    { type: "finish", finishReason: "stop" },
-  ].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n");
+      { type: "text-end", id: "answer" },
+      {
+        type: "data-citation-exclusions",
+        id: "restored-note-conflict",
+        data: {
+          canonicalIds: ["doc-1:chunk:chunk_001"],
+          aliases: ["shared", "chunk_001"],
+        },
+      },
+      { type: "finish", finishReason: "stop" },
+    ]
+      .map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`)
+      .join("") + "data: [DONE]\n\n",
+  );
   const chat = new Chat<PdfChatMessage>({
     id: "thread-citation-exclusions",
     dataPartSchemas: aiSdkPdfChatDataPartSchemas,
@@ -321,7 +328,7 @@ test("pinned AI SDK parser accepts de-duplicated tool and finalization splits", 
     chunks.find((chunk) => chunk.type === "message-metadata"),
     {
       type: "message-metadata",
-      messageMetadata: { activity_duration_ms: 31 },
+      messageMetadata: { activity_segment_durations_ms: [31] },
     },
   );
 });

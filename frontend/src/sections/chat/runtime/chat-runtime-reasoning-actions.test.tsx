@@ -52,12 +52,14 @@ function reasoningHistoryMessage(
 ): ChatHistoryFixtureMessage {
   return {
     ...historyMessage(threadId, id, "ai", text),
+    activity_segment_durations_ms: [1],
     parts: [
       {
         id: `${id}:reasoning:0`,
         type: "reasoning",
         text: reasoning,
         state: "done",
+        duration_ms: 1,
       },
       { id: `${id}:text:0`, type: "text", text, state: "done" },
     ],
@@ -196,7 +198,10 @@ test("regeneration replaces the selected assistant reasoning transcript", async 
               text: newTrace,
               state: "done",
               providerMetadata: {
-                mathReader: { partId: `${replacement.id}:reasoning:0` },
+                mathReader: {
+                  durationMs: 1,
+                  partId: `${replacement.id}:reasoning:0`,
+                },
               },
             },
             {
@@ -350,7 +355,10 @@ test("fork navigation hydrates only the copied assistant reasoning", async (t) =
       text: forkTrace,
       state: "done",
       providerMetadata: {
-        mathReader: { partId: `${forkMessages[1]!.id}:reasoning:0` },
+        mathReader: {
+          durationMs: 1,
+          partId: `${forkMessages[1]!.id}:reasoning:0`,
+        },
       },
     },
     {

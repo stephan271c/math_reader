@@ -103,7 +103,7 @@ function initialThreadMessages(_threadId: string): HistoryMessage[] {
       role: "human",
     },
     {
-      activity_duration_ms: 5_000,
+      activity_segment_durations_ms: [5_000],
       citation_context: { current_pdf_document_id: DOC_INDEXED_ID },
       id: MESSAGE_ASSISTANT_ID,
       parts: [

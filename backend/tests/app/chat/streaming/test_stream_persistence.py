@@ -100,7 +100,10 @@ async def test_persist_assistant_message_rejects_cross_identity_checkpoint_befor
             emitted_text="replacement",
             persisted_ui_parts=[
                 AssistantReasoningPart(
-                    type="reasoning", text="replacement trace", state="done"
+                    type="reasoning",
+                    text="replacement trace",
+                    state="done",
+                    duration_ms=1,
                 ),
                 AssistantTextPart(type="text", text="replacement", state="done"),
             ],
@@ -327,7 +330,9 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
         turn_id=turn_id,
         emitted_text="😀 See Theorem 4.5",
         persisted_ui_parts=[
-            AssistantReasoningPart(type="reasoning", text="trace", state="done"),
+            AssistantReasoningPart(
+                type="reasoning", text="trace", state="done", duration_ms=1
+            ),
             AssistantToolOutputPart(
                 type="tool-list_project_documents",
                 toolCallId="call-list",
@@ -341,6 +346,7 @@ async def test_persistence_appends_part_relative_annotations_before_commit(
                 state="done",
             ),
         ],
+        activity_segment_durations_ms=(1,),
         citation_context=AssistantCitationContext(
             current_pdf_document_id=str(document_id)
         ),
@@ -527,6 +533,7 @@ async def test_repository_json_is_detached_from_completed_stream_state(
         turn_id=turn_id,
         emitted_text=completed.emitted_text,
         persisted_ui_parts=completed.persisted_ui_parts,
+        activity_segment_durations_ms=completed.activity_segment_durations_ms,
         canonical_checkpoint=CanonicalCheckpointRef(
             checkpoint_id="checkpoint-1",
             turn_id=turn_id,
@@ -617,10 +624,14 @@ async def test_assistant_database_failure_preserves_previous_canonical_assistant
             emitted_text="replacement",
             persisted_ui_parts=[
                 AssistantReasoningPart(
-                    type="reasoning", text="replacement trace", state="done"
+                    type="reasoning",
+                    text="replacement trace",
+                    state="done",
+                    duration_ms=1,
                 ),
                 AssistantTextPart(type="text", text="replacement", state="done"),
             ],
+            activity_segment_durations_ms=(1,),
             replacement_plan=AnsweredRegenerationReplacementPlan(
                 human_message_id=human_id,
                 turn_id=turn_id,

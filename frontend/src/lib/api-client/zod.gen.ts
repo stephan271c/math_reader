@@ -1165,7 +1165,7 @@ export const zPublicProjectDocumentsResultPart = z.strictObject({
  * PublicReasoningPart
  */
 export const zPublicReasoningPart = z.strictObject({
-    duration_ms: z.int().gte(0).lte(604800000).optional(),
+    duration_ms: z.int().gte(0).lte(604800000),
     id: z.string().min(1),
     state: z.literal('done'),
     text: z.string(),
@@ -1577,7 +1577,7 @@ export const zPublicStatementSearchSourcePart = z.strictObject({
  * Consumer-shaped assistant history row with ordered UI parts only.
  */
 export const zChatAssistantHistoryMessageRead = z.strictObject({
-    activity_duration_ms: z.int().gte(0).lte(604800000).optional(),
+    activity_segment_durations_ms: z.array(z.int().gte(0).lte(604800000)).min(1).optional(),
     checkpoint_actions: z.enum(['none', 'fork']).optional(),
     citation_context: zPublicCitationContext.optional(),
     context_snapshot: zChatContextSnapshot.optional(),
