@@ -37,6 +37,7 @@ from app.core.exception_handlers import register_exception_handlers
 from app.core.request_id import request_id_middleware
 from app.db.session import get_session_factory
 from app.db.types import validate_production_embedding_dimensions
+from app.external_sources.scheduler import ExternalSourceScheduler
 from app.ingestion.maintenance import (
     run_daily_processing_checkpoint_prune,
 )
@@ -141,6 +142,11 @@ async def _lifespan(app: FastAPI):
         metadata_request_gate=arxiv_request_gate,
     )
     startup_maintenance_task: asyncio.Task[None] | None = None
+    external_source_scheduler = ExternalSourceScheduler(
+        app.state.session_factory,
+        settings=app.state.settings,
+    )
+    app.state.external_source_scheduler = external_source_scheduler
     try:
         await start_pdf_chat_agent(app)
         # Retention cleanup is best effort and starts only after the chat saver
@@ -148,9 +154,11 @@ async def _lifespan(app: FastAPI):
         startup_maintenance_task = asyncio.create_task(
             _run_startup_maintenance(app, run_at=datetime.now(UTC))
         )
+        await external_source_scheduler.start()
         yield
     finally:
         try:
+            await external_source_scheduler.stop()
             if (
                 startup_maintenance_task is not None
                 and not startup_maintenance_task.done()

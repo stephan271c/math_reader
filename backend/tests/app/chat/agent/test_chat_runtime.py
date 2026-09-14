@@ -159,6 +159,10 @@ def test_create_app_does_not_initialize_agent_before_lifespan(monkeypatch) -> No
 
 
 async def test_create_app_lifespan_starts_and_closes_agent(monkeypatch) -> None:
+    async def no_scheduling(_scheduler) -> None:
+        return None
+
+    monkeypatch.setattr("app.main.ExternalSourceScheduler.start", no_scheduling)
     monkeypatch.setenv("OCR_ENABLED", "false")
     get_settings.cache_clear()
     tracker = _RuntimeTracker()

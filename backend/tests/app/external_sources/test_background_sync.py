@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 import gc
@@ -18,6 +19,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import CeleryWorkerRole, EXTERNAL_SOURCE_QUEUE_NAME, Settings
 from app.external_sources.background_sync import (
     DEFAULT_LEASE_DURATION,
+    QUEUED_REDELIVERY_INTERVAL,
     ExternalSourceLeaseLostError,
     ExternalSourcePreferenceChanged,
     ExternalSourceSyncStateService,
@@ -62,7 +64,9 @@ class _Publisher:
     def __init__(self) -> None:
         self.calls: list[tuple[str, UUID, int]] = []
 
-    def publish(self, source: str, lease_token: UUID, preference_version: int) -> None:
+    async def publish(
+        self, source: str, lease_token: UUID, preference_version: int
+    ) -> None:
         self.calls.append((source, lease_token, preference_version))
 
 
@@ -247,10 +251,14 @@ def test_sync_state_persists_only_scheduler_and_lease_facts() -> None:
         "lease_token",
         "lease_expires_at",
         "last_error_code",
+        "last_successful_check_at",
+        "last_attempt_started_at",
+        "ownership_kind",
+        "admission_preference_version",
     }
 
 
-def test_celery_routes_have_no_periodic_external_source_dispatch() -> None:
+def test_periodic_dispatch_runs_outside_celery_sync_queue() -> None:
     from app.celery_app import celery_app
 
     assert celery_app.conf.task_routes[EXTERNAL_SOURCE_DISPATCH_TASK_NAME] == {
@@ -269,16 +277,11 @@ def test_celery_routes_have_no_periodic_external_source_dispatch() -> None:
         (CeleryWorkerRole.DOCUMENT, []),
         (
             CeleryWorkerRole.EXTERNAL_SOURCE,
-            [
-                (
-                    EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-                    {"queue": EXTERNAL_SOURCE_QUEUE_NAME},
-                )
-            ],
+            [],
         ),
     ],
 )
-def test_worker_ready_dispatch_is_explicitly_role_scoped_and_queue_preserving(
+def test_worker_ready_leaves_external_source_scheduling_to_api_lifespan(
     monkeypatch: pytest.MonkeyPatch,
     worker_role: CeleryWorkerRole | None,
     expected_calls: list[tuple[str, dict[str, str]]],
@@ -676,12 +679,7 @@ async def test_lease_exclusivity_expiry_heartbeat_and_retry_schedule(
             lease_duration=timedelta(minutes=10),
         )
         assert second is not None and second != first
-        execution = await service.claim_admission(
-            "nlab",
-            second,
-            now=start + timedelta(minutes=11),
-            lease_duration=timedelta(minutes=10),
-        )
+        execution = second
         with pytest.raises(ExternalSourceLeaseLostError):
             await service.claim_admission(
                 "nlab", second, now=start + timedelta(minutes=11)
@@ -714,7 +712,7 @@ async def test_lease_exclusivity_expiry_heartbeat_and_retry_schedule(
         assert state.lease_token is None
 
 
-async def test_default_lease_survives_blocking_task_phase_and_recovers_after_expiry(
+async def test_renewed_short_lease_supports_long_task_and_recovers_after_expiry(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -732,20 +730,16 @@ async def test_default_lease_survives_blocking_task_phase_and_recovers_after_exp
         acquired_expiry = state.lease_expires_at.replace(tzinfo=UTC)
         assert acquired_expiry == start + DEFAULT_LEASE_DURATION
 
+        # The separate heartbeat thread renews even while the task blocks.
+        for minute in range(1, 181):
+            tick = start + timedelta(minutes=minute)
+            assert await service.acquire_lease("nlab", now=tick) is None
+            await service.heartbeat("nlab", token, now=tick)
         after_blocking = start + blocking_phase
-        assert await service.acquire_lease("nlab", now=after_blocking) is None
-        await service.heartbeat("nlab", token, now=after_blocking)
         assert state.lease_expires_at is not None
         heartbeat_expiry = state.lease_expires_at.replace(tzinfo=UTC)
         assert heartbeat_expiry == after_blocking + DEFAULT_LEASE_DURATION
         assert heartbeat_expiry > acquired_expiry
-        assert (
-            await service.acquire_lease(
-                "nlab", now=start + timedelta(hours=6, minutes=59)
-            )
-            is None
-        )
-
         recovered = await service.acquire_lease(
             "nlab", now=heartbeat_expiry + timedelta(seconds=1)
         )
@@ -852,6 +846,322 @@ async def test_dispatch_honors_active_lease_and_future_due_time(
 
     assert admissions == ()
     assert publisher.calls == []
+
+
+async def test_weekly_schedule_offline_startup_and_no_change_check(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        await ExternalSourceSettingsService(session).update(
+            ExternalSourcePreferenceSource.STACKS, enabled=False
+        )
+    publisher = _Publisher()
+    [first] = await dispatch_due_external_sources(session_factory, publisher, now=start)
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        token = await service.claim_admission("nlab", first.lease_token, now=start)
+        await service.record_success("nlab", token, "snapshot-a", now=start)
+    assert (
+        await dispatch_due_external_sources(
+            session_factory, publisher, now=start + timedelta(days=6)
+        )
+        == ()
+    )
+    after_offline = start + timedelta(days=10)
+    triggers = await asyncio.gather(
+        *(
+            dispatch_due_external_sources(session_factory, publisher, now=after_offline)
+            for _ in range(8)
+        )
+    )
+    [current] = [item for result in triggers for item in result]
+    assert current.lease_token != first.lease_token
+    finished = after_offline + timedelta(seconds=15)
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        token = await service.claim_admission(
+            "nlab", current.lease_token, now=after_offline
+        )
+        # The upstream checkpoint is unchanged, but this is a successful check.
+        await service.record_success("nlab", token, "snapshot-a", now=finished)
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.last_successful_check_at == finished
+        assert state.next_run_at == finished + timedelta(days=7)
+    assert (
+        await dispatch_due_external_sources(
+            session_factory,
+            publisher,
+            now=finished + timedelta(days=7, microseconds=-1),
+        )
+        == ()
+    )
+    assert (
+        len(
+            await dispatch_due_external_sources(
+                session_factory, publisher, now=finished + timedelta(days=7)
+            )
+        )
+        == 1
+    )
+
+
+async def test_concurrent_first_use_has_one_admission_per_source(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    publisher = _Publisher()
+    now = datetime.now(UTC)
+    triggers = await asyncio.gather(
+        *(
+            dispatch_due_external_sources(session_factory, publisher, now=now)
+            for _ in range(8)
+        )
+    )
+    assert sorted(item.source for result in triggers for item in result) == [
+        "nlab",
+        "stacks",
+    ]
+    assert len(publisher.calls) == 2
+
+
+async def test_wikipedia_uses_source_specific_weekly_fingerprint(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    fingerprints = indexing_module.external_source_index_fingerprints(
+        Settings(_env_file=None)
+    )
+    assert fingerprints["wikipedia"] != fingerprints["nlab"]
+    async with session_factory() as session:
+        preferences = ExternalSourceSettingsService(session)
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=False)
+        await preferences.update(ExternalSourcePreferenceSource.STACKS, enabled=False)
+        await preferences.update(ExternalSourcePreferenceSource.WIKIPEDIA, enabled=True)
+        service = ExternalSourceSyncStateService(session)
+        token = await service.acquire_lease("wikipedia", now=start)
+        assert token is not None
+        await service.record_success(
+            "wikipedia",
+            token,
+            "immutable-archive",
+            now=start,
+            index_fingerprint=fingerprints["wikipedia"],
+        )
+        await session.commit()
+    publisher = _Publisher()
+    assert (
+        await dispatch_due_external_sources(
+            session_factory,
+            publisher,
+            now=start + timedelta(days=1),
+            index_fingerprints=fingerprints,
+        )
+        == ()
+    )
+    [due] = await dispatch_due_external_sources(
+        session_factory,
+        publisher,
+        now=start + timedelta(days=7),
+        index_fingerprints=fingerprints,
+    )
+    assert due.source == "wikipedia"
+
+
+async def test_queued_delay_republishes_same_admission_then_stale_execution_is_fenced(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        await ExternalSourceSettingsService(session).update(
+            ExternalSourcePreferenceSource.STACKS, enabled=False
+        )
+    publisher = _Publisher()
+    [queued] = await dispatch_due_external_sources(
+        session_factory, publisher, now=start
+    )
+    for interval in range(1, 19):
+        now = start + interval * QUEUED_REDELIVERY_INTERVAL
+        [redelivery] = await dispatch_due_external_sources(
+            session_factory, publisher, now=now
+        )
+        assert redelivery == queued
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.last_attempt_started_at is None
+        assert state.last_successful_check_at is None
+        started = start + timedelta(hours=3)
+        old_execution = await service.claim_admission(
+            "nlab", queued.lease_token, now=started
+        )
+        with pytest.raises(ExternalSourceLeaseLostError):
+            await service.claim_admission("nlab", queued.lease_token, now=started)
+    assert (
+        await dispatch_due_external_sources(session_factory, publisher, now=started)
+        == ()
+    )
+    recovered_at = started + DEFAULT_LEASE_DURATION
+    [recovered] = await dispatch_due_external_sources(
+        session_factory, publisher, now=recovered_at
+    )
+    assert recovered.lease_token != queued.lease_token
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None and state.reconciliation_incomplete
+        for settle in (
+            service.heartbeat("nlab", old_execution, now=recovered_at),
+            service.record_success("nlab", old_execution, "obsolete", now=recovered_at),
+            service.record_failure("nlab", old_execution, "obsolete", now=recovered_at),
+            service.record_stopped(
+                "nlab", old_execution, "interrupted", now=recovered_at
+            ),
+        ):
+            with pytest.raises(ExternalSourceLeaseLostError):
+                await settle
+        assert state.lease_token == recovered.lease_token
+        assert state.upstream_commit is None
+
+
+async def test_failure_interruption_and_local_repair_preserve_upstream_success(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        token = await service.acquire_lease("nlab", now=start)
+        assert token is not None
+        await service.record_success("nlab", token, "snapshot", now=start)
+        token = await service.acquire_lease("nlab", now=start + timedelta(hours=1))
+        assert token is not None
+        await service.record_projection_success(
+            "nlab", token, "new-pipeline", now=start + timedelta(hours=1)
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.last_successful_check_at == start
+        assert state.next_run_at == start + timedelta(hours=1)
+        failed_at = start + timedelta(days=7)
+        token = await service.acquire_lease("nlab", now=failed_at)
+        assert token is not None
+        await service.record_failure("nlab", token, "network_failed", now=failed_at)
+        assert state.last_successful_check_at == start
+        assert state.next_run_at == failed_at + timedelta(hours=6)
+        resumed_at = failed_at + timedelta(hours=6)
+        token = await service.acquire_lease("nlab", now=resumed_at)
+        assert token is not None
+        await service.record_stopped("nlab", token, "interrupted", now=resumed_at)
+        assert state.last_successful_check_at == start
+        assert state.next_run_at == resumed_at
+
+
+async def test_reenable_preserves_success_date_and_replaces_obsolete_queued_preference(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        preferences = ExternalSourceSettingsService(session)
+        await preferences.update(ExternalSourcePreferenceSource.STACKS, enabled=False)
+        service = ExternalSourceSyncStateService(session)
+        token = await service.acquire_lease("nlab", now=start)
+        assert token is not None
+        await service.record_success("nlab", token, "snapshot", now=start)
+        await session.commit()
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=False)
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=True)
+    publisher = _Publisher()
+    assert (
+        await dispatch_due_external_sources(
+            session_factory, publisher, now=start + timedelta(days=1)
+        )
+        == ()
+    )
+    now = start + timedelta(days=7)
+    [old] = await dispatch_due_external_sources(session_factory, publisher, now=now)
+    async with session_factory() as session:
+        preferences = ExternalSourceSettingsService(session)
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=False)
+        assert (
+            await dispatch_due_external_sources(session_factory, publisher, now=now)
+            == ()
+        )
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=True)
+    [new] = await dispatch_due_external_sources(session_factory, publisher, now=now)
+    assert new.lease_token != old.lease_token
+    assert new.preference_version > old.preference_version
+
+
+async def test_local_repair_is_due_before_weekly_check_but_failure_backoff_is_kept(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        await ExternalSourceSettingsService(session).list()
+        service = ExternalSourceSyncStateService(session)
+        for source in ("nlab", "stacks"):
+            token = await service.acquire_lease(source, now=start)
+            assert token is not None
+            await service.record_success(
+                source, token, "snapshot", index_fingerprint="old", now=start
+            )
+        await session.commit()
+    publisher = _Publisher()
+    admissions = await dispatch_due_external_sources(
+        session_factory,
+        publisher,
+        now=start + timedelta(hours=1),
+        index_fingerprints={"nlab": "new", "stacks": "new"},
+    )
+    assert len(admissions) == 2
+    async with session_factory() as session, session.begin():
+        service = ExternalSourceSyncStateService(session)
+        for admission in admissions:
+            token = await service.claim_admission(
+                admission.source, admission.lease_token, now=start + timedelta(hours=1)
+            )
+            await service.record_failure(
+                admission.source, token, "repair_failed", now=start + timedelta(hours=1)
+            )
+    assert (
+        await dispatch_due_external_sources(
+            session_factory,
+            publisher,
+            now=start + timedelta(hours=2),
+            index_fingerprints={"nlab": "new", "stacks": "new"},
+        )
+        == ()
+    )
+
+
+async def test_interrupted_early_sync_is_due_after_reenable_before_weekly_date(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    async with session_factory() as session:
+        preferences = ExternalSourceSettingsService(session)
+        await preferences.update(ExternalSourcePreferenceSource.STACKS, enabled=False)
+        service = ExternalSourceSyncStateService(session)
+        token = await service.acquire_lease("nlab", now=start)
+        assert token is not None
+        await service.record_success("nlab", token, "snapshot-a", now=start)
+        token = await service.acquire_lease("nlab", now=start + timedelta(hours=1))
+        assert token is not None
+        await service.mark_reconciliation_started(
+            "nlab", token, now=start + timedelta(hours=1)
+        )
+        await service.record_stopped(
+            "nlab", token, "preference_changed", now=start + timedelta(hours=1)
+        )
+        await session.commit()
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=False)
+        await preferences.update(ExternalSourcePreferenceSource.NLAB, enabled=True)
+    [recovery] = await dispatch_due_external_sources(
+        session_factory, _Publisher(), now=start + timedelta(hours=2)
+    )
+    assert recovery.source == "nlab"
 
 
 async def test_document_publications_survive_failure_and_retry_skips_fresh_work(

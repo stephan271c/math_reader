@@ -233,14 +233,21 @@ def test_snapshot_provider_downloads_verified_cache_then_reuses_checkpoint(
     first = provider.prepare(None)
     assert not destination.exists()
     assert first.retained_archive_path.read_bytes() == archive
-    first.promote()
     first.cleanup()
-    second = provider.prepare(digest)
+    # Interrupted indexing retains this verified candidate even though the
+    # completed database checkpoint has not advanced.
+    assert first.retained_archive_path.is_file()
+    recovered = provider.prepare(None)
+    assert recovered.retained_archive_path == first.retained_archive_path
+    recovered.promote()
+    first.cleanup()
+    # Also recover a crash between archive promotion and database success.
+    second = provider.prepare(None)
 
     assert first.checkpoint == second.checkpoint == digest
     assert destination.read_bytes() == archive
     assert downloads.count(f"https://mirror.example/{filename}") == 1
-    assert opened == [archive, archive, archive]
+    assert opened == [archive, archive, archive, archive]
     assert not list(
         destination.parent.glob("..wikipedia.zim.candidate.*.zim.*.partial")
     )

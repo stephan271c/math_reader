@@ -10,8 +10,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DOCUMENT_PIPELINE_QUEUE_NAME = "math_reader.ocr"
 EXTERNAL_SOURCE_QUEUE_NAME = "math_reader.external_sources"
-EXTERNAL_SOURCE_LEASE_DURATION_SECONDS = 7 * 60 * 60
-EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS = 15 * 60
+EXTERNAL_SOURCE_LEASE_DURATION_SECONDS = 120
+EXTERNAL_SOURCE_HEARTBEAT_INTERVAL_SECONDS = 20
+EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS = 10
 EmbeddingBackend = Literal["torch", "onnx", "openvino"]
 EmbeddingDevice = Literal["cpu", "cuda"]
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
@@ -246,12 +247,13 @@ class Settings(BaseSettings):
             )
         if (
             self.external_source_task_time_limit_seconds
-            + EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
-            > EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
+            - self.external_source_task_soft_time_limit_seconds
+            < EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
         ):
             raise ValueError(
-                "External-source hard task time limit plus settlement grace must "
-                "not exceed the external-source lease duration."
+                "External-source hard task limit must leave at least ten seconds "
+                "after the soft limit for settlement. Execution leases are renewed "
+                "independently of the task time limit."
             )
         return self
 

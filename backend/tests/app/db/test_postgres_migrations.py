@@ -44,7 +44,7 @@ def _migrated_database(
                 get_settings.cache_clear()
 
 
-def test_alembic_history_is_one_current_baseline() -> None:
+def test_alembic_history_has_only_current_schema_baseline() -> None:
     script = ScriptDirectory.from_config(Config("alembic.ini"))
 
     revisions = list(script.walk_revisions())
@@ -69,6 +69,39 @@ def test_schema_baseline_rejects_non_postgresql_connections(
 
     with pytest.raises(RuntimeError, match="baseline requires PostgreSQL"):
         revision.module.upgrade()
+
+
+def test_source_scheduling_baseline_keeps_unknown_history_and_checks_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with _migrated_database(monkeypatch) as (config, engine):
+        command.upgrade(config, "head")
+        with engine.begin() as connection:
+            state = connection.execute(
+                text(
+                    "INSERT INTO external_source_sync_states "
+                    "(source, reconciliation_incomplete) VALUES ('nlab', false) "
+                    "RETURNING last_successful_check_at, last_attempt_started_at, "
+                    "ownership_kind, admission_preference_version"
+                )
+            ).one()
+            assert tuple(state) == (None, None, None, None)
+            for ownership_kind in ("queued", "running", None):
+                connection.execute(
+                    text(
+                        "UPDATE external_source_sync_states "
+                        "SET ownership_kind = :kind WHERE source = 'nlab'"
+                    ),
+                    {"kind": ownership_kind},
+                )
+            with pytest.raises(IntegrityError, match="ownership_kind"):
+                with connection.begin_nested():
+                    connection.execute(
+                        text(
+                            "UPDATE external_source_sync_states "
+                            "SET ownership_kind = 'invalid' WHERE source = 'nlab'"
+                        )
+                    )
 
 
 def test_postgres_empty_database_to_current_head_matches_current_contracts(

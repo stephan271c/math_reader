@@ -1,6 +1,8 @@
+import asyncio
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -10,6 +12,10 @@ from app.external_sources.wikipedia_update import (
     load_wikipedia_archive_manifest,
     parse_wikipedia_metalink,
     update_wikipedia_archive,
+)
+from app.external_sources.workspace import (
+    external_source_workspace_lock,
+    run_workspace_call,
 )
 
 
@@ -116,6 +122,67 @@ def test_failed_verification_preserves_existing_archive(
 
     assert destination.read_bytes() == b"old"
     assert not list(tmp_path.glob("*.partial"))
+
+
+async def test_cancelled_stream_stops_at_next_chunk_and_releases_workspace(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "wikipedia.zim"
+    destination.write_bytes(b"committed archive")
+    archive = b"complete replacement archive"
+    metadata = _metalink(archive)
+    blocked, release = Event(), Event()
+
+    class SlowArchive(BytesIO):
+        reads = 0
+
+        def read1(self, size: int = -1) -> bytes:
+            self.reads += 1
+            if self.reads == 2:
+                blocked.set()
+                if not release.wait(5):
+                    raise RuntimeError("test stream was not released")
+            return super().read(size)
+
+    stream = SlowArchive(archive)
+    lock_path = tmp_path / ".wikipedia.lock"
+
+    async def download() -> None:
+        async with external_source_workspace_lock(lock_path):
+            await run_workspace_call(
+                update_wikipedia_archive,
+                metalink_url="https://download.example/archive.meta4",
+                destination=destination,
+                opener=lambda url: (
+                    BytesIO(metadata) if url.endswith(".meta4") else stream
+                ),
+                validate_archive=lambda path: None,
+                chunk_bytes=3,
+            )
+
+    task = asyncio.create_task(download())
+    try:
+        assert await asyncio.to_thread(blocked.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 2)
+    assert stream.reads == 2
+    assert destination.read_bytes() == b"committed archive"
+    assert not list(tmp_path.glob("*.partial"))
+    async with external_source_workspace_lock(lock_path):
+        result = await run_workspace_call(
+            update_wikipedia_archive,
+            metalink_url="https://download.example/archive.meta4",
+            destination=destination,
+            opener=lambda url: BytesIO(metadata if url.endswith(".meta4") else archive),
+            validate_archive=lambda path: None,
+        )
+    assert destination.read_bytes() == archive
+    assert result.sha256 == sha256(archive).hexdigest()
 
 
 def test_failed_archive_validation_preserves_existing_archive(tmp_path: Path) -> None:

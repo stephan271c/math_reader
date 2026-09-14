@@ -6,6 +6,7 @@ import subprocess
 from uuid import uuid4
 
 import pytest
+from billiard.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -16,6 +17,7 @@ from app.external_sources.chunking import build_external_source_chunks
 from app.external_sources.models import (
     ExternalSource,
     ExternalSourceDocument,
+    ExternalSourceSyncState,
 )
 from app.external_sources.parsing import parse_nlab_document, parse_stacks_document
 from app.external_sources.repository import ExternalSourceRepository
@@ -326,6 +328,68 @@ def test_workspace_enumerates_checkout_and_reads_pinned_git_blobs(
     assert ("git", "checkout", "--detach", "--force", current) in calls
     assert ("git", "show", f"{current}:pages/1/content.md") in calls
     assert ("git", "show", f"{current}:pages/2/name") in calls
+
+
+@pytest.mark.parametrize("legacy_git_directory", [False, True])
+def test_workspace_recovers_abandoned_clone_and_git_transaction_locks(
+    tmp_path: Path,
+    legacy_git_directory: bool,
+) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+    page = upstream / "pages" / "1"
+    page.mkdir(parents=True)
+    (page / "name").write_text("Page", encoding="utf-8")
+    (page / "content.md").write_text("Verified contents.", encoding="utf-8")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Initial snapshot")
+    parent_repository = tmp_path / "project"
+    parent_repository.mkdir()
+    _git(parent_repository, "init", "--initial-branch=main")
+    _git(parent_repository, "config", "user.email", "owner@example.invalid")
+    _git(parent_repository, "config", "user.name", "Project Owner")
+    _git(parent_repository, "remote", "add", "origin", upstream.as_uri())
+    owner_file = parent_repository / "user-work.txt"
+    owner_file.write_text("Committed user work", encoding="utf-8")
+    _git(parent_repository, "add", "user-work.txt")
+    _git(parent_repository, "commit", "-m", "User project")
+    parent_commit = _git(parent_repository, "rev-parse", "HEAD")
+    owner_file.write_text("Uncommitted user work", encoding="utf-8")
+    root = parent_repository / ".runtime" / "workspaces"
+    workspace = GitExternalSourceWorkspace(
+        root=root,
+        spec=ExternalSourceGitSpec(ExternalSource.NLAB, upstream.as_uri(), "main"),
+        timeout_seconds=5,
+    )
+    workspace.path.mkdir(parents=True)
+    (workspace.path / "unverified").write_text("Partial clone", encoding="utf-8")
+    if legacy_git_directory:
+        (workspace.path / ".git").mkdir()
+    staging = root / ".nlab.clone"
+    staging.mkdir()
+    (staging / "abandoned").write_text("Partial staging", encoding="utf-8")
+
+    plan = workspace.prepare(None)
+    assert (
+        workspace.read_blob(plan.current_commit, "pages/1/content.md")
+        == "Verified contents."
+    )
+    assert not staging.exists()
+    [quarantined] = root.glob(".nlab.unverified.*")
+    assert (quarantined / "unverified").read_text(encoding="utf-8") == "Partial clone"
+
+    for name in ("index.lock", "shallow.lock", "refs/remotes/origin/main.lock"):
+        lock = workspace.path / ".git" / name
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.write_text("Abandoned git lock", encoding="utf-8")
+    recovered = workspace.prepare(plan.current_commit)
+    assert recovered.current_commit == plan.current_commit
+    assert not list((workspace.path / ".git").rglob("*.lock"))
+    assert _git(parent_repository, "rev-parse", "HEAD") == parent_commit
+    assert owner_file.read_text(encoding="utf-8") == "Uncommitted user work"
 
 
 def test_workspace_remote_head_does_not_hydrate_checkout(tmp_path: Path) -> None:
@@ -983,6 +1047,137 @@ async def test_interrupted_incremental_retry_keeps_checkpoint_and_skips_fresh_wo
     assert result.current_commit == candidate_commit
     assert result.changed_documents == 1
     assert retry_runtime.calls == 1
+
+
+@pytest.mark.parametrize(
+    "interruption", [asyncio.CancelledError, SoftTimeLimitExceeded]
+)
+async def test_interrupted_incremental_reconciles_newer_snapshot_and_reverted_inputs(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    interruption: type[BaseException],
+) -> None:
+    upstream = tmp_path / "three-snapshots"
+    upstream.mkdir()
+    _git(upstream, "init", "--initial-branch=main")
+    _git(upstream, "config", "user.email", "sync-test@example.invalid")
+    _git(upstream, "config", "user.name", "Sync Test")
+
+    def write_page(page_id: str, title: str, content: str) -> None:
+        page = upstream / "pages" / page_id
+        page.mkdir(parents=True, exist_ok=True)
+        (page / "name").write_text(title, encoding="utf-8")
+        (page / "content.md").write_text(content, encoding="utf-8")
+
+    for key in ("1", "4", "5", "7", "8", "99"):
+        write_page(key, f"Page {key}", f"Initial page {key}.\n")
+    write_page("3", "Dependent", "See [[Page 1|the target]].\n")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Snapshot A")
+    completed_commit = _git(upstream, "rev-parse", "HEAD")
+    settings = Settings(
+        _env_file=None,
+        external_source_corpora_dir=tmp_path / "three-snapshot-workspaces",
+        external_source_nlab_repository_url=upstream.as_uri(),
+        external_source_nlab_branch="main",
+        external_source_embedding_group_max_documents=1,
+        pgvector_dimensions=1024,
+    )
+
+    async def documents():
+        async with session_factory() as session:
+            rows = await session.scalars(
+                select(ExternalSourceDocument)
+                .where(ExternalSourceDocument.source == "nlab")
+                .options(selectinload(ExternalSourceDocument.chunks))
+            )
+            return {row.source_key: row for row in rows}
+
+    await ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=_EmbeddingRuntime()
+    ).synchronize("nlab")
+    original = await documents()
+    write_page("1", "Intermediate title", "Intermediate edit.\n")
+    write_page("2", "Temporary addition", "Only exists in B.\n")
+    write_page("3", "Dependent", "See [[Intermediate title|the target]].\n")
+    write_page("7", "Page 7", "Retain this completed change.\n")
+    write_page("99", "Page 99", "Incomplete B edit.\n")
+    _git(upstream, "rm", "-r", "pages/4")
+    _git(upstream, "mv", "pages/5", "pages/6")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Snapshot B")
+
+    class InterruptedRuntime(_EmbeddingRuntime):
+        def embed_texts(self, texts: list[str], **kwargs: object) -> list[list[float]]:
+            if any("Incomplete B edit" in text for text in texts):
+                raise interruption
+            return super().embed_texts(texts, **kwargs)
+
+    with pytest.raises(interruption):
+        await ExternalSourceSynchronizer(
+            session_factory, settings=settings, embedding_runtime=InterruptedRuntime()
+        ).synchronize("nlab")
+    partial = await documents()
+    assert partial["pages/1/content.md"].title == "Intermediate title"
+    assert "pages/2/content.md" in partial
+    assert "pages/4/content.md" not in partial
+    assert "pages/5/content.md" not in partial
+    assert "pages/6/content.md" in partial
+    assert (
+        "reference: Intermediate title"
+        in partial["pages/3/content.md"].chunks[0].model_text
+    )
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.upstream_commit == completed_commit
+        assert state.reconciliation_incomplete
+        assert state.last_error_code == "interrupted"
+
+    # These restorations are absent from the completed A-to-C diff, yet their
+    # stored rows contain B's partial edits or deletion.
+    _git(
+        upstream,
+        "restore",
+        f"--source={completed_commit}",
+        "pages/1",
+        "pages/3",
+        "pages/4",
+    )
+    _git(upstream, "rm", "-r", "pages/2")
+    write_page("99", "Page 99", "Latest C edit.\n")
+    _git(upstream, "add", "pages")
+    _git(upstream, "commit", "-m", "Snapshot C")
+    latest_commit = _git(upstream, "rev-parse", "HEAD")
+    runtime = _EmbeddingRuntime()
+    result = await ExternalSourceSynchronizer(
+        session_factory, settings=settings, embedding_runtime=runtime
+    ).synchronize("nlab")
+    current = await documents()
+    assert set(current) == {
+        f"pages/{key}/content.md" for key in ("1", "3", "4", "6", "7", "8", "99")
+    }
+    for key in ("1", "3", "8"):
+        path = f"pages/{key}/content.md"
+        assert current[path].id == original[path].id
+        assert current[path].markdown == original[path].markdown
+    for key in ("6", "7", "8"):
+        path = f"pages/{key}/content.md"
+        assert current[path].chunks[0].id == partial[path].chunks[0].id
+        assert list(current[path].chunks[0].embedding) == list(
+            partial[path].chunks[0].embedding
+        )
+    assert all("Retain this completed change" not in text for text in runtime.texts)
+    assert "Latest C edit" in current["pages/99/content.md"].markdown
+    assert "reference: Page 1" in current["pages/3/content.md"].chunks[0].model_text
+    assert result.current_commit == latest_commit
+    async with session_factory() as session:
+        assert not await ExternalSourceRepository(session).projection_stale_documents(
+            "nlab"
+        )
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None and not state.reconciliation_incomplete
+        assert state.upstream_commit == latest_commit
 
 
 async def test_incremental_rename_retargets_unchanged_dependency_owner(

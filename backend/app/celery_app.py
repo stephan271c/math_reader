@@ -19,16 +19,12 @@ import app.db.models  # noqa: F401
 from app.core.config import (
     CeleryWorkerRole,
     DOCUMENT_PIPELINE_QUEUE_NAME,
-    EXTERNAL_SOURCE_QUEUE_NAME,
     get_settings,
 )
 from app.document_pipeline.task_names import (
     DOCUMENT_METADATA_STARTUP_TASK_NAME,
 )
 from app.db.types import validate_production_embedding_dimensions
-from app.external_sources.task_names import (
-    EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-)
 from app.host_tools.runtime import (
     HostToolProcessState,
     UnavailableHostToolRuntime,
@@ -46,18 +42,6 @@ logger = logging.getLogger(__name__)
 host_tool_process_state = HostToolProcessState()
 embedding_runtime = EmbeddingModelCache(settings)
 celery_app = get_task_queue_app(settings)
-
-
-@signals.worker_ready.connect
-def _publish_external_source_startup_dispatch(**_: object) -> None:
-    """Queue one due-source check when the dedicated corpus worker is ready."""
-
-    if settings.celery_worker_role is not CeleryWorkerRole.EXTERNAL_SOURCE:
-        return
-    celery_app.send_task(
-        EXTERNAL_SOURCE_DISPATCH_TASK_NAME,
-        queue=EXTERNAL_SOURCE_QUEUE_NAME,
-    )
 
 
 @signals.worker_ready.connect

@@ -92,31 +92,28 @@ def test_valid_ocr_task_time_limits_are_preserved() -> None:
     assert settings.ocr_task_time_limit_seconds == 11
 
 
-def test_external_source_hard_task_limit_must_fit_inside_lease_with_grace() -> None:
-    maximum_supported_hard_limit = (
-        EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
-        - EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
-    )
-
+def test_external_source_renewable_lease_supports_long_tasks_with_settlement_grace() -> (
+    None
+):
     settings = Settings(
         _env_file=None,
-        external_source_task_soft_time_limit_seconds=maximum_supported_hard_limit - 1,
-        external_source_task_time_limit_seconds=maximum_supported_hard_limit,
+        external_source_task_soft_time_limit_seconds=30_000,
+        external_source_task_time_limit_seconds=30_000
+        + EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS,
     )
     assert (
         settings.external_source_task_time_limit_seconds
-        + EXTERNAL_SOURCE_TASK_SETTLEMENT_GRACE_SECONDS
-        == EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
+        > EXTERNAL_SOURCE_LEASE_DURATION_SECONDS
     )
 
     with pytest.raises(
         ValidationError,
-        match="hard task time limit plus settlement grace must not exceed",
+        match="hard task limit must leave at least ten seconds",
     ):
         Settings(
             _env_file=None,
-            external_source_task_soft_time_limit_seconds=maximum_supported_hard_limit,
-            external_source_task_time_limit_seconds=maximum_supported_hard_limit + 1,
+            external_source_task_soft_time_limit_seconds=30_000,
+            external_source_task_time_limit_seconds=30_001,
         )
 
 

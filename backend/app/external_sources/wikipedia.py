@@ -15,6 +15,7 @@ import unicodedata
 
 WIKIPEDIA_ARTICLE_PATH_MAX_CHARS = 2_048
 WIKIPEDIA_ARTICLE_ID_MAX_ENCODED_CHARS = WIKIPEDIA_ARTICLE_PATH_MAX_CHARS * 12
+WIKIPEDIA_PROJECTION_VERSION = "wikipedia-html-v2"
 _URL_HOST_RE = re.compile(
     r"(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\Z",
     re.IGNORECASE,

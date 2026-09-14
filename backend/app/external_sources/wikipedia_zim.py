@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 import importlib
 import os
 from pathlib import Path
 from threading import RLock
 from typing import Any, BinaryIO, Callable, Protocol
-from uuid import uuid4
 
 from app.core.config import Settings
 from app.external_sources.wikipedia import required_wikipedia_article_path
+from app.external_sources.workspace import (
+    WorkspaceOperationCancelled,
+    check_workspace_cancellation,
+)
 from app.external_sources.wikipedia_update import (
     discover_latest_wikipedia_metalink,
     load_wikipedia_archive_manifest,
@@ -98,6 +102,7 @@ class LibzimWikipediaArchive:
         seen: set[str] = set()
         with self._lock:
             for entry_id in range(self._archive.entry_count):
+                check_workspace_cancellation()
                 try:
                     entry = self._archive._get_entry_by_id(entry_id)
                 except (KeyError, RuntimeError) as exc:
@@ -129,6 +134,7 @@ class LibzimWikipediaArchive:
         return tuple(sorted(descriptors, key=lambda item: item.path))
 
     def get_article(self, path: str) -> WikipediaArticle:
+        check_workspace_cancellation()
         admitted_path = _required_article_path(path)
         lookup_path = (
             f"A/{admitted_path}" if self._uses_legacy_namespaces else admitted_path
@@ -195,6 +201,7 @@ class KiwixWikipediaSnapshotProvider:
         self.reader_factory = reader_factory or LibzimWikipediaArchive
 
     def prepare(self, previous_checkpoint: str | None) -> PreparedWikipediaSnapshot:
+        check_workspace_cancellation()
         metalink_url = discover_latest_wikipedia_metalink(
             self.settings.external_source_wikipedia_index_url,
             opener=self.opener,
@@ -203,7 +210,10 @@ class KiwixWikipediaSnapshotProvider:
             metalink_url,
             opener=self.opener,
         )
-        if previous_checkpoint == manifest.sha256 and self.archive_path.is_file():
+        # The archive may have been promoted just before a process died, leaving
+        # the database on its prior checkpoint. Verify bytes rather than infer the
+        # artifact identity from that completed database checkpoint.
+        if _matches_snapshot(self.archive_path, manifest.sha256):
             try:
                 cached_reader = self.reader_factory(self.archive_path)
             except Exception:
@@ -217,26 +227,32 @@ class KiwixWikipediaSnapshotProvider:
 
         self.archive_path.parent.mkdir(parents=True, exist_ok=True)
         candidate_prefix = f".{self.archive_path.name}.candidate."
+        candidate = self.archive_path.with_name(
+            f"{candidate_prefix}{manifest.sha256}.zim"
+        )
         for pattern in (
             f"{candidate_prefix}*.zim",
             f".{candidate_prefix}*.zim.*.partial",
         ):
             for stale_candidate in self.archive_path.parent.glob(pattern):
-                stale_candidate.unlink(missing_ok=True)
-        candidate = self.archive_path.with_name(f"{candidate_prefix}{uuid4().hex}.zim")
+                check_workspace_cancellation()
+                if stale_candidate != candidate:
+                    stale_candidate.unlink(missing_ok=True)
         try:
 
             def validate_archive(path: Path) -> None:
                 self.reader_factory(path)
 
-            update_wikipedia_archive(
-                metalink_url=metalink_url,
-                destination=candidate,
-                opener=self.opener,
-                validate_archive=validate_archive,
-                manifest=manifest,
-            )
+            if not _matches_snapshot(candidate, manifest.sha256):
+                update_wikipedia_archive(
+                    metalink_url=metalink_url,
+                    destination=candidate,
+                    opener=self.opener,
+                    validate_archive=validate_archive,
+                    manifest=manifest,
+                )
             reader = self.reader_factory(candidate)
+            check_workspace_cancellation()
 
             def promote() -> None:
                 os.replace(candidate, self.archive_path)
@@ -247,11 +263,26 @@ class KiwixWikipediaSnapshotProvider:
                 reader=reader,
                 retained_archive_path=candidate.resolve(),
                 promote=promote,
-                cleanup=lambda: candidate.unlink(missing_ok=True),
+                # A verified immutable candidate is reusable after interruption.
+                # The next prepare removes it when upstream chooses another hash.
             )
+        except WorkspaceOperationCancelled:
+            raise
         except BaseException:
             candidate.unlink(missing_ok=True)
             raise
+
+
+def _matches_snapshot(path: Path, expected_sha256: str) -> bool:
+    check_workspace_cancellation()
+    if not path.is_file():
+        return False
+    digest = sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            check_workspace_cancellation()
+            digest.update(block)
+    return digest.hexdigest() == expected_sha256
 
 
 def _required_article_path(

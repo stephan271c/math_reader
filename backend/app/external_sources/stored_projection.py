@@ -798,7 +798,7 @@ def reusable_chunk_embeddings(
 ) -> tuple[tuple[float, ...] | None, ...] | None:
     """Reuse vectors exactly when their model-visible chunk input is unchanged."""
 
-    if expectation is None:
+    if expectation is None or expectation.index_fingerprint == "pending-backfill":
         return None
     previous = previous_revisions or ExternalSourcePipelineRevisions.parse(
         expectation.index_fingerprint

@@ -7,7 +7,9 @@ from threading import Event
 from uuid import UUID
 
 import pytest
+from billiard.exceptions import SoftTimeLimitExceeded
 import app.external_sources.indexing as indexing_module
+import app.external_sources.wikipedia as wikipedia_module
 from app.core.config import Settings
 from app.external_sources.background_sync import ExternalSourceSyncStateService
 from app.external_sources.chunking import build_external_source_chunks
@@ -316,10 +318,12 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
             for section in legacy_target.sections
         ),
     )
+    legacy_chunks = build_external_source_chunks(legacy_target)
     async with session_factory() as session, session.begin():
-        await ExternalSourceRepository(session).replace_document(
+        legacy_record = await ExternalSourceRepository(session).replace_document(
             legacy_target,
-            build_external_source_chunks(legacy_target),
+            legacy_chunks,
+            embeddings=tuple((999.0,) * 1024 for _ in legacy_chunks),
         )
 
     token, version = await _admit(session_factory)
@@ -347,9 +351,14 @@ async def test_snapshot_two_pass_resolves_wikipedia_section_fragments(
                 ExternalSourceDocument.source == "wikipedia",
                 ExternalSourceDocument.source_key == "Target",
             )
-            .options(selectinload(ExternalSourceDocument.sections))
+            .options(
+                selectinload(ExternalSourceDocument.sections),
+                selectinload(ExternalSourceDocument.chunks),
+            )
         )
         assert source is not None and target is not None
+        assert target.id == legacy_record.id
+        assert all(chunk.embedding[0] != 999.0 for chunk in target.chunks)
         definition = next(
             section for section in target.sections if section.title == "Definition"
         )
@@ -402,7 +411,8 @@ async def test_chunk_policy_change_republishes_same_wikipedia_snapshot_exactly_o
         changed_settings = settings.model_copy(update={setting_name: replacement})
     changed_runtime = _EmbeddingRuntime(1024)
     await synchronize_once(changed_settings, changed_runtime)
-    assert changed_runtime.calls == 2
+    # These policy revisions do not change this fixture's model-visible chunks.
+    assert changed_runtime.calls == 0
     refreshed = await _documents(session_factory)
     for source_key, record in refreshed.items():
         previous = original[source_key]
@@ -414,6 +424,9 @@ async def test_chunk_policy_change_republishes_same_wikipedia_snapshot_exactly_o
             section.section_key for section in previous.sections
         }
         assert all(chunk.embedding is not None for chunk in record.chunks)
+        assert [list(chunk.embedding) for chunk in record.chunks] == [
+            list(chunk.embedding) for chunk in previous.chunks
+        ]
 
     def expensive_work_would_be_repeated(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("fresh Wikipedia content was rebuilt again")
@@ -526,6 +539,113 @@ async def test_failed_run_retains_completed_documents_and_checkpoint_then_resume
     assert retry_runtime.calls == 1
 
 
+@pytest.mark.parametrize("pipeline_changed", [False, True])
+@pytest.mark.parametrize(
+    "interruption", [asyncio.CancelledError, SoftTimeLimitExceeded]
+)
+async def test_interrupted_snapshot_reconciles_latest_reversions_and_reuses_vectors(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pipeline_changed: bool,
+    interruption: type[BaseException],
+) -> None:
+    settings = _settings(tmp_path)
+    initial = {
+        "A_Target": ("Target", "<p>Original target.</p>"),
+        "B_Edit": ("Edit", "<p>Original edit.</p>"),
+        "D_Restored": ("Restored", "<p>Restore this deleted article.</p>"),
+        "E_Rename": ("Renamed", "<p>Keep this article at its new path.</p>"),
+        "M_Keep": ("Keep", "<p>Original retained article.</p>"),
+        "Z_Source": ("Source", '<p>See <a href="/wiki/A_Target">the target</a>.</p>'),
+    }
+
+    async def synchronize(checkpoint, articles, runtime):
+        token, version = await _admit(session_factory)
+        await WikipediaExternalSourceSynchronizer(
+            session_factory,
+            settings=settings,
+            embedding_runtime=runtime,
+            snapshot_provider=_Provider(
+                checkpoint, _Reader(articles), tmp_path / "cache"
+            ),
+        ).synchronize_admitted(lease_token=token, preference_version=version)
+
+    await synchronize("snapshot-A", initial, _EmbeddingRuntime(1024))
+    original = await _documents(session_factory)
+    intermediate = {
+        **initial,
+        "A_Target": ("Intermediate target", "<p>Intermediate target text.</p>"),
+        "B_Edit": ("Edit", "<p>Intermediate edit.</p>"),
+        "C_Added": ("Temporary", "<p>Only exists in B.</p>"),
+        "F_Rename": initial["E_Rename"],
+        "M_Keep": ("Keep", "<p>Retain this already embedded change.</p>"),
+    }
+    del intermediate["D_Restored"], intermediate["E_Rename"]
+    publish_removal = WikipediaExternalSourceSynchronizer._publish_removal
+
+    async def interrupt_after_removal(self, source_key, **kwargs):
+        await publish_removal(self, source_key, **kwargs)
+        if source_key == "D_Restored":
+            raise interruption
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            WikipediaExternalSourceSynchronizer,
+            "_publish_removal",
+            interrupt_after_removal,
+        )
+        with pytest.raises(interruption):
+            await synchronize("snapshot-B", intermediate, _EmbeddingRuntime(1024))
+    partial = await _documents(session_factory)
+    assert partial["A_Target"].title == "Intermediate target"
+    assert "C_Added" in partial and "D_Restored" not in partial
+    assert "F_Rename" in partial
+    assert "reference: Intermediate target" in partial["Z_Source"].chunks[0].model_text
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "wikipedia")
+        assert state is not None and state.reconciliation_incomplete
+        assert state.upstream_commit == "snapshot-A"
+        assert state.last_error_code == "interrupted"
+
+    latest = {
+        **initial,
+        "F_Rename": initial["E_Rename"],
+        "M_Keep": intermediate["M_Keep"],
+    }
+    del latest["E_Rename"]
+    if pipeline_changed:
+        monkeypatch.setattr(
+            wikipedia_module, "WIKIPEDIA_PROJECTION_VERSION", "next-parser"
+        )
+    runtime = _EmbeddingRuntime(1024)
+    await synchronize("snapshot-C", latest, runtime)
+    current = await _documents(session_factory)
+    assert set(current) == set(latest)
+    assert runtime.calls == 4
+    for key in ("A_Target", "B_Edit", "Z_Source"):
+        assert current[key].id == original[key].id
+        assert current[key].markdown == original[key].markdown
+    for key in ("F_Rename", "M_Keep"):
+        assert current[key].id == partial[key].id
+        assert current[key].chunks[0].id == partial[key].chunks[0].id
+        assert list(current[key].chunks[0].embedding) == list(
+            partial[key].chunks[0].embedding
+        )
+    assert "reference: Target" in current["Z_Source"].chunks[0].model_text
+    async with session_factory() as session:
+        assert not await ExternalSourceRepository(session).projection_stale_documents(
+            "wikipedia"
+        )
+        state = await session.get(ExternalSourceSyncState, "wikipedia")
+        assert state is not None and not state.reconciliation_incomplete
+        assert state.upstream_commit == "snapshot-C"
+        assert (
+            state.completed_index_fingerprint
+            == indexing_module.wikipedia_index_fingerprint(settings)
+        )
+
+
 async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
     session_factory: async_sessionmaker[AsyncSession], tmp_path: Path
 ) -> None:
@@ -561,7 +681,7 @@ async def test_interrupted_target_rename_repairs_referencing_document_on_retry(
         await WikipediaExternalSourceSynchronizer(
             session_factory,
             settings=settings,
-            embedding_runtime=_EmbeddingRuntime(1024, fail_on_call=2),
+            embedding_runtime=_EmbeddingRuntime(1024, fail_on_call=1),
             snapshot_provider=_Provider(
                 "checkpoint-renamed",
                 _Reader(renamed_articles),
@@ -648,8 +768,11 @@ async def test_target_section_identity_change_rebuilds_only_affected_documents(
     ).synchronize_admitted(lease_token=token, preference_version=version)
 
     changed = await _documents(session_factory)
-    assert runtime.calls == 2
+    assert runtime.calls == 1
     assert changed["M_Unrelated"].id == unrelated_id
+    assert list(changed["Z_Source"].chunks[0].embedding) == list(
+        initial["Z_Source"].chunks[0].embedding
+    )
     assert [
         (edge.target_source_key, edge.target_section_key)
         for edge in changed["Z_Source"].reference_edges
@@ -704,10 +827,14 @@ async def test_same_snapshot_reads_only_projection_stale_wikipedia_article(
         snapshot_provider=_Provider("checkpoint-targeted", reader, tmp_path / "cache"),
     ).synchronize_admitted(lease_token=token, preference_version=version)
     assert reader.loads == ["Source"]
-    assert runtime.calls == 1
+    assert runtime.calls == 0
     changed = await _documents(session_factory)
     assert changed["Unrelated"].id == unrelated_id
     assert "reference: Target" not in changed["Source"].chunks[0].model_text
+    assert not changed["Source"].reference_edges
+    assert list(changed["Source"].chunks[0].embedding) == list(
+        initial["Source"].chunks[0].embedding
+    )
 
     reader.loads.clear()
     token, version = await _admit(session_factory)

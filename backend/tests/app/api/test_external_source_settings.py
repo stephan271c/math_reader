@@ -58,3 +58,34 @@ async def test_update_rejects_unknown_sources_and_invalid_bodies(
 
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "request_validation_failed"
+
+
+@pytest.mark.parametrize("source", ["nlab", "stacks", "wikipedia"])
+async def test_reenable_wakes_scheduler_after_preference_is_committed(
+    app,
+    client,
+    session_factory,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+) -> None:
+    from app.external_sources.models import ExternalSourceSetting
+
+    await client.put(
+        f"/api/v1/settings/external-sources/{source}", json={"enabled": False}
+    )
+    wakes = 0
+
+    def wake():
+        nonlocal wakes
+        wakes += 1
+
+    monkeypatch.setattr(app.state.external_source_scheduler, "wake", wake)
+    response = await client.put(
+        f"/api/v1/settings/external-sources/{source}", json={"enabled": True}
+    )
+
+    assert response.status_code == 200
+    assert wakes == 1
+    async with session_factory() as session:
+        setting = await session.get(ExternalSourceSetting, source)
+        assert setting is not None and setting.enabled

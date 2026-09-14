@@ -476,11 +476,30 @@ class ExternalSourceRepository:
                 owner_source_key,
                 generation,
             )
-            state = await self.session.get(ExternalSourceSyncState, owner_source)
-            if state is None:
-                state = ExternalSourceSyncState(source=owner_source)
-                self.session.add(state)
-            state.next_run_at = now
+            # First-use invalidation can race the scheduler's admission. Keep
+            # its ownership/checkpoint fields intact and atomically make repair due.
+            statement = postgres_upsert_insert(ExternalSourceSyncState).values(
+                source=owner_source,
+                reconciliation_incomplete=False,
+                next_run_at=now,
+            )
+            await self.session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=["source"],
+                    set_={
+                        "next_run_at": case(
+                            (
+                                ExternalSourceSyncState.last_error_code.not_in(
+                                    ["interrupted", "preference_changed"]
+                                )
+                                & (ExternalSourceSyncState.next_run_at > now),
+                                ExternalSourceSyncState.next_run_at,
+                            ),
+                            else_=now,
+                        )
+                    },
+                )
+            )
 
     async def _upsert_projection_stale(
         self,

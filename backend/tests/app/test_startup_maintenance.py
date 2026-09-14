@@ -47,8 +47,17 @@ class _NoOpChatRuntime:
 
 
 def _install_noop_chat_runtime(app: FastAPI) -> None:
+    app.state.session_factory = object()
     app.state.chat_mutation_authority = _NoOpChatRuntime()
     app.state.retained_chat_run_manager = _NoOpChatRuntime()
+
+
+@pytest.fixture(autouse=True)
+def isolate_external_source_scheduling(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_scheduling(_scheduler) -> None:
+        return None
+
+    monkeypatch.setattr(main_module.ExternalSourceScheduler, "start", no_scheduling)
 
 
 def test_api_startup_rejects_embedding_width_outside_physical_schema() -> None:
@@ -307,6 +316,7 @@ async def test_lifespan_does_not_wait_for_startup_maintenance(
 
     app = FastAPI()
     app.state.settings = Settings(_env_file=None, ocr_enabled=False)
+    app.state.session_factory = session_factory
     app.state.chat_mutation_authority = ChatMutationAuthority(session_factory)
     retained_manager = RecordingRetainedChatRunManager(
         app.state.chat_mutation_authority

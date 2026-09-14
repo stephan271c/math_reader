@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha1
 from pathlib import Path
 from uuid import UUID
@@ -287,6 +287,40 @@ async def test_stored_repair_exact_noop_settlement_preserves_projection(
     assert no_change_runtime.calls == 0
     assert setup.workspace.enumerations == 1
     assert setup.workspace.reads == []
+
+
+async def test_cross_source_invalidation_preserves_failed_source_retry_backoff(
+    session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _prepare_stored_repair_setup(session_factory, tmp_path, monkeypatch)
+    failed_at = datetime.now(UTC)
+    token, _version = await _admit_nlab(session_factory)
+    async with session_factory() as session, session.begin():
+        await ExternalSourceSyncStateService(session).record_failure(
+            "nlab", token, "sync_failed", now=failed_at
+        )
+    changed_target = wikipedia_article_to_document(
+        "Synthetic_fixture_target", "Changed target title", "<p>Changed target text.</p>"
+    )
+    async with session_factory() as session, session.begin():
+        await ExternalSourceRepository(session).replace_document(
+            changed_target, build_external_source_chunks(changed_target)
+        )
+    async with session_factory() as session:
+        state = await session.get(ExternalSourceSyncState, "nlab")
+        assert state is not None
+        assert state.next_run_at == failed_at + timedelta(hours=6)
+        assert state.last_error_code == "sync_failed"
+        assert (
+            await session.scalar(
+                select(ExternalSourceProjectionStale.owner_source_key).where(
+                    ExternalSourceProjectionStale.owner_source == "nlab"
+                )
+            )
+            == "pages/dependent/content.md"
+        )
 
 
 async def test_stored_repair_discards_superseded_generation_before_publication(

@@ -77,6 +77,17 @@ Compose DNS; default GLM operation does not require host `uv`, a backend virtual
 environment, MinerU, or TeX tools. The launcher-selected CPU, CUDA, or ROCm image
 and concrete embedding device apply to the API and both Celery workers.
 
+Both `scripts/dev.sh` and `scripts/prod.sh` run the same FastAPI lifespan. The API
+checks enabled nLab, Stacks, and Wikipedia collections before serving requests,
+then every five minutes, publishing due syncs to `math_reader.external_sources`.
+This scheduler runs independently of the concurrency-one corpus worker, so long
+imports cannot delay checks for other sources. API shutdown or development reload
+stops its scheduler; the new API lifespan checks again without reclaiming a valid
+worker lease. Re-enabling a collection wakes the scheduler immediately. No
+separate Celery Beat process is required, and starting a corpus worker alone does
+not run the scheduling loop. See [external-source scheduling](app/external_sources/README.md#scheduling-and-recovery)
+for persisted due dates and interruption recovery.
+
 Optional host-installed MinerU and TeX execution is delegated to the standalone
 host-tool agent through typed authenticated HTTP requests and the private
 `.runtime/host-tool-jobs` spool mounted only into the document worker. The agent

@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import NullPool
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 
 
 @lru_cache
@@ -35,12 +35,12 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
-async def task_session_factory_context() -> AsyncIterator[
-    async_sessionmaker[AsyncSession]
-]:
+async def task_session_factory_context(
+    *, settings: Settings | None = None
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
     """Yield a disposable sessionmaker for tasks that must close their own engine."""
 
-    settings = get_settings()
+    settings = settings or get_settings()
     engine = create_async_engine(
         settings.database_url,
         echo=settings.sql_echo,

@@ -233,7 +233,7 @@ TABLE_AUTHORITIES: dict[str, TableAuthority] = {
         "durable singleton per source",
     ),
     "external_source_sync_states": TableAuthority(
-        "Source commit, schedule, and renewable lease",
+        "Source commit, upstream-check history, attempt eligibility, and queued/running ownership",
         "sync scheduler/workers",
         "external-source synchronization",
         "durable singleton per indexed source",
@@ -408,11 +408,19 @@ TIMESTAMP_BEHAVIORS: dict[str, TimestampBehavior] = {
     "documents.statement_extraction_lease_expires_at": TimestampBehavior(
         "renewable statement-worker ownership", "pipeline state service"
     ),
+    "external_source_sync_states.last_successful_check_at": TimestampBehavior(
+        "last fully reconciled successful upstream check; unknown historical times remain null",
+        "source worker on upstream-check completion",
+    ),
+    "external_source_sync_states.last_attempt_started_at": TimestampBehavior(
+        "latest execution start, distinct from time spent queued", "source worker"
+    ),
     "external_source_sync_states.lease_expires_at": TimestampBehavior(
         "renewable source-sync ownership", "sync scheduler/worker"
     ),
     "external_source_sync_states.next_run_at": TimestampBehavior(
-        "semantic next synchronization schedule", "sync scheduler"
+        "next attempt eligibility including success schedule, retries, and pending repair",
+        "sync scheduler/worker",
     ),
     "project_documents.created_at": TimestampBehavior(
         "stable project membership pagination order", "database default"
@@ -880,7 +888,7 @@ def render_report(manifest: Mapping[str, Any]) -> str:
         "",
         "This report is generated from the exact PostgreSQL catalog manifest and its exact-cover ownership annotations. Edit the manifest/annotations, then regenerate; do not hand-edit this file.",
         "",
-        "Before the first declared deployment boundary, `0001_current_schema` is the rewriteable clean-install baseline. Databases created from older development revisions are unsupported and must be recreated rather than restamped or repaired in place.",
+        "`0001_current_schema` is the sole clean-install baseline and includes the current scheduling and ownership fields. The revision remains unchanged. The running development database was updated directly in place while retaining existing corpus data, due dates, and leases; already stamped databases do not replay changes to the baseline during an Alembic upgrade. Historical successful-check and attempt times remain unknown, and legacy leases retain their expiry.",
         "",
         "Shared ownership is limited to the Alembic table (`alembic_version`) and LangGraph checkpoint tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`). PostgreSQL extension-owned objects are compared through their installed extension boundary, not claimed by the application.",
         "",

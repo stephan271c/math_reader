@@ -35,9 +35,88 @@ content is an availability error, and missing names or invalid positions return
 corrective guidance. Execution authorization and current source settings remain
 the chat tool boundary's responsibility.
 
-Database definitions are updated in the existing baseline migration. Recreate
-development databases through the repository's documented reset workflow when
-adopting the new baseline; there is no historical reader-payload conversion.
+The existing `0001_current_schema` baseline includes the scheduling and ownership
+fields for fresh databases. Its revision stays unchanged. The running development
+database was updated directly in place, preserving documents, vectors, checkpoints,
+due dates, and leases. An Alembic upgrade on an already stamped database does not
+reapply edits to the baseline.
+
+## Scheduling and recovery
+
+The API lifespan owns an immediate due-source check and a recurring five-minute
+check in both development and production. Due checks run directly in the API;
+only admitted syncs enter the dedicated `math_reader.external_sources` queue.
+Publication uses bounded broker connections outside the API event loop. A failed
+check is logged and retried on later checks, and stopping or reloading the API
+cancels its scheduler without invalidating healthy worker execution.
+
+Each source keeps its own durable schedule. A successful upstream check or sync
+normally moves the next check seven days forward. Reopening the app after a long
+absence admits one current sync per overdue enabled source, without replaying
+missed weekly dates. New sources, changed index fingerprints, and unfinished
+projection repairs are checked independently of that weekly date. Disabling a
+source retains indexed content and prevents further publication; re-enabling it
+wakes the scheduler after the preference has committed.
+
+Queued admissions and active execution have separate ownership. A queued token is
+republished after ten minutes when necessary, with expiring messages and the same
+token so duplicate deliveries cannot create another execution. Active workers
+renew a **120-second execution lease every 20 seconds**, using a private thread,
+event loop, and database connection independently of downloads, parsing, and
+embedding. Renewal failures retry while the existing lease remains valid; token
+or preference loss cancels immediately. Persistent database unavailability requests
+cancellation before the last confirmed lease expires. No seven-hour task lease is
+needed: the six-hour soft task limit and hard limit remain supported independently.
+
+After worker death, the next due check recovers the source within **seven minutes**
+of its last heartbeat (two-minute expiry plus at most five-minute polling), plus
+the bounded dispatcher pass and any remaining workspace-operation settlement.
+Queue publication uncertainty recovers using the same token within **15 minutes**
+(ten-minute republication eligibility plus five-minute polling). These are
+eligibility bounds, not corpus completion deadlines; the worker still processes
+sources serially. Redis can retain expired envelopes while no worker consumes the
+queue, but those copies cannot claim another execution after token rotation.
+
+The Celery parent's warm-shutdown signal sets a prefork-shared flag. An execution
+requests cancellation within one second, rolls back in-flight publication, joins
+workspace operations, and records `interrupted` with immediate eligibility.
+Launcher grace periods bound waiting; forced termination uses lease recovery.
+Committed document IDs, chunks, and matching embeddings survive either path.
+
+OS file locks fence mutable checkouts and archive caches. Git subprocesses inherit
+the lock under an independent Python supervisor (default 300 seconds plus five
+seconds to kill), which also terminates Git when the worker's liveness pipe closes.
+A killed Python worker therefore cannot release another live Git process's fence.
+The supervisor uses the standard library on Linux and macOS. Git commands pin the
+source checkout explicitly, and clones stage before atomic promotion. Archive download and
+hash loops check cancellation between chunks; a blocked upstream read has a
+60-second socket timeout. Replacement waits for these fences before touching
+shared files, and every publication and settlement also checks the current token
+and enabled preference in its transaction. Do not remove lock files manually.
+
+`last_successful_check_at` records only completed upstream checks. `next_run_at`
+records attempt eligibility: normally seven days after success, six hours after
+an actual sync failure, immediately after interruption or local projection repair.
+Pending dependency repairs and changed per-source pipeline fingerprints can make
+a source due before its weekly date, while retaining actual failure backoff.
+Preference toggles preserve usable scheduling history. New columns on existing
+rows start null; no historical success time is inferred. Legacy failed/stopped or
+active rows with a completed checkpoint are conservatively marked for reconciliation,
+since older incremental attempts could publish without setting that flag. A
+pre-upgrade active lease is preserved until it settles or expires because an
+upgrade/API reload does not prove that an old worker has died. The shorter bound
+applies to new executions.
+
+Every recovery selects one current immutable Git commit or verified archive. All
+upstream attempts mark reconciliation incomplete before publication. Recovering
+an interrupted incremental sync therefore enumerates the latest snapshot rather
+than relying on a diff from the last completed version. It restores reverted
+intermediate edits, removes partial additions, handles deletions/renames and
+reference repairs, and skips expensive work whose stored input and pipeline still
+match. Only complete reconciliation advances the completed checkpoint. Verified
+archive candidates are content-addressed and may be reused after interruption.
+Logs identify source, attempt, stage, result, and next eligible time; idle polls
+produce no per-source log lines.
 
 ## Bounded Wikipedia trial
 

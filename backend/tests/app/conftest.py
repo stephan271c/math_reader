@@ -330,6 +330,15 @@ async def app(
     # Ordinary request tests do not own daily-maintenance behavior. Startup wiring
     # and failure isolation are exercised directly in test_startup_maintenance.py.
     monkeypatch.setattr("app.main._run_startup_maintenance", no_startup_maintenance)
+
+    async def no_external_source_scheduling(_scheduler) -> None:
+        return None
+
+    # Request tests own preferences and HTTP behavior, not broker publication.
+    # The real scheduler lifecycle is covered by external_sources/test_scheduler.py.
+    monkeypatch.setattr(
+        "app.main.ExternalSourceScheduler.start", no_external_source_scheduling
+    )
     test_app = create_app()
     test_app.state.session_factory = test_session_factory
     test_app.state.chat_mutation_authority = ChatMutationAuthority(test_session_factory)

@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies import get_session
 from app.core.config import Settings
 from app.external_sources.models import ExternalSourcePreferenceSource
+from app.external_sources.background_sync import LOCAL_SYNC_SOURCES
+from app.external_sources.scheduler import ExternalSourceScheduler
 from app.settings.external_sources import (
     ExternalSourceSettingResponse,
     ExternalSourceSettingUpdate,
@@ -145,9 +147,15 @@ async def update_external_source_setting(
     source: ExternalSourcePreferenceSource,
     update: ExternalSourceSettingUpdate,
     session: SessionDependency,
+    request: Request,
 ) -> ExternalSourceSettingResponse:
     setting = await ExternalSourceSettingsService(session).update(
         source,
         enabled=update.enabled,
     )
+    if update.enabled and source in LOCAL_SYNC_SOURCES:
+        scheduler = cast(
+            ExternalSourceScheduler, request.app.state.external_source_scheduler
+        )
+        scheduler.wake()
     return ExternalSourceSettingResponse.model_validate(setting)

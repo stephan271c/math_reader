@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
 from importlib import import_module
+import logging
 from uuid import UUID
 
 from app.celery_app import celery_app, embedding_runtime
-from app.core.config import EXTERNAL_SOURCE_QUEUE_NAME, get_settings
+from app.core.config import get_settings
 from app.db.session import task_session_factory_context
 from app.external_sources.background_sync import (
     ExternalSourceSyncStateService,
+    ExternalSourceLeaseLostError,
+    ExternalSourcePreferenceChanged,
     dispatch_due_external_sources,
+    require_current_preference,
 )
+from app.external_sources.indexing import external_source_index_fingerprints
+from app.external_sources.task_publisher import CeleryExternalSourceTaskPublisher
 from app.external_sources.models import ExternalSource
 from app.external_sources.sync import ExternalSourceSynchronizer
 from app.external_sources.task_names import (
@@ -23,23 +28,15 @@ from app.external_sources.task_names import (
 
 
 settings = get_settings()
-
-
-@dataclass(frozen=True, slots=True)
-class CeleryExternalSourceTaskPublisher:
-    """Publish an admitted source job to the isolated corpus queue."""
-
-    def publish(self, source: str, lease_token: UUID, preference_version: int) -> None:
-        sync_external_source_task.apply_async(
-            args=(source, str(lease_token), preference_version),
-            queue=EXTERNAL_SOURCE_QUEUE_NAME,
-        )
+logger = logging.getLogger(__name__)
 
 
 async def dispatch_external_source_syncs() -> tuple[str, ...]:
     async with task_session_factory_context() as session_factory:
         admissions = await dispatch_due_external_sources(
-            session_factory, CeleryExternalSourceTaskPublisher()
+            session_factory,
+            CeleryExternalSourceTaskPublisher(settings),
+            index_fingerprints=external_source_index_fingerprints(settings),
         )
     return tuple(admission.source for admission in admissions)
 
@@ -48,11 +45,19 @@ async def run_external_source_sync(
     source: str, admission_token: UUID, preference_version: int
 ) -> None:
     async with task_session_factory_context() as session_factory:
-        async with session_factory() as session:
-            async with session.begin():
+        try:
+            async with session_factory() as session, session.begin():
+                await require_current_preference(session, source, preference_version)
                 lease_token = await ExternalSourceSyncStateService(
                     session
                 ).claim_admission(source, admission_token)
+        except (ExternalSourceLeaseLostError, ExternalSourcePreferenceChanged):
+            logger.info(
+                "External-source source=%s attempt=%s stage=discarded-admission",
+                source,
+                admission_token,
+            )
+            return
         if source == "wikipedia":
             wikipedia_sync = import_module("app.external_sources.wikipedia_sync")
             synchronizer_type = wikipedia_sync.WikipediaExternalSourceSynchronizer
@@ -94,7 +99,23 @@ def dispatch_external_source_syncs_task() -> tuple[str, ...]:
 def sync_external_source_task(
     source: str, lease_token: str, preference_version: int
 ) -> None:
-    asyncio.run(run_external_source_sync(source, UUID(lease_token), preference_version))
+    try:
+        asyncio.run(
+            run_external_source_sync(source, UUID(lease_token), preference_version)
+        )
+    except (
+        asyncio.CancelledError,
+        ExternalSourceLeaseLostError,
+        ExternalSourcePreferenceChanged,
+    ):
+        # The synchronizer has settled or lost its authority. Acknowledge this
+        # delivery: a new durable admission owns recovery, and cancellation must
+        # not escape as BaseException and needlessly kill the prefork child.
+        logger.info(
+            "External-source source=%s admission=%s stage=interrupted-delivery",
+            source,
+            lease_token,
+        )
 
 
 __all__ = [

@@ -329,6 +329,16 @@ def upgrade() -> None:
         sa.Column("lease_token", sa.Uuid(), nullable=True),
         sa.Column("lease_expires_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("last_error_code", sa.String(length=64), nullable=True),
+        sa.Column(
+            "last_successful_check_at", sa.DateTime(timezone=True), nullable=True
+        ),
+        sa.Column("last_attempt_started_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("ownership_kind", sa.String(length=16), nullable=True),
+        sa.Column("admission_preference_version", sa.Integer(), nullable=True),
+        sa.CheckConstraint(
+            "ownership_kind IS NULL OR ownership_kind IN ('queued', 'running')",
+            name="ck_external_source_sync_states_ownership_kind",
+        ),
         sa.CheckConstraint(
             "source IN ('nlab', 'stacks', 'wikipedia')",
             name="ck_external_source_sync_states_source",

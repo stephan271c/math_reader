@@ -16,6 +16,7 @@ from urllib.parse import urljoin
 from urllib.request import urlopen
 import xml.etree.ElementTree as ET
 
+from app.external_sources.workspace import check_workspace_cancellation
 
 _ARCHIVE_NAME_RE: Final = re.compile(
     r"^wikipedia_en_mathematics_nopic_\d{4}-\d{2}\.zim$"
@@ -130,6 +131,7 @@ def update_wikipedia_archive(
 
     if chunk_bytes < 1:
         raise ValueError("Wikipedia download chunk size must be positive.")
+    check_workspace_cancellation()
     if urlparse(metalink_url).scheme != "https":
         raise WikipediaArchiveUpdateError("Wikipedia Metalink URL must use HTTPS.")
     destination = destination.resolve()
@@ -162,8 +164,13 @@ def update_wikipedia_archive(
                     f"Could not download Wikipedia archive from {source_url}."
                 ) from exc
             with closing(source):
+                read_chunk = getattr(source, "read1", source.read)
                 while True:
-                    block = source.read(chunk_bytes)
+                    check_workspace_cancellation()
+                    # HTTPResponse.read(n) can wait for many small receives;
+                    # read1 returns after at most one socket read (60s timeout).
+                    block = read_chunk(chunk_bytes)
+                    check_workspace_cancellation()
                     if not block:
                         break
                     total += len(block)
@@ -182,7 +189,9 @@ def update_wikipedia_archive(
         actual_sha256 = digest.hexdigest()
         if not hmac.compare_digest(actual_sha256, manifest.sha256):
             raise WikipediaArchiveUpdateError("Wikipedia archive SHA-256 mismatch.")
+        check_workspace_cancellation()
         validator(staging)
+        check_workspace_cancellation()
         os.replace(staging, destination)
         staging = None
         _fsync_directory(destination.parent)
@@ -264,12 +273,24 @@ def _read_bounded(
     max_bytes: int,
     description: str,
 ) -> bytes:
+    check_workspace_cancellation()
     try:
         stream = opener(url)
     except Exception as exc:
         raise WikipediaArchiveUpdateError(f"Could not download {description}.") from exc
     with closing(stream):
-        payload = stream.read(max_bytes + 1)
+        read_chunk = getattr(stream, "read1", stream.read)
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            check_workspace_cancellation()
+            chunk = read_chunk(min(64 * 1024, max_bytes + 1 - total))
+            check_workspace_cancellation()
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        payload = b"".join(chunks)
     if len(payload) > max_bytes:
         raise WikipediaArchiveUpdateError(f"{description} exceeds its byte bound.")
     return payload

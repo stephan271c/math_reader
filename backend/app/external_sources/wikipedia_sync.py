@@ -6,11 +6,11 @@ import asyncio
 import re
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import replace
 from hashlib import sha256
 from urllib.parse import quote
 from uuid import UUID
 
+from billiard.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -33,11 +33,12 @@ from app.external_sources.contracts import (
     ParsedExternalSourceDocument,
 )
 from app.external_sources.html_markdown import html_to_markdown
+from app.external_sources.execution import ExternalSourceExecution
 from app.external_sources.indexing import (
     ExternalSourceIndexState,
     external_source_content_hash,
     external_source_index_state_is_fresh,
-    external_source_pipeline_revisions,
+    wikipedia_pipeline_revisions,
     external_source_publication_expectation,
     prepare_external_source_document,
     publish_external_source_projection_metadata,
@@ -46,8 +47,14 @@ from app.external_sources.indexing import (
 from app.external_sources.models import (
     ExternalSource,
     ExternalSourceDocument,
+    ExternalSourceProjectionStale,
     ExternalSourceSearchChunk,
     ExternalSourceSyncState,
+)
+from app.external_sources.stored_projection import reusable_chunk_embeddings
+from app.external_sources.workspace import (
+    external_source_workspace_lock,
+    run_workspace_call,
 )
 from app.external_sources.references import (
     extract_wikipedia_link_occurrences,
@@ -65,7 +72,6 @@ from app.external_sources.wikipedia_zim import (
 from app.rag.embeddings import EmbeddingRuntime
 
 WIKIPEDIA_SOURCE = ExternalSource.WIKIPEDIA
-WIKIPEDIA_PROJECTION_VERSION = "wikipedia-html-v2"
 _HEADING_RE = re.compile(r"(?m)^(?P<marks>#{1,6})[ \t]+(?P<title>.+?)\s*$")
 
 
@@ -97,6 +103,46 @@ class WikipediaExternalSourceSynchronizer:
         lease_token: UUID,
         preference_version: int,
     ) -> None:
+        archive_path = self.settings.external_source_wikipedia_zim_path
+        lock_path = (
+            archive_path.with_name(f".{archive_path.name}.lock")
+            if archive_path is not None
+            else self.settings.external_source_corpora_dir / ".wikipedia.lock"
+        )
+        async with ExternalSourceExecution(
+            WIKIPEDIA_SOURCE.value,
+            lease_token,
+            preference_version,
+            settings=self.settings,
+            session_factory=self.session_factory,
+        ):
+            try:
+                async with external_source_workspace_lock(lock_path):
+                    await self._synchronize_admitted_locked(
+                        lease_token=lease_token, preference_version=preference_version
+                    )
+            except ExternalSourcePreferenceChanged:
+                await self._record_stopped(lease_token)
+                raise
+            except ExternalSourceLeaseLostError:
+                raise
+            except (asyncio.CancelledError, SoftTimeLimitExceeded):
+                with suppress(ExternalSourceLeaseLostError):
+                    await asyncio.shield(
+                        self._record_stopped(lease_token, "interrupted")
+                    )
+                raise
+            except Exception:
+                with suppress(ExternalSourceLeaseLostError):
+                    await self._record_failure(lease_token, "wikipedia_sync_failed")
+                raise
+
+    async def _synchronize_admitted_locked(
+        self,
+        *,
+        lease_token: UUID,
+        preference_version: int,
+    ) -> None:
         snapshot: PreparedWikipediaSnapshot | None = None
         try:
             await self._heartbeat_and_require_preference(
@@ -106,44 +152,23 @@ class WikipediaExternalSourceSynchronizer:
                 previous_checkpoint = await ExternalSourceRepository(
                     session
                 ).current_commit(WIKIPEDIA_SOURCE)
-            prepare_task = asyncio.create_task(
-                asyncio.to_thread(
-                    self.snapshot_provider.prepare,
-                    previous_checkpoint,
-                )
-            )
-            try:
-                snapshot = await asyncio.shield(prepare_task)
-            except asyncio.CancelledError:
-                # A thread cannot be force-cancelled. Rejoin it so any verified
-                # job candidate can be removed by the ordinary snapshot cleanup.
-                with suppress(Exception):
-                    snapshot = await prepare_task
-                raise
+
+            def prepare_snapshot() -> None:
+                nonlocal snapshot
+                # Retain the result even if completion races task cancellation,
+                # so cleanup still owns the prepared reader and artifact.
+                snapshot = self.snapshot_provider.prepare(previous_checkpoint)
+
+            await run_workspace_call(prepare_snapshot)
             assert snapshot is not None
             await self._publish_snapshot(
                 snapshot,
                 lease_token=lease_token,
                 preference_version=preference_version,
             )
-        except ExternalSourcePreferenceChanged:
-            await self._record_stopped(lease_token)
-            raise
-        except ExternalSourceLeaseLostError:
-            raise
-        except asyncio.CancelledError:
-            with suppress(ExternalSourceLeaseLostError):
-                await asyncio.shield(
-                    self._record_failure(lease_token, "wikipedia_sync_cancelled")
-                )
-            raise
-        except Exception:
-            with suppress(ExternalSourceLeaseLostError):
-                await self._record_failure(lease_token, "wikipedia_sync_failed")
-            raise
         finally:
             if snapshot is not None:
-                await asyncio.to_thread(snapshot.cleanup)
+                await run_workspace_call(snapshot.cleanup)
 
     async def _publish_snapshot(
         self,
@@ -152,15 +177,10 @@ class WikipediaExternalSourceSynchronizer:
         lease_token: UUID,
         preference_version: int,
     ) -> None:
-        revisions = external_source_pipeline_revisions(self.settings)
+        revisions = wikipedia_pipeline_revisions(self.settings)
         # HTML conversion and relative-link support are Wikipedia-specific.
         # Updating them must reconcile Wikipedia without rebuilding the Git corpora.
-        fingerprint = replace(
-            revisions,
-            parser=sha256(
-                f"{revisions.parser}:{WIKIPEDIA_PROJECTION_VERSION}".encode()
-            ).hexdigest()[:16],
-        ).serialize()
+        fingerprint = revisions.serialize()
         chunking_config = ExternalSourceChunkingConfig(
             soft_min_chars=self.settings.external_source_chunk_soft_min_chars,
             soft_max_chars=self.settings.external_source_chunk_soft_max_chars,
@@ -185,16 +205,17 @@ class WikipediaExternalSourceSynchronizer:
                 lease_token=lease_token,
                 preference_version=preference_version,
             )
-            await self._record_success(
+            await self._finish_snapshot(
+                snapshot,
                 lease_token,
                 preference_version,
-                snapshot.checkpoint,
                 fingerprint,
+                chunking_config,
             )
             return
 
         await self._mark_reconciliation_started(lease_token, preference_version)
-        descriptors = await _run_archive_call(snapshot.reader.article_descriptors)
+        descriptors = await run_workspace_call(snapshot.reader.article_descriptors)
         observed_stale = dict(stale_documents)
         async with self.session_factory() as session:
             reference_catalog = await stored_reference_catalog(
@@ -209,7 +230,7 @@ class WikipediaExternalSourceSynchronizer:
                 lease_token, preference_version
             )
             try:
-                article = await _run_archive_call(
+                article = await run_workspace_call(
                     snapshot.reader.get_article, descriptor.path
                 )
             except WikipediaArticleAdmissionError:
@@ -238,7 +259,7 @@ class WikipediaExternalSourceSynchronizer:
                 lease_token, preference_version
             )
             try:
-                article = await _run_archive_call(
+                article = await run_workspace_call(
                     snapshot.reader.get_article, source_key
                 )
             except WikipediaArticleAdmissionError:
@@ -275,6 +296,16 @@ class WikipediaExternalSourceSynchronizer:
                     settings=self.settings,
                     content_hash=content_hash,
                     index_fingerprint=fingerprint,
+                    reusable_embeddings=(
+                        reusable_chunk_embeddings(
+                            expectation,
+                            chunks,
+                            revisions,
+                            expected_dimensions=self.settings.pgvector_dimensions,
+                        )
+                        if expectation.stored_vector_count
+                        else None
+                    ),
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         lease_token, preference_version
                     ),
@@ -310,13 +341,41 @@ class WikipediaExternalSourceSynchronizer:
                 observed_stale_generation=observed_stale.get(source_key),
             )
         await self._heartbeat_and_require_preference(lease_token, preference_version)
-        await asyncio.to_thread(snapshot.promote)
-        await self._record_success(
+        await run_workspace_call(snapshot.promote)
+        await self._finish_snapshot(
+            snapshot,
             lease_token,
             preference_version,
-            snapshot.checkpoint,
             fingerprint,
+            chunking_config,
         )
+
+    async def _finish_snapshot(
+        self,
+        snapshot: PreparedWikipediaSnapshot,
+        lease_token: UUID,
+        preference_version: int,
+        fingerprint: str,
+        chunking_config: ExternalSourceChunkingConfig,
+    ) -> None:
+        # Publication of later targets, removals, and concurrent other-source
+        # updates can invalidate earlier owners. Settle their durable generations
+        # against this same immutable snapshot before claiming upstream success.
+        while not await self._record_success(
+            lease_token, preference_version, snapshot.checkpoint, fingerprint
+        ):
+            async with self.session_factory() as session:
+                stale = await ExternalSourceRepository(
+                    session
+                ).projection_stale_documents(WIKIPEDIA_SOURCE)
+            await self._publish_targeted_snapshot(
+                snapshot,
+                dict(stale),
+                fingerprint=fingerprint,
+                chunking_config=chunking_config,
+                lease_token=lease_token,
+                preference_version=preference_version,
+            )
 
     async def _publish_targeted_snapshot(
         self,
@@ -335,7 +394,7 @@ class WikipediaExternalSourceSynchronizer:
             await self._heartbeat_and_require_preference(
                 lease_token, preference_version
             )
-            article = await _run_archive_call(snapshot.reader.get_article, source_key)
+            article = await run_workspace_call(snapshot.reader.get_article, source_key)
             document = resolve_document_links(
                 wikipedia_article_to_document(
                     article.path, article.title, article.html
@@ -375,6 +434,16 @@ class WikipediaExternalSourceSynchronizer:
                     settings=self.settings,
                     content_hash=content_hash,
                     index_fingerprint=fingerprint,
+                    reusable_embeddings=(
+                        reusable_chunk_embeddings(
+                            expectation,
+                            chunks,
+                            wikipedia_pipeline_revisions(self.settings),
+                            expected_dimensions=self.settings.pgvector_dimensions,
+                        )
+                        if expectation.stored_vector_count
+                        else None
+                    ),
                     between_batches=lambda: self._heartbeat_and_require_preference(
                         lease_token, preference_version
                     ),
@@ -435,18 +504,30 @@ class WikipediaExternalSourceSynchronizer:
         preference_version: int,
         checkpoint: str,
         index_fingerprint: str,
-    ) -> None:
+    ) -> bool:
         async with self.session_factory() as session:
             async with session.begin():
+                await ExternalSourceRepository(session).lock_projection_publication()
                 await require_current_preference(
                     session, WIKIPEDIA_SOURCE.value, preference_version
                 )
+                pending = await session.scalar(
+                    select(ExternalSourceProjectionStale.owner_source_key)
+                    .where(
+                        ExternalSourceProjectionStale.owner_source
+                        == WIKIPEDIA_SOURCE.value
+                    )
+                    .limit(1)
+                )
+                if pending is not None:
+                    return False
                 await ExternalSourceSyncStateService(session).record_success(
                     WIKIPEDIA_SOURCE.value,
                     lease_token,
                     checkpoint,
                     index_fingerprint=index_fingerprint,
                 )
+                return True
 
     async def _mark_reconciliation_started(
         self, lease_token: UUID, preference_version: int
@@ -467,13 +548,15 @@ class WikipediaExternalSourceSynchronizer:
                     WIKIPEDIA_SOURCE.value, lease_token, error_code
                 )
 
-    async def _record_stopped(self, lease_token: UUID) -> None:
+    async def _record_stopped(
+        self, lease_token: UUID, reason: str = "preference_changed"
+    ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
                 await ExternalSourceSyncStateService(session).record_stopped(
                     WIKIPEDIA_SOURCE.value,
                     lease_token,
-                    "preference_changed",
+                    reason,
                 )
 
 
@@ -591,18 +674,6 @@ async def _stored_wikipedia_documents(
             embeddings_complete,
         ) in rows
     }
-
-
-async def _run_archive_call[T](operation: Callable[..., T], *args: object) -> T:
-    """Rejoin uncancellable reader threads before snapshot cleanup can unlink them."""
-
-    task = asyncio.create_task(asyncio.to_thread(operation, *args))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        with suppress(Exception):
-            await task
-        raise
 
 
 async def _wikipedia_publication_expectation(

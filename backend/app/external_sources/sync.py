@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 import logging
+import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
+import sys
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from billiard.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import selectinload
@@ -37,6 +42,7 @@ from app.external_sources.contracts import (
     ExternalSourceIdentityProjection,
     ParsedExternalSourceDocument,
 )
+from app.external_sources.execution import ExternalSourceExecution
 from app.external_sources.indexing import (
     ExternalSourceEmbeddingInput,
     ExternalSourceEmbeddingDiagnostics,
@@ -80,6 +86,13 @@ from app.external_sources.references import (
     ExternalSourceReferenceCatalog,
     resolved_projection_fingerprint,
     resolve_document_links,
+)
+from app.external_sources.workspace import (
+    WorkspaceOperationCancelled,
+    check_workspace_cancellation,
+    external_source_workspace_lock,
+    run_workspace_call,
+    workspace_subprocess_descriptors,
 )
 from app.rag.embeddings import EmbeddingRuntime
 from app.settings.external_sources import ExternalSourceSettingsService
@@ -244,6 +257,7 @@ class GitExternalSourceWorkspace:
     def remote_head(self) -> str:
         """Resolve the configured branch without fetching or hydrating a checkout."""
 
+        check_workspace_cancellation()
         output = self._run_command(
             (
                 "git",
@@ -429,12 +443,34 @@ class GitExternalSourceWorkspace:
         return object_id.lower()
 
     def _fetch(self) -> None:
+        check_workspace_cancellation()
+        if (self.path / ".git").is_dir():
+            # The inherited process fence excludes still-running Git children.
+            # Killed commands may leave these transaction locks behind.
+            for abandoned_lock in (self.path / ".git").rglob("*.lock"):
+                abandoned_lock.unlink(missing_ok=True)
+            try:
+                self._git("rev-parse", "--git-dir")
+                self._git("config", "--get", "remote.origin.url")
+            except WorkspaceOperationCancelled:
+                raise
+            except RuntimeError:
+                # Recover a legacy in-place clone interrupted before its local
+                # repository and remote were initialized. No corpus rows change.
+                self.path.replace(
+                    self.path.with_name(f".{self.path.name}.unverified.{uuid4().hex}")
+                )
         if not (self.path / ".git").is_dir():
             if self.path.exists() and any(self.path.iterdir()):
-                raise RuntimeError(
-                    f"External-source workspace {self.path} exists but is not a git clone."
+                # Preserve unverified legacy bytes without letting a partial
+                # clone permanently prevent this source from being recovered.
+                self.path.replace(
+                    self.path.with_name(f".{self.path.name}.unverified.{uuid4().hex}")
                 )
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            staging = self.path.with_name(f".{self.path.name}.clone")
+            if staging.exists():
+                shutil.rmtree(staging)
             self._run_command(
                 (
                     "git",
@@ -443,11 +479,15 @@ class GitExternalSourceWorkspace:
                     "--branch",
                     self.spec.branch,
                     self.spec.repository_url,
-                    str(self.path),
+                    str(staging),
                 ),
                 cwd=None,
                 timeout=self.timeout_seconds,
             )
+            check_workspace_cancellation()
+            if self.path.exists():
+                self.path.rmdir()
+            staging.replace(self.path)
         self._git(
             "fetch",
             "--prune",
@@ -486,6 +526,7 @@ class GitExternalSourceWorkspace:
         return self._git("show", f"{commit}:{source_key}")
 
     def _git(self, *arguments: str) -> str:
+        check_workspace_cancellation()
         return self._run_command(
             ("git", *arguments), cwd=self.path, timeout=self.timeout_seconds
         )
@@ -549,18 +590,37 @@ class ExternalSourceSynchronizer:
         """Run one scheduler-admitted sync with durable ownership fences."""
 
         source_value = ExternalSource(source)
-        async with _SOURCE_SYNC_LOCKS[source_value]:
+        async with ExternalSourceExecution(
+            source_value.value,
+            lease_token,
+            preference_version,
+            settings=self.settings,
+            session_factory=self.session_factory,
+        ):
             try:
-                result = await self._synchronize_admitted_locked(
-                    source_value,
-                    lease_token=lease_token,
-                    preference_version=preference_version,
-                    force_rebuild=force_rebuild,
-                )
+                async with (
+                    _SOURCE_SYNC_LOCKS[source_value],
+                    external_source_workspace_lock(
+                        self.settings.external_source_corpora_dir
+                        / f".{source_value.value}.lock"
+                    ),
+                ):
+                    result = await self._synchronize_admitted_locked(
+                        source_value,
+                        lease_token=lease_token,
+                        preference_version=preference_version,
+                        force_rebuild=force_rebuild,
+                    )
             except ExternalSourcePreferenceChanged:
                 await self._record_stopped(source_value, lease_token)
                 raise
             except ExternalSourceLeaseLostError:
+                raise
+            except (asyncio.CancelledError, SoftTimeLimitExceeded):
+                with suppress(ExternalSourceLeaseLostError):
+                    await asyncio.shield(
+                        self._record_stopped(source_value, lease_token, "interrupted")
+                    )
                 raise
             except Exception:
                 await self._record_failure(source_value, lease_token)
@@ -720,7 +780,7 @@ class ExternalSourceSynchronizer:
                 )
             )
         ):
-            candidate_commit = await asyncio.to_thread(workspace.remote_head)
+            candidate_commit = await run_workspace_call(workspace.remote_head)
             if candidate_commit == previous_commit:
                 settled = await self._record_success(
                     source,
@@ -736,7 +796,7 @@ class ExternalSourceSynchronizer:
                     )
 
         self._report_progress(source, stage="preparing")
-        checkpoint_plan = await asyncio.to_thread(
+        checkpoint_plan = await run_workspace_call(
             workspace.prepare_checkpoint, previous_commit, rebuild=force_rebuild
         )
 
@@ -748,13 +808,15 @@ class ExternalSourceSynchronizer:
             or migration.requires_source_enumeration
             or not checkpoint_plan.diff_base_available
         )
+        # Even an incremental pass can leave a mix of completed snapshot A and
+        # partial snapshot B. Recovery must enumerate C, including inputs reverted
+        # from B that are absent from an A-to-C diff. Keep the completed checkpoint
+        # until publication and dependency reconciliation have both settled.
+        await self._mark_reconciliation_started(source, lease_token, preference_version)
         if full_reconciliation:
-            await self._mark_reconciliation_started(
-                source, lease_token, preference_version
-            )
-            plan = await asyncio.to_thread(workspace.enumerate, checkpoint_plan)
+            plan = await run_workspace_call(workspace.enumerate, checkpoint_plan)
         elif checkpoint_plan.current_commit != previous_commit:
-            plan = await asyncio.to_thread(workspace.incremental, checkpoint_plan)
+            plan = await run_workspace_call(workspace.incremental, checkpoint_plan)
         else:
             plan = checkpoint_plan
 
@@ -1195,7 +1257,7 @@ class ExternalSourceSynchronizer:
             plan.source, lease_token, preference_version
         )
         omission_policy = external_source_search_omission_policy(document)
-        input_revision = await asyncio.to_thread(
+        input_revision = await run_workspace_call(
             _effective_git_input_revision,
             workspace,
             plan,
@@ -1396,14 +1458,14 @@ class ExternalSourceSynchronizer:
         source_key: str,
         owned_stacks_tags: tuple[tuple[str, str, str], ...],
     ) -> tuple[str, str | None, dict[str, str] | None]:
-        raw_source = await asyncio.to_thread(
+        raw_source = await run_workspace_call(
             workspace.read_blob, plan.current_commit, source_key
         )
         title = None
         stacks_tags = None
         if plan.source is ExternalSource.NLAB:
             title = (
-                await asyncio.to_thread(
+                await run_workspace_call(
                     workspace.read_blob,
                     plan.current_commit,
                     str(PurePosixPath(source_key).parent / "name"),
@@ -1638,11 +1700,16 @@ class ExternalSourceSynchronizer:
                     source.value, lease_token, "sync_failed"
                 )
 
-    async def _record_stopped(self, source: ExternalSource, lease_token: UUID) -> None:
+    async def _record_stopped(
+        self,
+        source: ExternalSource,
+        lease_token: UUID,
+        reason: str = "preference_changed",
+    ) -> None:
         async with self.session_factory() as session:
             async with session.begin():
                 await ExternalSourceSyncStateService(session).record_stopped(
-                    source.value, lease_token, "preference_changed"
+                    source.value, lease_token, reason
                 )
 
     def _report_apply_progress(
@@ -1854,16 +1921,55 @@ def _require_safe_source_key(value: str) -> None:
 def _run_git_command(
     arguments: tuple[str, ...], *, cwd: Path | None, timeout: float
 ) -> str:
-    result = subprocess.run(
-        arguments,
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        timeout=timeout,
-        check=False,
+    repository_options = (
+        (
+            "--git-dir",
+            str(cwd.resolve() / ".git"),
+            "--work-tree",
+            str(cwd.resolve()),
+        )
+        if cwd is not None
+        else ()
     )
+    parent_reader, parent_writer = os.pipe()
+    lock_descriptors = workspace_subprocess_descriptors()
+    try:
+        result = subprocess.run(
+            # The independent stdlib watchdog survives Python SIGKILL and owns
+            # the inherited fence until Git descendants have all stopped.
+            (
+                sys.executable,
+                str(Path(__file__).with_name("git_supervisor.py")),
+                "--timeout",
+                str(timeout),
+                "--parent-fd",
+                str(parent_reader),
+                *(
+                    item
+                    for descriptor in lock_descriptors
+                    for item in ("--lock-fd", str(descriptor))
+                ),
+                "--",
+                arguments[0],
+                "-c",
+                "maintenance.autoDetach=false",
+                "-c",
+                "gc.autoDetach=false",
+                *repository_options,
+                *arguments[1:],
+            ),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="strict",
+            pass_fds=(*lock_descriptors, parent_reader),
+            start_new_session=True,
+            check=False,
+        )
+    finally:
+        os.close(parent_writer)
+        os.close(parent_reader)
     if result.returncode != 0:
         raise RuntimeError(f"Git command failed with exit code {result.returncode}.")
     if len(result.stdout) > _MAX_GIT_OUTPUT_CHARS:

@@ -101,6 +101,10 @@ class ExternalSourceSyncState(Base):
             "(lease_token IS NULL) = (lease_expires_at IS NULL)",
             name="ck_external_source_sync_states_lease_pair",
         ),
+        CheckConstraint(
+            "ownership_kind IS NULL OR ownership_kind IN ('queued', 'running')",
+            name="ck_external_source_sync_states_ownership_kind",
+        ),
     )
 
     source: Mapped[str] = mapped_column(NulStrippingString(32), primary_key=True)
@@ -115,6 +119,18 @@ class ExternalSourceSyncState(Base):
     )
     next_run_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    last_successful_check_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_attempt_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    ownership_kind: Mapped[str | None] = mapped_column(
+        NulStrippingString(16), nullable=True
+    )
+    admission_preference_version: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
     )
     lease_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
     lease_expires_at: Mapped[datetime | None] = mapped_column(

@@ -1991,6 +1991,46 @@
       "type": "character varying(64)"
     },
     {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "last_successful_check_at",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "last_attempt_started_at",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "timestamp with time zone"
+    },
+    {
+      "collation": "pg_catalog.default",
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "ownership_kind",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "character varying(16)"
+    },
+    {
+      "collation": null,
+      "default": null,
+      "generated": "",
+      "identity": "",
+      "name": "admission_preference_version",
+      "nullable": true,
+      "table": "external_source_sync_states",
+      "type": "integer"
+    },
+    {
       "collation": "pg_catalog.default",
       "default": null,
       "generated": "",
@@ -3172,6 +3212,15 @@
       "definition": "CHECK ((lease_token IS NULL) = (lease_expires_at IS NULL))",
       "kind": "c",
       "name": "ck_external_source_sync_states_lease_pair",
+      "table": "external_source_sync_states",
+      "validated": true
+    },
+    {
+      "deferrable": false,
+      "deferred": false,
+      "definition": "CHECK (ownership_kind IS NULL OR (ownership_kind::text = ANY (ARRAY['queued'::character varying, 'running'::character varying]::text[])))",
+      "kind": "c",
+      "name": "ck_external_source_sync_states_ownership_kind",
       "table": "external_source_sync_states",
       "validated": true
     },

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 from typing import Literal, cast
@@ -297,6 +297,35 @@ def external_source_pipeline_revisions(
             }
         ),
     )
+
+
+def wikipedia_pipeline_revisions(settings: Settings) -> ExternalSourcePipelineRevisions:
+    """Share Wikipedia's HTML parser identity between scheduling and publication."""
+
+    from app.external_sources.wikipedia import WIKIPEDIA_PROJECTION_VERSION
+
+    revisions = external_source_pipeline_revisions(settings)
+    return replace(
+        revisions,
+        parser=sha256(
+            f"{revisions.parser}:{WIKIPEDIA_PROJECTION_VERSION}".encode()
+        ).hexdigest()[:16],
+    )
+
+
+def wikipedia_index_fingerprint(settings: Settings) -> str:
+    return wikipedia_pipeline_revisions(settings).serialize()
+
+
+def external_source_index_fingerprints(settings: Settings) -> dict[str, str]:
+    """Return the fingerprints each source actually publishes, without readers."""
+
+    shared = external_source_index_fingerprint(settings)
+    return {
+        "nlab": shared,
+        "stacks": shared,
+        "wikipedia": wikipedia_index_fingerprint(settings),
+    }
 
 
 def external_source_pipeline_migration(
