@@ -1,3 +1,7 @@
+"use client";
+
+import { useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { Toaster as Sonner, type ToastClassnames } from "sonner";
 
 const toastClassNames = {
@@ -17,18 +21,46 @@ const toastClassNames = {
 } satisfies ToastClassnames;
 
 const Toaster = () => {
-  return (
-    <Sonner
-      // Application tokens own both color modes; Sonner's dark theme still
-      // injects a description color even when its visual styles are disabled.
-      theme="light"
-      className="toaster"
-      toastOptions={{
-        unstyled: true,
-        classNames: toastClassNames,
-      }}
-    />
-  );
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+
+  useLayoutEffect(() => {
+    const host = document.createElement("div");
+    // Keep the notification region out of the fullscreen workspace's grid.
+    host.className = "absolute";
+    const moveHost = () => {
+      const activeElement = document.activeElement;
+      const restoreFocus =
+        activeElement instanceof HTMLElement && host.contains(activeElement);
+      (document.fullscreenElement ?? document.body).append(host);
+      if (restoreFocus) activeElement.focus({ preventScroll: true });
+    };
+    moveHost();
+    document.addEventListener("fullscreenchange", moveHost);
+    // The portal needs a DOM host created after hydration. Moving this same
+    // host preserves Sonner's active notifications and dismissal timers.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setContainer(host);
+    return () => {
+      document.removeEventListener("fullscreenchange", moveHost);
+      host.remove();
+    };
+  }, []);
+
+  return container
+    ? createPortal(
+        <Sonner
+          // Application tokens own both color modes; Sonner's dark theme still
+          // injects a description color even when its visual styles are disabled.
+          theme="light"
+          className="toaster"
+          toastOptions={{
+            unstyled: true,
+            classNames: toastClassNames,
+          }}
+        />,
+        container,
+      )
+    : null;
 };
 
 export { Toaster };

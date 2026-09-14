@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -57,7 +58,19 @@ export function useCommentEditor(): CommentEditorController {
   return context;
 }
 
+function subscribeToFullscreenChange(listener: () => void) {
+  document.addEventListener("fullscreenchange", listener);
+  return () => document.removeEventListener("fullscreenchange", listener);
+}
+
 export function CommentEditorProvider({ children }: { children?: ReactNode }) {
+  // This provider sits above the workspace's overlay context. Body portals
+  // are hidden behind native fullscreen, so follow its active element directly.
+  const fullscreenElement = useSyncExternalStore(
+    subscribeToFullscreenChange,
+    () => document.fullscreenElement,
+    () => null,
+  );
   const [editor, setEditor] = useState<OpenCommentEditor | null>(null);
   const editorRef = useRef<OpenCommentEditor | null>(null);
   const revisionRef = useRef(0);
@@ -238,12 +251,12 @@ export function CommentEditorProvider({ children }: { children?: ReactNode }) {
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [activeKey, editor?.value]);
+  }, [activeKey, editor?.value, fullscreenElement]);
 
   useEffect(() => {
     if (activeKey && hasPosition)
       fieldRef.current?.focus({ preventScroll: true });
-  }, [activeKey, hasPosition]);
+  }, [activeKey, hasPosition, fullscreenElement]);
 
   const controller = useMemo(
     () => ({
@@ -336,7 +349,7 @@ export function CommentEditorProvider({ children }: { children?: ReactNode }) {
                   : ""}
               </span>
             </div>,
-            document.body,
+            fullscreenElement ?? document.body,
           )
         : null}
     </CommentEditorContext.Provider>
