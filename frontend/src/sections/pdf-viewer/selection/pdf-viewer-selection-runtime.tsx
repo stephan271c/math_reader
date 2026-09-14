@@ -38,7 +38,7 @@ import { usePdfViewerHighlightRuntime } from "@/sections/pdf-viewer/highlights/p
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useCommentEditor } from "@/sections/chat/attachments/comment-editor";
-import { usePdfCommentActions } from "@/sections/chat/attachments/pdf-attachments";
+import { usePdfCommentRuntime } from "./use-pdf-comment-runtime";
 import {
   createSelectionResolutionController,
   type SelectionResolutionBackendPort,
@@ -53,6 +53,7 @@ import {
   type ActiveThreadSelectionHandoffAcknowledgement,
   type PdfViewerSelectionContextValue,
 } from "./pdf-viewer-selection-context";
+import { usePendingSelectionHighlights } from "./use-pending-selection-highlights";
 import { usePendingSelectionDocumentCleanup } from "./use-pending-selection-document-cleanup";
 
 const FALLBACK_TOAST_DESCRIPTION =
@@ -355,6 +356,37 @@ export function PdfViewerSelectionControllerRuntime({
   return null;
 }
 
+export function usePendingSelectionSubmissionSettlement(
+  removePendingEntries: PdfViewerSelectionContextValue["removePendingEntries"],
+) {
+  const { activeProjectId: projectId } = useWorkspaceScope();
+  const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
+  const { pendingSelections, getPendingSelection, releasePendingSelections } =
+    useSelection();
+  useLayoutEffect(
+    () =>
+      registerSubmissionSettlementHandler((settlement) => {
+        if (settlement.projectId !== projectId) return;
+        const captured = pendingSelections.filter(
+          (entry) =>
+            getPendingSelection(entry.id)?.submissionId ===
+            settlement.submissionId,
+        );
+        if (!captured.length) return;
+        if (settlement.outcome === "admitted") removePendingEntries(captured);
+        else releasePendingSelections(settlement.submissionId);
+      }),
+    [
+      pendingSelections,
+      getPendingSelection,
+      projectId,
+      registerSubmissionSettlementHandler,
+      releasePendingSelections,
+      removePendingEntries,
+    ],
+  );
+}
+
 export function PdfViewerSelectionRuntime({
   children,
 }: {
@@ -373,9 +405,12 @@ export function PdfViewerSelectionRuntime({
   const removePendingEntries = useCallback<
     PdfViewerSelectionContextValue["removePendingEntries"]
   >((entries) => controllerRef.current?.removeEntries(entries), []);
-  const { edit: editComment } = usePdfCommentActions(removePendingEntries);
+  const {
+    edit: editComment,
+    remove: deletePendingSelectionComment,
+    sourceRects: getPendingSelectionSourceRects,
+  } = usePdfCommentRuntime(removePendingEntries);
   const { guardSend } = useCommentEditor();
-  const { registerSubmissionSettlementHandler } = useMathReaderChatRuntime();
   const [viewerSelectionDraft, setViewerSelectionDraft] =
     useState<ViewerSelectionDraft | null>(null);
   const {
@@ -389,54 +424,11 @@ export function PdfViewerSelectionRuntime({
     removeCapturedPendingSelections,
     reservePendingSelection,
     resolvePendingSelection,
-    releasePendingSelections,
-    rebindPendingSelectionDocument,
   } = useSelection();
 
-  useEffect(() => {
-    const restored = pendingSelections.filter(
-      (entry) => entry.needsDocumentRebind,
-    );
-    for (const entry of restored) {
-      const liveId = viewerIdentity.openViewerDocumentIdForBackendId(
-        entry.backendDocumentId,
-      );
-      if (!liveId) continue;
-      rebindPendingSelectionDocument(entry.backendDocumentId, liveId);
-      replaceTransientHighlightOwner(
-        liveId,
-        entry.highlightOwner,
-        entry.highlightRegions,
-        { contents: TRANSIENT_HIGHLIGHT_CONTENTS.expandedSelection },
-      );
-    }
-  }, [
-    pendingSelections,
-    rebindPendingSelectionDocument,
-    replaceTransientHighlightOwner,
-    viewerIdentity,
-    documentFacade.viewerState.openDocumentIds,
-  ]);
+  usePendingSelectionHighlights();
 
-  useLayoutEffect(
-    () =>
-      registerSubmissionSettlementHandler((settlement) => {
-        if (settlement.projectId !== projectId) return;
-        const captured = pendingSelections.filter(
-          (entry) => entry.submissionId === settlement.submissionId,
-        );
-        if (!captured.length) return;
-        if (settlement.outcome === "admitted") removePendingEntries(captured);
-        else releasePendingSelections(settlement.submissionId);
-      }),
-    [
-      pendingSelections,
-      projectId,
-      registerSubmissionSettlementHandler,
-      releasePendingSelections,
-      removePendingEntries,
-    ],
-  );
+  usePendingSelectionSubmissionSettlement(removePendingEntries);
 
   const selectionContext = useMemo<SelectionResolutionContext>(
     () => ({
@@ -497,6 +489,8 @@ export function PdfViewerSelectionRuntime({
       activeThreadSelectionHandoff,
       addDraftToContext,
       openPendingSelectionComment: editComment,
+      deletePendingSelectionComment,
+      getPendingSelectionSourceRects,
       handoffPendingEntries,
       removePendingEntries,
       viewerSelectionDraft,
@@ -506,6 +500,8 @@ export function PdfViewerSelectionRuntime({
       activeThreadSelectionHandoff,
       addDraftToContext,
       editComment,
+      deletePendingSelectionComment,
+      getPendingSelectionSourceRects,
       handoffPendingEntries,
       removePendingEntries,
       viewerSelectionDraft,

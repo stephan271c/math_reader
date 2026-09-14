@@ -29,6 +29,8 @@ runtime. This subsystem coordinates those boundaries without owning them.
   entries to the active thread until backend admission settles.
 - `use-pending-selection-document-cleanup.ts` removes entries after their viewer
   document and every open viewer mapping for the same backend document close.
+- `use-pending-selection-highlights.ts` restores pending geometry when documents
+  or their annotation layers become ready, and after viewer runtime replacement.
 - The focused tests and controller test support cover admission, resolution,
   failure fallback, scope changes, document lifecycle, and overlay positioning.
 
@@ -86,3 +88,32 @@ through the adapter bridge rather than invoking controller methods directly.
 - Ready pending entries can survive chat-thread changes and controller teardown;
   active attempts are retired on teardown, and the provider resets at the
   project scope boundary.
+- Pending entries retain their highlights across thread changes. Document
+  binding does not imply that their highlights were drawn: annotation readiness
+  and runtime replacement reapply every open pending owner. Comment edits do not
+  redraw geometry, and restoring pending owners leaves citation and submitted
+  selection owners untouched.
+
+## PDF comment ownership
+
+`PdfViewerSelectionRuntime` mounts `usePdfCommentRuntime` once. This hook owns
+PDF edit/delete requests, invalidation of deferred editor openings, and
+suspend/restore decisions. The selection facade gives badges and markers actions
+and source rectangles; their mounting and positioning do not open or suspend the
+shared editor. Restoration uses workspace pane and active-document visibility,
+so a missing marker or temporarily unavailable page geometry can use the PDF
+pane as the editor anchor.
+
+`SelectionProvider` retains the unchecked comment buffer;
+`CommentEditorProvider` owns the visible editor and the save cue; workspace
+artifact selection decides whether the PDF pane is visible. Opening returns an
+explicit outcome: opened, blocked by unchecked changes, unavailable entry,
+cancelled obsolete request, or failed navigation with its existing failure
+reason. Expected cancellation stays quiet and navigation reports failures once.
+
+The selection runtime's `usePendingSelectionSubmissionSettlement` removes only
+currently captured entries on admission and releases their reservation after
+rejection or retirement. The chat unit fixture uses this production hook instead
+of implementing its own release behavior. Real-PDF browser coverage also checks
+backend rejection after local capture followed by explicit retry, and was
+mutation-checked by disabling the production release call.

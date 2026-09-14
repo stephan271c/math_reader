@@ -15,6 +15,7 @@ import {
   errorResponse,
   fulfillJson,
 } from "./fixtures/api-core";
+import { apiRoutes, buildApiPath } from "./fixtures/api-routes";
 import {
   dragPdfTextSelection,
   isPdfPageReady,
@@ -272,6 +273,131 @@ function submittedSelections(log: SidebarWorkflowRequestLog) {
   }));
 }
 
+test.describe("rejected PDF selection submission", () => {
+  const streamPath = buildApiPath(apiRoutes.streamChatResponse, {
+    thread_id: THREAD_FIRST_ID,
+  });
+
+  test.use({
+    expectedBrowserErrors: {
+      entries: [
+        {
+          message:
+            "Failed to load resource: the server responded with a status of 422",
+          optional: true,
+          urlPath: streamPath,
+        },
+      ],
+    },
+  });
+
+  test("releases its quotation and comment for one explicit retry after backend rejection", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    const { log } = await setupSelectionFixture(page);
+    const rejectedBodies: ChatStreamSubmitRequest[] = [];
+    await page.route(`${API_ORIGIN}${streamPath}`, async (route) => {
+      if (route.request().method() !== "POST" || rejectedBodies.length) {
+        await route.fallback();
+        return;
+      }
+      // This boundary runs after the real composer captured and dispatched its
+      // pending selections, but before the normal fixture admits the request.
+      rejectedBodies.push(
+        route.request().postDataJSON() as ChatStreamSubmitRequest,
+      );
+      await fulfillJson(
+        route,
+        errorResponse(
+          "chat_workspace_state_invalid",
+          "Selection submission rejected before admission.",
+        ),
+        422,
+      );
+    });
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+    );
+    await enterFirstThread(page);
+    await showDocuments(page);
+    await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+    const selected = await addSelection(page, ALPHA_FIRST);
+    const editComment = selectionRow(page, selected).getByRole("button", {
+      name: "Edit selection 1 comment",
+      exact: true,
+    });
+    await editComment.click();
+    const editor = page.getByPlaceholder("Add optional comment");
+    const comment = "Keep this comment with its original quotation";
+    await editor.fill(comment);
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    const composer = page.getByPlaceholder("Ask about the open PDFs...");
+    const prompt = "Explain the quotation after an explicit retry";
+    await composer.fill(prompt);
+    const rejectedResponse = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        response.url() === `${API_ORIGIN}${streamPath}`,
+    );
+    await composer.press("Enter");
+    expect((await rejectedResponse).status()).toBe(422);
+    expect(rejectedBodies).toHaveLength(1);
+    expect(rejectedBodies[0]).toMatchObject({
+      command: "submit",
+      text: prompt,
+      selections: [
+        {
+          document_id: DOC_INDEXED_ID,
+          selected_text: selected,
+          text: selected,
+          comment,
+        },
+      ],
+    });
+    expect(rejectedBodies[0]!.selections).toHaveLength(1);
+    expect(log.startBodies).toHaveLength(0);
+    expect(log.submittedAnchors).toHaveLength(0);
+    await expect(composer).toHaveValue(prompt);
+    await page
+      .locator("[data-chat-composer]")
+      .getByRole("button", { name: "1 selection", exact: true })
+      .click();
+    await expect(selectionReview(page)).toBeVisible();
+    await expect(selectionRow(page, selected)).toContainText(comment);
+    await expect(editComment).toBeEnabled();
+    await expect(
+      selectionRow(page, selected).getByRole("button", {
+        name: "Delete selection 1",
+        exact: true,
+      }),
+    ).toBeEnabled();
+    await editComment.click();
+    await expect(editor).toHaveValue(comment);
+    await expect(editor).toBeFocused();
+    await page
+      .getByRole("button", { name: "Save comment", exact: true })
+      .click();
+    await expect(composer).toHaveValue(prompt);
+
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => log.startBodies.length).toBe(1);
+    await expect(page.getByText(`Streamed answer for ${prompt}`)).toBeVisible();
+    const accepted = log.startBodies[0] as ChatStreamSubmitRequest;
+    expect(accepted.text).toBe(prompt);
+    expect(accepted.selections).toEqual(rejectedBodies[0]!.selections);
+    expect(accepted.selections).toHaveLength(1);
+    expect(log.submittedAnchors).toHaveLength(1);
+    await expect(
+      page
+        .locator("[data-chat-composer]")
+        .getByRole("button", { name: "1 selection", exact: true }),
+    ).toHaveCount(0);
+  });
+});
+
 test("PDF comment navigation reveals its pane and suspends unchecked edits across artifact tabs", async ({
   page,
 }) => {
@@ -355,6 +481,82 @@ async function chooseThread(page: Page, title: string): Promise<void> {
   await page.getByRole("button", { name: "Chats" }).click();
   await page.getByText(title, { exact: true }).click();
 }
+
+test.describe("pending selection highlight restoration", () => {
+  test.use({
+    expectedBrowserErrors: {
+      entries: [
+        {
+          browserName: "chromium",
+          message:
+            "Failed to load resource: the server responded with a status of 404",
+          urlPath: `/api/v1/documents/${DOC_INDEXED_ID}/chat-threads/${THREAD_FIRST_ID}/selection-highlights`,
+          optional: true,
+        },
+      ],
+    },
+  });
+  // A read racing deletion can receive 404 before the active route clears.
+  test("pending PDF highlights survive reload and thread deletion @compat", async ({
+    page,
+  }) => {
+    test.setTimeout(60_000);
+    await setupSelectionFixture(page);
+    await page.goto(
+      `/?projectId=${PROJECT_ALPHA_ID}&threadId=${THREAD_FIRST_ID}`,
+    );
+    await enterFirstThread(page);
+    await showDocuments(page);
+    await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+    await addSelection(page, ALPHA_FIRST);
+    await page.keyboard.press("Escape");
+    const marker = page
+      .getByTestId("pending-pdf-comment-markers")
+      .getByRole("button", {
+        name: "Edit selection 1 comment",
+        exact: true,
+      });
+    await expect(marker).toBeVisible();
+    await expect.poll(() => readTransientHighlightCount(page)).toBe(1);
+    const geometry = await readTransientHighlightLocations(page);
+
+    await page.reload();
+    await enterFirstThread(page);
+    await showDocuments(page);
+    await openOrActivateDocument(page, DOC_INDEXED_ID, "Indexed Paper");
+    await expect(marker).toBeVisible();
+    await expect
+      .poll(() => readTransientHighlightLocations(page))
+      .toEqual(geometry);
+
+    await page.getByRole("button", { name: "Chats", exact: true }).click();
+    await page
+      .getByRole("button", { name: "Thread actions for First thread" })
+      .click();
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: "Delete thread?" })
+      .getByRole("button", { name: "Delete", exact: true })
+      .click();
+    await expect(page).not.toHaveURL(/threadId=/);
+    await expect(marker).toBeVisible();
+    await expect
+      .poll(() => readTransientHighlightLocations(page))
+      .toEqual(geometry);
+
+    await marker.click();
+    await page
+      .getByRole("button", { name: "Delete attachment", exact: true })
+      .click();
+    await expect(marker).toHaveCount(0);
+    await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+    await page.reload();
+    await expect(page.locator("embedpdf-container")).toBeVisible();
+    await expect.poll(() => isPdfPageReady(page)).toBe(true);
+    await expect(marker).toHaveCount(0);
+    await expect.poll(() => readTransientHighlightCount(page)).toBe(0);
+  });
+});
 
 test("real A/B PDF selections remain ordered through clear, submit, anchors, and reload", async ({
   page,

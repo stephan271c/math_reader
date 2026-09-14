@@ -2,7 +2,7 @@ import "@/test/dom-test-setup";
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createRef, useCallback } from "react";
+import { createRef, useCallback, useState } from "react";
 import { act, fireEvent, render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
@@ -14,6 +14,8 @@ import {
 } from "@/providers/selection";
 import { type PdfViewerAdapterRuntimeValue } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-context";
 import { PdfViewerAdapterProvider } from "@/sections/pdf-viewer/adapter/pdf-viewer-adapter-provider";
+import { createDeferred } from "@/sections/pdf-viewer/test-utils";
+import type { DocumentHighlightFailure } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import { TransientHighlightController } from "@/sections/pdf-viewer/highlights/transient-highlight-controller";
 import { createVisibleAnnotationAdapter } from "@/sections/pdf-viewer/highlights/transient-highlight-test-utils";
 import { TRANSIENT_HIGHLIGHT_CONTENTS } from "@/sections/pdf-viewer/highlights/transient-highlights";
@@ -26,16 +28,20 @@ import {
   useWorkspaceArtifact,
 } from "@/sections/workspace/workspace-artifact-context";
 import { useCommentEditor } from "./comment-editor";
-import {
-  PendingPdfCommentMarkers,
-  usePdfCommentActions,
-} from "./pdf-attachments";
+import { PendingPdfCommentMarkers } from "./pdf-attachments";
+import { usePdfCommentRuntime } from "@/sections/pdf-viewer/selection/use-pdf-comment-runtime";
 
 async function flushLayout() {
   await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
 
-function harness({ strictMode = false } = {}) {
+function harness({
+  strictMode = false,
+  openDocument,
+}: {
+  strictMode?: boolean;
+  openDocument?: () => Promise<void>;
+} = {}) {
   const viewportElement = document.createElement("div");
   const scrollerElement = document.createElement("div");
   viewportElement.getBoundingClientRect = () => new DOMRect(50, 50, 500, 500);
@@ -46,6 +52,7 @@ function harness({ strictMode = false } = {}) {
     size: { width: 100, height: 20 },
   };
   const navigations: string[] = [];
+  const navigationFailures: DocumentHighlightFailure[] = [];
   const viewerState = {
     activeDocumentId: "viewer-a",
     documents: {},
@@ -79,8 +86,10 @@ function harness({ strictMode = false } = {}) {
     },
     ensureBackendDocumentOpen: async (id: string) => {
       navigations.push(id);
+      await openDocument?.();
     },
-    reportFailure: () => assert.fail("PDF navigation unexpectedly failed"),
+    reportFailure: (failure: DocumentHighlightFailure) =>
+      navigationFailures.push(failure),
   };
   const adapter: PdfViewerAdapterRuntimeValue = {
     annotationCapabilityRevision: 0,
@@ -134,10 +143,13 @@ function harness({ strictMode = false } = {}) {
     },
   };
   let selection!: ReturnType<typeof useSelection>;
-  let actions!: ReturnType<typeof usePdfCommentActions>;
+  let actions!: ReturnType<typeof usePdfCommentRuntime>;
   let editor!: ReturnType<typeof useCommentEditor>;
   let workspace!: ReturnType<typeof useWorkspaceArtifact>;
+  let setMarkersVisible!: (visible: boolean) => void;
   function Probe() {
+    const [markersVisible, setVisible] = useState(true);
+    setMarkersVisible = setVisible;
     workspace = useWorkspaceArtifact();
     selection = useSelection();
     editor = useCommentEditor();
@@ -156,7 +168,7 @@ function harness({ strictMode = false } = {}) {
       },
       [removeCapturedPendingSelections],
     );
-    actions = usePdfCommentActions(removeEntries);
+    actions = usePdfCommentRuntime(removeEntries);
     return (
       <PdfViewerSelectionContext.Provider
         value={{
@@ -165,11 +177,13 @@ function harness({ strictMode = false } = {}) {
           viewerSelectionDraft: null,
           addDraftToContext: () => null,
           openPendingSelectionComment: actions.edit,
+          deletePendingSelectionComment: actions.remove,
+          getPendingSelectionSourceRects: actions.sourceRects,
           handoffPendingEntries: () => undefined,
           removePendingEntries: removeEntries,
         }}
       >
-        <PendingPdfCommentMarkers />
+        {markersVisible ? <PendingPdfCommentMarkers /> : null}
       </PdfViewerSelectionContext.Provider>
     );
   }
@@ -234,6 +248,8 @@ function harness({ strictMode = false } = {}) {
     view,
     annotations,
     navigations,
+    navigationFailures,
+    setMarkersVisible: (visible: boolean) => setMarkersVisible(visible),
     actions: () => actions,
     editor: () => editor,
     workspace: () => workspace,
@@ -298,7 +314,7 @@ test("editing a selection and deleting it removes its highlight without leaving 
   const first = await h.add();
   const second = await h.add("Other quotation");
   await act(async () => {
-    assert.equal(await h.actions().edit(first), true);
+    assert.deepEqual(await h.actions().edit(first), { status: "opened" });
     await flushLayout();
   });
   fireEvent.click(h.view.getByRole("button", { name: "Delete attachment" }));
@@ -316,7 +332,7 @@ test("missing page geometry keeps the unchecked editor and Send save cue reachab
   const h = harness();
   const id = await h.add();
   await act(async () => {
-    assert.equal(await h.actions().edit(id, false), true);
+    assert.deepEqual(await h.actions().edit(id, false), { status: "opened" });
   });
   await userEvent
     .setup()
@@ -368,10 +384,7 @@ test("artifact visibility suspends and restores the existing PDF comment buffer"
     "Preserved draft",
   );
   assert.equal(h.selection().getPendingSelection(id)?.comment, undefined);
-  await h.setSource({
-    origin: { x: 100, y: 120 },
-    size: { width: 100, height: 20 },
-  });
+  await h.setSource(null);
   assert.equal(h.view.queryByRole("dialog"), null);
   await act(async () => {
     h.workspace().showPdf();
@@ -398,11 +411,11 @@ test("the current entry pencil navigates despite its unchecked buffer while anot
     .type(h.view.getByRole("textbox"), "Unchecked original");
   await h.setSource(null);
   await act(async () => {
-    assert.equal(await h.actions().edit(second), false);
+    assert.deepEqual(await h.actions().edit(second), { status: "blocked" });
   });
   assert.deepEqual(h.navigations, []);
   await act(async () => {
-    assert.equal(await h.actions().edit(first), true);
+    assert.deepEqual(await h.actions().edit(first), { status: "opened" });
     await flushLayout();
   });
   assert.deepEqual(h.navigations, ["backend-a"]);
@@ -448,4 +461,119 @@ test("offscreen source rectangles hide markers but still anchor the active edito
   assert.equal(h.selection().getPendingSelection(id), undefined);
   assert.equal(h.view.queryByRole("dialog"), null);
   await act(flushLayout);
+});
+
+test("marker mounting does not own the current PDF editor", async () => {
+  const h = harness({ strictMode: true });
+  const id = await h.add("Marker-independent quotation", true);
+  await userEvent.setup().type(h.view.getByRole("textbox"), "Still editable");
+  await act(async () => {
+    h.setMarkersVisible(false);
+    await flushLayout();
+  });
+  assert.equal(
+    (h.view.getByRole("textbox") as HTMLTextAreaElement).value,
+    "Still editable",
+  );
+  await act(async () => {
+    h.setMarkersVisible(true);
+    await flushLayout();
+  });
+  fireEvent.click(h.view.getByRole("button", { name: "Save comment" }));
+  assert.equal(
+    h.selection().getPendingSelection(id)?.comment,
+    "Still editable",
+  );
+});
+
+for (const cancellation of [
+  "removed",
+  "newer editor",
+  "hidden pane",
+  "unmounted",
+] as const) {
+  test(`deferred PDF editing is cancelled when ${cancellation}`, async () => {
+    const releaseOpen = createDeferred<void>();
+    const h = harness({ openDocument: () => releaseOpen.promise });
+    const id = await h.add();
+    let pending!: ReturnType<ReturnType<typeof h.actions>["edit"]>;
+    try {
+      await act(async () => {
+        pending = h.actions().edit(id);
+      });
+      await act(async () => {
+        if (cancellation === "removed") h.actions().remove(id);
+        else if (cancellation === "newer editor")
+          h.editor().open({
+            key: "artifact:other",
+            initialValue: "Other editor",
+            savedValue: "Other editor",
+            onChange: () => undefined,
+            onSave: () => undefined,
+            onDismissEmpty: () => undefined,
+            onDelete: () => undefined,
+            getAnchorRect: () => new DOMRect(50, 50, 100, 20),
+          });
+        else if (cancellation === "hidden pane")
+          h.workspace().openArtifact({
+            projectId: "project-a",
+            artifactId: "artifact-a",
+            filename: "notes.md",
+          });
+        else h.view.unmount();
+      });
+      await act(async () => {
+        releaseOpen.resolve();
+        assert.deepEqual(await pending, { status: "cancelled" });
+        await flushLayout();
+      });
+      assert.deepEqual(h.navigationFailures, []);
+      if (cancellation === "newer editor") {
+        assert.equal(
+          (h.view.getByRole("textbox") as HTMLTextAreaElement).value,
+          "Other editor",
+        );
+      } else if (cancellation !== "unmounted") {
+        assert.equal(h.view.queryByRole("dialog"), null);
+      }
+      if (cancellation !== "removed" && cancellation !== "unmounted") {
+        assert.equal(
+          h.selection().getPendingSelection(id)?.commentBuffer,
+          undefined,
+        );
+      }
+    } finally {
+      await act(async () => {
+        releaseOpen.resolve();
+        await pending;
+      });
+    }
+  });
+}
+
+test("PDF edit failure retains the document-open reason and is reported once", async () => {
+  const cause = new Error("Synthetic PDF open failure");
+  const h = harness({
+    openDocument: async () => {
+      throw cause;
+    },
+  });
+  const id = await h.add();
+  await act(async () => {
+    assert.deepEqual(await h.actions().edit(id), {
+      status: "failed",
+      failure: { kind: "document-open-failed", cause },
+    });
+  });
+  assert.deepEqual(h.navigationFailures, [
+    { kind: "document-open-failed", cause },
+  ]);
+  assert.equal(h.view.queryByRole("dialog"), null);
+  assert.equal(h.selection().getPendingSelection(id)?.commentBuffer, undefined);
+  await act(async () => {
+    assert.deepEqual(await h.actions().edit("absent"), {
+      status: "unavailable",
+    });
+  });
+  assert.equal(h.navigationFailures.length, 1);
 });

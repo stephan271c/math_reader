@@ -35,7 +35,9 @@ export function useTransientHighlights({
   useLayoutEffect(() => {
     controller.updatePorts({ annotationPort, viewerIdentity });
   }, [annotationPort, controller, viewerIdentity]);
-  useEffect(() => {
+  // Restart the controller before descendant effects restore their highlights.
+  // This also holds during StrictMode and development effect replay.
+  useLayoutEffect(() => {
     controller.startLifetime(initialOpenDocumentIds);
     return () => controller.dispose();
   }, [controller, initialOpenDocumentIds]);

@@ -26,7 +26,10 @@ import {
   createSelectionResolutionController,
   type SelectionResolutionContext,
 } from "@/sections/pdf-viewer/selection/selection-resolution-controller";
-import { useActiveThreadSelectionHandoffRuntime } from "@/sections/pdf-viewer/selection/pdf-viewer-selection-runtime";
+import {
+  useActiveThreadSelectionHandoffRuntime,
+  usePendingSelectionSubmissionSettlement,
+} from "@/sections/pdf-viewer/selection/pdf-viewer-selection-runtime";
 import { useWorkspaceScope } from "@/sections/workspace/workspace-scope";
 import { useMathReaderChatRuntime } from "./chat-runtime-provider";
 
@@ -97,7 +100,6 @@ export function ChatRuntimeSelectionFixture({
   const {
     completePendingSelectionWithRawFallback,
     pendingSelections,
-    releasePendingSelections,
     removeCapturedPendingSelections,
     reservePendingSelection,
     resolvePendingSelection,
@@ -174,25 +176,15 @@ export function ChatRuntimeSelectionFixture({
     handoffPendingEntries,
   } = useActiveThreadSelectionHandoffRuntime(removePendingEntries);
 
+  usePendingSelectionSubmissionSettlement(removePendingEntries);
   useLayoutEffect(
     () =>
       registerSubmissionSettlementHandler((settlement) => {
         events.push(
           `selection-settlement:${settlement.outcome}:${settlement.submissionId}`,
         );
-        if (
-          settlement.projectId === projectId &&
-          settlement.outcome !== "admitted"
-        ) {
-          releasePendingSelections(settlement.submissionId);
-        }
       }),
-    [
-      events,
-      projectId,
-      registerSubmissionSettlementHandler,
-      releasePendingSelections,
-    ],
+    [events, registerSubmissionSettlementHandler],
   );
   useLayoutEffect(() => {
     onActiveThreadSelectionHandoff(activeThreadSelectionHandoff);
@@ -270,7 +262,11 @@ export function ChatRuntimeSelectionFixture({
         activeThreadSelectionHandoff,
         addDraftToContext: () => null,
         handoffPendingEntries,
-        openPendingSelectionComment: async () => false,
+        openPendingSelectionComment: async () => ({
+          status: "unavailable" as const,
+        }),
+        deletePendingSelectionComment: () => undefined,
+        getPendingSelectionSourceRects: () => [],
         removePendingEntries,
         viewerSelectionDraft: null,
       }}
