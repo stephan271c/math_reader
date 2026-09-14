@@ -28,7 +28,6 @@ import {
   invalidateChatAnchorMutationScope,
   type ChatAnchorMutationScope,
 } from "@/lib/chat/threads/anchor-cache";
-import { invalidateLlmCatalogsBestEffort } from "@/lib/chat/model-catalog-cache";
 import type { CanonicalChatHistory } from "@/lib/chat/threads/history-cache";
 import {
   invalidateThreadSelectionHighlightMutationScope,
@@ -41,7 +40,6 @@ import type {
 import { refreshSavedArtifact } from "@/lib/chat/saved-artifact-results";
 import { chatDraftStore } from "@/lib/chat/drafts";
 import { aiSdkPdfChatDataPartSchemas } from "@/lib/chat/ai-sdk-data-part-schemas";
-import { updateLlmTaskSelection } from "@/lib/api/llm-task-selections";
 import { queryKeys } from "@/lib/query-keys";
 import {
   supportedReasoningEffort,
@@ -69,6 +67,7 @@ import type {
   ThreadRouteOwner,
 } from "./thread-ownership";
 import { loadChatModelCatalog } from "./chat-model-selection";
+import { persistChatModelPreference } from "./chat-model-preference";
 import { useChatRuntimeWithClearError } from "./use-chat-runtime-with-clear-error";
 
 const INCOMPLETE_RESPONSE_NOTICE =
@@ -213,7 +212,6 @@ export function usePerThreadChatRuntime(
   );
   const [reasoningEffort, setReasoningEffort] =
     useState<ReasoningEffort | null>(null);
-  const selectionSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const hasModelOverrideRef = useRef(false);
   const resumableScope = (
     remoteCanonicalId
@@ -590,20 +588,11 @@ export function usePerThreadChatRuntime(
       // The user-invoked live-provider lane must exercise the real picker and
       // per-turn route without changing the user's saved agent_chat default.
       if (LIVE_MODEL_E2E_USES_EPHEMERAL_SELECTION) return;
-      selectionSaveQueueRef.current = selectionSaveQueueRef.current
-        .then(async () => {
-          await updateLlmTaskSelection(initialApiUrl, "agent_chat", {
-            providerSlug: option.route.providerSlug,
-            remoteModelId: option.route.remoteModelId,
-            reasoningEffort: nextReasoningEffort,
-          });
-          await invalidateLlmCatalogsBestEffort(queryClient, [
-            queryKeys.llmTaskSelections(),
-          ]);
-        })
-        .catch(() => {
-          toast.error("Unable to save the chat model selection.");
-        });
+      persistChatModelPreference(queryClient, initialApiUrl, {
+        providerSlug: option.route.providerSlug,
+        remoteModelId: option.route.remoteModelId,
+        reasoningEffort: nextReasoningEffort,
+      });
     },
     [initialApiUrl, queryClient],
   );

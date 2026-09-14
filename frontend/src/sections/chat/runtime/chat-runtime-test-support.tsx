@@ -428,6 +428,7 @@ export type RuntimeHarness = Readonly<{
   holdThreadObservationEvents: (threadId: string) => void;
   holdThreadMessages: () => void;
   rejectNavigation: () => void;
+  remountRuntime: () => void;
   replaceWorkspaceCapture: () => void;
   releaseInitialization: () => void;
   releaseMessages: () => void;
@@ -723,6 +724,7 @@ export function renderRuntimeHarness(
   });
   let selectRoute: ((projectId: string, threadId?: string) => void) | undefined;
   let selectApiUrl: ((apiUrl: string) => void) | undefined;
+  let remountRuntime: (() => void) | undefined;
   let replaceWorkspaceCapture: (() => void) | undefined;
   let updateWorkspaceCaptureReadiness:
     ((readiness: WorkspaceCaptureReadiness) => void) | undefined;
@@ -1451,6 +1453,7 @@ export function renderRuntimeHarness(
       options.initialApiUrl ?? apiUrl,
     );
     const [searchParams, setSearchParams] = useState(initialSearchParams);
+    const [runtimeMount, setRuntimeMount] = useState(0);
     const [workspaceRegistration, setWorkspaceRegistration] = useState(0);
     const [workspaceCaptureReadiness, setWorkspaceCaptureReadiness] = useState(
       options.workspaceCaptureReadiness ?? "ready",
@@ -1473,6 +1476,12 @@ export function renderRuntimeHarness(
       },
       [workspaceRegistration],
     );
+    useEffect(() => {
+      remountRuntime = () => setRuntimeMount((current) => current + 1);
+      return () => {
+        remountRuntime = undefined;
+      };
+    }, []);
     useEffect(() => {
       selectApiUrl = setScopeApiUrl;
       return () => {
@@ -1530,7 +1539,7 @@ export function renderRuntimeHarness(
               { onChatThreadNavigation },
               createElement(
                 ChatRuntimeProvider,
-                { resumableChatSessionDependencies },
+                { key: runtimeMount, resumableChatSessionDependencies },
                 createElement(
                   Fragment,
                   null,
@@ -1768,6 +1777,10 @@ export function renderRuntimeHarness(
     replaceWorkspaceCapture: () => {
       assert.ok(replaceWorkspaceCapture);
       replaceWorkspaceCapture();
+    },
+    remountRuntime: () => {
+      assert.ok(remountRuntime);
+      remountRuntime();
     },
     releaseInitialization,
     releaseMessages,

@@ -35,6 +35,8 @@ the runtime coordinates them rather than redefining them.
 - `chat-thread-observation.ts` and `chat-thread-presentation.ts`: track the
   backend's current activity/revision snapshot and project connection state for
   the composer and message list.
+- `chat-model-preference.ts`: orders saved `agent_chat` model/reasoning pairs
+  across thread runtimes using the browser workspace's shared QueryClient.
 - `stream-request.ts`: converts submit, edit, and regenerate actions plus their
   captured reader context into the backend stream contract.
 - `session-chat-runtime.tsx`: indexes mounted readers so confirmed thread or
@@ -84,6 +86,13 @@ are implementation details of the provider.
 
 ## Key invariants
 
+- Chat model overrides and supported reasoning effort belong to each mounted
+  thread. Saved defaults follow selection order across all runtimes sharing the
+  browser workspace QueryClient, including project switches and provider or
+  child-runtime remounts. Each queued write captures its model/reasoning pair;
+  a failed write reports the existing error and lets the next choice save.
+  This is an in-app ordering guarantee, without coordination across browser
+  tabs or full page reloads. The live-model test lane keeps choices ephemeral.
 - Draft thread ownership is scoped by project, and ready ownership includes the
   canonical thread identity. A ready local-to-canonical mapping cannot be
   reassigned, and draft promotion must pass through the initializing lifecycle
