@@ -2,7 +2,7 @@
 
 **An AI-powered PDF reader for understanding math papers and textbooks.**
 
-Read papers alongside an AI assistant that understands mathematical definitions, theorems, lemmas, proofs, and the relationships between them.
+Read papers alongside an AI assistant that understands mathematical theorems, lemmas, proofs, and the relationships between them.
 
 ## Demo
 
@@ -15,6 +15,7 @@ Read papers alongside an AI assistant that understands mathematical definitions,
 - **Structured mathematical retrieval** - Retrieve complete mathematical statements instead of arbitrary chunks.
 - **Reference-aware context** - Follow relationships between definitions, theorems, lemmas, and proofs.
 - **Source-grounded answers** - Navigate from AI responses back to the relevant passage.
+- **External integrations** - Search and explore documents from nLab, the Stacks Project, and arXiv.
 
 ## Why Math Reader?
 
