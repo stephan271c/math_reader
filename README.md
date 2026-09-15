@@ -67,40 +67,10 @@ Windows PowerShell (installs and runs Math Reader inside WSL2):
 irm https://raw.githubusercontent.com/stephan271c/math_reader/main/scripts/install.ps1 | iex
 ```
 
-The installer downloads Math Reader to `~/.local/share/math-reader`, verifies
-that Docker and Compose are available, and starts the application. Startup is
-best effort: services may still be initializing after the `Started` message,
-and the GLM-OCR model can continue warming in the background.
-
-During the backend build, Math Reader detects the host accelerator and installs
-exactly one PyTorch runtime: CUDA 12.8 for an available NVIDIA GPU, ROCm 7.2 for
-a Linux AMD GPU exposed through `/dev/kfd`, or the CPU-only build as a fallback.
-It does not install every PyTorch variant. Vector embeddings default to GPU
-mode; choose CPU or GPU under **Settings → Vector embeddings**, then restart the
-application to apply the change. GPU mode uses the detected CUDA or ROCm runtime
-and falls back to CPU when no supported accelerator is available. Advanced users
-can override package detection with
-`MATH_READER_PYTORCH_VARIANT=cpu`, `cu128`, or `rocm72` when invoking
-`scripts/prod.sh up`.
-
-Production has exactly one document worker, the `document-worker` Compose
-service consuming `math_reader.ocr` with concurrency one. It uses private
-Compose-network addresses for PostgreSQL, Redis, and GLM-OCR. Changing the OCR
-provider or concrete embedding runtime in Settings still requires a complete
-`scripts/prod.sh restart`; the worker keeps that configuration for its lifetime.
-MinerU's executable is resolved when each OCR job runs.
-
-MinerU and optional TeX compilation are different from the default GLM path.
-When either capability is requested and the standalone host-tool agent is
-available, the launcher starts it with a fresh authentication token and the
-private `.runtime/host-tool-jobs` spool. The container exchanges only admitted
-job artifacts through that spool and typed local HTTP operations through
-`host.docker.internal`. If the agent, MinerU, or TeX tools are unavailable,
-GLM-OCR and static TeX extraction continue; MinerU jobs report execution failures,
-and AUX/SyncTeX enrichment is skipped. Each MinerU retry resolves and executes the
-command again, without a startup version probe or cached availability gate. The
-agent is an intentionally narrow execution bridge, not a security sandbox:
-admitted tools still run with the installing user's host permissions.
+The installer downloads Math Reader to `~/.local/share/math-reader` and starts
+the application. Initial startup may take a few minutes while services and the
+GLM-OCR model initialize. Hardware acceleration is detected automatically;
+restart Math Reader after changing the OCR provider or vector embedding mode.
 
 Open <http://localhost:3000>, then add your model provider and credentials under **Settings → Language models**.
 
