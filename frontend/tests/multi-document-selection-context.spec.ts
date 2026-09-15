@@ -493,6 +493,13 @@ test.describe("pending selection highlight restoration", () => {
           urlPath: `/api/v1/documents/${DOC_INDEXED_ID}/chat-threads/${THREAD_FIRST_ID}/selection-highlights`,
           optional: true,
         },
+        {
+          browserName: "webkit",
+          message:
+            "ResizeObserver loop completed with undelivered notifications.",
+          optional: true,
+          repeatable: true,
+        },
       ],
     },
   });

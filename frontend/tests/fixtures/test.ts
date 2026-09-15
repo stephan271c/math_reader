@@ -13,6 +13,7 @@ export type ExpectedBrowserError =
       browserName?: "chromium" | "firefox" | "webkit";
       message: string;
       optional?: boolean;
+      repeatable?: boolean;
       urlPath?: string;
     }>;
 
@@ -59,7 +60,10 @@ export const test = base.extend<BrowserContractOptions>({
         matchesExpectedBrowserError(expected, detail, browserName, sourceUrl),
       );
       if (expectedIndex >= 0) {
-        remainingExpectedErrors.splice(expectedIndex, 1);
+        const expected = remainingExpectedErrors[expectedIndex]!;
+        if (typeof expected === "string" || expected.repeatable !== true) {
+          remainingExpectedErrors.splice(expectedIndex, 1);
+        }
       } else {
         state.violations.push(detail);
       }

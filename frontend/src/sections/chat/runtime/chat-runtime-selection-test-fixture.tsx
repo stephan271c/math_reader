@@ -265,7 +265,12 @@ export function ChatRuntimeSelectionFixture({
         openPendingSelectionComment: async () => ({
           status: "unavailable" as const,
         }),
-        deletePendingSelectionComment: () => undefined,
+        deletePendingSelectionComment: (id) => {
+          const entry = pendingSelections.find(
+            (candidate) => candidate.id === id,
+          );
+          if (entry) removePendingEntries([entry]);
+        },
         getPendingSelectionSourceRects: () => [],
         removePendingEntries,
         viewerSelectionDraft: null,

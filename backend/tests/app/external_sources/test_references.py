@@ -188,7 +188,7 @@ By \ref{fixture-algebra-lemma-target}, the result follows.
 
 
 def test_fragments_ambiguity_and_code_examples_are_resolved_conservatively() -> None:
-    source = """See [[Zeta widget lemma#Statement|the result]] and [[FOO BAR]].
+    source = """See [[Zeta widget lemma#Statement|the result]] and [[ZETA WIDGET TARGET]].
 `[[Zeta widget lemma]]`
 ```
 [[Zeta widget lemma]]
@@ -209,8 +209,8 @@ def test_fragments_ambiguity_and_code_examples_are_resolved_conservatively() -> 
         section_key="heading:statement",
     )
     for title, source_key in (
-        ("Synthetic_fixture_target bar", "pages/a/content.md"),
-        ("foo  bar", "pages/b/content.md"),
+        ("Zeta__widget target", "pages/a/content.md"),
+        ("zeta  widget target", "pages/b/content.md"),
     ):
         catalog.add(
             source="nlab",
@@ -312,7 +312,12 @@ def test_every_local_source_pair_resolves_from_canonical_urls() -> None:
         ("https://stacks.math.columbia.edu/tag/Z0AA", "stacks"),
     )
     catalog = ExternalSourceReferenceCatalog()
-    catalog.add(source="nlab", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="foo.md")
+    catalog.add(
+        source="nlab",
+        lookup="Synthetic_fixture_target",
+        title="Synthetic_fixture_target",
+        source_key="foo.md",
+    )
     catalog.add(
         source="wikipedia",
         lookup="Zeta_widget_(fixture)#Definition",
@@ -464,8 +469,18 @@ def test_local_url_admission_rejects_deceptive_or_malformed_hosts() -> None:
     ]
     source = "\n".join(f"[{index}]({target})" for index, target in enumerate(targets))
     catalog = ExternalSourceReferenceCatalog()
-    catalog.add(source="nlab", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="foo.md")
-    catalog.add(source="wikipedia", lookup="Synthetic_fixture_target", title="Synthetic_fixture_target", source_key="Synthetic_fixture_target")
+    catalog.add(
+        source="nlab",
+        lookup="Synthetic_fixture_target",
+        title="Synthetic_fixture_target",
+        source_key="foo.md",
+    )
+    catalog.add(
+        source="wikipedia",
+        lookup="Synthetic_fixture_target",
+        title="Synthetic_fixture_target",
+        source_key="Synthetic_fixture_target",
+    )
     catalog.add(
         source="stacks",
         lookup="Z0AA",
@@ -499,7 +514,9 @@ def test_relative_source_paths_are_admitted_only_in_their_own_context() -> None:
         == "reference"
     )
     assert (
-        parse_nlab_document("nlab.md", "[x](/wiki/Synthetic_fixture_target)").link_occurrences[0].relation
+        parse_nlab_document("nlab.md", "[x](/wiki/Synthetic_fixture_target)")
+        .link_occurrences[0]
+        .relation
         == "external"
     )
     stacks = parse_stacks_document("stacks.tex", r"\href{/tag/Z0AA}{x}")

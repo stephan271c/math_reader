@@ -115,6 +115,7 @@ def test_read_file_stream_projects_one_public_exact_range_source() -> None:
         "title": "Paper",
         "startLine": 20,
         "endLine": 29,
+        "snippet": None,
         "regions": [
             {"page_index": 3, "rect": {"x0": 1.0, "y0": 2.0, "x1": 3.0, "y1": 4.0}}
         ],

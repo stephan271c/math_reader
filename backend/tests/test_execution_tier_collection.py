@@ -132,6 +132,11 @@ _CORRECTED_CLASSIFICATIONS = (
         "tests/app/test_startup_maintenance.py::"
         "test_worker_import_rejects_embedding_width_before_task_registration",
     ),
+    (
+        "toolchain",
+        "tests/e2e/test_live_model_launcher.py::"
+        "test_launcher_refuses_ambient_repository_compose_services",
+    ),
 )
 
 

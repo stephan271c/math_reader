@@ -413,15 +413,15 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
     catalog = ExternalSourceReferenceCatalog()
     catalog.add(
         source="nlab",
-        lookup="Synthetic_fixture_target",
-        title="Synthetic_fixture_target",
+        lookup="Reference target",
+        title="Reference target",
         source_key="pages/target/content.md",
     )
     document = resolve_document_links(
         parse_nlab_document(
             "pages/differential/content.md",
             "!redirect [[Former differential]]\n"
-            "# First\nFirst body. See [[Target]].\n\n# Second\nSecond body.\n",
+            "# First\nFirst body. See [[Reference target]].\n\n# Second\nSecond body.\n",
             title="Differential",
         ),
         catalog,
@@ -581,7 +581,7 @@ async def test_differential_publication_preserves_stable_rows_and_vector_columns
         parse_nlab_document(
             "pages/differential/content.md",
             "!redirect [[Former differential]]\n"
-            "# First\nFirst edit. See [[Target]].\n\n# Second\nSecond body.\n",
+            "# First\nFirst edit. See [[Reference target]].\n\n# Second\nSecond body.\n",
             title="Differential",
         ),
         catalog,
@@ -955,7 +955,7 @@ async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_ow
         "".join(
             f"# Old section {index}\nOld {index}.\n" for index in range(section_count)
         ),
-        title="Synthetic_fixture_target",
+        title="Reference target",
     )
     async with session_factory() as session, session.begin():
         await ExternalSourceRepository(session).replace_document(
@@ -967,7 +967,8 @@ async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_ow
         parse_nlab_document(
             "pages/dependent/content.md",
             "\n".join(
-                f"[[Target#Old section {index}]]" for index in range(section_count)
+                f"[[Reference target#Old section {index}]]"
+                for index in range(section_count)
             ),
             title="Dependent",
         ),
@@ -987,7 +988,7 @@ async def test_many_identity_changes_use_one_dependency_query_and_deduplicate_ow
         "".join(
             f"# New section {index}\nNew {index}.\n" for index in range(section_count)
         ),
-        title="Synthetic_fixture_target",
+        title="Reference target",
     )
     statements: list[str] = []
 
@@ -1108,17 +1109,17 @@ async def test_hash_equal_identity_different_dependency_does_not_cross_invalidat
         ("Old page.\n", "Former title", "Former title", "Old page.\n", "New title"),
         (
             "# Former section\nOld section.\n",
-            "Synthetic_fixture_target",
-            "Target#Former section",
+            "Reference target",
+            "Reference target#Former section",
             "# New section\nNew section.\n",
-            "Synthetic_fixture_target",
+            "Reference target",
         ),
         (
             "!redirect [[Former alias]]\nCurrent page.\n",
-            "Synthetic_fixture_target",
+            "Reference target",
             "Former alias",
             "Current page.\n",
-            "Synthetic_fixture_target",
+            "Reference target",
         ),
     ),
 )
@@ -1188,7 +1189,9 @@ async def test_new_target_invalidates_unresolved_lookup_and_generation_clear_is_
         await ExternalSourceRepository(session).replace_document(
             unresolved, build_external_source_chunks(unresolved)
         )
-    target = wikipedia_article_to_document("Synthetic_missing_entry", "Synthetic_missing_entry", "<p>Now admitted.</p>")
+    target = wikipedia_article_to_document(
+        "Synthetic_missing_entry", "Synthetic_missing_entry", "<p>Now admitted.</p>"
+    )
     async with session_factory() as session, session.begin():
         repository = ExternalSourceRepository(session)
         await repository.replace_document(target, build_external_source_chunks(target))

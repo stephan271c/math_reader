@@ -6,6 +6,7 @@ from typing import Annotated, NotRequired, Required
 from uuid import uuid4
 
 from deepagents.backends.protocol import FileData
+from deepagents.backends.utils import create_file_data
 from deepagents.graph import DeepAgentState
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -99,21 +100,7 @@ async def test_application_reconstructs_intermediate_delta_state_and_continues(
     agent = create_test_pdf_chat_agent(
         model=ScriptedToolChatModel(
             responses=[
-                _call(
-                    "write_file",
-                    {"file_path": "/scratch/work.md", "content": "original evidence"},
-                    "write",
-                ),
                 AIMessage(content="Saved.", id="saved"),
-                _call(
-                    "edit_file",
-                    {
-                        "file_path": "/scratch/work.md",
-                        "old_string": "original",
-                        "new_string": "updated",
-                    },
-                    "edit",
-                ),
                 AIMessage(content="Updated.", id="updated"),
             ]
         ),
@@ -122,7 +109,10 @@ async def test_application_reconstructs_intermediate_delta_state_and_continues(
     config = {"configurable": {"thread_id": str(uuid4())}}
     project_id = str(uuid4())
     first = await agent.ainvoke(
-        {"messages": [HumanMessage(content="Save the evidence.", id="first")]},
+        {
+            "messages": [HumanMessage(content="Save the evidence.", id="first")],
+            "files": {"/scratch/work.md": create_file_data("original evidence")},
+        },
         config,
         context=_pdf_chat_model_call_context(project_id=project_id),
     )
@@ -137,7 +127,10 @@ async def test_application_reconstructs_intermediate_delta_state_and_continues(
     assert first["files"]["/scratch/work.md"]["content"] == "original evidence"
 
     second = await agent.ainvoke(
-        {"messages": [HumanMessage(content="Update the evidence.", id="second")]},
+        {
+            "messages": [HumanMessage(content="Update the evidence.", id="second")],
+            "files": {"/scratch/work.md": create_file_data("updated evidence")},
+        },
         selected.config,
         context=_pdf_chat_model_call_context(project_id=project_id),
     )
@@ -302,11 +295,6 @@ async def test_compacted_delta_messages_and_files_survive_postgres_reopen(
     project_id = str(uuid4())
     model = ScriptedToolChatModel(
         responses=[
-            _call(
-                "write_file",
-                {"file_path": "/scratch/work.md", "content": "durable evidence"},
-                "write",
-            ),
             AIMessage(content="Earlier detailed analysis. " * 4_000, id="long-answer"),
             AIMessage(content="Earlier analysis saved durable evidence."),
             _call("read_file", {"file_path": "/scratch/work.md"}, "read"),
@@ -317,7 +305,10 @@ async def test_compacted_delta_messages_and_files_survive_postgres_reopen(
         await saver.setup()
         agent = create_test_pdf_chat_agent(model=model, checkpointer=saver)
         await agent.ainvoke(
-            {"messages": [HumanMessage(content="Prepare the evidence.", id="first")]},
+            {
+                "messages": [HumanMessage(content="Prepare the evidence.", id="first")],
+                "files": {"/scratch/work.md": create_file_data("durable evidence")},
+            },
             config,
             context=_pdf_chat_model_call_context(project_id=project_id),
         )
@@ -401,18 +392,16 @@ async def test_full_value_conversation_reopens_with_native_delta_schema(
             monkeypatch,
             checkpointer=saver,
             model=ScriptedToolChatModel(
-                responses=[
-                    _call(
-                        "write_file",
-                        {"file_path": "/scratch/legacy.md", "content": "old evidence"},
-                        "write",
-                    ),
-                    AIMessage(content="Old answer.", id="old-answer"),
-                ]
+                responses=[AIMessage(content="Old answer.", id="old-answer")]
             ),
         )
         await old_agent.ainvoke(
-            {"messages": [HumanMessage(content="Save the old evidence.", id="first")]},
+            {
+                "messages": [
+                    HumanMessage(content="Save the old evidence.", id="first")
+                ],
+                "files": {"/scratch/legacy.md": create_file_data("old evidence")},
+            },
             config,
             context=_pdf_chat_model_call_context(project_id=project_id),
         )

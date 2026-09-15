@@ -52,6 +52,7 @@ const Toaster = () => {
           // Application tokens own both color modes; Sonner's dark theme still
           // injects a description color even when its visual styles are disabled.
           theme="light"
+          closeButton
           className="toaster"
           toastOptions={{
             unstyled: true,

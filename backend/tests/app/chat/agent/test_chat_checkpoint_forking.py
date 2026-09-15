@@ -4,6 +4,7 @@ from copy import deepcopy
 from uuid import uuid4
 
 import pytest
+from deepagents.backends.utils import create_file_data
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
 from app.chat.agent.checkpoint_forking import PdfChatCheckpointForker
@@ -137,30 +138,13 @@ async def test_earlier_fork_and_fork_of_seed_keep_files_and_tools_after_source_d
                 id="tool-request",
                 tool_calls=[
                     {
-                        "name": "write_file",
-                        "args": {
-                            "file_path": "/scratch/work.md",
-                            "content": "Original evidence",
-                        },
+                        "name": "read_file",
+                        "args": {"file_path": "/scratch/work.md"},
                         "id": "save-file",
                     }
                 ],
             ),
             AIMessage(content="Saved", id=str(assistant_id)),
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "edit_file",
-                        "args": {
-                            "file_path": "/scratch/work.md",
-                            "old_string": "Original evidence",
-                            "new_string": "Later source change",
-                        },
-                        "id": "change-file",
-                    }
-                ],
-            ),
             AIMessage(content="Changed", id=str(uuid4())),
         ]
     )
@@ -169,7 +153,10 @@ async def test_earlier_fork_and_fork_of_seed_keep_files_and_tools_after_source_d
     forker = PdfChatCheckpointForker(agent=agent, checkpoint_history=history)
     project_id = str(uuid4())
     await agent.ainvoke(
-        {"messages": [HumanMessage(content="Save evidence", id=str(human_id))]},
+        {
+            "messages": [HumanMessage(content="Save evidence", id=str(human_id))],
+            "files": {"/scratch/work.md": create_file_data("Original evidence")},
+        },
         pdf_chat_agent_config(
             str(source_id), turn_id=str(turn_id), assistant_run_id=str(assistant_id)
         ),
@@ -183,7 +170,10 @@ async def test_earlier_fork_and_fork_of_seed_keep_files_and_tools_after_source_d
         selected.values["files"]["/scratch/work.md"]["content"] == "Original evidence"
     )
     await agent.ainvoke(
-        {"messages": [HumanMessage(content="Change the source")]},
+        {
+            "messages": [HumanMessage(content="Change the source")],
+            "files": {"/scratch/work.md": create_file_data("Later source change")},
+        },
         selected.config,
         context=_pdf_chat_model_call_context(project_id=project_id),
     )

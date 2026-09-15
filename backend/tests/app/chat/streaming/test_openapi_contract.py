@@ -460,9 +460,10 @@ def test_openapi_chat_history_rows_are_role_discriminated_and_allowlisted(
         "title",
         "startLine",
         "endLine",
+        "snippet",
         "regions",
     }
-    assert set(read_file["required"]) == set(read_file["properties"])
+    assert set(read_file["required"]) == set(read_file["properties"]) - {"snippet"}
     assert read_file["properties"]["regions"]["minItems"] == 1
     mention = components["PublicStatementMentionOccurrence"]
     assert set(mention["required"]) == {

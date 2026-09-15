@@ -14,7 +14,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
-from sqlalchemy import insert
+from sqlalchemy import insert, text
 
 import app.chat.agent.runtime as agent_runtime
 from app.chat.initial_title import InitialChatTitleService
@@ -133,6 +133,10 @@ async def _reset_database() -> None:
     try:
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.drop_all)
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await connection.execute(
+                text("CREATE EXTENSION IF NOT EXISTS pg_textsearch CASCADE")
+            )
             await connection.run_sync(Base.metadata.create_all)
             await connection.execute(
                 insert(LlmProvider).values(

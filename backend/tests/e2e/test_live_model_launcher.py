@@ -11,7 +11,7 @@ import pytest
 from tests.safety import TEST_SUBPROCESS_TIMEOUT_SECONDS, sanitized_subprocess_env
 
 
-pytestmark = [pytest.mark.domain, pytest.mark.fast]
+pytestmark = pytest.mark.toolchain
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 FRONTEND_ROOT = REPOSITORY_ROOT / "frontend"
@@ -44,6 +44,9 @@ def test_exit_trap_cleans_before_shutdown_and_retains_failed_manifest(
         f"exit {cleanup_status}\n"
     )
     fake_uv.chmod(0o755)
+    fake_pnpm = tmp_path / "pnpm"
+    fake_pnpm.write_text("#!/bin/sh\nexit 0\n")
+    fake_pnpm.chmod(0o755)
     runtime_record = tmp_path / "runtime-path.txt"
     command_log = tmp_path / "cleanup-command.txt"
     environment = sanitized_subprocess_env()
@@ -107,6 +110,9 @@ def test_launcher_refuses_ambient_repository_compose_services(
         encoding="utf-8",
     )
     fake_docker.chmod(0o755)
+    fake_pnpm = tmp_path / "pnpm"
+    fake_pnpm.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_pnpm.chmod(0o755)
     environment = sanitized_subprocess_env()
     environment.update(
         {
