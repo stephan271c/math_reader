@@ -25,7 +25,7 @@ plugins directly.
 - `embedpdf-capabilities.ts`, `use-viewer-registry.ts`, and
   `embedpdf-viewer-config.ts` translate the plugin registry into typed
   capabilities, subscriptions, and application-specific viewer configuration.
-- `embedpdf-page-color-mode.ts` owns the unsupported EmbedPDF 2.14.x open
+- `embedpdf-page-color-mode.ts` owns the unsupported EmbedPDF open
   Shadow DOM compatibility boundary used for screen-only dark page rendering.
 - `pdf-viewer-runtime-store.ts`, `use-viewer-documents.ts`, and
   `use-viewer-document-controls.ts` maintain the reader-facing document,
