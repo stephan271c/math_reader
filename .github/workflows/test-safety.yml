@@ -1,6 +1,7 @@
 name: Bounded test contracts
 
 on:
+  workflow_dispatch:
   pull_request:
     paths:
       - "backend/**"
