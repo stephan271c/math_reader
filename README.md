@@ -46,14 +46,12 @@ Document processing runs as a background pipeline:
 
 ### Prerequisites
 
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine with Compose on Linux), installed and running
-- For the default GLM-OCR pipeline, an NVIDIA GPU configured for Docker and the
-  NVIDIA Container Toolkit. The document worker, database, broker, embedding
-  runtime, and OCR service all run in Compose; host Python, `uv`, and a backend
-  virtual environment are not required.
-- Optional: Python 3 plus `mineru` on the host to use the MinerU provider.
-  Host `pdflatex` or `lualatex` plus `synctex` enable best-effort TeX enrichment.
-- On Windows, WSL2 with Docker Desktop integration enabled; native Windows is not supported
+- [Docker Desktop](https://www.docker.com/products/docker-desktop/), or Docker
+  Engine with Compose on Linux
+- An NVIDIA GPU for the default GLM-OCR pipeline
+- Optional: Python 3 and MinerU for the MinerU provider, and a TeX distribution
+  for TeX enrichment
+- On Windows, WSL2 with Docker Desktop integration; native Windows is not supported
 
 Linux or macOS:
 
@@ -107,18 +105,11 @@ From the repository root, build and start Math Reader:
 scripts/prod.sh up
 ```
 
-The command returns after Compose accepts the detached startup request; services
-may continue initializing in the background. Open <http://localhost:3000> when
-convenient, and retry shortly if the UI is still starting. GLM-OCR model warm-up
-does not block the command. Use `scripts/prod.sh status` and
-`scripts/prod.sh logs` to inspect startup problems.
+Open <http://localhost:3000>. If startup fails, inspect it with
+`scripts/prod.sh status` and `scripts/prod.sh logs`.
 
-The production stack uses one FastAPI backend. Its browser-visible address is
-baked into the frontend image through `NEXT_PUBLIC_API_URL` and defaults to
-`http://localhost:${BACKEND_PORT:-8000}`. Set `NEXT_PUBLIC_API_URL` before
-running `scripts/prod.sh up` when the browser reaches that same backend through
-a different public HTTP(S) address. Server rendering uses the Compose-internal
-backend address separately; it is never exposed as browser configuration.
+For deployments that expose the backend at a different public address, set
+`NEXT_PUBLIC_API_URL` before running `scripts/prod.sh up`.
 
 To stop the application:
 
